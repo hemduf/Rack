@@ -192,6 +192,14 @@ struct State {
 	std::string getRedoName();
 	void setSaved();
 	bool isSaved();
+
+	/** Groups all actions pushed until commit into a single undoable ComplexAction.
+	On abort, already applied actions are undone in reverse order.
+	*/
+	void beginTransaction(const std::string& name);
+	void commitTransaction();
+	void abortTransaction();
+	bool isTransactionActive();
 };
 
 

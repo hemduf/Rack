@@ -8,6 +8,10 @@
 namespace rack {
 namespace app {
 
+namespace doc {
+struct Document;
+}
+
 
 struct Scene : widget::OpaqueWidget {
 	struct Internal;
@@ -18,6 +22,8 @@ struct Scene : widget::OpaqueWidget {
 	RackWidget* rack;
 	widget::Widget* menuBar;
 	widget::Widget* browser;
+	widget::Widget* scriptPanel = NULL;
+	doc::Document* document = NULL;
 
 	/** The last mouse position in the Scene.
 	DEPRECATED. Use getMousePos() instead.

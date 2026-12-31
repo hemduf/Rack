@@ -1,0 +1,2005 @@
+#include <app/ScriptPanel.hpp>
+#include <app/Scene.hpp>
+#include <app/Document.hpp>
+#include <app/ScriptRuntime.hpp>
+#include <app/ScriptRepository.hpp>
+#include <app/Theme.hpp>
+#include <app/RackWidget.hpp>
+#include <ui/TextField.hpp>
+#include <ui/Icon.hpp>
+#include <helpers.hpp>
+#include <context.hpp>
+#include <history.hpp>
+#include <patch.hpp>
+#include <settings.hpp>
+#include <string.hpp>
+#include <system.hpp>
+#include <asset.hpp>
+#include <window/Window.hpp>
+#include <color.hpp>
+#include <componentlibrary.hpp>
+#include <window/Window.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+
+namespace rack {
+namespace app {
+
+
+using doc::Document;
+using doc::ScriptAttachment;
+
+
+namespace {
+
+
+static const char* getString(json_t* obj, const char* key, const char* fallback = "") {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return (v && json_is_string(v)) ? json_string_value(v) : fallback;
+}
+
+static int64_t getInt(json_t* obj, const char* key, int64_t fallback = 0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v) return fallback;
+	if (json_is_integer(v)) return json_integer_value(v);
+	if (json_is_real(v)) return (int64_t) json_number_value(v);
+	if (json_is_boolean(v)) return json_is_true(v) ? 1 : 0;
+	return fallback;
+}
+
+static double getNumber(json_t* obj, const char* key, double fallback = 0.0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return (v && json_is_number(v)) ? json_number_value(v) : fallback;
+}
+
+static bool getBool(json_t* obj, const char* key, bool fallback = false) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v) return fallback;
+	if (json_is_boolean(v)) return json_is_true(v);
+	if (json_is_number(v)) return json_number_value(v) != 0.0;
+	return fallback;
+}
+
+
+
+struct ScriptPalette {
+	NVGcolor bg;
+	NVGcolor panel;
+	NVGcolor header;
+	NVGcolor control;
+	NVGcolor controlHover;
+	NVGcolor border;
+	NVGcolor separator;
+	NVGcolor text;
+	NVGcolor muted;
+	NVGcolor accent;
+	NVGcolor accentSoft;
+	NVGcolor danger;
+	NVGcolor warning;
+	NVGcolor success;
+	NVGcolor lcd;
+};
+
+
+static ScriptPalette scriptPalette() {
+	const theme::Palette t = theme::palette();
+	ScriptPalette p;
+	p.bg = t.bg;
+	p.panel = t.panel;
+	p.header = t.header;
+	p.control = t.controlBg;
+	p.controlHover = t.controlHover;
+	p.border = t.border;
+	p.separator = t.separator;
+	p.text = t.text;
+	p.muted = t.muted;
+	p.accent = t.accent;
+	p.accentSoft = t.accentSoft;
+	p.danger = t.danger;
+	p.warning = nvgRGB(0xff, 0xd7, 0x14);
+	p.success = nvgRGB(0x90, 0xc7, 0x3e);
+	p.lcd = nvgRGB(13, 15, 18);
+	return p;
+}
+
+
+static NVGcontext* gFontVg = NULL;
+static int gFontRegular = -1;
+static int gFontMedium = -1;
+static int gFontSemiBold = -1;
+static int gFontMono = -1;
+static std::shared_ptr<window::Font> gFontMonoPtr;
+
+
+static void ensureFonts(NVGcontext* vg) {
+	if (!vg || !APP || !APP->window)
+		return;
+	if (gFontVg == vg && gFontRegular >= 0)
+		return;
+	gFontVg = vg;
+	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
+	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
+	std::shared_ptr<window::Font> semibold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
+	gFontMonoPtr = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+	gFontRegular = regular ? regular->handle : -1;
+	gFontMedium = medium ? medium->handle : -1;
+	gFontSemiBold = semibold ? semibold->handle : -1;
+	gFontMono = gFontMonoPtr ? gFontMonoPtr->handle : -1;
+	if (gFontRegular < 0)
+		gFontRegular = gFontMedium;
+	if (gFontMedium < 0)
+		gFontMedium = gFontRegular;
+	if (gFontSemiBold < 0)
+		gFontSemiBold = gFontMedium;
+	if (gFontMono < 0)
+		gFontMono = gFontRegular;
+}
+
+
+static int fontHandle(int weight, bool mono) {
+	if (mono)
+		return gFontMono;
+	if (weight == 2)
+		return gFontSemiBold;
+	if (weight == 1)
+		return gFontMedium;
+	return gFontRegular;
+}
+
+
+static void drawText(NVGcontext* vg, const std::string& text, float x, float y, float size, NVGcolor color,
+                     int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, int weight = 0, bool mono = false) {
+	if (text.empty())
+		return;
+	ensureFonts(vg);
+	int font = fontHandle(weight, mono);
+	if (font < 0)
+		return;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextAlign(vg, align);
+	nvgFillColor(vg, color);
+	nvgText(vg, x, y, text.c_str(), NULL);
+}
+
+
+static float measureText(NVGcontext* vg, const std::string& text, float size, int weight = 0, bool mono = false) {
+	if (text.empty())
+		return 0.f;
+	ensureFonts(vg);
+	int font = fontHandle(weight, mono);
+	if (font < 0)
+		return 0.f;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	return nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+}
+
+
+static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, float maxW, int weight = 0, bool mono = false) {
+	if (text.empty() || maxW <= 0.f)
+		return "";
+	if (measureText(vg, text, size, weight, mono) <= maxW)
+		return text;
+	std::string s = text;
+	while (!s.empty() && measureText(vg, s + "…", size, weight, mono) > maxW) {
+		unsigned char c = (unsigned char) s.back();
+		s.pop_back();
+		while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+			s.pop_back();
+	}
+	return s + "…";
+}
+
+
+static void drawRoundRect(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcolor fill,
+                          NVGcolor stroke = nvgRGBA(0, 0, 0, 0), float strokeW = 1.f) {
+	if (w <= 0.f || h <= 0.f)
+		return;
+	nvgBeginPath(vg);
+	nvgRoundedRect(vg, x, y, w, h, std::max(0.f, r));
+	nvgFillColor(vg, fill);
+	nvgFill(vg);
+	if (stroke.a > 0.f) {
+		nvgStrokeWidth(vg, strokeW);
+		nvgStrokeColor(vg, stroke);
+		nvgStroke(vg);
+	}
+}
+
+
+static void drawLine(NVGcontext* vg, float x1, float y1, float x2, float y2, NVGcolor color, float width = 1.f) {
+	nvgBeginPath(vg);
+	nvgMoveTo(vg, x1, y1);
+	nvgLineTo(vg, x2, y2);
+	nvgStrokeWidth(vg, width);
+	nvgStrokeColor(vg, color);
+	nvgStroke(vg);
+}
+
+
+static NVGcolor alpha(NVGcolor c, float a) {
+	c.a *= a;
+	return c;
+}
+
+
+static std::string trim(const std::string& s) {
+	size_t a = s.find_first_not_of(" \t\r\n");
+	if (a == std::string::npos)
+		return "";
+	size_t b = s.find_last_not_of(" \t\r\n");
+	return s.substr(a, b - a + 1);
+}
+
+
+static std::string lowerStr(const std::string& s) {
+	std::string r = s;
+	std::transform(r.begin(), r.end(), r.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+	return r;
+}
+
+
+static std::string stripExt(const std::string& name) {
+	if (name.size() > 3 && name.substr(name.size() - 3) == ".as")
+		return name.substr(0, name.size() - 3);
+	return name;
+}
+
+
+////////////////////
+// Mono text field
+////////////////////
+
+
+struct MonoTextField : ui::TextField {
+	float fontSize = 12.f;
+	float padding = 6.f;
+	std::function<void()> onChanged;
+	NVGcolor textColor = nvgRGB(0xe4, 0xe8, 0xee);
+	NVGcolor bgColor = nvgRGB(13, 15, 18);
+	NVGcolor borderColor = nvgRGBAf(1.f, 1.f, 1.f, 0.10f);
+	bool drawBackground = true;
+
+	MonoTextField() {
+		box.size.y = 28.f;
+	}
+
+	void onChange(const ChangeEvent& e) override {
+		if (onChanged)
+			onChanged();
+	}
+
+	void draw(const DrawArgs& args) override {
+		NVGcontext* vg = args.vg;
+		if (drawBackground)
+			drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 3.f, bgColor, borderColor, 1.f);
+		// Text + selection + caret via Blendish helper with the monospace font
+		ensureFonts(vg);
+		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
+		if (font < 0)
+			return;
+		nvgSave(vg);
+		nvgScissor(vg, 0.f, 0.f, box.size.x, box.size.y);
+		bndSetFont(font);
+		int begin = std::min(cursor, selection);
+		int end = (this == APP->event->selectedWidget) ? std::max(cursor, selection) : -1;
+		NVGcolor hi = textColor;
+		hi.a = 0.35f;
+		bndIconLabelCaret(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+		                  -1, textColor, fontSize, text.c_str(), hi, begin, end);
+		if (text.empty() && !placeholder.empty()) {
+			NVGcolor ph = textColor;
+			ph.a = 0.38f;
+			bndIconLabelCaret(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+			                  -1, ph, fontSize, placeholder.c_str(), ph, 0, -1);
+		}
+		bndSetFont(APP->window->uiFont->handle);
+		nvgRestore(vg);
+	}
+
+	int getTextPosition(math::Vec mousePos) override {
+		NVGcontext* vg = APP->window->vg;
+		ensureFonts(vg);
+		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
+		if (font < 0)
+			return 0;
+		bndSetFont(font);
+		int pos = bndIconLabelTextPosition(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+		                                   -1, fontSize, text.c_str(), mousePos.x, mousePos.y);
+		bndSetFont(APP->window->uiFont->handle);
+		if (pos < 0)
+			pos = 0;
+		if (pos > (int) text.size())
+			pos = (int) text.size();
+		return pos;
+	}
+};
+
+
+struct ConsoleInput : MonoTextField {
+	std::function<void()> onSubmit;
+	std::function<void(int)> onHistory;
+	std::function<void()> onComplete;
+
+	ConsoleInput() {
+		fontSize = 12.5f;
+		padding = 7.f;
+		placeholder = "AngelScript — tapez une commande ou :help";
+	}
+
+	void onAction(const ActionEvent& e) override {
+		if (onSubmit)
+			onSubmit();
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (e.isKeyCommand(GLFW_KEY_UP)) {
+				if (onHistory)
+					onHistory(-1);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_DOWN)) {
+				if (onHistory)
+					onHistory(1);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_TAB)) {
+				if (onComplete)
+					onComplete();
+				e.consume(this);
+				return;
+			}
+		}
+		MonoTextField::onSelectKey(e);
+	}
+};
+
+
+////////////////////
+// Code editor
+////////////////////
+
+
+static bool isKeyword(const std::string& s) {
+	static const std::set<std::string> kws = {
+		"void", "int", "int64", "uint", "uint64", "float", "double", "bool", "string", "auto",
+		"class", "const", "if", "else", "for", "while", "do", "switch", "case", "default", "break",
+		"continue", "return", "true", "false", "null", "nullptr", "namespace", "funcdef", "enum",
+		"interface", "mixin", "shared", "private", "protected", "property", "import", "cast",
+		"array", "dictionary", "from", "in", "out", "inout", "try", "catch", "throw"
+	};
+	return kws.count(s) > 0;
+}
+
+
+static bool isTypeName(const std::string& s) {
+	static const std::set<std::string> types = {
+		"Module", "Param", "Port", "Cable", "Subpatch", "VirtualPort", "ModelInfo", "ScriptInfo",
+		"Rack", "Scripts", "Rack", "ScriptRuntime"
+	};
+	return types.count(s) > 0;
+}
+
+
+struct CodeEditor : MonoTextField {
+	float lineH = 17.f;
+	int scrollLine = 0;
+	int scrollCol = 0;
+	std::function<void()> onRun;
+	std::function<void()> onSave;
+	std::function<void()> onChangeCallback;
+
+	CodeEditor() {
+		multiline = true;
+		fontSize = 12.5f;
+		lineH = 17.f;
+		padding = 8.f;
+	}
+
+	void onChange(const ChangeEvent& e) override {
+		if (onChangeCallback)
+			onChangeCallback();
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (e.isKeyCommand(GLFW_KEY_ENTER, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_ENTER, RACK_MOD_CTRL)) {
+				if (onRun)
+					onRun();
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_S, RACK_MOD_CTRL)) {
+				if (onSave)
+					onSave();
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_TAB)) {
+				insertText("  ");
+				e.consume(this);
+				return;
+			}
+		}
+		MonoTextField::onSelectKey(e);
+	}
+
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		int lines = (int) std::round(e.scrollDelta.y);
+		if (lines == 0)
+			lines = e.scrollDelta.y > 0 ? -1 : 1;
+		scrollLine = std::max(0, scrollLine - lines);
+		e.consume(this);
+	}
+
+	void ensureCursorVisible() {
+		int line = 0;
+		int col = 0;
+		for (int i = 0; i < cursor && i < (int) text.size(); i++) {
+			if (text[i] == '\n') {
+				line++;
+				col = 0;
+			}
+			else {
+				col++;
+			}
+		}
+		int visible = std::max(1, (int) std::floor((box.size.y - padding * 2.f) / lineH));
+		if (line < scrollLine)
+			scrollLine = line;
+		if (line >= scrollLine + visible)
+			scrollLine = line - visible + 1;
+		if (scrollLine < 0)
+			scrollLine = 0;
+		// horizontal scroll
+		int cols = std::max(1, (int) std::floor((box.size.x - padding * 2.f - 44.f) / std::max(1.f, measureText(APP->window->vg, "M", fontSize, 0, true))));
+		if (col < scrollCol)
+			scrollCol = col;
+		if (col >= scrollCol + cols)
+			scrollCol = col - cols + 1;
+		if (scrollCol < 0)
+			scrollCol = 0;
+	}
+
+	void draw(const DrawArgs& args) override {
+		NVGcontext* vg = args.vg;
+		const ScriptPalette p = scriptPalette();
+		drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.08f), 1.f);
+		ensureFonts(vg);
+		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
+		if (font < 0)
+			return;
+		ensureCursorVisible();
+		nvgSave(vg);
+		nvgScissor(vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFontFaceId(vg, font);
+		nvgFontSize(vg, fontSize);
+		nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		float charW = measureText(vg, "M", fontSize, 0, true);
+		if (charW < 1.f)
+			charW = fontSize * 0.55f;
+		float gutterW = 42.f;
+		float textX = gutterW + padding - scrollCol * charW;
+		float topY = padding;
+		float contentH = box.size.y - padding * 2.f;
+		int visibleLines = (int) std::floor(contentH / lineH) + 1;
+
+		// Split lines
+		std::vector<std::string> lines;
+		std::vector<int> lineStarts;
+		{
+			int start = 0;
+			for (int i = 0; i <= (int) text.size(); i++) {
+				if (i == (int) text.size() || text[i] == '\n') {
+					lineStarts.push_back(start);
+					lines.push_back(text.substr(start, i - start));
+					start = i + 1;
+				}
+			}
+		}
+		int selBegin = std::min(cursor, selection);
+		int selEnd = std::max(cursor, selection);
+		bool hasSel = (this == APP->event->selectedWidget) && selEnd > selBegin;
+
+		// gutter background
+		drawRoundRect(vg, 0.f, 0.f, gutterW, box.size.y, 0.f, nvgRGBAf(1.f, 1.f, 1.f, 0.025f));
+		drawLine(vg, gutterW, 0.f, gutterW, box.size.y, nvgRGBAf(1.f, 1.f, 1.f, 0.06f));
+
+		int firstLine = scrollLine;
+		int lastLine = std::min((int) lines.size() - 1, scrollLine + visibleLines);
+		for (int li = firstLine; li <= lastLine; li++) {
+			float y = topY + (li - scrollLine) * lineH + lineH * 0.5f;
+			// line number
+			nvgFillColor(vg, alpha(p.muted, li == 0 || true ? 0.55f : 0.8f));
+			char numBuf[16];
+			std::snprintf(numBuf, sizeof(numBuf), "%d", li + 1);
+			nvgTextAlign(vg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+			nvgText(vg, gutterW - 7.f, y, numBuf, NULL);
+
+			const std::string& line = lines[li];
+			int lineStart = lineStarts[li];
+			// Selection background
+			if (hasSel) {
+				int a = std::max(selBegin, lineStart);
+				int b = std::min(selEnd, lineStart + (int) line.size());
+				if (b > a) {
+					float sx = textX + (a - lineStart) * charW;
+					float sw = (b - a) * charW;
+					nvgBeginPath(vg);
+					nvgRect(vg, sx, y - lineH * 0.5f + 1.f, sw, lineH - 1.f);
+					nvgFillColor(vg, nvgRGBAf(0.35f, 0.55f, 0.95f, 0.28f));
+					nvgFill(vg);
+				}
+			}
+			// Syntax-highlighted tokens
+			nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			int i = 0;
+			int n = (int) line.size();
+			while (i < n) {
+				int start = i;
+				NVGcolor color = nvgRGB(0xdf, 0xe4, 0xec);
+				if (line[i] == '/' && i + 1 < n && line[i + 1] == '/') {
+					start = i;
+					i = n;
+					color = nvgRGB(0x7d, 0x8a, 0x9e);
+				}
+				else if (line[i] == '"' || line[i] == '\'') {
+					char quote = line[i];
+					start = i;
+					i++;
+					while (i < n && line[i] != quote) {
+						if (line[i] == '\\' && i + 1 < n)
+							i++;
+						i++;
+					}
+					if (i < n)
+						i++;
+					color = nvgRGB(0x9b, 0xd1, 0x7a);
+				}
+				else if (std::isalpha((unsigned char) line[i]) || line[i] == '_') {
+					start = i;
+					while (i < n && (std::isalnum((unsigned char) line[i]) || line[i] == '_'))
+						i++;
+					std::string tok = line.substr(start, i - start);
+					if (isKeyword(tok))
+						color = nvgRGB(0xd5, 0x8c, 0xf0);
+					else if (isTypeName(tok))
+						color = nvgRGB(0x6c, 0xc7, 0xf0);
+					else if (tok == "rack" || tok == "scripts" || tok == "state" || tok == "print" || tok == "println" || tok == "help")
+						color = nvgRGB(0xff, 0xd7, 0x14);
+					else
+						color = nvgRGB(0xdf, 0xe4, 0xec);
+				}
+				else if (std::isdigit((unsigned char) line[i])) {
+					start = i;
+					while (i < n && (std::isalnum((unsigned char) line[i]) || line[i] == '.'))
+						i++;
+					color = nvgRGB(0xf2, 0xb1, 0x20);
+				}
+				else {
+					start = i;
+					i++;
+					color = nvgRGB(0x9a, 0xa6, 0xb8);
+				}
+				std::string piece = line.substr(start, i - start);
+				nvgFillColor(vg, color);
+				nvgText(vg, textX + start * charW, y, piece.c_str(), NULL);
+			}
+		}
+		// caret
+		if (this == APP->event->selectedWidget) {
+			int line = 0, col = 0;
+			for (int i = 0; i < cursor && i < (int) text.size(); i++) {
+				if (text[i] == '\n') { line++; col = 0; }
+				else col++;
+			}
+			if (line >= scrollLine && line < scrollLine + visibleLines) {
+				float cx = textX + col * charW;
+				float cy = topY + (line - scrollLine) * lineH;
+				nvgBeginPath(vg);
+				nvgRect(vg, cx, cy + 1.f, 1.5f, lineH - 2.f);
+				nvgFillColor(vg, nvgRGB(0xff, 0xd7, 0x14));
+				nvgFill(vg);
+			}
+		}
+		nvgRestore(vg);
+	}
+
+	int getTextPosition(math::Vec mousePos) override {
+		NVGcontext* vg = APP->window->vg;
+		ensureFonts(vg);
+		float charW = measureText(vg, "M", fontSize, 0, true);
+		if (charW < 1.f)
+			charW = fontSize * 0.55f;
+		float gutterW = 42.f;
+		float textX = gutterW + padding - scrollCol * charW;
+		float topY = padding;
+		int line = scrollLine + (int) std::floor((mousePos.y - topY) / lineH);
+		if (line < 0)
+			line = 0;
+		int col = (int) std::round((mousePos.x - textX) / charW);
+		if (col < 0)
+			col = 0;
+		// Clamp to lines
+		int curLine = 0;
+		int pos = 0;
+		while (pos < (int) text.size() && curLine < line) {
+			if (text[pos] == '\n')
+				curLine++;
+			pos++;
+		}
+		if (curLine < line)
+			return (int) text.size();
+		int lineEnd = pos;
+		while (lineEnd < (int) text.size() && text[lineEnd] != '\n')
+			lineEnd++;
+		int lineLen = lineEnd - pos;
+		if (col > lineLen)
+			col = lineLen;
+		return pos + col;
+	}
+};
+
+
+////////////////////
+// ScriptPanel
+////////////////////
+
+
+struct LogLine {
+	std::string text;
+	NVGcolor color;
+};
+
+
+struct Hit {
+	math::Rect rect;
+	std::function<void()> action;
+	bool enabled = true;
+};
+
+
+struct LibItem {
+	std::string name;
+	bool builtin = false;
+	bool attached = false;
+	bool enabled = false;
+	bool autorun = false;
+	double modified = 0.0;
+};
+
+
+struct ApiItem {
+	std::string kind;
+	std::string category;
+	std::string name;
+	std::string signature;
+	std::string description;
+};
+
+
+} // anonymous namespace
+
+
+struct ScriptPanel::Internal {
+	int tab = 0;
+	ConsoleInput* consoleInput = NULL;
+	CodeEditor* editor = NULL;
+	MonoTextField* apiSearch = NULL;
+	MonoTextField* nameField = NULL;
+
+	std::vector<LogLine> log;
+	int logScroll = 0;
+	std::vector<std::string> history;
+	int historyPos = -1;
+
+	std::string editorName = "untitled.as";
+	bool editorDirty = false;
+	bool loadingEditor = false;
+	std::string status;
+	bool statusError = false;
+
+	std::vector<LibItem> lib;
+	int libSel = -1;
+	int libScroll = 0;
+	bool libLoaded = false;
+
+	std::vector<ApiItem> api;
+	int apiSel = -1;
+	int apiScroll = 0;
+	bool apiLoaded = false;
+
+	std::vector<Hit> hits;
+	NVGcolor hoverColor;
+};
+
+
+static ScriptPanel* gPanelForCurrentContext = NULL;
+
+
+ScriptPanel::ScriptPanel() {
+	internal = new Internal;
+
+	internal->consoleInput = new ConsoleInput;
+	addChild(internal->consoleInput);
+	internal->consoleInput->onSubmit = [this]() {
+		std::string code = trim(internal->consoleInput->getText());
+		if (code.empty())
+			return;
+		internal->consoleInput->setText("");
+		internal->history.push_back(code);
+		if (internal->history.size() > 200)
+			internal->history.erase(internal->history.begin());
+		internal->historyPos = -1;
+		// Echo
+		LogLine echo;
+		echo.text = "> " + code;
+		echo.color = theme::palette().muted;
+		internal->log.push_back(echo);
+		Document* doc = APP->scene ? APP->scene->document : NULL;
+		if (!code.empty() && code[0] == ':') {
+			// Meta command
+			std::string cmdLine = code.substr(1);
+			std::string cmd, arg;
+			size_t sp = cmdLine.find(' ');
+			if (sp == std::string::npos) {
+				cmd = cmdLine;
+			}
+			else {
+				cmd = cmdLine.substr(0, sp);
+				arg = trim(cmdLine.substr(sp + 1));
+			}
+			std::string err, out;
+			if (cmd == "help") {
+				const char* helpText =
+					"Console commands:\n"
+					"  :help                 show this help\n"
+					"  :clear                clear console output\n"
+					"  :models [query]       search available models (e.g. :models tag:oscillator)\n"
+					"  :modules [query]      list patch modules\n"
+					"  :inspect <id>         inspect a module\n"
+					"  :scripts              list scripts and attached scripts\n"
+					"  :examples             list example scripts\n"
+					"  :load <name>          open a script in the editor\n"
+					"  :save [name]          save the editor to the user scripts folder\n"
+					"  :run [name]           run a script (or the editor content)\n"
+					"  :reload               reload the editor from disk\n"
+					"  :attach <name>        attach a script to the current patch\n"
+					"  :detach <name>        detach a script from the current patch\n"
+					"  :api [query]          open the API reference with an optional filter\n"
+					"  :undo / :redo         undo / redo the last document action\n"
+					"  :patch info|save|load\n"
+					"  :limits               show script limits\n"
+					"\n"
+					"Script API: type help() or help(\"addModule\") inside AngelScript.\n"
+					"Shortcuts: Ctrl/Cmd+Enter runs the editor, Ctrl/Cmd+S saves.\n";
+				LogLine l; l.text = helpText; l.color = theme::palette().text; internal->log.push_back(l);
+			}
+			else if (cmd == "clear") {
+				internal->log.clear();
+				internal->logScroll = 0;
+			}
+			else if (cmd == "models") {
+				if (doc) {
+					json_t* args = json_object();
+					json_object_set_new(args, "query", json_string(arg.c_str()));
+					json_t* res = NULL;
+					if (doc->dispatchCall("models.list", args, true, &res, &err) && res && json_is_array(res)) {
+						size_t n = json_array_size(res);
+						size_t limit = std::min<size_t>(n, 80);
+						for (size_t i = 0; i < limit; i++) {
+							json_t* m = json_array_get(res, i);
+							std::string line = std::string(getString(m, "plugin", "")) + ":" + getString(m, "slug", "") + " — " + getString(m, "fullName", "");
+							LogLine l; l.text = line; l.color = theme::palette().text; internal->log.push_back(l);
+						}
+						if (n > limit) {
+							LogLine l; l.text = string::f("... %d more models", (int) (n - limit)); l.color = theme::palette().muted; internal->log.push_back(l);
+						}
+						if (n == 0) {
+							LogLine l; l.text = "No model found."; l.color = theme::palette().muted; internal->log.push_back(l);
+						}
+					}
+					else if (!err.empty()) {
+						LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+					json_decref(args);
+					if (res) json_decref(res);
+				}
+			}
+			else if (cmd == "modules") {
+				if (doc) {
+					json_t* args = json_object();
+					json_t* res = NULL;
+					std::string method = arg.empty() ? "modules.list" : "modules.find";
+					if (!arg.empty())
+						json_object_set_new(args, "query", json_string(arg.c_str()));
+					if (doc->dispatchCall(method, args, true, &res, &err) && res && json_is_array(res)) {
+						size_t n = json_array_size(res);
+						for (size_t i = 0; i < n && i < 100; i++) {
+							json_t* m = json_array_get(res, i);
+							std::string line = string::f("%lld  %s  [%s]", (long long) getInt(m, "id", -1), getString(m, "fullName", ""), getString(m, "subpatchName", "root"));
+							LogLine l; l.text = line; l.color = theme::palette().text; internal->log.push_back(l);
+						}
+						if (n == 0) {
+							LogLine l; l.text = "No module."; l.color = theme::palette().muted; internal->log.push_back(l);
+						}
+					}
+					else if (!err.empty()) {
+						LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+					json_decref(args);
+					if (res) json_decref(res);
+				}
+			}
+			else if (cmd == "inspect") {
+				if (doc && !arg.empty()) {
+					json_t* args = json_object();
+					json_object_set_new(args, "id", json_integer(std::atoll(arg.c_str())));
+					json_t* res = NULL;
+					if (doc->dispatchCall("modules.get", args, true, &res, &err) && res) {
+						LogLine l;
+						l.text = string::f("#%lld %s (%s:%s) subpatch=%s bypassed=%s", (long long) getInt(res, "id", -1), getString(res, "fullName", ""), getString(res, "plugin", ""), getString(res, "slug", ""), getString(res, "subpatchName", "root"), getBool(res, "bypassed", false) ? "yes" : "no");
+						l.color = theme::palette().text; internal->log.push_back(l);
+					}
+					if (res) json_decref(res);
+					res = NULL;
+					if (doc->dispatchCall("modules.params", args, true, &res, &err) && res && json_is_array(res)) {
+						size_t n = json_array_size(res);
+						for (size_t i = 0; i < n; i++) {
+							json_t* pj = json_array_get(res, i);
+							std::string line = string::f("  [%d] %s = %s", (int) getInt(pj, "id", i), getString(pj, "name", ""), getString(pj, "displayValue", ""));
+							LogLine l; l.text = line; l.color = theme::palette().muted; internal->log.push_back(l);
+						}
+					}
+					if (res) json_decref(res);
+					json_decref(args);
+				}
+				else {
+					LogLine l; l.text = "Usage: :inspect <moduleId>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "scripts" || cmd == "examples") {
+				json_t* listJ = scriptrepo::list();
+				auto printList = [&](const char* key) {
+					json_t* arr = json_object_get(listJ, key);
+					if (!arr || !json_is_array(arr))
+						return;
+					size_t n = json_array_size(arr);
+					for (size_t i = 0; i < n; i++) {
+						json_t* e = json_array_get(arr, i);
+						LogLine l;
+						l.text = std::string("  ") + getString(e, "name", "");
+						if (std::strcmp(key, "examples") == 0)
+							l.text += "  [example]";
+						l.color = theme::palette().text;
+						internal->log.push_back(l);
+					}
+					if (n == 0) {
+						LogLine l; l.text = "  (empty)"; l.color = theme::palette().muted; internal->log.push_back(l);
+					}
+				};
+				if (cmd == "scripts" || cmd == "examples") {
+					if (doc && !doc->attachedScripts().empty()) {
+						LogLine h; h.text = "Patch scripts:"; h.color = theme::palette().muted; internal->log.push_back(h);
+						for (ScriptAttachment& s : doc->attachedScripts()) {
+							LogLine l;
+							l.text = std::string("  ") + s.name + (s.enabled ? "  [enabled]" : "  [disabled]") + (s.autorun ? "  [autorun]" : "");
+							l.color = theme::palette().text;
+							internal->log.push_back(l);
+						}
+					}
+					LogLine h; h.text = "User scripts:"; h.color = theme::palette().muted; internal->log.push_back(h);
+					printList("user");
+					LogLine h2; h2.text = "Examples:"; h2.color = theme::palette().muted; internal->log.push_back(h2);
+					printList("examples");
+				}
+				json_decref(listJ);
+			}
+			else if (cmd == "load") {
+				if (arg.empty()) {
+					LogLine l; l.text = "Usage: :load <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+				else {
+					openScript(arg, scriptrepo::exists(arg, true) && !scriptrepo::exists(arg, false));
+				}
+			}
+			else if (cmd == "save") {
+				saveEditor(arg);
+			}
+			else if (cmd == "run") {
+				if (arg.empty()) {
+					runEditor();
+				}
+				else {
+					std::string source, rerr;
+					bool builtin = !scriptrepo::exists(arg, false) && scriptrepo::exists(arg, true);
+					bool ok = false;
+					if (doc) {
+						for (ScriptAttachment& s : doc->attachedScripts()) {
+							if (s.name == arg) {
+								source = s.source;
+								ok = true;
+								builtin = false;
+								break;
+							}
+						}
+					}
+					if (!ok)
+						ok = scriptrepo::read(arg, &source, builtin, &rerr);
+					if (!ok) {
+						LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+					else if (doc) {
+						std::string out, runErr;
+						bool runOk = doc->runScript(source, scriptrepo::normalizeName(arg), "script", true, &out, &runErr, 1500);
+						if (!out.empty()) {
+							LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l);
+						}
+						if (!runOk) {
+							LogLine l; l.text = runErr; l.color = theme::palette().danger; internal->log.push_back(l);
+						}
+					}
+				}
+			}
+			else if (cmd == "reload") {
+				if (!internal->editorName.empty())
+					openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false));
+			}
+			else if (cmd == "attach") {
+				if (doc && !arg.empty()) {
+					std::string source, rerr;
+					bool builtin = !scriptrepo::exists(arg, false) && scriptrepo::exists(arg, true);
+					if (scriptrepo::read(arg, &source, builtin, &rerr)) {
+						doc->attachScript(scriptrepo::normalizeName(arg), source, builtin, false);
+						refreshLibrary();
+						LogLine l; l.text = "Attached " + scriptrepo::normalizeName(arg); l.color = scriptPalette().success; internal->log.push_back(l);
+					}
+					else {
+						LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else {
+					LogLine l; l.text = "Usage: :attach <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "detach") {
+				if (doc && !arg.empty()) {
+					if (doc->detachScript(scriptrepo::normalizeName(arg))) {
+						refreshLibrary();
+						LogLine l; l.text = "Detached " + arg; l.color = scriptPalette().success; internal->log.push_back(l);
+					}
+					else {
+						LogLine l; l.text = "Attached script not found: " + arg; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else {
+					LogLine l; l.text = "Usage: :detach <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "api") {
+				showTab(3);
+				if (internal->apiSearch)
+					internal->apiSearch->setText(arg);
+				refreshApi();
+				internal->apiScroll = 0;
+				internal->apiSel = -1;
+			}
+			else if (cmd == "undo") {
+				APP->history->undo();
+				LogLine l; l.text = "Undo"; l.color = theme::palette().muted; internal->log.push_back(l);
+			}
+			else if (cmd == "redo") {
+				APP->history->redo();
+				LogLine l; l.text = "Redo"; l.color = theme::palette().muted; internal->log.push_back(l);
+			}
+			else if (cmd == "patch") {
+				std::string sub, subarg;
+				size_t sp2 = arg.find(' ');
+				if (sp2 == std::string::npos) sub = arg; else { sub = arg.substr(0, sp2); subarg = trim(arg.substr(sp2 + 1)); }
+				if (sub == "info" && doc) {
+					json_t* res = NULL;
+					if (doc->dispatchCall("patch.info", json_object(), true, &res, &err) && res) {
+						LogLine l;
+						l.text = string::f("patch: %s\ndirty: %s\nmodules: %d  cables: %d  subpatches: %d",
+							getString(res, "path", "(unsaved)"),
+							getBool(res, "dirty", false) ? "yes" : "no",
+							(int) getInt(res, "moduleCount", 0), (int) getInt(res, "cableCount", 0), (int) getInt(res, "subpatchCount", 0));
+						l.color = theme::palette().text; internal->log.push_back(l);
+					}
+					if (res) json_decref(res);
+				}
+				else if (sub == "save" && doc) {
+					std::string serr;
+					if (doc->savePatch(subarg, &serr)) {
+						LogLine l; l.text = "Saved " + (subarg.empty() ? doc->apiManifest() ? "" : "" : subarg); l.color = scriptPalette().success; internal->log.push_back(l);
+					}
+					else {
+						LogLine l; l.text = serr; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else if (sub == "load" && doc) {
+					std::string lerr;
+					if (doc->loadPatch(subarg, &lerr)) {
+						LogLine l; l.text = "Loaded " + subarg; l.color = scriptPalette().success; internal->log.push_back(l);
+						refreshLibrary();
+					}
+					else {
+						LogLine l; l.text = lerr; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else {
+					LogLine l; l.text = "Usage: :patch info|save [path]|load <path>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "limits") {
+				LogLine l;
+				l.text = "Script limits: timeout 1500 ms (console/editor), 80 ms (onTick), memory budget 64 MB, max 20000 API calls, stack 128 KB, nested calls 32.";
+				l.color = theme::palette().text; internal->log.push_back(l);
+			}
+			else {
+				LogLine l; l.text = "Unknown command :" + cmd + " (try :help)"; l.color = theme::palette().danger; internal->log.push_back(l);
+			}
+		}
+		else if (doc) {
+			std::string out, err;
+			auto t0 = std::chrono::steady_clock::now();
+			bool ok = doc->runScript(code, "console", "console", true, &out, &err, 1500);
+			auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+			if (!out.empty()) {
+				LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l);
+			}
+			if (!ok) {
+				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+			}
+			else if (out.empty()) {
+				LogLine l; l.text = string::f("ok (%lld ms)", (long long) ms); l.color = theme::palette().muted; internal->log.push_back(l);
+			}
+		}
+		internal->logScroll = 0;
+		refreshLibrary();
+	};
+
+	internal->consoleInput->onHistory = [this](int dir) {
+		if (internal->history.empty())
+			return;
+		if (dir < 0) {
+			if (internal->historyPos < 0)
+				internal->historyPos = (int) internal->history.size() - 1;
+			else if (internal->historyPos > 0)
+				internal->historyPos--;
+		}
+		else {
+			if (internal->historyPos >= 0) {
+				internal->historyPos++;
+				if (internal->historyPos >= (int) internal->history.size())
+					internal->historyPos = -1;
+			}
+		}
+		if (internal->historyPos < 0)
+			internal->consoleInput->setText("");
+		else
+			internal->consoleInput->setText(internal->history[internal->historyPos]);
+	};
+
+	internal->consoleInput->onComplete = [this]() {
+		std::string text = internal->consoleInput->getText();
+		int cur = internal->consoleInput->cursor;
+		if (cur > (int) text.size())
+			cur = (int) text.size();
+		int start = cur;
+		while (start > 0 && (std::isalnum((unsigned char) text[start - 1]) || text[start - 1] == '_'))
+			start--;
+		std::string token = text.substr(start, cur - start);
+		std::vector<std::string> candidates;
+		if (start == 0 && !text.empty() && text[0] == ':') {
+			static const char* metas[] = {"help", "clear", "models", "modules", "inspect", "scripts", "examples", "load", "save", "run", "reload", "attach", "detach", "api", "undo", "redo", "patch", "limits"};
+			for (const char* m : metas) {
+				if (std::strncmp(token.c_str(), m, token.size()) == 0)
+					candidates.push_back(std::string(":") + m);
+			}
+		}
+		else {
+			// keywords + API names
+			static const char* kws[] = {"rack", "scripts", "state", "print", "println", "help", "assert", "warn", "error", "auto", "int", "int64", "double", "bool", "string", "array", "dictionary", "void", "for", "while", "if", "else", "return", "true", "false", "null"};
+			for (const char* kw : kws) {
+				if (std::strncmp(token.c_str(), kw, token.size()) == 0)
+					candidates.push_back(kw);
+			}
+			if (Document* doc = APP->scene ? APP->scene->document : NULL) {
+				json_t* api = doc->apiManifest();
+				if (api && json_is_array(api)) {
+					size_t n = json_array_size(api);
+					for (size_t i = 0; i < n; i++) {
+						json_t* e = json_array_get(api, i);
+						std::string nm = getString(e, "name", "");
+						if (nm.size() > token.size() && std::strncmp(nm.c_str(), token.c_str(), token.size()) == 0)
+							candidates.push_back(nm);
+					}
+				}
+				if (api) json_decref(api);
+			}
+		}
+		std::sort(candidates.begin(), candidates.end());
+		candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+		if (candidates.empty())
+			return;
+		if (candidates.size() == 1) {
+			std::string replacement = candidates[0];
+			internal->consoleInput->cursor = start;
+			internal->consoleInput->selection = start;
+			// select token by moving cursor end and selection start
+			internal->consoleInput->cursor = cur;
+			internal->consoleInput->selection = start;
+			internal->consoleInput->insertText(replacement);
+			return;
+		}
+		// longest common prefix
+		std::string common = candidates[0];
+		for (size_t i = 1; i < candidates.size(); i++) {
+			size_t j = 0;
+			while (j < common.size() && j < candidates[i].size() && common[j] == candidates[i][j])
+				j++;
+			common.resize(j);
+		}
+		if (common.size() > token.size()) {
+			internal->consoleInput->cursor = cur;
+			internal->consoleInput->selection = start;
+			internal->consoleInput->insertText(common);
+		}
+		std::string list;
+		for (size_t i = 0; i < candidates.size() && i < 16; i++) {
+			if (i) list += "  ";
+			list += candidates[i];
+		}
+		if (candidates.size() > 16)
+			list += "  …";
+		LogLine l; l.text = list; l.color = theme::palette().muted; internal->log.push_back(l);
+		internal->logScroll = 0;
+	};
+
+	internal->editor = new CodeEditor;
+	addChild(internal->editor);
+	internal->editor->onRun = [this]() { runEditor(); };
+	internal->editor->onSave = [this]() { saveEditor(); };
+	internal->editor->onChangeCallback = [this]() {
+		if (!internal->loadingEditor)
+			internal->editorDirty = true;
+	};
+
+	internal->apiSearch = new MonoTextField;
+	internal->apiSearch->placeholder = "Rechercher dans l'API…";
+	internal->apiSearch->fontSize = 12.f;
+	addChild(internal->apiSearch);
+	internal->apiSearch->onChanged = [this]() {
+		refreshApi();
+		internal->apiScroll = 0;
+	};
+
+	internal->nameField = new MonoTextField;
+	internal->nameField->placeholder = "script.as";
+	internal->nameField->fontSize = 12.f;
+	addChild(internal->nameField);
+
+	internal->log.push_back(LogLine{"Script console prête. Tapez :help pour les commandes, help() pour l'API AngelScript.", theme::palette().muted});
+	refreshLibrary();
+}
+
+
+ScriptPanel::~ScriptPanel() {
+	delete internal;
+}
+
+
+void ScriptPanel::refreshLibrary() {
+	internal->lib.clear();
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (doc) {
+		for (ScriptAttachment& s : doc->attachedScripts()) {
+			LibItem it;
+			it.name = s.name;
+			it.builtin = s.builtin;
+			it.attached = true;
+			it.enabled = s.enabled;
+			it.autorun = s.autorun;
+			internal->lib.push_back(it);
+		}
+	}
+	json_t* listJ = scriptrepo::list();
+	for (const char* key : {"user", "examples"}) {
+		json_t* arr = json_object_get(listJ, key);
+		if (!arr || !json_is_array(arr))
+			continue;
+		bool builtin = std::strcmp(key, "examples") == 0;
+		size_t n = json_array_size(arr);
+		for (size_t i = 0; i < n; i++) {
+			json_t* e = json_array_get(arr, i);
+			LibItem it;
+			it.name = getString(e, "name", "");
+			it.builtin = builtin;
+			it.modified = getNumber(e, "modified", 0.0);
+			internal->lib.push_back(it);
+		}
+	}
+	json_decref(listJ);
+	if (internal->libSel >= (int) internal->lib.size())
+		internal->libSel = (int) internal->lib.size() - 1;
+	internal->libLoaded = true;
+}
+
+
+void ScriptPanel::refreshApi() {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return;
+	json_t* manifest = doc->apiManifest();
+	internal->api.clear();
+	std::string filter = internal->apiSearch ? lowerStr(trim(internal->apiSearch->getText())) : "";
+	if (manifest && json_is_array(manifest)) {
+		size_t n = json_array_size(manifest);
+		for (size_t i = 0; i < n; i++) {
+			json_t* e = json_array_get(manifest, i);
+			ApiItem it;
+			it.kind = getString(e, "kind", "");
+			it.category = getString(e, "category", "");
+			it.name = getString(e, "name", "");
+			it.signature = getString(e, "signature", "");
+			it.description = getString(e, "description", "");
+			if (!filter.empty()) {
+				std::string hay = lowerStr(it.signature + " " + it.description + " " + it.category);
+				if (hay.find(filter) == std::string::npos)
+					continue;
+			}
+			internal->api.push_back(it);
+		}
+	}
+	if (manifest) json_decref(manifest);
+	auto catRank = [](const std::string& c) -> int {
+		if (c == "Rack") return 0;
+		if (c == "Module") return 1;
+		if (c == "Param") return 2;
+		if (c == "Port") return 3;
+		if (c == "Cable") return 4;
+		if (c == "Subpatch") return 5;
+		if (c == "VirtualPort") return 6;
+		if (c == "ModelInfo") return 7;
+		if (c == "ScriptInfo") return 8;
+		if (c == "Scripts") return 9;
+		if (c == "Global") return 10;
+		return 11;
+	};
+	std::stable_sort(internal->api.begin(), internal->api.end(), [&](const ApiItem& a, const ApiItem& b) {
+		int ra = catRank(a.category), rb = catRank(b.category);
+		if (ra != rb)
+			return ra < rb;
+		if (a.kind != b.kind) {
+			auto kindRank = [](const std::string& k) { return k == "type" ? 0 : (k == "property" ? 1 : (k == "function" ? 2 : 3)); };
+			return kindRank(a.kind) < kindRank(b.kind);
+		}
+		if (a.name != b.name)
+			return a.name < b.name;
+		return a.signature < b.signature;
+	});
+	internal->apiLoaded = true;
+	if (internal->apiSel >= (int) internal->api.size())
+		internal->apiSel = (int) internal->api.size() - 1;
+}
+
+
+void ScriptPanel::openScript(const std::string& name, bool builtin) {
+	std::string source, err;
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	bool ok = false;
+	if (doc) {
+		for (ScriptAttachment& s : doc->attachedScripts()) {
+			if (s.name == name) {
+				source = s.source;
+				ok = true;
+				builtin = s.builtin;
+				break;
+			}
+		}
+	}
+	if (!ok)
+		ok = scriptrepo::read(name, &source, builtin, &err);
+	if (!ok) {
+		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+		return;
+	}
+	internal->loadingEditor = true;
+	internal->editor->setText(source);
+	internal->loadingEditor = false;
+	internal->editorDirty = false;
+	internal->editorName = scriptrepo::normalizeName(name);
+	internal->nameField->setText(internal->editorName);
+	internal->status.clear();
+	internal->statusError = false;
+	internal->tab = 1;
+}
+
+
+void ScriptPanel::runEditor() {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return;
+	std::string name = internal->nameField ? trim(internal->nameField->getText()) : "";
+	if (name.empty())
+		name = internal->editorName.empty() ? "untitled.as" : internal->editorName;
+	std::string out, err;
+	auto t0 = std::chrono::steady_clock::now();
+	bool ok = doc->runScript(internal->editor->getText(), scriptrepo::normalizeName(name), "script", true, &out, &err, 1500);
+	auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	if (!out.empty()) {
+		LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l);
+	}
+	if (!ok) {
+		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+		internal->status = err;
+		internal->statusError = true;
+	}
+	else {
+		internal->status = string::f("Exécuté en %lld ms", (long long) ms);
+		internal->statusError = false;
+	}
+	refreshLibrary();
+}
+
+
+void ScriptPanel::saveEditor(const std::string& name) {
+	std::string target = name;
+	if (target.empty() && internal->nameField)
+		target = trim(internal->nameField->getText());
+	if (target.empty())
+		target = internal->editorName;
+	std::string normalized = scriptrepo::normalizeName(target);
+	if (normalized.empty()) {
+		internal->status = "Nom de script invalide";
+		internal->statusError = true;
+		return;
+	}
+	std::string err;
+	if (!scriptrepo::write(normalized, internal->editor->getText(), &err)) {
+		internal->status = err;
+		internal->statusError = true;
+		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+		return;
+	}
+	internal->editorName = normalized;
+	internal->editorDirty = false;
+	if (internal->nameField)
+		internal->nameField->setText(normalized);
+	internal->status = "Enregistré : " + normalized;
+	internal->statusError = false;
+	refreshLibrary();
+}
+
+
+void ScriptPanel::showTab(int tab) {
+	internal->tab = math::clamp(tab, 0, 3);
+	if (internal->tab == 2) {
+		refreshLibrary();
+	}
+	else if (internal->tab == 3) {
+		if (!internal->apiLoaded)
+			refreshApi();
+	}
+	if (internal->tab == 0) {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(internal->consoleInput);
+	}
+	else if (internal->tab == 1) {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(internal->editor);
+	}
+	else if (internal->tab == 3) {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(internal->apiSearch);
+	}
+}
+
+
+void ScriptPanel::toggle() {
+	if (isVisible()) {
+		hide();
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(NULL);
+	}
+	else {
+		show();
+		showTab(internal->tab);
+	}
+}
+
+
+void ScriptPanel::step() {
+	// Layout child widgets according to tab
+	const float headerH = 30.f;
+	float x = 8.f;
+	float w = std::max(100.f, box.size.x - 16.f);
+	internal->consoleInput->visible = (internal->tab == 0);
+	internal->editor->visible = (internal->tab == 1);
+	internal->nameField->visible = (internal->tab == 1);
+	internal->apiSearch->visible = (internal->tab == 3);
+	if (internal->tab == 0) {
+		float inputH = 30.f;
+		internal->consoleInput->box.pos = math::Vec(x + 16.f, box.size.y - inputH - 8.f);
+		internal->consoleInput->box.size = math::Vec(w - 16.f, inputH);
+	}
+	else if (internal->tab == 1) {
+		internal->nameField->box.pos = math::Vec(box.size.x - 8.f - 220.f, headerH + 7.f);
+		internal->nameField->box.size = math::Vec(220.f, 24.f);
+		internal->editor->box.pos = math::Vec(x, headerH + 38.f);
+		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - headerH - 38.f - 24.f));
+	}
+	else if (internal->tab == 3) {
+		internal->apiSearch->box.pos = math::Vec(x, headerH + 7.f);
+		internal->apiSearch->box.size = math::Vec(280.f, 26.f);
+	}
+	Widget::step();
+}
+
+
+void ScriptPanel::draw(const DrawArgs& args) {
+	NVGcontext* vg = args.vg;
+	const ScriptPalette p = scriptPalette();
+	const float headerH = 30.f;
+
+	// Background
+	drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 0.f, p.panel);
+	// Header
+	drawRoundRect(vg, 0.f, 0.f, box.size.x, headerH, 0.f, p.header);
+	drawLine(vg, 0.f, headerH - 0.5f, box.size.x, headerH - 0.5f, p.separator);
+	drawLine(vg, 0.f, 0.5f, box.size.x, 0.5f, p.border);
+	// Resize handle
+	drawLine(vg, box.size.x * 0.5f - 24.f, 3.f, box.size.x * 0.5f + 24.f, 3.f, alpha(p.muted, 0.35f), 2.f);
+
+	internal->hits.clear();
+	math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
+
+	auto addHit = [&](math::Rect r, std::function<void()> fn, bool enabled = true) {
+		Hit h; h.rect = r; h.action = fn; h.enabled = enabled;
+		internal->hits.push_back(h);
+	};
+	auto drawButton = [&](math::Rect r, const std::string& label, bool active, bool enabled, std::function<void()> fn, const std::string& icon = "") {
+		bool hover = enabled && r.contains(mouse);
+		NVGcolor fill = active ? alpha(p.accent, 0.16f) : (hover ? p.controlHover : alpha(p.control, 0.6f));
+		NVGcolor border = active ? alpha(p.accent, 0.65f) : alpha(p.border, 0.9f);
+		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, fill, border, 1.f);
+		NVGcolor tc = !enabled ? alpha(p.muted, 0.4f) : (active ? p.accent : p.text);
+		if (!icon.empty()) {
+			float iconSize = 13.f;
+			ui::drawIcon(vg, icon, math::Vec(r.pos.x + 7.f, r.pos.y + (r.size.y - iconSize) * 0.5f), iconSize, tc);
+			drawText(vg, label, r.pos.x + 24.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		}
+		else {
+			drawText(vg, label, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+		}
+		if (enabled)
+			addHit(r, fn);
+	};
+
+	// Tabs
+	const char* tabLabels[4] = {"Console", "Éditeur", "Bibliothèque", "API"};
+	float tabX = 8.f;
+	for (int i = 0; i < 4; i++) {
+		float tw = std::max(72.f, measureText(vg, tabLabels[i], 11.5f, 1) + 24.f);
+		math::Rect r(tabX, 0.f, tw, headerH);
+		bool active = internal->tab == i;
+		bool hover = r.contains(mouse);
+		if (active) {
+			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.accent, 0.12f));
+			drawLine(vg, r.pos.x + 8.f, headerH - 1.5f, r.pos.x + r.size.x - 8.f, headerH - 1.5f, p.accent, 2.f);
+		}
+		else if (hover) {
+			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.control, 0.5f));
+		}
+		drawText(vg, tabLabels[i], r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f,
+		         active ? p.accent : p.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
+		addHit(r, [this, i]() { showTab(i); });
+		tabX += tw;
+	}
+	// Right side: status/close
+	math::Rect closeR(box.size.x - 34.f, 4.f, 26.f, 22.f);
+	drawButton(closeR, "", false, true, [this]() { hide(); }, "x");
+	// shortcut hint
+	drawText(vg, "⌘/Ctrl+Shift+J", box.size.x - 44.f, headerH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+
+	if (internal->tab == 0) {
+		// Console
+		const float inputH = 30.f;
+		float outX = 8.f;
+		float outY = headerH + 6.f;
+		float outW = box.size.x - 16.f;
+		float outH = box.size.y - headerH - inputH - 22.f;
+		drawRoundRect(vg, outX, outY, outW, outH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
+		ensureFonts(vg);
+		float fs = 11.5f;
+		float lineH = 15.5f;
+		float charW = measureText(vg, "M", fs, 0, true);
+		if (charW < 1.f) charW = fs * 0.55f;
+		int maxCols = std::max(10, (int) std::floor((outW - 16.f) / charW));
+		// Wrap all log entries
+		std::vector<LogLine> wrapped;
+		wrapped.reserve(internal->log.size() * 2);
+		for (const LogLine& entry : internal->log) {
+			// split on newlines first
+			size_t start = 0;
+			while (start <= entry.text.size()) {
+				size_t nl = entry.text.find('\n', start);
+				std::string raw = (nl == std::string::npos) ? entry.text.substr(start) : entry.text.substr(start, nl - start);
+				if (raw.empty()) {
+					wrapped.push_back(LogLine{"", entry.color});
+				}
+				else {
+					size_t pos = 0;
+					while (pos < raw.size()) {
+						size_t take = std::min<size_t>((size_t) maxCols, raw.size() - pos);
+						// avoid splitting UTF-8 continuation bytes
+						while (take > 1 && ((unsigned char) raw[pos + take] & 0xC0) == 0x80)
+							take--;
+						wrapped.push_back(LogLine{raw.substr(pos, take), entry.color});
+						pos += take;
+					}
+				}
+				if (nl == std::string::npos)
+					break;
+				start = nl + 1;
+			}
+		}
+		int visible = std::max(1, (int) std::floor((outH - 10.f) / lineH));
+		int total = (int) wrapped.size();
+		int maxScroll = std::max(0, total - visible);
+		internal->logScroll = math::clamp(internal->logScroll, 0, maxScroll);
+		int first = std::max(0, total - visible - internal->logScroll);
+		nvgSave(vg);
+		nvgScissor(vg, outX, outY, outW, outH);
+		for (int i = 0; i < visible; i++) {
+			int idx = first + i;
+			if (idx >= total)
+				break;
+			float y = outY + 6.f + i * lineH + lineH * 0.5f;
+			drawText(vg, wrapped[idx].text, outX + 8.f, y, fs, wrapped[idx].color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+		}
+		nvgRestore(vg);
+		// scrollbar
+		if (maxScroll > 0) {
+			float trackH = outH - 12.f;
+			float barH = std::max(18.f, trackH * visible / total);
+			float t = maxScroll > 0 ? (float) (maxScroll - internal->logScroll) / maxScroll : 0.f;
+			float barY = outY + 6.f + (trackH - barH) * t;
+			drawRoundRect(vg, outX + outW - 6.f, barY, 3.f, barH, 1.5f, alpha(p.muted, 0.35f));
+		}
+		// Prompt
+		drawText(vg, ">", 12.f, box.size.y - inputH * 0.5f - 8.f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
+		// Hint under console
+		drawText(vg, "Entrée: exécuter · ↑/↓: historique · Tab: complétion · :help", box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		Widget::draw(args);
+		return;
+	}
+
+	if (internal->tab == 1) {
+		// Editor toolbar
+		float bx = 8.f;
+		float by = headerH + 7.f;
+		float bh = 24.f;
+		drawButton(math::Rect(bx, by, 62.f, bh), "Exécuter", false, true, [this]() { runEditor(); }, "play"); bx += 66.f;
+		drawButton(math::Rect(bx, by, 58.f, bh), "Sauver", false, true, [this]() { saveEditor(); }, "save"); bx += 62.f;
+		drawButton(math::Rect(bx, by, 64.f, bh), "Recharger", false, true, [this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); }, "refresh-cw"); bx += 68.f;
+		drawButton(math::Rect(bx, by, 54.f, bh), "Nouveau", false, true, [this]() {
+			internal->loadingEditor = true;
+			internal->editor->setText("");
+			internal->loadingEditor = false;
+			internal->editorDirty = false;
+			internal->editorName = "untitled.as";
+			internal->nameField->setText(internal->editorName);
+			internal->status.clear();
+		}, "file-plus"); bx += 58.f;
+		if (internal->editorDirty)
+			drawText(vg, "●", bx + 4.f, by + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		// status bar
+		float statusY = box.size.y - 12.f;
+		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
+		std::string statusText = internal->status.empty() ? ("Prêt — Ctrl/Cmd+Entrée pour exécuter") : internal->status;
+		drawText(vg, ellipsizeText(vg, statusText, 9.f, box.size.x - 160.f), 10.f, statusY, 9.f,
+		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		// Ln/Col
+		int line = 1, col = 1;
+		for (int i = 0; i < internal->editor->cursor && i < (int) internal->editor->text.size(); i++) {
+			if (internal->editor->text[i] == '\n') { line++; col = 1; }
+			else col++;
+		}
+		drawText(vg, string::f("Ln %d, Col %d", line, col), box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		Widget::draw(args);
+		return;
+	}
+
+	if (internal->tab == 2) {
+		// Library toolbar
+		float bx = 8.f;
+		float by = headerH + 7.f;
+		float bh = 24.f;
+		auto selected = [&]() -> LibItem* {
+			if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
+				return &internal->lib[internal->libSel];
+			return NULL;
+		};
+		drawButton(math::Rect(bx, by, 62.f, bh), "Ouvrir", false, true, [this, selected]() {
+			if (LibItem* it = selected()) {
+				openScript(it->name, it->builtin);
+			}
+		}, "file-text"); bx += 66.f;
+		drawButton(math::Rect(bx, by, 54.f, bh), "Lancer", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it) return;
+			std::string source, err;
+			bool ok = false;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (it->attached && doc) {
+				for (ScriptAttachment& s : doc->attachedScripts()) {
+					if (s.name == it->name) { source = s.source; ok = true; break; }
+				}
+			}
+			else {
+				ok = scriptrepo::read(it->name, &source, it->builtin, &err);
+			}
+			if (!ok) {
+				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+				return;
+			}
+			if (doc) {
+				std::string out, rerr;
+				bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
+				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+				if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
+			}
+		}, "play"); bx += 58.f;
+		drawButton(math::Rect(bx, by, 68.f, bh), "Attacher", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || it->attached) return;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc) return;
+			std::string source, err;
+			if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
+				doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
+				refreshLibrary();
+			}
+		}); bx += 72.f;
+		drawButton(math::Rect(bx, by, 68.f, bh), "Détacher", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || !it->attached) return;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (doc) {
+				doc->detachScript(it->name);
+				refreshLibrary();
+			}
+		}); bx += 72.f;
+		drawButton(math::Rect(bx, by, 68.f, bh), "Activer", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || !it->attached) return;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc) return;
+			ScriptAttachment* s = doc->findAttachedScript(it->name);
+			if (!s) return;
+			s->enabled = !s->enabled;
+			if (s->enabled) {
+				std::string out, err;
+				bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
+				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+				if (!ok) {
+					s->enabled = false;
+					LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+				}
+			}
+			refreshLibrary();
+		}); bx += 72.f;
+		drawButton(math::Rect(bx, by, 74.f, bh), "Autorun", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || !it->attached) return;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc) return;
+			if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
+				s->autorun = !s->autorun;
+				refreshLibrary();
+			}
+		}); bx += 78.f;
+		drawButton(math::Rect(bx, by, 56.f, bh), "Copier", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || !it->builtin || it->attached) return;
+			std::string err;
+			scriptrepo::copyExample(it->name, &err);
+			refreshLibrary();
+		}); bx += 60.f;
+		drawButton(math::Rect(bx, by, 58.f, bh), "Suppr.", false, true, [this, selected]() {
+			LibItem* it = selected();
+			if (!it || it->builtin || it->attached) return;
+			std::string err;
+			scriptrepo::remove(it->name, &err);
+			refreshLibrary();
+		}); bx += 62.f;
+		drawButton(math::Rect(bx, by, 56.f, bh), "Refresh", false, true, [this]() { refreshLibrary(); }, "refresh-cw");
+
+		// List
+		float listX = 8.f;
+		float listY = headerH + 38.f;
+		float listW = box.size.x - 16.f;
+		float listH = box.size.y - listY - 8.f;
+		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
+		const float rowH = 24.f;
+		// Build rows with headers
+		struct Row { int item; bool header; std::string label; };
+		std::vector<Row> rows;
+		rows.push_back({-1, true, "SCRIPTS DU PATCH"});
+		for (int i = 0; i < (int) internal->lib.size(); i++) {
+			if (internal->lib[i].attached)
+				rows.push_back({i, false, ""});
+		}
+		rows.push_back({-1, true, "SCRIPTS UTILISATEUR"});
+		for (int i = 0; i < (int) internal->lib.size(); i++) {
+			if (!internal->lib[i].attached && !internal->lib[i].builtin)
+				rows.push_back({i, false, ""});
+		}
+		rows.push_back({-1, true, "EXEMPLES"});
+		for (int i = 0; i < (int) internal->lib.size(); i++) {
+			if (!internal->lib[i].attached && internal->lib[i].builtin)
+				rows.push_back({i, false, ""});
+		}
+		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
+		int maxScroll = std::max(0, (int) rows.size() - visibleRows);
+		internal->libScroll = math::clamp(internal->libScroll, 0, maxScroll);
+		nvgSave(vg);
+		nvgScissor(vg, listX, listY, listW, listH);
+		for (int r = 0; r < visibleRows; r++) {
+			int ri = internal->libScroll + r;
+			if (ri >= (int) rows.size())
+				break;
+			float y = listY + 4.f + r * rowH;
+			const Row& row = rows[ri];
+			if (row.header) {
+				drawText(vg, row.label, listX + 8.f, y + rowH * 0.5f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				continue;
+			}
+			LibItem& it = internal->lib[row.item];
+			math::Rect rr(listX + 3.f, y + 1.f, listW - 6.f, rowH - 2.f);
+			if (row.item == internal->libSel)
+				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.accent, 0.16f), alpha(p.accent, 0.5f));
+			else if (rr.contains(mouse))
+				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.control, 0.5f));
+			NVGcolor nc = it.attached ? (it.enabled ? p.success : p.muted) : (it.builtin ? alpha(p.text, 0.8f) : p.text);
+			drawText(vg, ellipsizeText(vg, it.name, 10.5f, listW - 190.f, 0, true), listX + 12.f, y + rowH * 0.5f, 10.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+			std::string badges;
+			if (it.attached) {
+				badges = it.enabled ? "actif" : "inactif";
+				if (it.autorun) badges += " · autorun";
+			}
+			else if (it.builtin) {
+				badges = "exemple";
+			}
+			else {
+				badges = "utilisateur";
+			}
+			drawText(vg, badges, listX + listW - 10.f, y + rowH * 0.5f, 8.5f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		}
+		nvgRestore(vg);
+		// Row hit areas for selection (use same scroll math)
+		for (int r = 0; r < visibleRows; r++) {
+			int ri = internal->libScroll + r;
+			if (ri >= (int) rows.size())
+				break;
+			if (rows[ri].header)
+				continue;
+			int itemIdx = rows[ri].item;
+			math::Rect rr(listX + 3.f, listY + 4.f + r * rowH + 1.f, listW - 6.f, rowH - 2.f);
+			addHit(rr, [this, itemIdx]() { internal->libSel = itemIdx; });
+		}
+		Widget::draw(args);
+		return;
+	}
+
+	if (internal->tab == 3) {
+		// API tab
+		float bx = 8.f + 288.f;
+		float by = headerH + 7.f;
+		float bh = 26.f;
+		drawButton(math::Rect(bx, by, 86.f, bh), "Copier", false, true, [this]() {
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				APP->window->setClipboardString(internal->api[internal->apiSel].signature);
+				internal->status = "Signature copiée";
+			}
+		}, "copy");
+		bx += 90.f;
+		drawButton(math::Rect(bx, by, 80.f, bh), "Insérer", false, true, [this]() {
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				const ApiItem& it = internal->api[internal->apiSel];
+				std::string insert = it.name;
+				if (it.kind == "type")
+					insert = it.name;
+				showTab(1);
+				internal->editor->insertText(insert);
+			}
+		});
+		bx += 84.f;
+		drawButton(math::Rect(bx, by, 76.f, bh), "Refresh", false, true, [this]() { refreshApi(); }, "refresh-cw");
+
+		float listX = 8.f;
+		float listY = headerH + 38.f;
+		float listW = box.size.x - 16.f;
+		float listH = box.size.y - listY - 8.f;
+		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
+		const float rowH = 40.f;
+		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
+		int maxScroll = std::max(0, (int) internal->api.size() - visibleRows);
+		internal->apiScroll = math::clamp(internal->apiScroll, 0, maxScroll);
+		nvgSave(vg);
+		nvgScissor(vg, listX, listY, listW, listH);
+		for (int r = 0; r < visibleRows; r++) {
+			int idx = internal->apiScroll + r;
+			if (idx >= (int) internal->api.size())
+				break;
+			const ApiItem& it = internal->api[idx];
+			float y = listY + 4.f + r * rowH;
+			math::Rect rr(listX + 3.f, y + 1.f, listW - 6.f, rowH - 2.f);
+			if (idx == internal->apiSel)
+				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.accent, 0.14f));
+			else if (rr.contains(mouse))
+				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.control, 0.4f));
+			drawText(vg, ellipsizeText(vg, it.signature, 10.5f, listW - 20.f, 0, true), listX + 10.f, y + 13.f, 10.5f,
+			         it.kind == "type" ? p.warning : nvgRGB(0x9b, 0xd1, 0x7a), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+			if (!it.description.empty())
+				drawText(vg, ellipsizeText(vg, it.description, 9.5f, listW - 20.f), listX + 10.f, y + 28.f, 9.5f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			addHit(rr, [this, idx]() { internal->apiSel = idx; });
+		}
+		nvgRestore(vg);
+		if (internal->api.empty())
+			drawText(vg, "Aucune entrée API", listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		Widget::draw(args);
+		return;
+	}
+
+	Widget::draw(args);
+}
+
+
+void ScriptPanel::onButton(const ButtonEvent& e) {
+	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+		if (e.pos.y < 6.f) {
+			resizing = true;
+			e.consume(this);
+			return;
+		}
+		for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
+			if (it->enabled && it->rect.contains(e.pos)) {
+				auto action = it->action;
+				if (action)
+					action();
+				e.consume(this);
+				return;
+			}
+		}
+	}
+	OpaqueWidget::onButton(e);
+}
+
+
+void ScriptPanel::onDragStart(const DragStartEvent& e) {
+	if (resizing)
+		e.consume(this);
+}
+
+
+void ScriptPanel::onDragMove(const DragMoveEvent& e) {
+	if (resizing) {
+		panelHeight = math::clamp(panelHeight - e.mouseDelta.y, 160.f, 800.f);
+		e.consume(this);
+	}
+}
+
+
+void ScriptPanel::onDragEnd(const DragEndEvent& e) {
+	if (resizing) {
+		resizing = false;
+		e.consume(this);
+	}
+}
+
+
+void ScriptPanel::onHoverScroll(const HoverScrollEvent& e) {
+	if (internal->tab == 0) {
+		internal->logScroll += (int) std::round(e.scrollDelta.y * 3.f);
+		e.consume(this);
+	}
+	else if (internal->tab == 2) {
+		internal->libScroll -= (int) std::round(e.scrollDelta.y * 2.f);
+		if (internal->libScroll < 0) internal->libScroll = 0;
+		e.consume(this);
+	}
+	else if (internal->tab == 3) {
+		internal->apiScroll -= (int) std::round(e.scrollDelta.y * 2.f);
+		if (internal->apiScroll < 0) internal->apiScroll = 0;
+		e.consume(this);
+	}
+}
+
+
+widget::Widget* createScriptPanel() {
+	ScriptPanel* panel = new ScriptPanel;
+	gPanelForCurrentContext = panel;
+	return panel;
+}
+
+
+bool scriptPanelIsVisible() {
+	if (!APP || !APP->scene)
+		return false;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	return panel && panel->isVisible();
+}
+
+
+void scriptPanelToggle() {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel)
+		panel->toggle();
+}
+
+
+void scriptPanelShowTab(int tab) {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel) {
+		panel->show();
+		panel->showTab(tab);
+	}
+}
+
+
+float scriptPanelHeight() {
+	if (!APP || !APP->scene)
+		return 0.f;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel && panel->isVisible())
+		return panel->panelHeight;
+	return 0.f;
+}
+
+
+void scriptPanelSetHeight(float height) {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel)
+		panel->panelHeight = math::clamp(height, 160.f, 800.f);
+}
+
+
+void scriptPanelOpenScript(const std::string& name) {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel) {
+		panel->show();
+		panel->openScript(name, !scriptrepo::exists(name, false) && scriptrepo::exists(name, true));
+	}
+}
+
+
+} // namespace app
+} // namespace rack

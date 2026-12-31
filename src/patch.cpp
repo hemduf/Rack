@@ -9,6 +9,7 @@
 #include <engine/Engine.hpp>
 #include <context.hpp>
 #include <app/common.hpp>
+#include <app/Document.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
 #include <history.hpp>
@@ -503,6 +504,8 @@ json_t* Manager::toJson() {
 	// Merge with RackWidget JSON
 	if (APP->scene) {
 		APP->scene->rack->mergeJson(rootJ);
+		if (APP->scene->document)
+			APP->scene->document->patchToJson(rootJ);
 	}
 
 	return rootJ;
@@ -558,6 +561,8 @@ void Manager::fromJson(json_t* rootJ) {
 	}
 	// At this point, ModuleWidgets and CableWidgets should own all Modules and Cables.
 	// TODO Assert this
+	if (APP->scene && APP->scene->document)
+		APP->scene->document->patchFromJson(rootJ);
 }
 
 

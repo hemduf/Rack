@@ -90,6 +90,10 @@ build/%.mm.o: %.mm
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
+build/%.S.o: %.S
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
 build/%.bin.o: %
 	@mkdir -p $(@D)
 	xxd -i $< | $(CC) $(CFLAGS) -c -o $@ -xc -

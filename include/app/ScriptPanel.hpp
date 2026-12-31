@@ -1,0 +1,47 @@
+#pragma once
+#include <app/common.hpp>
+#include <widget/OpaqueWidget.hpp>
+
+
+namespace rack {
+namespace app {
+
+
+struct ScriptPanel : widget::OpaqueWidget {
+	struct Internal;
+	Internal* internal;
+	float panelHeight = 330.f;
+	bool resizing = false;
+
+	ScriptPanel();
+	~ScriptPanel();
+
+	void step() override;
+	void draw(const DrawArgs& args) override;
+	void onButton(const ButtonEvent& e) override;
+	void onDragStart(const DragStartEvent& e) override;
+	void onDragMove(const DragMoveEvent& e) override;
+	void onDragEnd(const DragEndEvent& e) override;
+	void onHoverScroll(const HoverScrollEvent& e) override;
+
+	void showTab(int tab);
+	void toggle();
+	void openScript(const std::string& name, bool builtin = false);
+	void runEditor();
+	void saveEditor(const std::string& name = "");
+	void refreshLibrary();
+	void refreshApi();
+};
+
+
+PRIVATE widget::Widget* createScriptPanel();
+PRIVATE bool scriptPanelIsVisible();
+PRIVATE void scriptPanelToggle();
+PRIVATE void scriptPanelShowTab(int tab);
+PRIVATE float scriptPanelHeight();
+PRIVATE void scriptPanelSetHeight(float height);
+PRIVATE void scriptPanelOpenScript(const std::string& name);
+
+
+} // namespace app
+} // namespace rack

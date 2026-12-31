@@ -3,7 +3,7 @@ RACK_EDITION := Free
 RACK_VERSION_MAJOR := 2
 RACK_VERSION ?= $(patsubst v%,%,$(shell git describe --tags --match "v$(RACK_VERSION_MAJOR).*"))
 
-FLAGS += -Iinclude -Idep/include
+FLAGS += -Iinclude -Idep/include -Ithird_party/angelscript/include -Ithird_party/angelscript/add_on
 
 include arch.mk
 
@@ -14,6 +14,22 @@ SOURCES += dep/osdialog/osdialog.c
 SOURCES += dep/oui-blendish/blendish.c
 SOURCES += dep/pffft/pffft.c dep/pffft/fftpack.c
 SOURCES += dep/tinyexpr/tinyexpr.c
+ANGELSCRIPT_SOURCES := \
+	as_atomic as_builder as_bytecode as_callfunc as_callfunc_arm64 as_callfunc_x64_gcc \
+	as_compiler as_configgroup as_context as_datatype as_gc as_generic as_globalproperty \
+	as_memory as_module as_objecttype as_outputbuffer as_parser as_restore as_scriptcode \
+	as_scriptengine as_scriptfunction as_scriptnode as_scriptobject as_string as_string_util \
+	as_thread as_tokenizer as_typeinfo as_variablescope
+SOURCES += $(patsubst %,third_party/angelscript/source/%.cpp,$(ANGELSCRIPT_SOURCES))
+SOURCES += third_party/angelscript/add_on/scriptstdstring/scriptstdstring.cpp
+SOURCES += third_party/angelscript/add_on/scriptstdstring/scriptstdstring_utils.cpp
+SOURCES += third_party/angelscript/add_on/scriptarray/scriptarray.cpp
+SOURCES += third_party/angelscript/add_on/scriptdictionary/scriptdictionary.cpp
+SOURCES += third_party/angelscript/add_on/scriptmath/scriptmath.cpp
+SOURCES += third_party/angelscript/add_on/scriptbuilder/scriptbuilder.cpp
+ifdef ARCH_MAC
+SOURCES += third_party/angelscript/source/as_callfunc_arm64_xcode.S
+endif
 SOURCES += $(wildcard src/*.c src/*/*.c)
 SOURCES += $(wildcard src/*.cpp src/*/*.cpp)
 

@@ -1,0 +1,2693 @@
+#include <app/ScriptRuntime.hpp>
+#include <app/Document.hpp>
+#include <context.hpp>
+#include <string.hpp>
+#include <system.hpp>
+
+#include <angelscript.h>
+#include <scriptstdstring/scriptstdstring.h>
+#include <scriptarray/scriptarray.h>
+#include <scriptdictionary/scriptdictionary.h>
+#include <scriptmath/scriptmath.h>
+#include <scriptbuilder/scriptbuilder.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <new>
+#include <string>
+#include <vector>
+
+
+namespace rack {
+namespace app {
+namespace doc {
+
+
+////////////////////
+// JSON helpers
+////////////////////
+
+
+static const char* getString(json_t* obj, const char* key, const char* fallback = "") {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return (v && json_is_string(v)) ? json_string_value(v) : fallback;
+}
+
+
+static int64_t getInt(json_t* obj, const char* key, int64_t fallback = 0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v)
+		return fallback;
+	if (json_is_integer(v))
+		return json_integer_value(v);
+	if (json_is_real(v))
+		return (int64_t) json_number_value(v);
+	if (json_is_boolean(v))
+		return json_is_true(v) ? 1 : 0;
+	return fallback;
+}
+
+
+static double getNumber(json_t* obj, const char* key, double fallback = 0.0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return v && json_is_number(v) ? json_number_value(v) : fallback;
+}
+
+
+static bool getBool(json_t* obj, const char* key, bool fallback = false) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v)
+		return fallback;
+	if (json_is_boolean(v))
+		return json_is_true(v);
+	if (json_is_number(v))
+		return json_number_value(v) != 0.0;
+	return fallback;
+}
+
+
+////////////////////
+// Memory budget
+////////////////////
+
+
+static const size_t kMemoryLimitBytes = 64u * 1024u * 1024u;
+static size_t gMemoryAllocated = 0;
+static size_t gMemoryPeak = 0;
+static size_t gMemoryFailures = 0;
+static bool gMemoryFunctionsSet = false;
+
+struct MemHeader {
+	uint64_t size;
+	uint64_t magic;
+};
+
+static const uint64_t kMemMagic = 0x41534D454D4F5259ull;
+
+static void* trackedAlloc(size_t size) {
+	if (size > kMemoryLimitBytes || gMemoryAllocated + size > kMemoryLimitBytes) {
+		gMemoryFailures++;
+		return NULL;
+	}
+	uint8_t* raw = (uint8_t*) std::malloc(size + 16);
+	if (!raw)
+		return NULL;
+	MemHeader* header = (MemHeader*) raw;
+	header->size = (uint64_t) size;
+	header->magic = kMemMagic;
+	gMemoryAllocated += size;
+	if (gMemoryAllocated > gMemoryPeak)
+		gMemoryPeak = gMemoryAllocated;
+	return raw + 16;
+}
+
+static void trackedFree(void* ptr) {
+	if (!ptr)
+		return;
+	uint8_t* raw = (uint8_t*) ptr - 16;
+	MemHeader* header = (MemHeader*) raw;
+	if (header->magic != kMemMagic)
+		return;
+	gMemoryAllocated -= (size_t) header->size;
+	header->magic = 0;
+	std::free(raw);
+}
+
+
+////////////////////
+// Per-runtime state
+////////////////////
+
+
+struct ScriptRack {};
+struct Scripts {};
+
+struct ModuleCacheEntry {
+	uint64_t hash = 0;
+	std::string moduleName;
+	int64_t lastUsed = 0;
+};
+
+struct RuntimeState {
+	asIScriptEngine* engine = NULL;
+	CScriptDictionary* state = NULL;
+	CScriptDictionary* stateHandle = NULL;
+	ScriptRack rack;
+	ScriptRack* rackHandle = NULL;
+	Scripts scripts;
+	Scripts* scriptsHandle = NULL;
+	int callCount = 0;
+	size_t logBytes = 0;
+	bool logTruncated = false;
+	int64_t deadlineMs = 0;
+	bool timedOut = false;
+	bool suspended = false;
+	std::string messages;
+	json_t* apiManifestJ = NULL;
+	std::map<std::string, ModuleCacheEntry> moduleCache;
+	int64_t moduleUseCounter = 0;
+	int64_t consoleCounter = 0;
+	bool privileged = true;
+	std::string* output = NULL;
+	Document* document = NULL;
+};
+
+static thread_local RuntimeState* gRt = NULL;
+
+#define gEngine (gRt->engine)
+#define gState (gRt->state)
+#define gCallCount (gRt->callCount)
+#define gLogBytes (gRt->logBytes)
+#define gLogTruncated (gRt->logTruncated)
+#define gDeadlineMs (gRt->deadlineMs)
+#define gTimedOut (gRt->timedOut)
+#define gSuspended (gRt->suspended)
+#define gMessages (gRt->messages)
+#define gApiManifestJ (gRt->apiManifestJ)
+#define gModuleCache (gRt->moduleCache)
+#define gModuleUseCounter (gRt->moduleUseCounter)
+#define gConsoleCounter (gRt->consoleCounter)
+
+
+static int64_t nowMs() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+
+static const int kCallLimit = 20000;
+static const size_t kLogLimit = 256u * 1024u;
+
+
+static void writeLog(const std::string& text, bool newline = true) {
+	if (!gRt || !gRt->output)
+		return;
+	std::string& out = *gRt->output;
+	if (gRt->logBytes >= kLogLimit) {
+		if (!gRt->logTruncated) {
+			gRt->logTruncated = true;
+			out += "\n[output truncated]\n";
+		}
+		return;
+	}
+	std::string s = text;
+	if (newline)
+		s += "\n";
+	size_t remaining = kLogLimit - gRt->logBytes;
+	if (s.size() > remaining) {
+		s.resize(remaining);
+		gRt->logTruncated = true;
+	}
+	gRt->logBytes += s.size();
+	out += s;
+}
+
+
+static void raiseScriptError(const std::string& msg) {
+	asIScriptContext* ctx = asGetActiveContext();
+	if (ctx)
+		ctx->SetException(msg.c_str(), false);
+}
+
+
+static json_t* rpcCall(const std::string& method, json_t* args) {
+	if (++gCallCount > kCallLimit) {
+		raiseScriptError("Too many API calls in one script (limit " + std::to_string(kCallLimit) + ")");
+		return NULL;
+	}
+	if (!gRt || !gRt->document) {
+		raiseScriptError("No document");
+		return NULL;
+	}
+	json_t* emptyArgs = NULL;
+	if (!args) {
+		emptyArgs = json_object();
+		args = emptyArgs;
+	}
+	json_t* resultJ = NULL;
+	std::string err;
+	bool ok = gRt->document->dispatchCall(method, args, gRt->privileged, &resultJ, &err);
+	if (emptyArgs)
+		json_decref(emptyArgs);
+	if (!ok) {
+		raiseScriptError(err.empty() ? "Document call failed" : err);
+		if (resultJ)
+			json_decref(resultJ);
+		return NULL;
+	}
+	return resultJ ? resultJ : json_null();
+}
+
+
+////////////////////
+// Script value types
+////////////////////
+
+
+struct ScriptModel {
+	std::string plugin;
+	std::string brand;
+	std::string slug;
+	std::string name;
+	std::string fullName;
+	std::string description;
+	std::string tags;
+	bool hidden = false;
+};
+
+struct ScriptModule {
+	int64_t id = -1;
+};
+
+struct ScriptParam {
+	int64_t moduleId = -1;
+	int paramId = -1;
+};
+
+struct ScriptPort {
+	int64_t moduleId = -1;
+	int portId = -1;
+	bool isInput = true;
+};
+
+struct ScriptCable {
+	int64_t id = -1;
+};
+
+struct ScriptSubpatch {
+	int64_t id = -1;
+};
+
+struct ScriptVirtualPort {
+	int64_t id = -1;
+};
+
+struct ScriptInfo {
+	std::string name;
+	bool builtin = false;
+	bool autorun = false;
+	bool enabled = false;
+	double modified = 0.0;
+};
+
+
+template <class T>
+static void ValueConstruct(void* mem) {
+	new (mem) T();
+}
+
+template <class T>
+static void ValueCopyConstruct(const T& other, void* mem) {
+	new (mem) T(other);
+}
+
+template <class T>
+static void ValueDestruct(T* obj) {
+	obj->~T();
+}
+
+template <class T>
+static T& ValueAssign(const T& other, T* self) {
+	*self = other;
+	return *self;
+}
+
+
+static void checkReg(int r, const char* what) {
+	if (r < 0) {
+		std::fprintf(stderr, "rack-script-host: registration failed (%s): %d\n", what, r);
+		std::exit(2);
+	}
+}
+
+
+template <class T>
+static void registerValueType(const char* name) {
+	int r = gEngine->RegisterObjectType(name, sizeof(T), asOBJ_VALUE | asGetTypeTraits<T>());
+	checkReg(r, name);
+	r = gEngine->RegisterObjectBehaviour(name, asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(ValueConstruct<T>), asCALL_CDECL_OBJLAST);
+	checkReg(r, name);
+	std::string copyDecl = std::string("void f(const ") + name + " &in)";
+	r = gEngine->RegisterObjectBehaviour(name, asBEHAVE_CONSTRUCT, copyDecl.c_str(), asFUNCTION(ValueCopyConstruct<T>), asCALL_CDECL_OBJLAST);
+	checkReg(r, name);
+	r = gEngine->RegisterObjectBehaviour(name, asBEHAVE_DESTRUCT, "void f()", asFUNCTION(ValueDestruct<T>), asCALL_CDECL_OBJLAST);
+	checkReg(r, name);
+	std::string assignDecl = std::string(name) + " &opAssign(const " + name + " &in)";
+	r = gEngine->RegisterObjectMethod(name, assignDecl.c_str(), asFUNCTION(ValueAssign<T>), asCALL_CDECL_OBJLAST);
+	checkReg(r, name);
+}
+
+
+static CScriptArray* newArrayOf(const char* elementTypeDecl) {
+	std::string arrayDecl = std::string("array<") + elementTypeDecl + ">";
+	asITypeInfo* ti = gEngine->GetTypeInfoByDecl(arrayDecl.c_str());
+	if (!ti) {
+		std::fprintf(stderr, "rack-script-host: missing array type %s\n", arrayDecl.c_str());
+		return NULL;
+	}
+	CScriptArray* arr = CScriptArray::Create(ti);
+	return arr;
+}
+
+
+static void arrayPushString(CScriptArray* arr, const std::string& s) {
+	asUINT idx = arr->GetSize();
+	arr->Resize(idx + 1);
+	arr->SetValue(idx, (void*) &s);
+}
+
+
+template <class T>
+static void arrayPushValue(CScriptArray* arr, const T& value) {
+	asUINT idx = arr->GetSize();
+	arr->Resize(idx + 1);
+	T copy = value;
+	arr->SetValue(idx, (void*) &copy);
+}
+
+
+static ScriptModule moduleFromJson(json_t* obj) {
+	ScriptModule m;
+	if (obj && json_is_object(obj))
+		m.id = getInt(obj, "id", -1);
+	return m;
+}
+
+
+static ScriptModel modelFromJson(json_t* obj) {
+	ScriptModel m;
+	if (!obj || !json_is_object(obj))
+		return m;
+	m.plugin = getString(obj, "plugin", "");
+	m.brand = getString(obj, "brand", "");
+	m.slug = getString(obj, "slug", "");
+	m.name = getString(obj, "name", "");
+	m.fullName = getString(obj, "fullName", "");
+	m.description = getString(obj, "description", "");
+	m.hidden = getBool(obj, "hidden", false);
+	json_t* tagsJ = json_object_get(obj, "tags");
+	if (tagsJ && json_is_array(tagsJ)) {
+		size_t i;
+		json_t* t;
+		json_array_foreach(tagsJ, i, t) {
+			if (!json_is_string(t))
+				continue;
+			if (!m.tags.empty())
+				m.tags += ", ";
+			m.tags += json_string_value(t);
+		}
+	}
+	return m;
+}
+
+
+static ScriptParam paramFromJson(json_t* obj) {
+	ScriptParam p;
+	if (obj && json_is_object(obj)) {
+		p.moduleId = getInt(obj, "moduleId", -1);
+		p.paramId = (int) getInt(obj, "id", -1);
+	}
+	return p;
+}
+
+
+static ScriptPort portFromJson(json_t* obj) {
+	ScriptPort p;
+	if (obj && json_is_object(obj)) {
+		p.moduleId = getInt(obj, "moduleId", -1);
+		p.portId = (int) getInt(obj, "portId", -1);
+		p.isInput = getBool(obj, "isInput", true);
+	}
+	return p;
+}
+
+
+static ScriptCable cableFromJson(json_t* obj) {
+	ScriptCable c;
+	if (obj && json_is_object(obj))
+		c.id = getInt(obj, "id", -1);
+	return c;
+}
+
+
+static ScriptSubpatch subpatchFromJson(json_t* obj) {
+	ScriptSubpatch s;
+	if (obj && json_is_object(obj))
+		s.id = getInt(obj, "id", -1);
+	return s;
+}
+
+
+static ScriptVirtualPort vportFromJson(json_t* obj) {
+	ScriptVirtualPort v;
+	if (obj && json_is_object(obj))
+		v.id = getInt(obj, "id", -1);
+	return v;
+}
+
+
+static ScriptInfo infoFromJson(json_t* obj) {
+	ScriptInfo s;
+	if (!obj || !json_is_object(obj))
+		return s;
+	s.name = getString(obj, "name", "");
+	s.builtin = getBool(obj, "builtin", false);
+	s.autorun = getBool(obj, "autorun", false);
+	s.enabled = getBool(obj, "enabled", false);
+	s.modified = getNumber(obj, "modified", 0.0);
+	return s;
+}
+
+
+static json_t* makeArgs() {
+	return json_object();
+}
+
+
+////////////////////
+// Module bindings
+////////////////////
+
+
+static int64_t ScriptModule_id(const ScriptModule* self) { return self->id; }
+static std::string ScriptModule_plugin(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "plugin", ""); if (res) json_decref(res); return v;
+}
+static std::string ScriptModule_brand(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "brand", ""); if (res) json_decref(res); return v;
+}
+static std::string ScriptModule_slug(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "slug", ""); if (res) json_decref(res); return v;
+}
+static std::string ScriptModule_name(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "name", ""); if (res) json_decref(res); return v;
+}
+static std::string ScriptModule_fullName(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "fullName", ""); if (res) json_decref(res); return v;
+}
+static int64_t ScriptModule_subpatchId(const ScriptModule* self) {
+	if (self->id < 0) return 0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	int64_t v = getInt(res, "subpatchId", 0); if (res) json_decref(res); return v;
+}
+static std::string ScriptModule_subpatchName(const ScriptModule* self) {
+	if (self->id < 0) return "";
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	std::string v = getString(res, "subpatchName", ""); if (res) json_decref(res); return v;
+}
+static bool ScriptModule_bypassed(const ScriptModule* self) {
+	if (self->id < 0) return false;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	bool v = getBool(res, "bypassed", false); if (res) json_decref(res); return v;
+}
+static int ScriptModule_paramCount(const ScriptModule* self) {
+	if (self->id < 0) return 0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	int v = (int) getInt(res, "paramCount", 0); if (res) json_decref(res); return v;
+}
+static int ScriptModule_inputCount(const ScriptModule* self) {
+	if (self->id < 0) return 0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	int v = (int) getInt(res, "inputCount", 0); if (res) json_decref(res); return v;
+}
+static int ScriptModule_outputCount(const ScriptModule* self) {
+	if (self->id < 0) return 0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	int v = (int) getInt(res, "outputCount", 0); if (res) json_decref(res); return v;
+}
+static double ScriptModule_x(const ScriptModule* self) {
+	if (self->id < 0) return 0.0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	double v = 0.0;
+	json_t* pos = res ? json_object_get(res, "pos") : NULL;
+	if (pos && json_is_array(pos)) { json_t* x = json_array_get(pos, 0); if (x) v = json_number_value(x); }
+	if (res) json_decref(res); return v;
+}
+static double ScriptModule_y(const ScriptModule* self) {
+	if (self->id < 0) return 0.0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	double v = 0.0;
+	json_t* pos = res ? json_object_get(res, "pos") : NULL;
+	if (pos && json_is_array(pos)) { json_t* y = json_array_get(pos, 1); if (y) v = json_number_value(y); }
+	if (res) json_decref(res); return v;
+}
+static bool ScriptModule_hasNodalPos(const ScriptModule* self) {
+	if (self->id < 0) return false;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	bool v = getBool(res, "hasNodalPos", false); if (res) json_decref(res); return v;
+}
+static double ScriptModule_nodalX(const ScriptModule* self) {
+	if (self->id < 0) return 0.0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	double v = 0.0;
+	json_t* pos = res ? json_object_get(res, "nodalPos") : NULL;
+	if (pos && json_is_array(pos)) { json_t* x = json_array_get(pos, 0); if (x) v = json_number_value(x); }
+	if (res) json_decref(res); return v;
+}
+static double ScriptModule_nodalY(const ScriptModule* self) {
+	if (self->id < 0) return 0.0;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	double v = 0.0;
+	json_t* pos = res ? json_object_get(res, "nodalPos") : NULL;
+	if (pos && json_is_array(pos)) { json_t* y = json_array_get(pos, 1); if (y) v = json_number_value(y); }
+	if (res) json_decref(res); return v;
+}
+static bool ScriptModule_exists(const ScriptModule* self) {
+	if (self->id < 0) return false;
+	json_t* args = makeArgs(); json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.get", args); json_decref(args);
+	bool ok = res && json_is_object(res);
+	if (res) json_decref(res); return ok;
+}
+
+static ScriptParam ScriptModule_paramName(const ScriptModule* self, const std::string& name) {
+	ScriptParam p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_string(name.c_str()));
+	json_t* res = rpcCall("modules.getParam", args);
+	json_decref(args);
+	if (res) { p = paramFromJson(res); json_decref(res); }
+	return p;
+}
+static ScriptParam ScriptModule_paramId(const ScriptModule* self, int index) {
+	ScriptParam p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_integer(index));
+	json_t* res = rpcCall("modules.getParam", args);
+	json_decref(args);
+	if (res) { p = paramFromJson(res); json_decref(res); }
+	return p;
+}
+static void ScriptModule_setParamName(const ScriptModule* self, const std::string& name, double value) {
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_string(name.c_str()));
+	json_object_set_new(args, "value", json_real(value));
+	json_t* res = rpcCall("modules.setParam", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptModule_setParamId(const ScriptModule* self, int index, double value) {
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_integer(index));
+	json_object_set_new(args, "value", json_real(value));
+	json_t* res = rpcCall("modules.setParam", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static double ScriptModule_getParamName(const ScriptModule* self, const std::string& name) {
+	ScriptParam p = ScriptModule_paramName(self, name);
+	if (p.moduleId < 0 || p.paramId < 0) return 0.0;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_integer(p.paramId));
+	json_t* res = rpcCall("modules.getParam", args);
+	json_decref(args);
+	double v = getNumber(res, "value", 0.0);
+	if (res) json_decref(res);
+	return v;
+}
+static double ScriptModule_getParamId(const ScriptModule* self, int index) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "param", json_integer(index));
+	json_t* res = rpcCall("modules.getParam", args);
+	json_decref(args);
+	double v = getNumber(res, "value", 0.0);
+	if (res) json_decref(res);
+	return v;
+}
+static ScriptPort ScriptModule_inputName(const ScriptModule* self, const std::string& name) {
+	ScriptPort p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "port", json_string(name.c_str()));
+	json_object_set_new(args, "isInput", json_boolean(true));
+	json_t* res = rpcCall("ports.get", args);
+	json_decref(args);
+	if (res) { p = portFromJson(res); json_decref(res); }
+	return p;
+}
+static ScriptPort ScriptModule_inputId(const ScriptModule* self, int id) {
+	ScriptPort p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "port", json_integer(id));
+	json_object_set_new(args, "isInput", json_boolean(true));
+	json_t* res = rpcCall("ports.get", args);
+	json_decref(args);
+	if (res) { p = portFromJson(res); json_decref(res); }
+	return p;
+}
+static ScriptPort ScriptModule_outputName(const ScriptModule* self, const std::string& name) {
+	ScriptPort p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "port", json_string(name.c_str()));
+	json_object_set_new(args, "isInput", json_boolean(false));
+	json_t* res = rpcCall("ports.get", args);
+	json_decref(args);
+	if (res) { p = portFromJson(res); json_decref(res); }
+	return p;
+}
+static ScriptPort ScriptModule_outputId(const ScriptModule* self, int id) {
+	ScriptPort p;
+	if (self->id < 0) { raiseScriptError("Invalid module handle"); return p; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "port", json_integer(id));
+	json_object_set_new(args, "isInput", json_boolean(false));
+	json_t* res = rpcCall("ports.get", args);
+	json_decref(args);
+	if (res) { p = portFromJson(res); json_decref(res); }
+	return p;
+}
+static CScriptArray* ScriptModule_params(const ScriptModule* self) {
+	CScriptArray* arr = newArrayOf("Param");
+	if (!arr) return NULL;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.params", args);
+	json_decref(args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* pj;
+		json_array_foreach(res, i, pj) {
+			ScriptParam p = paramFromJson(pj);
+			arrayPushValue(arr, p);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* ScriptModule_ports(const ScriptModule* self, bool isInput) {
+	CScriptArray* arr = newArrayOf("Port");
+	if (!arr) return NULL;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "isInput", json_boolean(isInput));
+	json_t* res = rpcCall("ports.list", args);
+	json_decref(args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* pj;
+		json_array_foreach(res, i, pj) {
+			ScriptPort p = portFromJson(pj);
+			arrayPushValue(arr, p);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* ScriptModule_inputs(const ScriptModule* self) { return ScriptModule_ports(self, true); }
+static CScriptArray* ScriptModule_outputs(const ScriptModule* self) { return ScriptModule_ports(self, false); }
+
+static void ScriptModule_setBypassed(const ScriptModule* self, bool bypassed) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "bypassed", json_boolean(bypassed));
+	json_t* res = rpcCall("modules.setBypass", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptModule_setPos(const ScriptModule* self, double x, double y) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "x", json_real(x));
+	json_object_set_new(args, "y", json_real(y));
+	json_t* res = rpcCall("modules.setPos", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptModule_setNodalPos(const ScriptModule* self, double x, double y) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "x", json_real(x));
+	json_object_set_new(args, "y", json_real(y));
+	json_t* res = rpcCall("modules.setNodalPos", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptModule_remove(const ScriptModule* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.remove", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptModule_select(const ScriptModule* self) {
+	json_t* args = makeArgs();
+	json_t* ids = json_array();
+	json_array_append_new(ids, json_integer(self->id));
+	json_object_set_new(args, "moduleIds", ids);
+	json_t* res = rpcCall("view.select", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+
+
+////////////////////
+// Param bindings
+////////////////////
+
+
+static json_t* fetchParam(const ScriptParam* self) {
+	if (self->moduleId < 0 || self->paramId < 0) {
+		raiseScriptError("Invalid parameter handle");
+		return NULL;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->moduleId));
+	json_object_set_new(args, "param", json_integer(self->paramId));
+	json_t* res = rpcCall("modules.getParam", args);
+	json_decref(args);
+	return res;
+}
+
+static int64_t ScriptParam_moduleId(const ScriptParam* self) { return self->moduleId; }
+static int ScriptParam_id(const ScriptParam* self) { return self->paramId; }
+static std::string ScriptParam_name(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return "";
+	std::string v = getString(res, "name", ""); json_decref(res); return v;
+}
+static std::string ScriptParam_label(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return "";
+	std::string v = getString(res, "label", ""); json_decref(res); return v;
+}
+static std::string ScriptParam_displayValue(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return "";
+	std::string v = getString(res, "displayValue", ""); json_decref(res); return v;
+}
+static std::string ScriptParam_unit(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return "";
+	std::string v = getString(res, "unit", ""); json_decref(res); return v;
+}
+static std::string ScriptParam_description(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return "";
+	std::string v = getString(res, "description", ""); json_decref(res); return v;
+}
+static double ScriptParam_value(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return 0.0;
+	double v = getNumber(res, "value", 0.0); json_decref(res); return v;
+}
+static double ScriptParam_scaledValue(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return 0.0;
+	double v = getNumber(res, "scaledValue", 0.0); json_decref(res); return v;
+}
+static double ScriptParam_min(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return 0.0;
+	double v = getNumber(res, "min", 0.0); json_decref(res); return v;
+}
+static double ScriptParam_max(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return 0.0;
+	double v = getNumber(res, "max", 0.0); json_decref(res); return v;
+}
+static double ScriptParam_default(const ScriptParam* self) {
+	json_t* res = fetchParam(self); if (!res) return 0.0;
+	double v = getNumber(res, "default", 0.0); json_decref(res); return v;
+}
+static bool ScriptParam_exists(const ScriptParam* self) {
+	json_t* res = fetchParam(self);
+	if (!res) return false;
+	bool ok = json_is_object(res);
+	json_decref(res);
+	return ok;
+}
+static void ScriptParam_setValue(const ScriptParam* self, double value) {
+	if (self->moduleId < 0 || self->paramId < 0) { raiseScriptError("Invalid parameter handle"); return; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->moduleId));
+	json_object_set_new(args, "param", json_integer(self->paramId));
+	json_object_set_new(args, "value", json_real(value));
+	json_t* res = rpcCall("modules.setParam", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptParam_setScaled(const ScriptParam* self, double scaled) {
+	if (self->moduleId < 0 || self->paramId < 0) { raiseScriptError("Invalid parameter handle"); return; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->moduleId));
+	json_object_set_new(args, "param", json_integer(self->paramId));
+	json_object_set_new(args, "scaled", json_real(scaled));
+	json_t* res = rpcCall("modules.setParam", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptParam_reset(const ScriptParam* self) {
+	ScriptParam_setValue(self, ScriptParam_default(self));
+}
+
+
+////////////////////
+// Port bindings
+////////////////////
+
+
+static json_t* fetchPort(const ScriptPort* self) {
+	if (self->moduleId < 0 || self->portId < 0) {
+		raiseScriptError("Invalid port handle");
+		return NULL;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->moduleId));
+	json_object_set_new(args, "port", json_integer(self->portId));
+	json_object_set_new(args, "isInput", json_boolean(self->isInput));
+	json_t* res = rpcCall("ports.get", args);
+	json_decref(args);
+	return res;
+}
+
+static int64_t ScriptPort_moduleId(const ScriptPort* self) { return self->moduleId; }
+static int ScriptPort_id(const ScriptPort* self) { return self->portId; }
+static bool ScriptPort_isInput(const ScriptPort* self) { return self->isInput; }
+static bool ScriptPort_isOutput(const ScriptPort* self) { return !self->isInput; }
+static std::string ScriptPort_name(const ScriptPort* self) {
+	json_t* res = fetchPort(self); if (!res) return "";
+	std::string v = getString(res, "name", ""); json_decref(res); return v;
+}
+static std::string ScriptPort_fullName(const ScriptPort* self) {
+	json_t* res = fetchPort(self); if (!res) return "";
+	std::string v = getString(res, "fullName", ""); json_decref(res); return v;
+}
+static bool ScriptPort_connected(const ScriptPort* self) {
+	json_t* res = fetchPort(self); if (!res) return false;
+	bool v = getBool(res, "connected", false); json_decref(res); return v;
+}
+static double ScriptPort_voltage(const ScriptPort* self) {
+	json_t* res = fetchPort(self); if (!res) return 0.0;
+	double v = getNumber(res, "voltage", 0.0); json_decref(res); return v;
+}
+static int ScriptPort_channels(const ScriptPort* self) {
+	json_t* res = fetchPort(self); if (!res) return 0;
+	int v = (int) getInt(res, "channels", 0); json_decref(res); return v;
+}
+static ScriptCable ScriptPort_connect(const ScriptPort* self, const ScriptPort& other) {
+	ScriptCable c;
+	if (self->isInput) {
+		raiseScriptError("connect() must be called on an output port");
+		return c;
+	}
+	if (other.isInput == false) {
+		raiseScriptError("connect() target must be an input port");
+		return c;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "outputModuleId", json_integer(self->moduleId));
+	json_object_set_new(args, "outputId", json_integer(self->portId));
+	json_object_set_new(args, "inputModuleId", json_integer(other.moduleId));
+	json_object_set_new(args, "inputId", json_integer(other.portId));
+	json_t* res = rpcCall("cables.connect", args);
+	json_decref(args);
+	if (res) { c = cableFromJson(res); json_decref(res); }
+	return c;
+}
+static void ScriptPort_disconnect(const ScriptPort* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->moduleId));
+	json_object_set_new(args, "port", json_integer(self->portId));
+	json_object_set_new(args, "isInput", json_boolean(self->isInput));
+	json_t* res = rpcCall("cables.disconnectPort", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static CScriptArray* ScriptPort_cables(const ScriptPort* self) {
+	CScriptArray* arr = newArrayOf("Cable");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("cables.list", makeArgs());
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* cj;
+		json_array_foreach(res, i, cj) {
+			bool match = false;
+			if (self->isInput)
+				match = getInt(cj, "inputModuleId", -1) == self->moduleId && getInt(cj, "inputId", -1) == self->portId;
+			else
+				match = getInt(cj, "outputModuleId", -1) == self->moduleId && getInt(cj, "outputId", -1) == self->portId;
+			if (match) {
+				ScriptCable c = cableFromJson(cj);
+				arrayPushValue(arr, c);
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+
+
+////////////////////
+// Cable bindings
+////////////////////
+
+
+static json_t* fetchCable(const ScriptCable* self) {
+	json_t* list = rpcCall("cables.list", makeArgs());
+	if (!list) return NULL;
+	json_t* found = NULL;
+	if (json_is_array(list)) {
+		size_t i;
+		json_t* cj;
+		json_array_foreach(list, i, cj) {
+			if (getInt(cj, "id", -1) == self->id) {
+				found = json_incref(cj);
+				break;
+			}
+		}
+	}
+	json_decref(list);
+	if (!found)
+		raiseScriptError("Cable not found");
+	return found;
+}
+static int64_t ScriptCable_id(const ScriptCable* self) { return self->id; }
+static int64_t ScriptCable_outputModuleId(const ScriptCable* self) {
+	json_t* res = fetchCable(self); if (!res) return -1;
+	int64_t v = getInt(res, "outputModuleId", -1); json_decref(res); return v;
+}
+static int64_t ScriptCable_inputModuleId(const ScriptCable* self) {
+	json_t* res = fetchCable(self); if (!res) return -1;
+	int64_t v = getInt(res, "inputModuleId", -1); json_decref(res); return v;
+}
+static int ScriptCable_outputId(const ScriptCable* self) {
+	json_t* res = fetchCable(self); if (!res) return -1;
+	int v = (int) getInt(res, "outputId", -1); json_decref(res); return v;
+}
+static int ScriptCable_inputId(const ScriptCable* self) {
+	json_t* res = fetchCable(self); if (!res) return -1;
+	int v = (int) getInt(res, "inputId", -1); json_decref(res); return v;
+}
+static std::string ScriptCable_color(const ScriptCable* self) {
+	json_t* res = fetchCable(self); if (!res) return "";
+	std::string v = getString(res, "color", ""); json_decref(res); return v;
+}
+static ScriptModule ScriptCable_outputModule(const ScriptCable* self) {
+	ScriptModule m;
+	json_t* res = fetchCable(self); if (!res) return m;
+	m.id = getInt(res, "outputModuleId", -1); json_decref(res); return m;
+}
+static ScriptModule ScriptCable_inputModule(const ScriptCable* self) {
+	ScriptModule m;
+	json_t* res = fetchCable(self); if (!res) return m;
+	m.id = getInt(res, "inputModuleId", -1); json_decref(res); return m;
+}
+static ScriptPort ScriptCable_outputPort(const ScriptCable* self) {
+	ScriptPort p;
+	json_t* res = fetchCable(self); if (!res) return p;
+	p.moduleId = getInt(res, "outputModuleId", -1);
+	p.portId = (int) getInt(res, "outputId", -1);
+	p.isInput = false;
+	json_decref(res);
+	return p;
+}
+static ScriptPort ScriptCable_inputPort(const ScriptCable* self) {
+	ScriptPort p;
+	json_t* res = fetchCable(self); if (!res) return p;
+	p.moduleId = getInt(res, "inputModuleId", -1);
+	p.portId = (int) getInt(res, "inputId", -1);
+	p.isInput = true;
+	json_decref(res);
+	return p;
+}
+static void ScriptCable_remove(const ScriptCable* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "cableId", json_integer(self->id));
+	json_t* res = rpcCall("cables.disconnect", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+
+
+////////////////////
+// Subpatch bindings
+////////////////////
+
+
+static json_t* fetchSubpatch(const ScriptSubpatch* self) {
+	if (self->id < 0) {
+		raiseScriptError("Invalid subpatch handle");
+		return NULL;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("subpatches.get", args);
+	json_decref(args);
+	return res;
+}
+static int64_t ScriptSubpatch_id(const ScriptSubpatch* self) { return self->id; }
+static std::string ScriptSubpatch_name(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return "";
+	std::string v = getString(res, "name", ""); json_decref(res); return v;
+}
+static int64_t ScriptSubpatch_parent(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return 0;
+	int64_t v = getInt(res, "parent", 0); json_decref(res); return v;
+}
+static std::string ScriptSubpatch_color(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return "";
+	std::string v = getString(res, "color", ""); json_decref(res); return v;
+}
+static bool ScriptSubpatch_collapsed(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return false;
+	bool v = getBool(res, "collapsed", false); json_decref(res); return v;
+}
+static int ScriptSubpatch_moduleCount(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return 0;
+	int v = (int) getInt(res, "moduleCount", 0); json_decref(res); return v;
+}
+static int ScriptSubpatch_childCount(const ScriptSubpatch* self) {
+	json_t* res = fetchSubpatch(self); if (!res) return 0;
+	int v = (int) getInt(res, "childCount", 0); json_decref(res); return v;
+}
+static void ScriptSubpatch_rename(const ScriptSubpatch* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("subpatches.rename", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptSubpatch_setColor(const ScriptSubpatch* self, const std::string& color) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "color", json_string(color.c_str()));
+	json_t* res = rpcCall("subpatches.setColor", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptSubpatch_setCollapsed(const ScriptSubpatch* self, bool collapsed) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "collapsed", json_boolean(collapsed));
+	json_t* res = rpcCall("subpatches.setCollapsed", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptSubpatch_focus(const ScriptSubpatch* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("subpatches.focus", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptSubpatch_ungroup(const ScriptSubpatch* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("subpatches.ungroup", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static CScriptArray* ScriptSubpatch_modules(const ScriptSubpatch* self) {
+	CScriptArray* arr = newArrayOf("Module");
+	if (!arr) return NULL;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_t* res = rpcCall("modules.list", args);
+	json_decref(args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* mj;
+		json_array_foreach(res, i, mj) {
+			ScriptModule m = moduleFromJson(mj);
+			arrayPushValue(arr, m);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* ScriptSubpatch_children(const ScriptSubpatch* self) {
+	CScriptArray* arr = newArrayOf("Subpatch");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("subpatches.list", makeArgs());
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* sj;
+		json_array_foreach(res, i, sj) {
+			if (getInt(sj, "parent", 0) == self->id) {
+				ScriptSubpatch s = subpatchFromJson(sj);
+				arrayPushValue(arr, s);
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* ScriptSubpatch_virtualPorts(const ScriptSubpatch* self) {
+	CScriptArray* arr = newArrayOf("VirtualPort");
+	if (!arr) return NULL;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_t* res = rpcCall("virtualPorts.list", args);
+	json_decref(args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* vj;
+		json_array_foreach(res, i, vj) {
+			ScriptVirtualPort v = vportFromJson(vj);
+			arrayPushValue(arr, v);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static void ScriptSubpatch_moveModule(const ScriptSubpatch* self, const ScriptModule& m) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_t* ids = json_array();
+	json_array_append_new(ids, json_integer(m.id));
+	json_object_set_new(args, "moduleIds", ids);
+	json_t* res = rpcCall("subpatches.moveModules", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+
+
+////////////////////
+// VirtualPort bindings
+////////////////////
+
+
+static json_t* fetchVirtualPort(const ScriptVirtualPort* self) {
+	if (self->id < 0) {
+		raiseScriptError("Invalid virtual port handle");
+		return NULL;
+	}
+	json_t* res = rpcCall("virtualPorts.list", makeArgs());
+	if (!res) return NULL;
+	json_t* found = NULL;
+	if (json_is_array(res)) {
+		size_t i;
+		json_t* vj;
+		json_array_foreach(res, i, vj) {
+			if (getInt(vj, "id", -1) == self->id) {
+				found = json_incref(vj);
+				break;
+			}
+		}
+	}
+	json_decref(res);
+	if (!found)
+		raiseScriptError("Virtual port not found");
+	return found;
+}
+static int64_t ScriptVPort_id(const ScriptVirtualPort* self) { return self->id; }
+static int64_t ScriptVPort_subpatchId(const ScriptVirtualPort* self) {
+	json_t* res = fetchVirtualPort(self); if (!res) return 0;
+	int64_t v = getInt(res, "subpatchId", 0); json_decref(res); return v;
+}
+static std::string ScriptVPort_name(const ScriptVirtualPort* self) {
+	json_t* res = fetchVirtualPort(self); if (!res) return "";
+	std::string v = getString(res, "name", ""); json_decref(res); return v;
+}
+static bool ScriptVPort_isInput(const ScriptVirtualPort* self) {
+	json_t* res = fetchVirtualPort(self); if (!res) return true;
+	bool v = getBool(res, "isInput", true); json_decref(res); return v;
+}
+static int ScriptVPort_targetCount(const ScriptVirtualPort* self) {
+	json_t* res = fetchVirtualPort(self); if (!res) return 0;
+	int count = 0;
+	json_t* targets = json_object_get(res, "targets");
+	if (targets && json_is_array(targets))
+		count = (int) json_array_size(targets);
+	json_decref(res);
+	return count;
+}
+static void ScriptVPort_rename(const ScriptVirtualPort* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("virtualPorts.rename", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptVPort_remove(const ScriptVirtualPort* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("virtualPorts.remove", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptVPort_addTarget(const ScriptVirtualPort* self, const ScriptPort& p) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "virtualPortId", json_integer(self->id));
+	json_object_set_new(args, "moduleId", json_integer(p.moduleId));
+	json_object_set_new(args, "port", json_integer(p.portId));
+	json_t* res = rpcCall("virtualPorts.addTarget", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void ScriptVPort_removeTarget(const ScriptVirtualPort* self, const ScriptPort& p) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "virtualPortId", json_integer(self->id));
+	json_object_set_new(args, "moduleId", json_integer(p.moduleId));
+	json_object_set_new(args, "port", json_integer(p.portId));
+	json_t* res = rpcCall("virtualPorts.removeTarget", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+
+
+////////////////////
+// ModelInfo / ScriptInfo
+////////////////////
+
+
+static std::string ScriptModel_plugin(const ScriptModel* self) { return self->plugin; }
+static std::string ScriptModel_brand(const ScriptModel* self) { return self->brand; }
+static std::string ScriptModel_slug(const ScriptModel* self) { return self->slug; }
+static std::string ScriptModel_name(const ScriptModel* self) { return self->name; }
+static std::string ScriptModel_fullName(const ScriptModel* self) { return self->fullName; }
+static std::string ScriptModel_description(const ScriptModel* self) { return self->description; }
+static std::string ScriptModel_tags(const ScriptModel* self) { return self->tags; }
+static bool ScriptModel_hidden(const ScriptModel* self) { return self->hidden; }
+
+static ScriptModule addModuleInternal(const std::string& model, const std::string& plugin, const std::string& slug,
+                                      bool hasX, double x, bool hasY, double y, bool hasSub, int64_t subId) {
+	ScriptModule m;
+	json_t* args = makeArgs();
+	if (!plugin.empty() && !slug.empty()) {
+		json_object_set_new(args, "plugin", json_string(plugin.c_str()));
+		json_object_set_new(args, "slug", json_string(slug.c_str()));
+	}
+	else if (!model.empty()) {
+		json_object_set_new(args, "model", json_string(model.c_str()));
+	}
+	if (hasX)
+		json_object_set_new(args, "x", json_real(x));
+	if (hasY)
+		json_object_set_new(args, "y", json_real(y));
+	if (hasSub)
+		json_object_set_new(args, "subpatchId", json_integer(subId));
+	json_t* res = rpcCall("modules.add", args);
+	json_decref(args);
+	if (res) {
+		m = moduleFromJson(res);
+		json_decref(res);
+	}
+	return m;
+}
+
+static ScriptModule ScriptModel_create(const ScriptModel* self) {
+	return addModuleInternal("", self->plugin, self->slug, false, 0, false, 0, false, 0);
+}
+static ScriptModule ScriptModel_createAt(const ScriptModel* self, double x, double y) {
+	return addModuleInternal("", self->plugin, self->slug, true, x, true, y, false, 0);
+}
+
+static std::string ScriptInfo_name(const ScriptInfo* self) { return self->name; }
+static bool ScriptInfo_builtin(const ScriptInfo* self) { return self->builtin; }
+static bool ScriptInfo_autorun(const ScriptInfo* self) { return self->autorun; }
+static bool ScriptInfo_enabled(const ScriptInfo* self) { return self->enabled; }
+static double ScriptInfo_modified(const ScriptInfo* self) { return self->modified; }
+
+
+////////////////////
+// Rack bindings
+////////////////////
+
+
+static CScriptArray* modelsArray(const std::string& query) {
+	CScriptArray* arr = newArrayOf("ModelInfo");
+	if (!arr) return NULL;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "query", json_string(query.c_str()));
+	json_t* res = rpcCall("models.list", args);
+	json_decref(args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* mj;
+		json_array_foreach(res, i, mj) {
+			ScriptModel m = modelFromJson(mj);
+			arrayPushValue(arr, m);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+
+static CScriptArray* Rack_findModels(const ScriptRack* self, const std::string& query) { return modelsArray(query); }
+static CScriptArray* Rack_models(const ScriptRack* self) { return modelsArray(""); }
+
+static ScriptModule Rack_addModule(const ScriptRack* self, const std::string& model) {
+	return addModuleInternal(model, "", "", false, 0, false, 0, false, 0);
+}
+static ScriptModule Rack_addModuleAt(const ScriptRack* self, const std::string& model, double x, double y) {
+	return addModuleInternal(model, "", "", true, x, true, y, false, 0);
+}
+static ScriptModule Rack_addModuleIn(const ScriptRack* self, const std::string& model, int64_t subpatchId) {
+	return addModuleInternal(model, "", "", false, 0, false, 0, true, subpatchId);
+}
+static ScriptModule Rack_addModulePlugin(const ScriptRack* self, const std::string& plugin, const std::string& slug) {
+	return addModuleInternal("", plugin, slug, false, 0, false, 0, false, 0);
+}
+
+static CScriptArray* modulesFromCall(const char* method, json_t* args) {
+	CScriptArray* arr = newArrayOf("Module");
+	if (!arr) return NULL;
+	json_t* res = rpcCall(method, args);
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* mj;
+		json_array_foreach(res, i, mj) {
+			ScriptModule m = moduleFromJson(mj);
+			arrayPushValue(arr, m);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* Rack_modules(const ScriptRack* self) {
+	return modulesFromCall("modules.list", makeArgs());
+}
+static CScriptArray* Rack_findModules(const ScriptRack* self, const std::string& query) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "query", json_string(query.c_str()));
+	CScriptArray* arr = modulesFromCall("modules.find", args);
+	json_decref(args);
+	return arr;
+}
+static ScriptModule Rack_module(const ScriptRack* self, int64_t id) {
+	ScriptModule m;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(id));
+	json_t* res = rpcCall("modules.get", args);
+	json_decref(args);
+	if (res) { m = moduleFromJson(res); json_decref(res); }
+	return m;
+}
+static CScriptArray* Rack_cables(const ScriptRack* self) {
+	CScriptArray* arr = newArrayOf("Cable");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("cables.list", makeArgs());
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* cj;
+		json_array_foreach(res, i, cj) {
+			ScriptCable c = cableFromJson(cj);
+			arrayPushValue(arr, c);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* Rack_subpatches(const ScriptRack* self) {
+	CScriptArray* arr = newArrayOf("Subpatch");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("subpatches.list", makeArgs());
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* sj;
+		json_array_foreach(res, i, sj) {
+			ScriptSubpatch s = subpatchFromJson(sj);
+			arrayPushValue(arr, s);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static ScriptSubpatch Rack_subpatch(const ScriptRack* self, int64_t id) {
+	ScriptSubpatch s;
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(id));
+	json_t* res = rpcCall("subpatches.get", args);
+	json_decref(args);
+	if (res) { s = subpatchFromJson(res); json_decref(res); }
+	return s;
+}
+static ScriptSubpatch Rack_group(const ScriptRack* self, CScriptArray* ids, const std::string& name) {
+	ScriptSubpatch s;
+	if (!ids) { raiseScriptError("group() requires an array of module IDs"); return s; }
+	json_t* args = makeArgs();
+	json_t* mids = json_array();
+	asUINT n = ids->GetSize();
+	for (asUINT i = 0; i < n; i++) {
+		int64_t id = *(const int64_t*) ids->At(i);
+		json_array_append_new(mids, json_integer(id));
+	}
+	json_object_set_new(args, "moduleIds", mids);
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("subpatches.create", args);
+	json_decref(args);
+	if (res) { s = subpatchFromJson(res); json_decref(res); }
+	return s;
+}
+static ScriptSubpatch Rack_groupSelection(const ScriptRack* self, const std::string& name) {
+	ScriptSubpatch s;
+	json_t* view = rpcCall("view.get", makeArgs());
+	if (!view) return s;
+	json_t* sel = json_object_get(view, "selectedModules");
+	json_t* args = makeArgs();
+	if (sel && json_is_array(sel))
+		json_object_set(args, "moduleIds", sel);
+	else
+		json_object_set_new(args, "moduleIds", json_array());
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("subpatches.create", args);
+	json_decref(args);
+	json_decref(view);
+	if (res) { s = subpatchFromJson(res); json_decref(res); }
+	return s;
+}
+static void Rack_select(const ScriptRack* self, const ScriptModule& m) {
+	json_t* args = makeArgs();
+	json_t* ids = json_array();
+	json_array_append_new(ids, json_integer(m.id));
+	json_object_set_new(args, "moduleIds", ids);
+	json_t* res = rpcCall("view.select", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_selectMany(const ScriptRack* self, CScriptArray* ids) {
+	if (!ids) return;
+	json_t* args = makeArgs();
+	json_t* mids = json_array();
+	asUINT n = ids->GetSize();
+	for (asUINT i = 0; i < n; i++)
+		json_array_append_new(mids, json_integer(*(const int64_t*) ids->At(i)));
+	json_object_set_new(args, "moduleIds", mids);
+	json_t* res = rpcCall("view.select", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_selectAll(const ScriptRack* self) {
+	json_t* res = rpcCall("view.selectAll", makeArgs());
+	if (res) json_decref(res);
+}
+static void Rack_deselectAll(const ScriptRack* self) {
+	json_t* res = rpcCall("view.deselectAll", makeArgs());
+	if (res) json_decref(res);
+}
+static CScriptArray* Rack_selected(const ScriptRack* self) {
+	CScriptArray* arr = newArrayOf("int64");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("view.get", makeArgs());
+	if (res && json_is_object(res)) {
+		json_t* sel = json_object_get(res, "selectedModules");
+		if (sel && json_is_array(sel)) {
+			size_t i;
+			json_t* idJ;
+			json_array_foreach(sel, i, idJ) {
+				if (!json_is_integer(idJ))
+					continue;
+				int64_t id = json_integer_value(idJ);
+				arrayPushValue(arr, id);
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static int Rack_viewMode(const ScriptRack* self) {
+	json_t* res = rpcCall("view.get", makeArgs());
+	int mode = 0;
+	if (res) { mode = (int) getInt(res, "mode", 0); json_decref(res); }
+	return mode;
+}
+static void Rack_setViewMode(const ScriptRack* self, int mode) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "mode", json_integer(mode));
+	json_t* res = rpcCall("view.setMode", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_focusSubpatch(const ScriptRack* self, int64_t id) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(id));
+	json_t* res = rpcCall("subpatches.focus", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_focusRoot(const ScriptRack* self) {
+	Rack_focusSubpatch(self, 0);
+}
+static void Rack_fitView(const ScriptRack* self) {
+	json_t* res = rpcCall("view.fit", makeArgs());
+	if (res) json_decref(res);
+}
+static std::string Rack_patchPath(const ScriptRack* self) {
+	json_t* res = rpcCall("patch.info", makeArgs());
+	std::string v = getString(res, "path", "");
+	if (res) json_decref(res);
+	return v;
+}
+static bool Rack_dirty(const ScriptRack* self) {
+	json_t* res = rpcCall("patch.info", makeArgs());
+	bool v = getBool(res, "dirty", false);
+	if (res) json_decref(res);
+	return v;
+}
+static int Rack_moduleCount(const ScriptRack* self) {
+	json_t* res = rpcCall("patch.info", makeArgs());
+	int v = (int) getInt(res, "moduleCount", 0);
+	if (res) json_decref(res);
+	return v;
+}
+static int Rack_cableCount(const ScriptRack* self) {
+	json_t* res = rpcCall("patch.info", makeArgs());
+	int v = (int) getInt(res, "cableCount", 0);
+	if (res) json_decref(res);
+	return v;
+}
+static void Rack_savePatch(const ScriptRack* self) {
+	json_t* args = makeArgs();
+	json_t* res = rpcCall("patch.save", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_savePatchAs(const ScriptRack* self, const std::string& path) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "path", json_string(path.c_str()));
+	json_t* res = rpcCall("patch.save", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static ScriptCable Rack_connect(const ScriptRack* self, const ScriptPort& out, const ScriptPort& in) {
+	ScriptCable c;
+	if (out.isInput || !in.isInput) {
+		raiseScriptError("connect() requires an output port followed by an input port");
+		return c;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "outputModuleId", json_integer(out.moduleId));
+	json_object_set_new(args, "outputId", json_integer(out.portId));
+	json_object_set_new(args, "inputModuleId", json_integer(in.moduleId));
+	json_object_set_new(args, "inputId", json_integer(in.portId));
+	json_t* res = rpcCall("cables.connect", args);
+	json_decref(args);
+	if (res) { c = cableFromJson(res); json_decref(res); }
+	return c;
+}
+
+
+////////////////////
+// Scripts bindings
+////////////////////
+
+
+static CScriptArray* scriptsArray(const char* which) {
+	CScriptArray* arr = newArrayOf("ScriptInfo");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("scripts.list", makeArgs());
+	if (res && json_is_object(res)) {
+		json_t* listJ = json_object_get(res, which);
+		if (listJ && json_is_array(listJ)) {
+			size_t i;
+			json_t* sj;
+			json_array_foreach(listJ, i, sj) {
+				ScriptInfo s = infoFromJson(sj);
+				arrayPushValue(arr, s);
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* Scripts_list(const Scripts* self) { return scriptsArray("user"); }
+static CScriptArray* Scripts_examples(const Scripts* self) { return scriptsArray("examples"); }
+static std::string Scripts_readInternal(const std::string& name, bool builtin) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "builtin", json_boolean(builtin));
+	json_t* res = rpcCall("scripts.read", args);
+	json_decref(args);
+	std::string source = getString(res, "source", "");
+	if (res) json_decref(res);
+	return source;
+}
+static std::string Scripts_read(const Scripts* self, const std::string& name) {
+	return Scripts_readInternal(name, false);
+}
+static std::string Scripts_readExample(const Scripts* self, const std::string& name) {
+	return Scripts_readInternal(name, true);
+}
+static void Scripts_write(const Scripts* self, const std::string& name, const std::string& source) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "source", json_stringn(source.data(), source.size()));
+	json_t* res = rpcCall("scripts.write", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Scripts_remove(const Scripts* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("scripts.remove", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Scripts_rename(const Scripts* self, const std::string& oldName, const std::string& newName) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "old", json_string(oldName.c_str()));
+	json_object_set_new(args, "name", json_string(newName.c_str()));
+	json_t* res = rpcCall("scripts.rename", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Scripts_copyExample(const Scripts* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("scripts.copyExample", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static CScriptArray* Scripts_attached(const Scripts* self) {
+	CScriptArray* arr = newArrayOf("ScriptInfo");
+	if (!arr) return NULL;
+	json_t* res = rpcCall("scripts.listAttached", makeArgs());
+	if (res && json_is_array(res)) {
+		size_t i;
+		json_t* sj;
+		json_array_foreach(res, i, sj) {
+			ScriptInfo s = infoFromJson(sj);
+			arrayPushValue(arr, s);
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static void Scripts_attach(const Scripts* self, const std::string& name, bool autorun) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "autorun", json_boolean(autorun));
+	json_t* res = rpcCall("scripts.attach", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Scripts_detach(const Scripts* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("scripts.detach", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+
+
+////////////////////
+// Global functions
+////////////////////
+
+
+static void asPrintStr(const std::string& s) { writeLog(s); }
+static void asPrintInt(int v) { writeLog(std::to_string(v)); }
+static void asPrintInt64(int64_t v) { writeLog(std::to_string((long long) v)); }
+static void asPrintUInt(unsigned int v) { writeLog(std::to_string(v)); }
+static void asPrintDouble(double v) { char buf[64]; std::snprintf(buf, sizeof(buf), "%.6g", v); writeLog(buf); }
+static void asPrintBool(bool v) { writeLog(v ? "true" : "false"); }
+static void asWarn(const std::string& s) { writeLog("warning: " + s); }
+static void asError(const std::string& s) { writeLog("error: " + s); }
+static void asAssert(bool cond, const std::string& msg) {
+	if (!cond)
+		raiseScriptError(msg.empty() ? "Assertion failed" : ("Assertion failed: " + msg));
+}
+static void asAssert1(bool cond) { asAssert(cond, ""); }
+
+
+
+static void printManifestEntries(json_t* filterObj, const std::string& query) {
+	std::string q = query;
+	std::transform(q.begin(), q.end(), q.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+	int shown = 0;
+	size_t n = json_array_size(gApiManifestJ);
+	for (size_t i = 0; i < n; i++) {
+		json_t* e = json_array_get(gApiManifestJ, i);
+		if (!e || !json_is_object(e))
+			continue;
+		std::string sig = getString(e, "signature", "");
+		std::string desc = getString(e, "description", "");
+		std::string name = getString(e, "name", "");
+		if (!q.empty()) {
+			std::string hay = name + " " + sig + " " + desc;
+			std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+			if (hay.find(q) == std::string::npos)
+				continue;
+		}
+		std::string line = sig;
+		if (!desc.empty())
+			line += "\n    " + desc;
+		writeLog(line);
+		shown++;
+		if (shown >= 80) {
+			writeLog("... (more results, refine your query)");
+			break;
+		}
+	}
+	if (shown == 0)
+		writeLog("No API entry matches \"" + query + "\"");
+}
+static void asHelp() {
+	printManifestEntries(NULL, "");
+}
+static void asHelpQuery(const std::string& q) {
+	printManifestEntries(NULL, q);
+}
+
+
+////////////////////
+// Engine registration
+////////////////////
+
+
+static void regMethod(const char* type, const char* decl, void* fn) {
+	int r = gEngine->RegisterObjectMethod(type, decl, asFUNCTION(fn), asCALL_CDECL_OBJFIRST);
+	if (r < 0) {
+		std::fprintf(stderr, "rack-script-host: method reg failed %s %s (%d)\n", type, decl, r);
+		std::exit(2);
+	}
+}
+
+#define REG_METHOD(T, DECL, FN) checkReg(gEngine->RegisterObjectMethod(T, DECL, asFUNCTION(FN), asCALL_CDECL_OBJFIRST), DECL)
+
+
+static void registerScriptApi() {
+	// Value types
+	registerValueType<ScriptModel>("ModelInfo");
+	registerValueType<ScriptModule>("Module");
+	registerValueType<ScriptParam>("Param");
+	registerValueType<ScriptPort>("Port");
+	registerValueType<ScriptCable>("Cable");
+	registerValueType<ScriptSubpatch>("Subpatch");
+	registerValueType<ScriptVirtualPort>("VirtualPort");
+	registerValueType<ScriptInfo>("ScriptInfo");
+
+	// ModelInfo
+	REG_METHOD("ModelInfo", "string get_plugin() const", ScriptModel_plugin);
+	REG_METHOD("ModelInfo", "string get_brand() const", ScriptModel_brand);
+	REG_METHOD("ModelInfo", "string get_slug() const", ScriptModel_slug);
+	REG_METHOD("ModelInfo", "string get_name() const", ScriptModel_name);
+	REG_METHOD("ModelInfo", "string get_fullName() const", ScriptModel_fullName);
+	REG_METHOD("ModelInfo", "string get_description() const", ScriptModel_description);
+	REG_METHOD("ModelInfo", "string get_tags() const", ScriptModel_tags);
+	REG_METHOD("ModelInfo", "bool get_hidden() const", ScriptModel_hidden);
+	REG_METHOD("ModelInfo", "Module create()", ScriptModel_create);
+	REG_METHOD("ModelInfo", "Module createAt(double x, double y)", ScriptModel_createAt);
+
+	// Module
+	REG_METHOD("Module", "int64 get_id() const", ScriptModule_id);
+	REG_METHOD("Module", "string get_plugin() const", ScriptModule_plugin);
+	REG_METHOD("Module", "string get_brand() const", ScriptModule_brand);
+	REG_METHOD("Module", "string get_slug() const", ScriptModule_slug);
+	REG_METHOD("Module", "string get_name() const", ScriptModule_name);
+	REG_METHOD("Module", "string get_fullName() const", ScriptModule_fullName);
+	REG_METHOD("Module", "int64 get_subpatchId() const", ScriptModule_subpatchId);
+	REG_METHOD("Module", "string get_subpatchName() const", ScriptModule_subpatchName);
+	REG_METHOD("Module", "bool get_bypassed() const", ScriptModule_bypassed);
+	REG_METHOD("Module", "int get_paramCount() const", ScriptModule_paramCount);
+	REG_METHOD("Module", "int get_inputCount() const", ScriptModule_inputCount);
+	REG_METHOD("Module", "int get_outputCount() const", ScriptModule_outputCount);
+	REG_METHOD("Module", "double get_x() const", ScriptModule_x);
+	REG_METHOD("Module", "double get_y() const", ScriptModule_y);
+	REG_METHOD("Module", "bool get_hasNodalPos() const", ScriptModule_hasNodalPos);
+	REG_METHOD("Module", "double get_nodalX() const", ScriptModule_nodalX);
+	REG_METHOD("Module", "double get_nodalY() const", ScriptModule_nodalY);
+	REG_METHOD("Module", "bool exists() const", ScriptModule_exists);
+	REG_METHOD("Module", "Param param(const string &in name) const", ScriptModule_paramName);
+	REG_METHOD("Module", "Param param(int index) const", ScriptModule_paramId);
+	REG_METHOD("Module", "void setParam(const string &in name, double value) const", ScriptModule_setParamName);
+	REG_METHOD("Module", "void setParam(int index, double value) const", ScriptModule_setParamId);
+	REG_METHOD("Module", "double getParam(const string &in name) const", ScriptModule_getParamName);
+	REG_METHOD("Module", "double getParam(int index) const", ScriptModule_getParamId);
+	REG_METHOD("Module", "Port input(const string &in name) const", ScriptModule_inputName);
+	REG_METHOD("Module", "Port input(int id) const", ScriptModule_inputId);
+	REG_METHOD("Module", "Port output(const string &in name) const", ScriptModule_outputName);
+	REG_METHOD("Module", "Port output(int id) const", ScriptModule_outputId);
+	REG_METHOD("Module", "array<Param>@ params() const", ScriptModule_params);
+	REG_METHOD("Module", "array<Port>@ inputs() const", ScriptModule_inputs);
+	REG_METHOD("Module", "array<Port>@ outputs() const", ScriptModule_outputs);
+	REG_METHOD("Module", "void setBypassed(bool bypassed) const", ScriptModule_setBypassed);
+	REG_METHOD("Module", "void setPos(double x, double y) const", ScriptModule_setPos);
+	REG_METHOD("Module", "void setNodalPos(double x, double y) const", ScriptModule_setNodalPos);
+	REG_METHOD("Module", "void remove() const", ScriptModule_remove);
+	REG_METHOD("Module", "void select() const", ScriptModule_select);
+
+	// Param
+	REG_METHOD("Param", "int64 get_moduleId() const", ScriptParam_moduleId);
+	REG_METHOD("Param", "int get_id() const", ScriptParam_id);
+	REG_METHOD("Param", "string get_name() const", ScriptParam_name);
+	REG_METHOD("Param", "string get_label() const", ScriptParam_label);
+	REG_METHOD("Param", "string get_displayValue() const", ScriptParam_displayValue);
+	REG_METHOD("Param", "string get_unit() const", ScriptParam_unit);
+	REG_METHOD("Param", "string get_description() const", ScriptParam_description);
+	REG_METHOD("Param", "double get_value() const", ScriptParam_value);
+	REG_METHOD("Param", "void set_value(double value)", ScriptParam_setValue);
+	REG_METHOD("Param", "double get_scaledValue() const", ScriptParam_scaledValue);
+	REG_METHOD("Param", "void set_scaledValue(double value)", ScriptParam_setScaled);
+	REG_METHOD("Param", "double get_min() const", ScriptParam_min);
+	REG_METHOD("Param", "double get_max() const", ScriptParam_max);
+	REG_METHOD("Param", "double get_default() const", ScriptParam_default);
+	REG_METHOD("Param", "bool exists() const", ScriptParam_exists);
+	REG_METHOD("Param", "void reset() const", ScriptParam_reset);
+
+	// Port
+	REG_METHOD("Port", "int64 get_moduleId() const", ScriptPort_moduleId);
+	REG_METHOD("Port", "int get_id() const", ScriptPort_id);
+	REG_METHOD("Port", "bool get_isInput() const", ScriptPort_isInput);
+	REG_METHOD("Port", "bool get_isOutput() const", ScriptPort_isOutput);
+	REG_METHOD("Port", "string get_name() const", ScriptPort_name);
+	REG_METHOD("Port", "string get_fullName() const", ScriptPort_fullName);
+	REG_METHOD("Port", "bool get_connected() const", ScriptPort_connected);
+	REG_METHOD("Port", "double get_voltage() const", ScriptPort_voltage);
+	REG_METHOD("Port", "int get_channels() const", ScriptPort_channels);
+	REG_METHOD("Port", "Cable connect(const Port &in other) const", ScriptPort_connect);
+	REG_METHOD("Port", "void disconnect() const", ScriptPort_disconnect);
+	REG_METHOD("Port", "array<Cable>@ cables() const", ScriptPort_cables);
+
+	// Cable
+	REG_METHOD("Cable", "int64 get_id() const", ScriptCable_id);
+	REG_METHOD("Cable", "int64 get_outputModuleId() const", ScriptCable_outputModuleId);
+	REG_METHOD("Cable", "int64 get_inputModuleId() const", ScriptCable_inputModuleId);
+	REG_METHOD("Cable", "int get_outputId() const", ScriptCable_outputId);
+	REG_METHOD("Cable", "int get_inputId() const", ScriptCable_inputId);
+	REG_METHOD("Cable", "string get_color() const", ScriptCable_color);
+	REG_METHOD("Cable", "Module get_outputModule() const", ScriptCable_outputModule);
+	REG_METHOD("Cable", "Module get_inputModule() const", ScriptCable_inputModule);
+	REG_METHOD("Cable", "Port get_outputPort() const", ScriptCable_outputPort);
+	REG_METHOD("Cable", "Port get_inputPort() const", ScriptCable_inputPort);
+	REG_METHOD("Cable", "void remove() const", ScriptCable_remove);
+
+	// Subpatch
+	REG_METHOD("Subpatch", "int64 get_id() const", ScriptSubpatch_id);
+	REG_METHOD("Subpatch", "string get_name() const", ScriptSubpatch_name);
+	REG_METHOD("Subpatch", "int64 get_parent() const", ScriptSubpatch_parent);
+	REG_METHOD("Subpatch", "string get_color() const", ScriptSubpatch_color);
+	REG_METHOD("Subpatch", "bool get_collapsed() const", ScriptSubpatch_collapsed);
+	REG_METHOD("Subpatch", "int get_moduleCount() const", ScriptSubpatch_moduleCount);
+	REG_METHOD("Subpatch", "int get_childCount() const", ScriptSubpatch_childCount);
+	REG_METHOD("Subpatch", "void rename(const string &in name) const", ScriptSubpatch_rename);
+	REG_METHOD("Subpatch", "void setColor(const string &in color) const", ScriptSubpatch_setColor);
+	REG_METHOD("Subpatch", "void setCollapsed(bool collapsed) const", ScriptSubpatch_setCollapsed);
+	REG_METHOD("Subpatch", "void focus() const", ScriptSubpatch_focus);
+	REG_METHOD("Subpatch", "void ungroup() const", ScriptSubpatch_ungroup);
+	REG_METHOD("Subpatch", "array<Module>@ modules() const", ScriptSubpatch_modules);
+	REG_METHOD("Subpatch", "array<Subpatch>@ children() const", ScriptSubpatch_children);
+	REG_METHOD("Subpatch", "array<VirtualPort>@ virtualPorts() const", ScriptSubpatch_virtualPorts);
+	REG_METHOD("Subpatch", "void moveModule(const Module &in m) const", ScriptSubpatch_moveModule);
+
+	// VirtualPort
+	REG_METHOD("VirtualPort", "int64 get_id() const", ScriptVPort_id);
+	REG_METHOD("VirtualPort", "int64 get_subpatchId() const", ScriptVPort_subpatchId);
+	REG_METHOD("VirtualPort", "string get_name() const", ScriptVPort_name);
+	REG_METHOD("VirtualPort", "bool get_isInput() const", ScriptVPort_isInput);
+	REG_METHOD("VirtualPort", "int get_targetCount() const", ScriptVPort_targetCount);
+	REG_METHOD("VirtualPort", "void rename(const string &in name) const", ScriptVPort_rename);
+	REG_METHOD("VirtualPort", "void remove() const", ScriptVPort_remove);
+	REG_METHOD("VirtualPort", "void addTarget(const Port &in p) const", ScriptVPort_addTarget);
+	REG_METHOD("VirtualPort", "void removeTarget(const Port &in p) const", ScriptVPort_removeTarget);
+
+	// ScriptInfo
+	REG_METHOD("ScriptInfo", "string get_name() const", ScriptInfo_name);
+	REG_METHOD("ScriptInfo", "bool get_builtin() const", ScriptInfo_builtin);
+	REG_METHOD("ScriptInfo", "bool get_autorun() const", ScriptInfo_autorun);
+	REG_METHOD("ScriptInfo", "bool get_enabled() const", ScriptInfo_enabled);
+	REG_METHOD("ScriptInfo", "double get_modified() const", ScriptInfo_modified);
+
+	// Rack handle type
+	checkReg(gEngine->RegisterObjectType("Rack", 0, asOBJ_REF | asOBJ_NOCOUNT), "Rack");
+	REG_METHOD("Rack", "array<ModelInfo>@ findModels(const string &in query) const", Rack_findModels);
+	REG_METHOD("Rack", "array<ModelInfo>@ models() const", Rack_models);
+	REG_METHOD("Rack", "Module addModule(const string &in model) const", Rack_addModule);
+	REG_METHOD("Rack", "Module addModuleAt(const string &in model, double x, double y) const", Rack_addModuleAt);
+	REG_METHOD("Rack", "Module addModuleIn(const string &in model, int64 subpatchId) const", Rack_addModuleIn);
+	REG_METHOD("Rack", "Module addModulePlugin(const string &in plugin, const string &in slug) const", Rack_addModulePlugin);
+	REG_METHOD("Rack", "array<Module>@ modules() const", Rack_modules);
+	REG_METHOD("Rack", "array<Module>@ findModules(const string &in query) const", Rack_findModules);
+	REG_METHOD("Rack", "Module module(int64 id) const", Rack_module);
+	REG_METHOD("Rack", "array<Cable>@ cables() const", Rack_cables);
+	REG_METHOD("Rack", "array<Subpatch>@ subpatches() const", Rack_subpatches);
+	REG_METHOD("Rack", "Subpatch subpatch(int64 id) const", Rack_subpatch);
+	REG_METHOD("Rack", "Subpatch group(array<int64>@ ids, const string &in name) const", Rack_group);
+	REG_METHOD("Rack", "Subpatch groupSelection(const string &in name) const", Rack_groupSelection);
+	REG_METHOD("Rack", "void select(const Module &in m) const", Rack_select);
+	REG_METHOD("Rack", "void select(array<int64>@ ids) const", Rack_selectMany);
+	REG_METHOD("Rack", "void selectAll() const", Rack_selectAll);
+	REG_METHOD("Rack", "void deselectAll() const", Rack_deselectAll);
+	REG_METHOD("Rack", "array<int64>@ selected() const", Rack_selected);
+	REG_METHOD("Rack", "int get_viewMode() const", Rack_viewMode);
+	REG_METHOD("Rack", "void set_viewMode(int mode)", Rack_setViewMode);
+	REG_METHOD("Rack", "void focusSubpatch(int64 id) const", Rack_focusSubpatch);
+	REG_METHOD("Rack", "void focusRoot() const", Rack_focusRoot);
+	REG_METHOD("Rack", "void fitView() const", Rack_fitView);
+	REG_METHOD("Rack", "string get_patchPath() const", Rack_patchPath);
+	REG_METHOD("Rack", "bool get_dirty() const", Rack_dirty);
+	REG_METHOD("Rack", "int get_moduleCount() const", Rack_moduleCount);
+	REG_METHOD("Rack", "int get_cableCount() const", Rack_cableCount);
+	REG_METHOD("Rack", "void savePatch() const", Rack_savePatch);
+	REG_METHOD("Rack", "void savePatch(const string &in path) const", Rack_savePatchAs);
+	REG_METHOD("Rack", "Cable connect(const Port &in outPort, const Port &in inPort) const", Rack_connect);
+
+	// Scripts handle type
+	checkReg(gEngine->RegisterObjectType("Scripts", 0, asOBJ_REF | asOBJ_NOCOUNT), "Scripts");
+	REG_METHOD("Scripts", "array<ScriptInfo>@ list() const", Scripts_list);
+	REG_METHOD("Scripts", "array<ScriptInfo>@ examples() const", Scripts_examples);
+	REG_METHOD("Scripts", "string read(const string &in name) const", Scripts_read);
+	REG_METHOD("Scripts", "string readExample(const string &in name) const", Scripts_readExample);
+	REG_METHOD("Scripts", "void write(const string &in name, const string &in source) const", Scripts_write);
+	REG_METHOD("Scripts", "void remove(const string &in name) const", Scripts_remove);
+	REG_METHOD("Scripts", "void rename(const string &in oldName, const string &in newName) const", Scripts_rename);
+	REG_METHOD("Scripts", "void copyExample(const string &in name) const", Scripts_copyExample);
+	REG_METHOD("Scripts", "array<ScriptInfo>@ attached() const", Scripts_attached);
+	REG_METHOD("Scripts", "void attach(const string &in name, bool autorun = false) const", Scripts_attach);
+	REG_METHOD("Scripts", "void detach(const string &in name) const", Scripts_detach);
+
+	// Global properties: rack, scripts, state
+	gRt->rackHandle = &gRt->rack;
+	checkReg(gEngine->RegisterGlobalProperty("Rack@ rack", &gRt->rackHandle), "rack");
+	gRt->scriptsHandle = &gRt->scripts;
+	checkReg(gEngine->RegisterGlobalProperty("Scripts@ scripts", &gRt->scriptsHandle), "scripts");
+
+	gState = CScriptDictionary::Create(gEngine);
+	if (gState)
+		gState->AddRef();
+	gRt->stateHandle = gState;
+	checkReg(gEngine->RegisterGlobalProperty("dictionary@ state", &gRt->stateHandle), "state");
+
+	// Global functions
+	checkReg(gEngine->RegisterGlobalFunction("void print(const string &in s)", asFUNCTION(asPrintStr), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void print(int v)", asFUNCTION(asPrintInt), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void print(int64 v)", asFUNCTION(asPrintInt64), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void print(uint v)", asFUNCTION(asPrintUInt), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void print(double v)", asFUNCTION(asPrintDouble), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void print(bool v)", asFUNCTION(asPrintBool), asCALL_CDECL), "print");
+	checkReg(gEngine->RegisterGlobalFunction("void println(const string &in s)", asFUNCTION(asPrintStr), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void println(int v)", asFUNCTION(asPrintInt), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void println(int64 v)", asFUNCTION(asPrintInt64), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void println(uint v)", asFUNCTION(asPrintUInt), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void println(double v)", asFUNCTION(asPrintDouble), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void println(bool v)", asFUNCTION(asPrintBool), asCALL_CDECL), "println");
+	checkReg(gEngine->RegisterGlobalFunction("void warn(const string &in s)", asFUNCTION(asWarn), asCALL_CDECL), "warn");
+	checkReg(gEngine->RegisterGlobalFunction("void error(const string &in s)", asFUNCTION(asError), asCALL_CDECL), "error");
+	checkReg(gEngine->RegisterGlobalFunction("void assert(bool cond)", asFUNCTION(asAssert1), asCALL_CDECL), "assert");
+	checkReg(gEngine->RegisterGlobalFunction("void assert(bool cond, const string &in msg)", asFUNCTION(asAssert), asCALL_CDECL), "assert");
+	checkReg(gEngine->RegisterGlobalFunction("void help()", asFUNCTION(asHelp), asCALL_CDECL), "help");
+	checkReg(gEngine->RegisterGlobalFunction("void help(const string &in query)", asFUNCTION(asHelpQuery), asCALL_CDECL), "help");
+}
+
+
+////////////////////
+// API manifest
+////////////////////
+
+
+static void MessageCallback(const asSMessageInfo* msg, void* param) {
+	if (!msg)
+		return;
+	if (msg->type == asMSGTYPE_INFORMATION)
+		return;
+	std::string prefix = (msg->type == asMSGTYPE_WARNING) ? "warning: " : "";
+	gMessages += prefix + std::string(msg->section ? msg->section : "") + ":" +
+	             std::to_string(msg->row) + ":" + std::to_string(msg->col) + ": " +
+	             std::string(msg->message ? msg->message : "") + "\n";
+}
+
+
+static std::string lookupDoc(const std::string& category, const std::string& name, const std::string& signature) {
+	struct Entry { const char* key; const char* doc; };
+	static const Entry docs[] = {
+		{"print", "Print a value to the console output."},
+		{"println", "Print a value followed by a newline."},
+		{"warn", "Print a warning to the console."},
+		{"error", "Print an error to the console."},
+		{"help", "Show API help. Use help(\"query\") to filter."},
+		{"assert", "Abort the script with an error if the condition is false."},
+		{"rack.findModels", "Search available module models. Query supports words and filters plugin:, tag:, slug:, name:."},
+		{"rack.models", "List all available module models."},
+		{"rack.addModule", "Create a module from a model query (e.g. \"Fundamental:VCO-1\" or \"VCO-1\")."},
+		{"rack.addModuleAt", "Create a module at a Rack pixel position."},
+		{"rack.addModuleIn", "Create a module inside a subpatch."},
+		{"rack.addModulePlugin", "Create a module from explicit plugin and model slugs."},
+		{"rack.modules", "List modules in the current patch."},
+		{"rack.findModules", "Search modules in the current patch by model/plugin/name."},
+		{"rack.module", "Get a module by its numeric id."},
+		{"rack.cables", "List all cables in the current patch."},
+		{"rack.subpatches", "List all subpatches."},
+		{"rack.group", "Group modules (array of ids) into a new subpatch."},
+		{"rack.groupSelection", "Group the current selection into a new subpatch."},
+		{"rack.connect", "Connect an output port to an input port."},
+		{"rack.select", "Select a module or array of module ids."},
+		{"rack.savePatch", "Save the current patch (to its path or the given path)."},
+		{"rack.findModels", "Search available module models."},
+		{"Module.param", "Get a parameter by name or index."},
+		{"Module.setParam", "Set a parameter value by name or index."},
+		{"Module.getParam", "Get a parameter value by name or index."},
+		{"Module.input", "Get an input port by name or index."},
+		{"Module.output", "Get an output port by name or index."},
+		{"Module.remove", "Remove this module and its cables."},
+		{"Module.setPos", "Move the module in the Rack view (pixels)."},
+		{"Module.setNodalPos", "Move the module in the Nodal view (pixels)."},
+		{"Module.setBypassed", "Bypass or unbypass the module."},
+		{"Param.set_value", "Set the raw parameter value (clamped to range)."},
+		{"Param.set_scaledValue", "Set the parameter value from a 0..1 scaled value."},
+		{"Port.connect", "Connect this output port to an input port (replaces existing input cable)."},
+		{"Port.disconnect", "Disconnect all cables from this port."},
+		{"Port.voltage", "Read the current voltage on this port."},
+		{"Cable.remove", "Remove this cable."},
+		{"Subpatch.rename", "Rename this subpatch."},
+		{"Subpatch.focus", "Navigate into this subpatch."},
+		{"Subpatch.ungroup", "Ungroup this subpatch."},
+		{"Subpatch.moveModule", "Move a module into this subpatch."},
+		{"Subpatch.addTarget", "Add a target port to this virtual port."},
+		{"ModelInfo.create", "Create an instance of this model."},
+		{"Scripts.list", "List user scripts."},
+		{"Scripts.examples", "List bundled example scripts."},
+		{"Scripts.read", "Read a user script source."},
+		{"Scripts.write", "Write a user script (privileged runs only)."},
+		{"Scripts.attach", "Attach a script to the current patch."},
+		{"Scripts.detach", "Detach a script from the current patch."},
+	};
+	std::string key = category == "Rack" ? ("rack." + name) : (category + "." + name);
+	if (category == "Global")
+		key = name;
+	for (const Entry& e : docs) {
+		if (key == e.key)
+			return e.doc;
+	}
+	for (const Entry& e : docs) {
+		if (key.find(e.key) != std::string::npos)
+			return e.doc;
+	}
+	if (signature.find("get_") != std::string::npos)
+		return "";
+	return "";
+}
+
+
+static void addManifestEntry(json_t* arr, const std::string& kind, const std::string& category,
+                             const std::string& name, const std::string& signature, const std::string& description) {
+	json_t* e = json_object();
+	json_object_set_new(e, "kind", json_string(kind.c_str()));
+	json_object_set_new(e, "category", json_string(category.c_str()));
+	json_object_set_new(e, "name", json_string(name.c_str()));
+	json_object_set_new(e, "signature", json_string(signature.c_str()));
+	json_object_set_new(e, "description", json_string(description.c_str()));
+	json_array_append_new(arr, e);
+}
+
+
+static void buildApiManifest() {
+	if (gApiManifestJ)
+		json_decref(gApiManifestJ);
+	gApiManifestJ = json_array();
+	// Global functions
+	asUINT fnCount = gEngine->GetGlobalFunctionCount();
+	for (asUINT i = 0; i < fnCount; i++) {
+		asIScriptFunction* fn = gEngine->GetGlobalFunctionByIndex(i);
+		if (!fn)
+			continue;
+		const char* name = fn->GetName();
+		const char* decl = fn->GetDeclaration(false, false, true);
+		if (!name || !decl)
+			continue;
+		addManifestEntry(gApiManifestJ, "function", "Global", name, decl, lookupDoc("Global", name, decl));
+	}
+	// Global properties
+	asUINT propCount = gEngine->GetGlobalPropertyCount();
+	for (asUINT i = 0; i < propCount; i++) {
+		const char* name = NULL;
+		int typeId = 0;
+		if (gEngine->GetGlobalPropertyByIndex(i, &name, NULL, &typeId, NULL, NULL, NULL, NULL) < 0 || !name)
+			continue;
+		const char* typeDecl = gEngine->GetTypeDeclaration(typeId, true);
+		std::string sig = std::string(typeDecl ? typeDecl : "?") + " " + name;
+		std::string desc = std::string(name) == "rack" ? "Document facade: modules, cables, subpatches, view, patch." :
+		                   std::string(name) == "scripts" ? "Script library repository." :
+		                   std::string(name) == "state" ? "Persistent dictionary shared across console runs." : "";
+		addManifestEntry(gApiManifestJ, "property", "Global", name, sig, desc);
+	}
+	// Object types and methods
+	static const char* ourTypes[] = {"Module", "Param", "Port", "Cable", "Subpatch", "VirtualPort", "ModelInfo", "ScriptInfo", "Rack", "Scripts"};
+	asUINT typeCount = gEngine->GetObjectTypeCount();
+	for (asUINT i = 0; i < typeCount; i++) {
+		asITypeInfo* ti = gEngine->GetObjectTypeByIndex(i);
+		if (!ti)
+			continue;
+		const char* typeName = ti->GetName();
+		bool isOurs = false;
+		for (const char* t : ourTypes) {
+			if (std::strcmp(typeName, t) == 0) {
+				isOurs = true;
+				break;
+			}
+		}
+		if (!isOurs)
+			continue;
+		std::string category = typeName;
+		addManifestEntry(gApiManifestJ, "type", category, typeName, std::string("class ") + typeName, "");
+		asUINT methodCount = ti->GetMethodCount();
+		for (asUINT j = 0; j < methodCount; j++) {
+			asIScriptFunction* fn = ti->GetMethodByIndex(j, true);
+			if (!fn)
+				continue;
+			const char* mname = fn->GetName();
+			const char* decl = fn->GetDeclaration(true, false, true);
+			if (!mname || !decl)
+				continue;
+			addManifestEntry(gApiManifestJ, "method", category, mname, decl, lookupDoc(category, mname, decl));
+		}
+	}
+}
+
+
+////////////////////
+// Compilation / execution
+////////////////////
+
+
+
+
+static uint64_t hashSource(const std::string& s) {
+	uint64_t h = 1469598103934665603ull;
+	for (unsigned char c : s) {
+		h ^= c;
+		h *= 1099511628211ull;
+	}
+	return h;
+}
+
+
+static bool looksLikeDeclarations(const std::string& source) {
+	// Simple tokenizer that skips comments and strings
+	size_t i = 0, n = source.size();
+	std::vector<std::string> tokens;
+	bool lineStart = true;
+	while (i < n) {
+		char c = source[i];
+		if (c == '/' && i + 1 < n && source[i + 1] == '/') {
+			while (i < n && source[i] != '\n')
+				i++;
+			continue;
+		}
+		if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < n && !(source[i] == '*' && source[i + 1] == '/'))
+				i++;
+			i += 2;
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			char quote = c;
+			i++;
+			while (i < n && source[i] != quote) {
+				if (source[i] == '\\' && i + 1 < n)
+					i++;
+				i++;
+			}
+			i++;
+			tokens.push_back("<str>");
+			lineStart = false;
+			continue;
+		}
+		if (std::isalpha((unsigned char) c) || c == '_') {
+			size_t start = i;
+			while (i < n && (std::isalnum((unsigned char) source[i]) || source[i] == '_'))
+				i++;
+			std::string tok = source.substr(start, i - start);
+			if (tok == "class" || tok == "namespace" || tok == "funcdef" || tok == "enum" || tok == "interface" || tok == "mixin")
+				return true;
+			static const char* typeKeywords[] = {"void", "int", "int64", "uint", "uint64", "float", "double", "bool", "string"};
+			bool isType = false;
+			for (const char* kw : typeKeywords) {
+				if (tok == kw) { isType = true; break; }
+			}
+			if (isType) {
+				// Look ahead for identifier + '(' => function definition
+				size_t j = i;
+				while (j < n && (source[j] == ' ' || source[j] == '\t'))
+					j++;
+				if (j < n && (std::isalpha((unsigned char) source[j]) || source[j] == '_')) {
+					size_t idStart = j;
+					while (j < n && (std::isalnum((unsigned char) source[j]) || source[j] == '_'))
+						j++;
+					size_t idEnd = j;
+					while (j < n && (source[j] == ' ' || source[j] == '\t'))
+						j++;
+					if (j < n && source[j] == '(' && idEnd > idStart) {
+						// Could be a function call with cast-like syntax? e.g. "int(x)" not valid statement.
+						return true;
+					}
+				}
+			}
+			lineStart = false;
+			continue;
+		}
+		if (c == ';' || c == '{' || c == '}')
+			lineStart = true;
+		else if (!std::isspace((unsigned char) c))
+			lineStart = false;
+		i++;
+	}
+	return false;
+}
+
+
+static asIScriptModule* buildModule(const std::string& moduleName, const std::string& filename,
+                                    const std::string& source, std::string* error) {
+	gMessages.clear();
+	if (asIScriptModule* old = gEngine->GetModule(moduleName.c_str()))
+		old->Discard();
+	CScriptBuilder builder;
+	int r = builder.StartNewModule(gEngine, moduleName.c_str());
+	if (r < 0) {
+		if (error)
+			*error = "Could not create script module";
+		return NULL;
+	}
+	r = builder.AddSectionFromMemory(filename.c_str(), source.c_str(), (unsigned int) source.size());
+	if (r < 0) {
+		if (error)
+			*error = gMessages.empty() ? "Could not add script section" : gMessages;
+		return NULL;
+	}
+	r = builder.BuildModule();
+	if (r < 0) {
+		if (error)
+			*error = gMessages.empty() ? "Script compilation failed" : gMessages;
+		if (asIScriptModule* mod = gEngine->GetModule(moduleName.c_str()))
+			mod->Discard();
+		return NULL;
+	}
+	return builder.GetModule();
+}
+
+
+static std::string wrapSource(const std::string& source) {
+	return "void main() { " + source + "\n}";
+}
+
+
+static void LineCallback(asIScriptContext* ctx, void* param) {
+	if (nowMs() >= gDeadlineMs) {
+		gTimedOut = true;
+		ctx->Suspend();
+	}
+}
+
+
+static std::string formatException(asIScriptContext* ctx, const std::string& filename) {
+	std::string msg;
+	int col = 0;
+	const char* section = NULL;
+	int line = ctx->GetExceptionLineNumber(&col, &section);
+	const char* ex = ctx->GetExceptionString();
+	msg = std::string(section ? section : filename.c_str()) + ":" + std::to_string(line) + ":" + std::to_string(col) + ": " +
+	      (ex ? ex : "Script exception");
+	asUINT stackSize = ctx->GetCallstackSize();
+	for (asUINT i = 1; i < stackSize && i < 12; i++) {
+		asIScriptFunction* fn = ctx->GetFunction(i);
+		int fline = ctx->GetLineNumber(i);
+		if (fn)
+			msg += "\n  at " + std::string(fn->GetDeclaration(true, true, false)) + " (line " + std::to_string(fline) + ")";
+	}
+	return msg;
+}
+
+
+static bool executeFunction(asIScriptModule* mod, const std::string& entry, const std::string& filename,
+                            int timeoutMs, std::string* error) {
+	asIScriptFunction* func = mod->GetFunctionByName(entry.c_str());
+	if (!func) {
+		if (error)
+			*error = "Entry function not found: " + entry;
+		return false;
+	}
+	gCallCount = 0;
+	gLogBytes = 0;
+	gLogTruncated = false;
+	gTimedOut = false;
+	size_t failuresBefore = gMemoryFailures;
+	int64_t budget = timeoutMs > 150 ? timeoutMs - 100 : timeoutMs;
+	gDeadlineMs = nowMs() + std::max<int64_t>(50, budget);
+
+	asIScriptContext* ctx = gEngine->CreateContext();
+	if (!ctx) {
+		if (error)
+			*error = "Could not create script context";
+		return false;
+	}
+	int r = ctx->Prepare(func);
+	if (r < 0) {
+		ctx->Release();
+		if (error)
+			*error = "Could not prepare script function";
+		return false;
+	}
+	ctx->SetLineCallback(asFUNCTION(LineCallback), NULL, asCALL_CDECL);
+	r = ctx->Execute();
+	if (r == asEXECUTION_FINISHED) {
+		ctx->Release();
+		return true;
+	}
+	if (r == asEXECUTION_SUSPENDED || gTimedOut) {
+		if (error)
+			*error = "Script execution timed out";
+		ctx->Release();
+		return false;
+	}
+	if (r == asEXECUTION_EXCEPTION) {
+		std::string msg = formatException(ctx, filename);
+		if (gMemoryFailures > failuresBefore)
+			msg += "\n  (script memory limit exceeded: " + std::to_string(kMemoryLimitBytes / (1024 * 1024)) + " MB)";
+		if (error)
+			*error = msg;
+		ctx->Release();
+		return false;
+	}
+	if (r == asEXECUTION_ABORTED) {
+		if (error)
+			*error = "Script execution aborted";
+		ctx->Release();
+		return false;
+	}
+	if (error)
+		*error = "Script execution failed";
+	ctx->Release();
+	return false;
+}
+
+
+static bool runScriptRequest(const std::string& source, const std::string& filename, const std::string& mode,
+                             int timeoutMs, std::string* error) {
+	gMessages.clear();
+	bool consoleMode = (mode == "console");
+	bool isEvent = (mode == "event");
+	bool wrap = !looksLikeDeclarations(source);
+
+	if (consoleMode) {
+		std::string moduleName = "console_" + std::to_string(++gConsoleCounter);
+		std::string src = wrap ? wrapSource(source) : source;
+		std::string buildErr;
+		asIScriptModule* mod = buildModule(moduleName, filename.empty() ? "console" : filename, src, &buildErr);
+		if (!mod) {
+			if (error)
+				*error = buildErr;
+			return false;
+		}
+		std::string entry;
+		if (mod->GetFunctionByName("main"))
+			entry = "main";
+		else if (mod->GetFunctionByName("onLoad"))
+			entry = "onLoad";
+		bool ok = true;
+		if (!entry.empty()) {
+			ok = executeFunction(mod, entry, filename.empty() ? "console" : filename, timeoutMs, error);
+		}
+		else if (!wrap) {
+			writeLog("No main() or onLoad() function in script snippet.");
+		}
+		if (asIScriptModule* m = gEngine->GetModule(moduleName.c_str()))
+			m->Discard();
+		if ((++gConsoleCounter % 8) == 0)
+			gEngine->GarbageCollect(asGC_FULL_CYCLE);
+		return ok;
+	}
+
+	std::string key = filename.empty() ? std::string("<script>") : filename;
+	std::string moduleName = "script_" + std::to_string(hashSource(key) & 0x7fffffffffffffffULL);
+	uint64_t sourceHash = hashSource(source) ^ (wrap ? 0x9e3779b97f4a7c15ULL : 0);
+	auto it = gModuleCache.find(key);
+	asIScriptModule* mod = NULL;
+	bool wrapped = wrap;
+	if (it != gModuleCache.end() && it->second.hash == sourceHash) {
+		mod = gEngine->GetModule(it->second.moduleName.c_str());
+		if (mod)
+			it->second.lastUsed = ++gModuleUseCounter;
+	}
+	if (!mod) {
+		std::string buildErr;
+		if (wrap) {
+			std::string src = wrapSource(source);
+			mod = buildModule(moduleName, filename, src, &buildErr);
+			if (!mod) {
+				if (error)
+					*error = buildErr;
+				return false;
+			}
+		}
+		else {
+			mod = buildModule(moduleName, filename, source, &buildErr);
+			if (!mod) {
+				// Maybe it was actually a statement snippet despite the heuristic
+				std::string src = wrapSource(source);
+				mod = buildModule(moduleName, filename, src, &buildErr);
+				if (!mod) {
+					if (error)
+						*error = buildErr;
+					return false;
+				}
+				wrapped = true;
+			}
+		}
+		ModuleCacheEntry entry;
+		entry.hash = sourceHash;
+		entry.moduleName = moduleName;
+		entry.lastUsed = ++gModuleUseCounter;
+		gModuleCache[key] = entry;
+		// Evict oldest if needed
+		if (gModuleCache.size() > 32) {
+			auto oldest = gModuleCache.begin();
+			for (auto ci = gModuleCache.begin(); ci != gModuleCache.end(); ++ci) {
+				if (ci->first == key)
+					continue;
+				if (oldest->first == key || ci->second.lastUsed < oldest->second.lastUsed)
+					oldest = ci;
+			}
+			if (oldest != gModuleCache.end() && oldest->first != key) {
+				if (asIScriptModule* oldMod = gEngine->GetModule(oldest->second.moduleName.c_str()))
+					oldMod->Discard();
+				gModuleCache.erase(oldest);
+			}
+		}
+	}
+	else {
+		// Keep wrapped flag consistent (not needed for execution)
+		(void) wrapped;
+	}
+
+	std::string entry;
+	if (mod->GetFunctionByName("main"))
+		entry = "main";
+	else if (!isEvent && mod->GetFunctionByName("onLoad"))
+		entry = "onLoad";
+	else if (isEvent && mod->GetFunctionByName("onTick"))
+		entry = "onTick";
+	if (entry.empty()) {
+		if (isEvent)
+			return true;
+		// A script file with top-level statements is handled by wrapping
+		if (!wrap) {
+			std::string src = wrapSource(source);
+			std::string buildErr;
+			mod = buildModule(moduleName, filename, src, &buildErr);
+			if (!mod) {
+				if (error)
+					*error = buildErr;
+				return false;
+			}
+			ModuleCacheEntry& ce = gModuleCache[key];
+			ce.hash = sourceHash ^ 0x9e3779b97f4a7c15ULL;
+			ce.moduleName = moduleName;
+			ce.lastUsed = ++gModuleUseCounter;
+			entry = "main";
+		}
+		else {
+			writeLog("No main() or onLoad() function in script.");
+			return true;
+		}
+	}
+	bool ok = executeFunction(mod, entry, filename, timeoutMs, error);
+	if ((gModuleUseCounter % 16) == 0)
+		gEngine->GarbageCollect(asGC_ONE_STEP);
+	return ok;
+}
+
+
+////////////////////
+// ScriptRuntime
+////////////////////
+
+
+struct ScriptRuntime::Internal {
+	RuntimeState state;
+	bool initialized = false;
+};
+
+
+ScriptRuntime::ScriptRuntime() {
+	internal = new Internal;
+}
+
+
+ScriptRuntime::~ScriptRuntime() {
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	if (gApiManifestJ) {
+		json_decref(gApiManifestJ);
+		gApiManifestJ = NULL;
+	}
+	if (gEngine) {
+		gEngine->ShutDownAndRelease();
+		gEngine = NULL;
+	}
+	if (gState) {
+		gState->Release();
+		gState = NULL;
+	}
+	gRt = previous;
+	delete internal;
+}
+
+
+bool ScriptRuntime::ensure(std::string* error) {
+	if (internal->initialized)
+		return true;
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	bool ok = false;
+	if (!gMemoryFunctionsSet) {
+		asSetGlobalMemoryFunctions(trackedAlloc, trackedFree);
+		gMemoryFunctionsSet = true;
+	}
+	gEngine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+	if (!gEngine) {
+		if (error)
+			*error = "Could not create AngelScript engine";
+	}
+	else {
+		gEngine->SetEngineProperty(asEP_MAX_STACK_SIZE, 128 * 1024);
+		gEngine->SetEngineProperty(asEP_MAX_CALL_STACK_SIZE, 512);
+		gEngine->SetEngineProperty(asEP_MAX_NESTED_CALLS, 32);
+		gEngine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, 1);
+		gEngine->SetEngineProperty(asEP_PROPERTY_ACCESSOR_MODE, 2);
+		gEngine->SetMessageCallback(asFUNCTION(MessageCallback), NULL, asCALL_CDECL);
+		RegisterStdString(gEngine);
+		RegisterScriptArray(gEngine, true);
+		RegisterStdStringUtils(gEngine);
+		RegisterScriptDictionary(gEngine);
+		RegisterScriptMath(gEngine);
+		registerScriptApi();
+		buildApiManifest();
+		internal->initialized = true;
+		ok = true;
+	}
+	gRt = previous;
+	return ok;
+}
+
+
+bool ScriptRuntime::ready() const {
+	return internal->initialized;
+}
+
+
+void ScriptRuntime::reset() {
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	if (gRt->apiManifestJ) {
+		json_decref(gRt->apiManifestJ);
+		gRt->apiManifestJ = NULL;
+	}
+	if (gRt->engine) {
+		gRt->engine->ShutDownAndRelease();
+		gRt->engine = NULL;
+	}
+	if (gRt->state) {
+		gRt->state->Release();
+		gRt->state = NULL;
+	}
+	gRt->stateHandle = NULL;
+	gRt->rackHandle = NULL;
+	gRt->scriptsHandle = NULL;
+	gRt->moduleCache.clear();
+	gRt->consoleCounter = 0;
+	internal->initialized = false;
+	gRt = previous;
+}
+
+
+json_t* ScriptRuntime::apiManifest() {
+	std::string err;
+	if (!ensure(&err))
+		return NULL;
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	json_t* out = gApiManifestJ ? json_incref(gApiManifestJ) : NULL;
+	gRt = previous;
+	return out;
+}
+
+
+bool ScriptRuntime::run(Document* document, const std::string& source, const std::string& filename,
+                        const std::string& mode, bool privileged, std::string* output,
+                        std::string* error, int timeoutMs) {
+	std::string initErr;
+	if (!ensure(&initErr)) {
+		if (error)
+			*error = initErr;
+		return false;
+	}
+	if (timeoutMs <= 0)
+		timeoutMs = 1500;
+	if (timeoutMs > 10000)
+		timeoutMs = 10000;
+	if (output)
+		output->clear();
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	RuntimeState& st = internal->state;
+	st.document = document;
+	st.privileged = privileged;
+	st.output = output;
+	st.callCount = 0;
+	st.logBytes = 0;
+	st.logTruncated = false;
+	st.timedOut = false;
+	st.messages.clear();
+	bool ok = runScriptRequest(source, filename, mode, timeoutMs, error);
+	st.document = NULL;
+	st.output = NULL;
+	gRt = previous;
+	return ok;
+}
+
+
+} // namespace doc
+} // namespace app
+} // namespace rack

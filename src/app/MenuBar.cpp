@@ -7,6 +7,7 @@
 #include <app/MenuBar.hpp>
 #include <app/SettingsWindow.hpp>
 #include <app/NodalView.hpp>
+#include <app/ScriptPanel.hpp>
 #include <app/TipWindow.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Button.hpp>
@@ -502,6 +503,12 @@ struct ViewButton : MenuButton {
 			[]() { return getNodalViewMode() == 2; },
 			[]() { setNodalViewMode(2); }
 		), "rows-2"));
+
+		std::string scriptShortcut = widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		menu->addChild(withIcon(createCheckMenuItem("Script Console", scriptShortcut,
+			[]() { return scriptPanelIsVisible(); },
+			[]() { scriptPanelToggle(); }
+		), "terminal"));
 
 		menu->addChild(new ui::MenuSeparator);
 

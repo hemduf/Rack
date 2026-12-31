@@ -9,6 +9,8 @@
 #include <app/MenuBar.hpp>
 #include <app/Toolbar.hpp>
 #include <app/NodalView.hpp>
+#include <app/ScriptPanel.hpp>
+#include <app/Document.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
 #include <app/Theme.hpp>
@@ -136,6 +138,8 @@ Scene::Scene() {
 
 	rack = rackScroll->rackWidget;
 
+	document = new doc::Document;
+
 	menuBar = createMenuBar();
 	addChild(menuBar);
 
@@ -149,6 +153,9 @@ Scene::Scene() {
 	browser->hide();
 	addChild(browser);
 
+	scriptPanel = createScriptPanel();
+	addChild(scriptPanel);
+
 	if (settings::showTipsOnLaunch) {
 		addChild(tipWindowCreate());
 	}
@@ -161,6 +168,8 @@ Scene::Scene() {
 
 
 Scene::~Scene() {
+	delete document;
+	document = NULL;
 	delete internal;
 }
 
@@ -191,7 +200,15 @@ void Scene::step() {
 	internal->footer->box.pos = math::Vec(0.f, box.size.y - internal->footer->box.size.y);
 
 	float contentTop = fullscreen ? 0.f : (menuBar->box.size.y + internal->toolbar->box.size.y);
-	float contentBottom = box.size.y - internal->footer->box.size.y;
+	float footerTop = box.size.y - internal->footer->box.size.y;
+	float panelH = 0.f;
+	if (scriptPanel && scriptPanel->isVisible()) {
+		float maxH = std::max(170.f, (footerTop - contentTop) * 0.72f);
+		panelH = math::clamp(scriptPanelHeight(), 170.f, maxH);
+		scriptPanelSetHeight(panelH);
+		scriptPanel->box = math::Rect(0.f, footerTop - panelH, box.size.x, panelH);
+	}
+	float contentBottom = footerTop - panelH;
 	float contentHeight = std::max(0.f, contentBottom - contentTop);
 	int viewMode = getNodalViewMode();
 	internal->splitter->contentTop = contentTop;
@@ -261,6 +278,9 @@ void Scene::step() {
 		rackScroll->offset += arrowDelta * arrowSpeed;
 	}
 
+	if (document)
+		document->step();
+
 	Widget::step();
 }
 
@@ -289,6 +309,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	// Key commands that override children
 	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
 		// DEBUG("key %d '%c' scancode %d keyName '%s' mods %02x", e.key, e.key, e.scancode, e.keyName.c_str(), e.mods);
+		if (e.isKeyCommand(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			scriptPanelToggle();
+			e.consume(this);
+			return;
+		}
 		if (e.isKeyCommand(GLFW_KEY_N, RACK_MOD_CTRL)) {
 			APP->patch->loadTemplateDialog();
 			e.consume(this);

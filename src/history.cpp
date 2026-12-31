@@ -10,6 +10,13 @@ namespace rack {
 namespace history {
 
 
+struct State::Internal {
+	bool transactionActive = false;
+	std::string transactionName;
+	std::vector<Action*> transactionActions;
+};
+
+
 ComplexAction::~ComplexAction() {
 	for (Action* action : actions) {
 		delete action;
@@ -235,14 +242,22 @@ void CableColorChange::redo() {
 
 
 State::State() {
+	internal = new Internal;
 	clear();
 }
 
 State::~State() {
 	clear();
+	delete internal;
 }
 
 void State::clear() {
+	if (internal->transactionActive) {
+		for (Action* action : internal->transactionActions)
+			delete action;
+		internal->transactionActions.clear();
+		internal->transactionActive = false;
+	}
 	for (Action* action : actions) {
 		delete action;
 	}
@@ -252,6 +267,10 @@ void State::clear() {
 }
 
 void State::push(Action* action) {
+	if (internal->transactionActive) {
+		internal->transactionActions.push_back(action);
+		return;
+	}
 	// Delete all future actions (if we have undone some actions)
 	for (int i = actionIndex; i < (int) actions.size(); i++) {
 		delete actions[i];
@@ -275,6 +294,46 @@ void State::push(Action* action) {
 	if (actionIndex == savedIndex) {
 		savedIndex = -1;
 	}
+}
+
+void State::beginTransaction(const std::string& name) {
+	if (internal->transactionActive)
+		abortTransaction();
+	internal->transactionActive = true;
+	internal->transactionName = name;
+	internal->transactionActions.clear();
+}
+
+void State::commitTransaction() {
+	if (!internal->transactionActive)
+		return;
+	internal->transactionActive = false;
+	std::vector<Action*> pending;
+	pending.swap(internal->transactionActions);
+	if (pending.empty())
+		return;
+	ComplexAction* complex = new ComplexAction;
+	complex->name = internal->transactionName.empty() ? "script" : internal->transactionName;
+	for (Action* action : pending)
+		complex->push(action);
+	push(complex);
+}
+
+void State::abortTransaction() {
+	if (!internal->transactionActive)
+		return;
+	internal->transactionActive = false;
+	for (auto it = internal->transactionActions.rbegin(); it != internal->transactionActions.rend(); ++it) {
+		if (*it)
+			(*it)->undo();
+	}
+	for (Action* action : internal->transactionActions)
+		delete action;
+	internal->transactionActions.clear();
+}
+
+bool State::isTransactionActive() {
+	return internal->transactionActive;
 }
 
 void State::undo() {

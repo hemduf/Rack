@@ -2,6 +2,7 @@
 #include <app/Scene.hpp>
 #include <app/Browser.hpp>
 #include <app/NodalView.hpp>
+#include <app/ScriptPanel.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <widget/OpaqueWidget.hpp>
@@ -497,6 +498,12 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { setNodalViewMode(2); },
 			std::function<bool()>(),
 			[]() { return getNodalViewMode() == 2; });
+
+		add("terminal",
+			[]() { return withShortcut("Script Console", widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
+			[]() { scriptPanelToggle(); },
+			std::function<bool()>(),
+			[]() { return scriptPanelIsVisible(); });
 
 		contentWidth = x;
 	}
