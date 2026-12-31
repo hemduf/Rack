@@ -37,6 +37,19 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
   surface (`Exit (F5)`); clicking it leaves presentation mode.
 - **Edit pill**: next to the exit button (`Edit`), leaves presentation mode
   and opens the WYSIWYG Panel Designer (`panelDesignerOpen(true, 0)`).
+- **Console pill**: next to the Edit pill (`Console`), toggles a **split view**
+  with the full Script panel (Console / Editor / Library / API tabs, output,
+  command input and its own resize splitter) docked at the bottom above the
+  Rack footer. The presentation surface shrinks to the remaining top area and
+  responsive panels are rebuilt with that reduced `p.width`/`p.height`, so
+  custom AngelScript views reflow instead of being covered or clipped.
+  Clicking the pill again (or the Script panel close button) returns to the
+  full-surface presentation; split view is off by default when entering
+  presentation mode. An untouched Editor tab binds automatically to the
+  loaded presentation (or first attached) script as a panel script, and stays
+  synchronized with external edits (MCP `rack_set_presentation` / panel
+  calls, design updates, undo/redo, `rack_write_script` on the open script);
+  **New** detaches the editor to a blank untitled script.
 - **Console**: `:presentation on`, `:presentation off`.
 - **AngelScript**: `rack.presentationActive = true/false`.
 - **MCP**: `rack_set_presentation_active({active: true|false})`.
@@ -110,7 +123,7 @@ with the Panel Designer:
 - Presentation designs use `canvasWidth`/`canvasHeight` as a reference canvas;
   the generated `buildPanel` scales the layout uniformly to fit the live
   `p.width`/`p.height` and centers it (letterboxed if aspect ratios differ).
-  Place controls away from the top-right `Edit`/`Exit` pill area.
+  Place controls away from the top-right `Console`/`Edit`/`Exit` pill area.
 - `panelValues`/`values` are preserved across design updates for names that
   remain; design edits are undoable snapshot actions.
 - Existing script-authored presentations (source without `design`) are kept
@@ -141,15 +154,16 @@ void buildPanel(Panel@ p) {
 - **Do not set `p.hp`** for presentation panels; it is not required and is
   ignored (width/height come from `p.width`/`p.height`). Setting `p.hp` is
   harmless but unnecessary.
-- `p.width` / `p.height` update on resize: the panel is rebuilt using the
-  latest surface size. Layout from these values instead of hard-coded
-  coordinates. Component/macro values persist via `panelValues`; script
-  globals reset on rebuild (keep persistent data in macros/components or the
-  `state` dictionary).
+- `p.width` / `p.height` update on resize and when split view with the Script
+  panel is toggled or resized: the panel is rebuilt using the latest surface
+  size (the top presentation area in split view, not the whole window). Layout
+  from these values instead of hard-coded coordinates. Component/macro values
+  persist via `panelValues`; script globals reset on rebuild (keep persistent
+  data in macros/components or the `state` dictionary).
 - Component coordinates are surface-local pixels with origin top-left.
-  The floating exit pill occupies roughly the top-right
-  `width - exitWidth - 12 .. width - 12`, `y = 12 .. 36`; keep critical
-  controls clear of that corner or offset your layout accordingly.
+  The floating `Console` / `Edit` / `Exit` pills occupy roughly the top-right
+  ~260 px (`y = 12 .. 36`); keep critical controls clear of that corner or
+  offset your layout accordingly.
 - All `Panel.add*` / `addMacro` calls are only valid inside `buildPanel`.
   Same limits: 256 components, 64 macros, 32 bindings each, names 1..64.
   Build timeout 500 ms; draw 10 ms panel / 12 ms component; input callbacks

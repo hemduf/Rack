@@ -312,8 +312,10 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
   step; check `rack_get_panel` (`built`, `hp`, `error`) afterwards.
 - Root presentation: `rack_set_presentation` uses the same `buildPanel` but no
   `p.hp`; `p.isPresentation` is true and `p.width`/`p.height` are the live
-  full-surface size. It rebuilds on window resize; check `rack_get_presentation`
-  (`has`, `built`, `active`, `width`, `height`, `error`).
+  presentation surface size (window size, or the reduced top area when split
+  view with the Script panel is active). It rebuilds on window or split-view
+  resize; check `rack_get_presentation` (`has`, `built`, `active`, `width`,
+  `height`, `error`).
 - Panel designer: `rack_get_panel_design` reports `hasDesign`, `design`,
   `source`, `synced`, `built`, `designerActive`, `error`. `rack_set_panel_design`
   accepts an object or JSON string; the `rack_design_*` tools apply one

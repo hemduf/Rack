@@ -2248,6 +2248,7 @@ struct EditorBuffer {
 	int panelEditKind = 0;
 	int64_t panelEditSubpatchId = 0;
 	std::string panelEditName;
+	std::string baseline;
 	std::string text;
 	int cursor = 0;
 	int selection = 0;
@@ -2297,6 +2298,9 @@ struct ScriptPanel::Internal {
 	std::string editorName = "untitled.as";
 	bool editorDirty = false;
 	bool loadingEditor = false;
+	std::string editorBaseline; // source last loaded/synced into the editor
+	bool autoBindSuppressed = false; // user explicitly chose New: don't auto-load a script
+	double lastSourceCheck = -1.0;
 	// When non-zero, the editor edits an inline panel/presentation script instead of a repo file.
 	int panelEditKind = 0; // 0 = script file, 1 = presentation, 2 = group panel
 	int64_t panelEditSubpatchId = 0;
@@ -3212,6 +3216,7 @@ void ScriptPanel::snapshotActiveBuffer() {
 	b.panelEditKind = internal->panelEditKind;
 	b.panelEditSubpatchId = internal->panelEditSubpatchId;
 	b.panelEditName = internal->panelEditName;
+	b.baseline = internal->editorBaseline;
 	b.text = internal->editor->text;
 	b.cursor = internal->editor->cursor;
 	b.selection = internal->editor->selection;
@@ -3235,6 +3240,7 @@ void ScriptPanel::restoreActiveBuffer() {
 	internal->panelEditKind = b.panelEditKind;
 	internal->panelEditSubpatchId = b.panelEditSubpatchId;
 	internal->panelEditName = b.panelEditName;
+	internal->editorBaseline = b.baseline;
 	internal->editor->text = b.text;
 	internal->editor->cursor = b.cursor;
 	internal->editor->selection = b.selection;
@@ -3501,6 +3507,7 @@ void ScriptPanel::loadDraft() {
 			b.dirty = getBool(tabJ, "dirty", false);
 			b.status = getString(tabJ, "status", "");
 			b.statusError = getBool(tabJ, "statusError", false);
+			b.baseline = b.text;
 			// Clean file buffers are reloaded from disk so external edits win over
 			// the saved session snapshot.
 			if (!b.dirty && b.panelEditKind == 0 && b.editorName != "untitled.as") {
@@ -3552,6 +3559,7 @@ void ScriptPanel::loadDraft() {
 	b.panelEditKind = (int) getInt(root, "panelEditKind", 0);
 	b.panelEditSubpatchId = getInt(root, "panelEditSubpatchId", 0);
 	b.panelEditName = getString(root, "panelEditName", "");
+	b.baseline = b.text;
 	b.dirty = true;
 	json_decref(root);
 	internal->buffers.push_back(std::move(b));
@@ -3710,6 +3718,7 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 	EditorBuffer b;
 	b.editorName = normalized;
 	b.nameField = normalized;
+	b.baseline = source;
 	b.text = source;
 	b.cursor = 0;
 	b.selection = 0;
@@ -3720,6 +3729,7 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 		internal->buffers.push_back(b);
 		internal->activeBuffer = (int) internal->buffers.size() - 1;
 	}
+	internal->autoBindSuppressed = false;
 	restoreActiveBuffer();
 	internal->status.clear();
 	internal->statusError = false;
@@ -3775,6 +3785,7 @@ void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
 	b.panelEditName = name;
 	b.editorName = name;
 	b.nameField = name;
+	b.baseline = source;
 	b.text = source;
 	b.cursor = b.selection = 0;
 	b.status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
@@ -3831,6 +3842,7 @@ void ScriptPanel::reloadActiveEditor() {
 		internal->editor->resetView();
 		clearErrorDiagnostics(internal);
 		internal->editorDirty = false;
+		internal->editorBaseline = source;
 		internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
 		internal->statusError = false;
 		snapshotActiveBuffer();
@@ -3865,7 +3877,11 @@ void ScriptPanel::reloadActiveEditor() {
 	internal->editor->resetView();
 	clearErrorDiagnostics(internal);
 	internal->editorDirty = false;
-	internal->status.clear();
+	internal->editorBaseline = source;
+	internal->editorName = name;
+	internal->nameField->setText(name);
+	internal->autoBindSuppressed = false;
+	internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
 	internal->statusError = false;
 	snapshotActiveBuffer();
 	syncDraft();
@@ -3919,12 +3935,162 @@ bool ScriptPanel::applyPanelScript() {
 	}
 	clearErrorDiagnostics(internal);
 	internal->editorDirty = false;
+	internal->editorBaseline = source;
 	internal->status = tr("Script.panelApplied");
 	internal->statusError = false;
 	LogLine l; l.text = internal->status; l.color = scriptPalette().success; internal->log.push_back(l);
 	snapshotActiveBuffer();
 	syncDraft();
 	return true;
+}
+
+
+void ScriptPanel::syncEditorFromDocument(bool allowBind) {
+	Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	if (!doc || !internal || !internal->editor)
+		return;
+	auto applySource = [&](const std::string& source) {
+		if (internal->editor->text != source) {
+			internal->editor->text = source;
+			int len = (int) source.size();
+			internal->editor->cursor = std::max(0, std::min(internal->editor->cursor, len));
+			internal->editor->selection = std::max(0, std::min(internal->editor->selection, len));
+			internal->editor->history.clear();
+			internal->editor->lineCache.update(source);
+			internal->editor->refreshSearch();
+			internal->editor->hideCompletion();
+			internal->editor->bracketCacheDirty = true;
+			internal->editor->signatureDirty = true;
+			internal->editor->cursorVisiblePending = false;
+		}
+		internal->editorDirty = false;
+		internal->editorBaseline = source;
+	};
+	auto persist = [&]() {
+		snapshotActiveBuffer();
+		syncDraft();
+	};
+
+	// Panel/presentation source scripts: live-synchronize with document/MCP edits.
+	if (internal->panelEditKind == 1 || internal->panelEditKind == 2) {
+		std::string source, name;
+		bool exists = false;
+		if (internal->panelEditKind == 1) {
+			subpatch::Info* info = doc->presentationInfo();
+			if (info) {
+				exists = true;
+				source = info->panelSource;
+				name = info->panelName.empty() ? "presentation.as" : info->panelName;
+			}
+			else {
+				name = "presentation.as";
+			}
+		}
+		else {
+			subpatch::Manager& sm = subpatch::get();
+			auto it = sm.subpatches.find(internal->panelEditSubpatchId);
+			if (it != sm.subpatches.end()) {
+				exists = true;
+				source = it->second.panelSource;
+				name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
+			}
+			else {
+				name = internal->panelEditName.empty() ? "panel.as" : internal->panelEditName;
+			}
+		}
+		if (!exists || source.empty()) {
+			// Panel/presentation was cleared or removed: release the binding.
+			if (!internal->editorDirty) {
+				applySource("");
+				internal->panelEditKind = 0;
+				internal->panelEditSubpatchId = 0;
+				internal->panelEditName.clear();
+				internal->editorName = "untitled.as";
+				internal->nameField->setText(internal->editorName);
+				internal->status.clear();
+				internal->statusError = false;
+				internal->autoBindSuppressed = false;
+				persist();
+			}
+			return;
+		}
+		if (source != internal->editorBaseline && !internal->editorDirty) {
+			applySource(source);
+			internal->editorName = name;
+			internal->panelEditName = name;
+			internal->nameField->setText(name);
+			internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
+			internal->statusError = false;
+			persist();
+		}
+		return;
+	}
+	double now = system::getTime();
+	bool checkFiles = allowBind || internal->lastSourceCheck < 0.0 || now - internal->lastSourceCheck >= 0.2;
+	if (checkFiles)
+		internal->lastSourceCheck = now;
+	// Script library/attached script currently open: refresh when changed on disk/patch.
+	if (internal->editorName != "untitled.as") {
+		if (checkFiles && !internal->editorDirty) {
+			std::string source;
+			bool found = false;
+			for (ScriptAttachment& s : doc->attachedScripts()) {
+				if (s.name == internal->editorName) {
+					source = s.source;
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				bool builtin = !scriptrepo::exists(internal->editorName, false) && scriptrepo::exists(internal->editorName, true);
+				std::string err;
+				found = scriptrepo::read(internal->editorName, &source, builtin, &err);
+			}
+			if (found && source != internal->editorBaseline) {
+				applySource(source);
+				internal->status.clear();
+				internal->statusError = false;
+				persist();
+			}
+		}
+		return;
+	}
+	if (internal->autoBindSuppressed || internal->editorDirty || !internal->editor->getText().empty())
+		return;
+	// Untouched untitled editor: bind to the loaded presentation script, else the
+	// first script attached to the patch.
+	(void) allowBind;
+	subpatch::Info* pres = doc->presentationInfo();
+	if (pres && !pres->panelSource.empty()) {
+		std::string name = pres->panelName.empty() ? "presentation.as" : pres->panelName;
+		applySource(pres->panelSource);
+		internal->panelEditKind = 1;
+		internal->panelEditSubpatchId = 0;
+		internal->panelEditName = name;
+		internal->editorName = name;
+		internal->nameField->setText(name);
+		internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
+		internal->statusError = false;
+		persist();
+		return;
+	}
+	for (ScriptAttachment& s : doc->attachedScripts()) {
+		if (s.source.empty())
+			continue;
+		std::string name = scriptrepo::normalizeName(s.name);
+		if (name.empty())
+			continue;
+		applySource(s.source);
+		internal->panelEditKind = 0;
+		internal->panelEditSubpatchId = 0;
+		internal->panelEditName.clear();
+		internal->editorName = name;
+		internal->nameField->setText(name);
+		internal->status.clear();
+		internal->statusError = false;
+		persist();
+		return;
+	}
 }
 
 
@@ -3989,6 +4155,7 @@ void ScriptPanel::saveEditor(const std::string& name) {
 	}
 	internal->editorName = normalized;
 	internal->editorDirty = false;
+	internal->editorBaseline = internal->editor->getText();
 	if (internal->nameField)
 		internal->nameField->setText(normalized);
 	internal->status = string::f(tr("Script.savedStatus").c_str(), normalized.c_str());
@@ -4291,6 +4458,8 @@ void ScriptPanel::createNewEditor() {
 	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
 		debugStop();
 	snapshotActiveBuffer();
+	internal->autoBindSuppressed = true;
+	internal->editorBaseline.clear();
 	bool reuse = false;
 	if (internal->activeBuffer >= 0 && internal->activeBuffer < (int) internal->buffers.size()) {
 		const EditorBuffer& cur = internal->buffers[internal->activeBuffer];
@@ -4671,6 +4840,8 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 
 void ScriptPanel::showTab(int tab) {
 	internal->tab = math::clamp(tab, 0, 3);
+	if (internal->tab == 1)
+		syncEditorFromDocument(true);
 	if (internal->tab == 2) {
 		refreshLibrary();
 	}
@@ -4981,6 +5152,7 @@ void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
 
 
 void ScriptPanel::step() {
+	syncEditorFromDocument(false);
 	if (isVisible()) {
 		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 		if (doc) {
@@ -6109,6 +6281,18 @@ void scriptPanelToggle() {
 	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
 	if (panel)
 		panel->toggle();
+}
+
+
+void scriptPanelShow() {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel) {
+		panel->show();
+		panel->syncEditorFromDocument(true);
+		panel->showTab(panel->internal->tab);
+	}
 }
 
 

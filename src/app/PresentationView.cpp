@@ -3,6 +3,7 @@
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/PanelDesigner.hpp>
+#include <app/ScriptPanel.hpp>
 #include <app/Theme.hpp>
 #include <context.hpp>
 #include <asset.hpp>
@@ -24,6 +25,8 @@ namespace app {
 
 
 static bool gPresentationActive = false;
+static bool gPresentationSplitActive = false;
+static bool gPresentationSplitOpenedPanel = false;
 static widget::Widget* gPresentationView = NULL;
 
 
@@ -119,9 +122,11 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 struct PresentationWidget : widget::OpaqueWidget {
 	math::Rect exitRect;
 	math::Rect editRect;
+	math::Rect splitRect;
 	bool exitHovered = false;
 	bool editHovered = false;
-	int pressedPill = 0; // 0 none, 1 edit, 2 exit
+	bool splitHovered = false;
+	int pressedPill = 0; // 0 none, 1 edit, 2 exit, 3 split console
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -160,15 +165,19 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 
-	void drawPill(NVGcontext* vg, math::Rect r, const char* icon, const std::string& label, bool hovered) {
+	void drawPill(NVGcontext* vg, math::Rect r, const char* icon, const std::string& label, bool hovered, bool active = false) {
+		const theme::Palette pal = theme::palette();
 		nvgBeginPath(vg);
 		nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 6.f);
-		nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, hovered ? 0.72f : 0.52f));
+		if (active)
+			nvgFillColor(vg, color::alpha(pal.accent, hovered ? 0.96f : 0.84f));
+		else
+			nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, hovered ? 0.72f : 0.52f));
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
-		nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, hovered ? 0.35f : 0.18f));
+		nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, hovered ? 0.35f : (active ? 0.30f : 0.18f)));
 		nvgStroke(vg);
-		NVGcolor fg = hovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f);
+		NVGcolor fg = active ? pal.accentText : (hovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f));
 		ui::drawIcon(vg, icon, math::Vec(r.pos.x + 9.f, r.pos.y + (r.size.y - 12.f) * 0.5f), 12.f, fg);
 		drawText(vg, label, r.pos.x + 26.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 	}
@@ -177,14 +186,19 @@ struct PresentationWidget : widget::OpaqueWidget {
 		ensureFonts(argsVg);
 		std::string exitLabel = string::translate("Presentation.exit");
 		std::string editLabel = string::translate("Designer.edit");
+		std::string consoleLabel = string::translate("Script.tab.console");
 		float h = 24.f;
 		float ew = measureText(argsVg, exitLabel, 10.5f, 1) + 36.f;
 		float edw = measureText(argsVg, editLabel, 10.5f, 1) + 36.f;
+		float cw = measureText(argsVg, consoleLabel, 10.5f, 1) + 36.f;
 		exitRect = math::Rect(box.size.x - ew - 12.f, 12.f, ew, h);
 		editRect = math::Rect(exitRect.pos.x - edw - 6.f, 12.f, edw, h);
+		splitRect = math::Rect(editRect.pos.x - cw - 6.f, 12.f, cw, h);
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 		exitHovered = exitRect.contains(mouse);
 		editHovered = editRect.contains(mouse);
+		splitHovered = splitRect.contains(mouse);
+		drawPill(argsVg, splitRect, "terminal", consoleLabel, splitHovered, presentationSplitActive());
 		drawPill(argsVg, editRect, "pencil", editLabel, editHovered);
 		drawPill(argsVg, exitRect, "x", exitLabel, exitHovered);
 	}
@@ -231,6 +245,11 @@ struct PresentationWidget : widget::OpaqueWidget {
 				e.consume(this);
 				return;
 			}
+			if (e.action == GLFW_PRESS && splitRect.contains(e.pos)) {
+				pressedPill = 3;
+				e.consume(this);
+				return;
+			}
 			if (e.action == GLFW_RELEASE && pressedPill != 0) {
 				int pill = pressedPill;
 				pressedPill = 0;
@@ -240,6 +259,9 @@ struct PresentationWidget : widget::OpaqueWidget {
 				}
 				else if (pill == 2) {
 					presentationSetActive(false);
+				}
+				else if (pill == 3) {
+					presentationSplitSetActive(!presentationSplitActive());
 				}
 				e.consume(this);
 				return;
@@ -355,10 +377,16 @@ void presentationSetActive(bool active) {
 		return;
 	gPresentationActive = active;
 	if (active) {
+		gPresentationSplitActive = false;
+		gPresentationSplitOpenedPanel = false;
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(gPresentationView);
 	}
 	else {
+		gPresentationSplitActive = false;
+		if (gPresentationSplitOpenedPanel && scriptPanelIsVisible())
+			scriptPanelToggle();
+		gPresentationSplitOpenedPanel = false;
 		if (APP && APP->scene && APP->scene->document) {
 			if (panel::Manager* pm = APP->scene->document->panels()) {
 				pm->clearFocus();
@@ -373,6 +401,54 @@ void presentationSetActive(bool active) {
 
 void presentationToggle() {
 	presentationSetActive(!gPresentationActive);
+}
+
+
+bool presentationSplitActive() {
+	if (!gPresentationActive)
+		return false;
+	if (!scriptPanelIsVisible()) {
+		// The Script panel can be closed from its own X button while split:
+		// drop the split state so the pill and layout return to full presentation.
+		gPresentationSplitActive = false;
+		return false;
+	}
+	return gPresentationSplitActive;
+}
+
+
+void presentationSplitSetActive(bool active) {
+	if (!gPresentationActive) {
+		gPresentationSplitActive = false;
+		return;
+	}
+	if (active) {
+		if (!scriptPanelIsVisible())
+			gPresentationSplitOpenedPanel = true;
+		else
+			gPresentationSplitOpenedPanel = false;
+		gPresentationSplitActive = true;
+		scriptPanelShow();
+	}
+	else {
+		gPresentationSplitActive = false;
+		if (gPresentationSplitOpenedPanel) {
+			gPresentationSplitOpenedPanel = false;
+			if (scriptPanelIsVisible())
+				scriptPanelToggle();
+		}
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(gPresentationView);
+	}
+}
+
+
+math::Vec presentationSurfaceSize() {
+	if (gPresentationView && gPresentationView->box.size.x > 0.f && gPresentationView->box.size.y > 0.f)
+		return gPresentationView->box.size;
+	if (APP && APP->scene)
+		return APP->scene->box.size;
+	return math::Vec(0.f, 0.f);
 }
 
 

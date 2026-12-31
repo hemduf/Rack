@@ -68,6 +68,10 @@ struct ScriptPanel : widget::OpaqueWidget {
 	std::vector<editor::CompletionItem> completionItemsFor(const editor::CompletionContext& ctx);
 	std::string hoverDocFor(const std::string& word);
 	std::string signatureHelpFor(const std::string& name, int argIndex);
+	/** Synchronize the editor with externally modified presentation/panel/file scripts.
+	When allowBind is true, an untouched untitled editor can bind to the loaded
+	presentation or first attached script. */
+	void syncEditorFromDocument(bool allowBind);
 	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");
@@ -83,6 +87,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 PRIVATE widget::Widget* createScriptPanel();
 PRIVATE bool scriptPanelIsVisible();
 PRIVATE void scriptPanelToggle();
+PRIVATE void scriptPanelShow();
 PRIVATE void scriptPanelShowTab(int tab);
 PRIVATE float scriptPanelHeight();
 PRIVATE void scriptPanelSetHeight(float height);

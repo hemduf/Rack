@@ -194,7 +194,6 @@ math::Vec Scene::getMousePos() {
 
 void Scene::step() {
 	if (internal->presentationView) {
-		internal->presentationView->box = math::Rect(0.f, 0.f, box.size.x, box.size.y);
 		if (presentationIsActive())
 			internal->presentationView->show();
 		else
@@ -274,6 +273,20 @@ void Scene::step() {
 		rackScroll->show();
 		internal->nodalView->hide();
 		internal->splitter->hide();
+	}
+
+	// Presentation mode fills the window unless split view with the Script
+	// panel is active, in which case the presentation occupies the top area.
+	if (internal->presentationView) {
+		float presH = box.size.y;
+		if (presentationSplitActive() && scriptPanel && scriptPanel->isVisible())
+			presH = std::max(48.f, contentBottom);
+		internal->presentationView->box = math::Rect(0.f, 0.f, box.size.x, presH);
+		if (presentationIsActive() && APP && APP->event) {
+			widget::Widget* sel = APP->event->selectedWidget;
+			if (!sel || (scriptPanel && !scriptPanel->isVisible() && sel == scriptPanel))
+				APP->event->setSelectedWidget(internal->presentationView);
+		}
 	}
 
 	// Autosave periodically
