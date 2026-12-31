@@ -18,6 +18,7 @@
 #include <ui/Menu.hpp>
 #include <ui/MenuItem.hpp>
 #include <ui/MenuSeparator.hpp>
+#include <ui/MenuLabel.hpp>
 #include <ui/common.hpp>
 #include <context.hpp>
 #include <settings.hpp>
@@ -357,7 +358,25 @@ struct InspectorPanel : widget::OpaqueWidget {
 	float dragOldValue = 0.f;
 	math::Rect dragTrack;
 
-	int tab = 0; // 0 = parameters, 1 = live preview
+	int tab = 0; // 0 = parameters, 1 = live preview, 2 = module menu
+
+	struct MenuRow {
+		int type = 0; // 0 = separator, 1 = label, 2 = item
+		ui::MenuEntry* entry = NULL;
+		math::Rect rect;
+		std::string text;
+		std::string rightText;
+		bool disabled = false;
+	};
+	ui::Menu* menuRoot = NULL;
+	std::vector<ui::Menu*> menuStack;
+	std::vector<std::string> menuTitles;
+	ModuleWidget* menuTarget = NULL;
+	bool menuNeedsRebuild = false;
+	float menuScroll = 0.f;
+	float menuMaxScroll = 0.f;
+	math::Rect menuBackRect;
+	std::vector<MenuRow> menuRows;
 
 	PreviewContainer* previewContainer = NULL;
 	widget::ZoomWidget* previewZoom = NULL;
@@ -387,6 +406,7 @@ struct InspectorPanel : widget::OpaqueWidget {
 	math::Rect bypassRect;
 	math::Rect tabParamRect;
 	math::Rect tabPreviewRect;
+	math::Rect tabMenuRect;
 
 	InspectorPanel() {
 		box.size.x = kInspectorWidth;
@@ -420,6 +440,44 @@ struct InspectorPanel : widget::OpaqueWidget {
 	~InspectorPanel() {
 		destroyPreviewWidget();
 		clearCustomWidget();
+		clearMenu();
+	}
+
+	void clearMenu() {
+		for (ui::Menu* m : menuStack) {
+			if (m) {
+				if (m->parent)
+					removeChild(m);
+				delete m;
+			}
+		}
+		menuStack.clear();
+		menuTitles.clear();
+		menuRows.clear();
+		menuRoot = NULL;
+		menuTarget = NULL;
+		menuNeedsRebuild = false;
+		menuScroll = 0.f;
+		menuMaxScroll = 0.f;
+		menuBackRect = math::Rect();
+	}
+
+	void buildMenuRoot() {
+		clearMenu();
+		if (!target || !target->module || !target->model)
+			return;
+		ui::Menu* root = new ui::Menu;
+		root->visible = false;
+		addChild(root);
+		root->addChild(createMenuLabel(target->model->name));
+		root->addChild(createMenuLabel(target->model->plugin->brand));
+		target->appendContextMenu(root);
+		menuRoot = root;
+		menuStack.push_back(root);
+		menuTitles.push_back("");
+		menuTarget = target;
+		menuNeedsRebuild = false;
+		menuScroll = 0.f;
 	}
 
 	void clearCustomWidget() {
@@ -449,6 +507,7 @@ struct InspectorPanel : widget::OpaqueWidget {
 		if (target == mw)
 			return;
 		destroyPreviewWidget();
+		clearMenu();
 		target = mw;
 		scroll = 0.f;
 		draggingParam = false;
@@ -510,8 +569,10 @@ struct InspectorPanel : widget::OpaqueWidget {
 	void updateLayout() {
 		rows.clear();
 		bypassRect = math::Rect(box.size.x - 48.f, 48.f, 34.f, 22.f);
-		tabParamRect = math::Rect(0.f, 92.f, box.size.x * 0.5f, 32.f);
-		tabPreviewRect = math::Rect(box.size.x * 0.5f, 92.f, box.size.x * 0.5f, 32.f);
+		float tabW = box.size.x / 3.f;
+		tabParamRect = math::Rect(0.f, 92.f, tabW, 32.f);
+		tabPreviewRect = math::Rect(tabW, 92.f, tabW, 32.f);
+		tabMenuRect = math::Rect(tabW * 2.f, 92.f, tabW, 32.f);
 		contentRect = math::Rect(0.f, contentTop(), box.size.x, std::max(0.f, box.size.y - contentTop() - 26.f));
 		if (!target || !target->module || tab != 0)
 			return;
@@ -597,6 +658,10 @@ struct InspectorPanel : widget::OpaqueWidget {
 			customWidget->box.pos = math::Vec(0.f, contentTop());
 			customWidget->box.size = math::Vec(box.size.x, std::max(0.f, box.size.y - contentTop() - 26.f));
 		}
+		if (tab == 2 && target && target->module && target->model) {
+			if (menuTarget != target || menuStack.empty() || menuNeedsRebuild)
+				buildMenuRoot();
+		}
 		OpaqueWidget::step();
 	}
 
@@ -658,9 +723,9 @@ struct InspectorPanel : widget::OpaqueWidget {
 		nvgStroke(vg);
 
 		// Tabs
-		const std::string tabLabels[2] = {string::translate("Nodal.parameters"), string::translate("Nodal.preview")};
-		const math::Rect tabRects[2] = {tabParamRect, tabPreviewRect};
-		for (int i = 0; i < 2; i++) {
+		const std::string tabLabels[3] = {string::translate("Nodal.parameters"), string::translate("Nodal.preview"), string::translate("Nodal.menu")};
+		const math::Rect tabRects[3] = {tabParamRect, tabPreviewRect, tabMenuRect};
+		for (int i = 0; i < 3; i++) {
 			bool selected = (tab == i);
 			bool hover = tabRects[i].contains(mouseLocal);
 			NVGcolor color = selected ? p.text : (hover ? p.muted : color::alpha(p.muted, 0.8f));
@@ -727,9 +792,124 @@ struct InspectorPanel : widget::OpaqueWidget {
 			nodalDrawText(vg, nodalEllipsize(vg, string::translate("Nodal.hint"), 10.5f, FONT_REGULAR, box.size.x - 28.f),
 				14.f, box.size.y - 16.f, 10.5f, FONT_REGULAR, p.muted);
 		}
-		else {
+		else if (tab == 1) {
 			nodalDrawText(vg, nodalEllipsize(vg, string::translate("Nodal.previewHint"), 10.5f, FONT_REGULAR, box.size.x - 28.f),
 				14.f, box.size.y - 16.f, 10.5f, FONT_REGULAR, p.muted);
+		}
+		else if (tab == 2) {
+			menuRows.clear();
+			menuBackRect = math::Rect();
+			ui::Menu* current = menuStack.empty() ? NULL : menuStack.back();
+			if (!current) {
+				nodalDrawText(vg, string::translate("Nodal.menuEmpty"), box.size.x * 0.5f, contentRect.pos.y + contentRect.size.y * 0.4f, 11.f, FONT_REGULAR, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			}
+			else {
+				float relY = 0.f;
+				if (menuStack.size() > 1)
+					relY += 32.f;
+				for (widget::Widget* child : current->children) {
+					if (!child || !child->visible)
+						continue;
+					MenuRow row;
+					if (dynamic_cast<ui::MenuSeparator*>(child)) {
+						row.type = 0;
+						row.entry = dynamic_cast<ui::MenuEntry*>(child);
+						row.rect = math::Rect(14.f, relY, box.size.x - 28.f, 9.f);
+						relY += 9.f;
+					}
+					else if (ui::MenuLabel* label = dynamic_cast<ui::MenuLabel*>(child)) {
+						row.type = 1;
+						row.entry = label;
+						row.text = label->text;
+						row.rect = math::Rect(14.f, relY, box.size.x - 28.f, 26.f);
+						relY += 26.f;
+					}
+					else if (ui::MenuItem* item = dynamic_cast<ui::MenuItem*>(child)) {
+						row.type = 2;
+						row.entry = item;
+						row.text = item->text;
+						row.rightText = item->rightText;
+						row.disabled = item->disabled;
+						row.rect = math::Rect(14.f, relY, box.size.x - 28.f, 30.f);
+						relY += 30.f;
+					}
+					else {
+						continue;
+					}
+					menuRows.push_back(row);
+				}
+				menuMaxScroll = std::max(0.f, relY - contentRect.size.y);
+				menuScroll = math::clamp(menuScroll, 0.f, menuMaxScroll);
+				for (MenuRow& row : menuRows)
+					row.rect.pos.y += contentRect.pos.y - menuScroll;
+				if (menuStack.size() > 1)
+					menuBackRect = math::Rect(14.f, contentRect.pos.y, box.size.x - 28.f, 28.f);
+
+				nvgSave(vg);
+				nvgScissor(vg, 0.f, contentRect.pos.y, contentRect.size.x, contentRect.size.y);
+				if (menuStack.size() > 1) {
+					bool hover = menuBackRect.contains(mouseLocal);
+					if (hover) {
+						nvgBeginPath(vg);
+						nvgRoundedRect(vg, RECT_ARGS(menuBackRect), 6.f);
+						nvgFillColor(vg, p.controlHover);
+						nvgFill(vg);
+					}
+					ui::drawIcon(vg, "arrow-left", math::Vec(menuBackRect.pos.x + 6.f, menuBackRect.pos.y + 7.f), 14.f, p.text);
+					std::string title = menuTitles.size() > 1 ? menuTitles.back() : "";
+					title = nodalEllipsize(vg, title, 11.5f, FONT_SEMIBOLD, menuBackRect.size.x - 86.f);
+					nodalDrawText(vg, title, menuBackRect.pos.x + 26.f, menuBackRect.pos.y + 14.f, 11.5f, FONT_SEMIBOLD, p.text);
+					nodalDrawText(vg, string::translate("Subpatch.back"), menuBackRect.pos.x + menuBackRect.size.x - 8.f, menuBackRect.pos.y + 14.f, 10.f, FONT_REGULAR, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+					nvgBeginPath(vg);
+					nvgMoveTo(vg, 14.f, menuBackRect.pos.y + 31.5f);
+					nvgLineTo(vg, box.size.x - 14.f, menuBackRect.pos.y + 31.5f);
+					nvgStrokeWidth(vg, 1.f);
+					nvgStrokeColor(vg, p.separator);
+					nvgStroke(vg);
+				}
+				bool anyRow = false;
+				for (const MenuRow& row : menuRows) {
+					if (row.rect.pos.y + row.rect.size.y < contentRect.pos.y || row.rect.pos.y > contentRect.pos.y + contentRect.size.y)
+						continue;
+					if (row.type == 0) {
+						nvgBeginPath(vg);
+						nvgMoveTo(vg, 14.f, row.rect.pos.y + 4.5f);
+						nvgLineTo(vg, box.size.x - 14.f, row.rect.pos.y + 4.5f);
+						nvgStrokeWidth(vg, 1.f);
+						nvgStrokeColor(vg, p.separator);
+						nvgStroke(vg);
+						anyRow = true;
+					}
+					else if (row.type == 1) {
+						std::string text = nodalEllipsize(vg, row.text, 10.5f, FONT_SEMIBOLD, box.size.x - 28.f);
+						nodalDrawText(vg, text, 14.f, row.rect.pos.y + 13.f, 10.5f, FONT_SEMIBOLD, p.muted);
+						anyRow = true;
+					}
+					else if (row.type == 2) {
+						bool hover = !row.disabled && row.rect.contains(mouseLocal);
+						if (hover) {
+							nvgBeginPath(vg);
+							nvgRoundedRect(vg, row.rect.pos.x, row.rect.pos.y + 1.f, row.rect.size.x, row.rect.size.y - 2.f, 6.f);
+							nvgFillColor(vg, p.controlHover);
+							nvgFill(vg);
+						}
+						float rightW = row.rightText.empty() ? 0.f : nodalMeasureText(vg, row.rightText, 10.5f, FONT_REGULAR) + 12.f;
+						float maxTextW = std::max(20.f, row.rect.size.x - 12.f - rightW);
+						std::string text = nodalEllipsize(vg, row.text, 12.f, FONT_MEDIUM, maxTextW);
+						NVGcolor textColor = row.disabled ? color::alpha(p.muted, 0.5f) : p.text;
+						nodalDrawText(vg, text, row.rect.pos.x + 6.f, row.rect.pos.y + 15.f, 12.f, FONT_MEDIUM, textColor);
+						if (!row.rightText.empty()) {
+							NVGcolor rightColor = row.disabled ? color::alpha(p.muted, 0.5f) : p.muted;
+							nodalDrawText(vg, row.rightText, row.rect.pos.x + row.rect.size.x - 6.f, row.rect.pos.y + 15.f, 10.5f, FONT_REGULAR, rightColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+						}
+						anyRow = true;
+					}
+				}
+				if (!anyRow && menuRows.empty()) {
+					nodalDrawText(vg, string::translate("Nodal.menuEmpty"), box.size.x * 0.5f, contentRect.pos.y + contentRect.size.y * 0.4f, 11.f, FONT_REGULAR, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				nvgRestore(vg);
+			}
 		}
 
 		Widget::draw(args);
@@ -801,6 +981,56 @@ struct InspectorPanel : widget::OpaqueWidget {
 				destroyPreviewWidget();
 			}
 			e.consume(this);
+			return;
+		}
+		if (tabMenuRect.contains(e.pos)) {
+			if (tab != 2) {
+				tab = 2;
+				destroyPreviewWidget();
+				menuNeedsRebuild = true;
+			}
+			e.consume(this);
+			return;
+		}
+		if (tab == 2) {
+			if (!contentRect.contains(e.pos))
+				return;
+			if (menuStack.size() > 1 && menuBackRect.contains(e.pos)) {
+				ui::Menu* child = menuStack.back();
+				menuStack.pop_back();
+				menuTitles.pop_back();
+				if (child) {
+					if (child->parent)
+						removeChild(child);
+					delete child;
+				}
+				menuRows.clear();
+				menuScroll = 0.f;
+				e.consume(this);
+				return;
+			}
+			for (const MenuRow& row : menuRows) {
+				if (row.type != 2 || row.disabled || !row.rect.contains(e.pos))
+					continue;
+				ui::MenuItem* item = dynamic_cast<ui::MenuItem*>(row.entry);
+				if (!item)
+					break;
+				e.consume(this);
+				ui::Menu* child = item->createChildMenu();
+				if (child) {
+					child->visible = false;
+					addChild(child);
+					menuStack.push_back(child);
+					menuTitles.push_back(item->text);
+					menuRows.clear();
+					menuScroll = 0.f;
+					return;
+				}
+				item->doAction(false);
+				menuNeedsRebuild = true;
+				menuRows.clear();
+				return;
+			}
 			return;
 		}
 		if (tab != 0 || customWidget)
@@ -886,6 +1116,11 @@ struct InspectorPanel : widget::OpaqueWidget {
 	}
 
 	void onHoverScroll(const HoverScrollEvent& e) override {
+		if (tab == 2) {
+			menuScroll = math::clamp(menuScroll - e.scrollDelta.y * 28.f, 0.f, menuMaxScroll);
+			e.consume(this);
+			return;
+		}
 		if (tab != 0 || customWidget || !target)
 			return;
 		scroll = math::clamp(scroll - e.scrollDelta.y * 28.f, 0.f, maxScroll);
@@ -1062,12 +1297,10 @@ struct NodalToolbar : widget::OpaqueWidget {
 
 struct NodalSubpatchPort {
 	int64_t vpId = 0;
-	PortWidget* pw = NULL;
+	std::vector<PortWidget*> pws;
 	math::Vec pos;
 	bool isInput = true;
 	std::string name;
-	int64_t moduleId = 0;
-	int portId = 0;
 };
 
 
@@ -1128,6 +1361,14 @@ struct SubpatchInspector : widget::OpaqueWidget {
 		math::Rect removeRect;
 	};
 	std::vector<PortRow> portRows;
+	struct TargetRow {
+		int64_t vpId = 0;
+		int64_t moduleId = 0;
+		int portId = 0;
+		math::Rect row;
+		math::Rect removeRect;
+	};
+	std::vector<TargetRow> targetRows;
 
 	static const NVGcolor* paletteColors() {
 		static const NVGcolor colors[] = {
@@ -1245,18 +1486,20 @@ struct SubpatchInspector : widget::OpaqueWidget {
 		nodalDrawText(vg, string::translate("Subpatch.ports"), x + 2.f, y + 8.f, 11.f, FONT_SEMIBOLD, p.text);
 		y += 22.f;
 		portRows.clear();
+		targetRows.clear();
 		float listTop = y;
+		float listLimit = box.size.y - 116.f;
 		for (auto& pair : sm.virtualPorts) {
 			const subpatch::VirtualPort& vp = pair.second;
 			if (vp.subpatchId != subpatchId)
 				continue;
-			if (y + 40.f > box.size.y - 120.f)
+			if (y + 26.f > listLimit)
 				break;
 			PortRow row;
 			row.vpId = vp.id;
-			row.row = math::Rect(x, y, w, 40.f);
-			row.nameRect = math::Rect(x + 26.f, y, w - 54.f, 22.f);
-			row.removeRect = math::Rect(x + w - 24.f, y + 2.f, 22.f, 22.f);
+			row.row = math::Rect(x, y, w, 24.f);
+			row.nameRect = math::Rect(x + 26.f, y, w - 54.f, 24.f);
+			row.removeRect = math::Rect(x + w - 24.f, y + 1.f, 22.f, 22.f);
 			portRows.push_back(row);
 
 			// Direction badge
@@ -1271,12 +1514,51 @@ struct SubpatchInspector : widget::OpaqueWidget {
 
 			std::string pname = nodalEllipsize(vg, vp.name, 11.f, FONT_MEDIUM, w - 60.f);
 			nodalDrawText(vg, pname, x + 26.f, y + 12.f, 11.f, FONT_MEDIUM, p.text);
-			// Target label
-			std::string target = string::f("Module %lld · port %d", (long long) vp.moduleId, vp.portId + 1);
-			target = nodalEllipsize(vg, target, 9.f, FONT_REGULAR, w - 34.f);
-			nodalDrawText(vg, target, x + 26.f, y + 28.f, 9.f, FONT_REGULAR, p.muted);
 			ui::drawIcon(vg, "x", math::Vec(row.removeRect.pos.x + 4.f, row.removeRect.pos.y + 4.f), 12.f, p.muted);
-			y += 42.f;
+			y += 25.f;
+
+			for (const subpatch::PortTarget& target : vp.targets) {
+				if (y + 18.f > listLimit)
+					break;
+				TargetRow tr;
+				tr.vpId = vp.id;
+				tr.moduleId = target.moduleId;
+				tr.portId = target.portId;
+				tr.row = math::Rect(x + 26.f, y, w - 26.f, 18.f);
+				tr.removeRect = math::Rect(x + w - 20.f, y + 1.f, 16.f, 16.f);
+				targetRows.push_back(tr);
+				std::string targetName;
+				if (APP && APP->engine) {
+					engine::Module* mod = APP->engine->getModule(target.moduleId);
+					if (mod) {
+						std::string modName = mod->model ? mod->model->name : "Module";
+						std::string portName = string::f("%d", target.portId + 1);
+						engine::PortInfo* info = NULL;
+						if (vp.isInput) {
+							if (target.portId >= 0 && target.portId < (int) mod->inputInfos.size())
+								info = mod->inputInfos[target.portId];
+						}
+						else {
+							if (target.portId >= 0 && target.portId < (int) mod->outputInfos.size())
+								info = mod->outputInfos[target.portId];
+						}
+						if (info && !info->getName().empty())
+							portName = info->getName();
+						targetName = modName + " · " + portName;
+					}
+				}
+				if (targetName.empty())
+					targetName = string::f("Module %lld · port %d", (long long) target.moduleId, target.portId + 1);
+				targetName = nodalEllipsize(vg, targetName, 9.f, FONT_REGULAR, w - 66.f);
+				nvgBeginPath(vg);
+				nvgCircle(vg, x + 32.f, y + 9.f, 2.f);
+				nvgFillColor(vg, p.muted);
+				nvgFill(vg);
+				nodalDrawText(vg, targetName, x + 40.f, y + 9.f, 9.f, FONT_REGULAR, p.muted);
+				ui::drawIcon(vg, "x", math::Vec(tr.removeRect.pos.x + 2.f, tr.removeRect.pos.y + 2.f), 10.f, color::alpha(p.muted, 0.8f));
+				y += 19.f;
+			}
+			y += 4.f;
 		}
 		if (portRows.empty())
 			nodalDrawText(vg, string::translate("Subpatch.noPorts"), x + 2.f, y + 8.f, 10.f, FONT_REGULAR, p.muted);
@@ -1325,6 +1607,12 @@ struct SubpatchInspector : widget::OpaqueWidget {
 		if (collapseRect.contains(pos)) {
 			subpatch::setSubpatchCollapsedAction(subpatchId, !it->second.collapsed);
 			return;
+		}
+		for (const TargetRow& row : targetRows) {
+			if (row.removeRect.contains(pos)) {
+				subpatch::removeVirtualPortTargetAction(row.vpId, row.moduleId, row.portId);
+				return;
+			}
 		}
 		for (const PortRow& row : portRows) {
 			if (row.removeRect.contains(pos)) {
@@ -1400,7 +1688,7 @@ struct NodalView : widget::OpaqueWidget {
 	std::map<PortWidget*, math::Vec> portPositions;
 	std::map<ModuleWidget*, NodalNode*> nodeByModule;
 	std::map<int64_t, math::Vec> virtualPortPositions;
-	std::map<int64_t, PortWidget*> virtualPortTargets;
+	std::map<int64_t, std::vector<PortWidget*>> virtualPortTargets;
 	std::map<int64_t, math::Rect> allModuleRects;
 	std::set<int64_t> visibleModuleIds;
 	bool layoutValid = false;
@@ -1463,6 +1751,9 @@ struct NodalView : widget::OpaqueWidget {
 	bool cableStartOverrideValid = false;
 	math::Vec cableStartOverrideWorld;
 	bool cableHoverIsPreview = false;
+	int64_t cableOriginVirtualPort = 0;
+	std::vector<PortWidget*> cableOriginTargets;
+	int64_t cableHoverVirtualPort = 0;
 
 	ModuleWidget* pressedNode = NULL;
 	float lastNodeClickTime = -INFINITY;
@@ -2201,24 +2492,34 @@ struct NodalView : widget::OpaqueWidget {
 				std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(sm, sid, isInput);
 				struct Item {
 					const subpatch::VirtualPort* vp;
-					PortWidget* pw;
+					std::vector<PortWidget*> pws;
 					float y;
 				};
 				std::vector<Item> items;
 				for (const subpatch::VirtualPort* vp : vps) {
-					ModuleWidget* mw = rack->getModule(vp->moduleId);
-					if (!mw)
-						continue;
-					PortWidget* pw = isInput ? mw->getInput(vp->portId) : mw->getOutput(vp->portId);
-					if (!pw)
-						continue;
 					Item item;
 					item.vp = vp;
-					item.pw = pw;
 					item.y = (sp.rect.pos.y + kHeaderH + sp.rect.pos.y + sp.rect.size.y) * 0.5f;
-					auto pp = portPositions.find(pw);
-					if (pp != portPositions.end() && !sp.collapsed)
-						item.y = pp->second.y;
+					float sumY = 0.f;
+					int count = 0;
+					for (const subpatch::PortTarget& target : vp->targets) {
+						ModuleWidget* mw = rack->getModule(target.moduleId);
+						if (!mw)
+							continue;
+						PortWidget* pw = isInput ? mw->getInput(target.portId) : mw->getOutput(target.portId);
+						if (!pw)
+							continue;
+						item.pws.push_back(pw);
+						auto pp = portPositions.find(pw);
+						if (pp != portPositions.end() && !sp.collapsed) {
+							sumY += pp->second.y;
+							count++;
+						}
+					}
+					if (item.pws.empty())
+						continue;
+					if (count > 0)
+						item.y = sumY / (float) count;
 					items.push_back(item);
 				}
 				int n = (int) items.size();
@@ -2251,11 +2552,9 @@ struct NodalView : widget::OpaqueWidget {
 				for (int i = 0; i < n; i++) {
 					NodalSubpatchPort port;
 					port.vpId = items[i].vp->id;
-					port.pw = items[i].pw;
+					port.pws = items[i].pws;
 					port.isInput = isInput;
 					port.name = items[i].vp->name;
-					port.moduleId = items[i].vp->moduleId;
-					port.portId = items[i].vp->portId;
 					port.pos = math::Vec(isInput ? sp.rect.pos.x : sp.rect.pos.x + sp.rect.size.x, items[i].y);
 					sp.ports.push_back(port);
 				}
@@ -2283,7 +2582,7 @@ struct NodalView : widget::OpaqueWidget {
 		for (const NodalSubpatch& sp : subpatchNodes) {
 			for (const NodalSubpatchPort& port : sp.ports) {
 				virtualPortPositions[port.vpId] = port.pos;
-				virtualPortTargets[port.vpId] = port.pw;
+				virtualPortTargets[port.vpId] = port.pws;
 			}
 		}
 
@@ -2334,7 +2633,7 @@ struct NodalView : widget::OpaqueWidget {
 						*isInputOut = port.isInput;
 					if (nameOut)
 						*nameOut = port.name;
-					return port.pw;
+					return port.pws.empty() ? NULL : port.pws.front();
 				}
 			}
 		}
@@ -2575,6 +2874,9 @@ struct NodalView : widget::OpaqueWidget {
 		cableStartOverrideValid = false;
 		cableHoverIsPreview = false;
 		cableHoverVirtualValid = false;
+		cableOriginVirtualPort = 0;
+		cableOriginTargets.clear();
+		cableHoverVirtualPort = 0;
 	}
 
 	void pushCableHistory() {
@@ -2594,16 +2896,35 @@ struct NodalView : widget::OpaqueWidget {
 		cableHistory = NULL;
 	}
 
+	std::vector<PortWidget*> virtualPortTargetWidgets(int64_t vpId, engine::Port::Type type) {
+		std::vector<PortWidget*> out;
+		if (vpId <= 0 || !APP || !APP->scene || !APP->scene->rack)
+			return out;
+		subpatch::Manager& sm = subpatch::get();
+		subpatch::VirtualPort* vp = subpatch::findVirtualPortById(sm, vpId);
+		if (!vp)
+			return out;
+		for (const subpatch::PortTarget& target : vp->targets) {
+			ModuleWidget* mw = APP->scene->rack->getModule(target.moduleId);
+			if (!mw)
+				continue;
+			PortWidget* pw = (type == engine::Port::INPUT) ? mw->getInput(target.portId) : mw->getOutput(target.portId);
+			if (pw && pw->type == type)
+				out.push_back(pw);
+		}
+		return out;
+	}
+
 	void beginCableDrag(PortWidget* port) {
 		RackWidget* rack = APP->scene->rack;
 		cableHistory = new history::ComplexAction;
 		cableHistory->name = string::translate("PortWidget.history.moveCable");
+		cableOriginVirtualPort = 0;
+		cableOriginTargets.clear();
 
 		int mods = APP->window->getMods();
 		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
 		CableWidget* existing = forceNew ? NULL : rack->getTopCable(port);
-
-		cableMissingType = (port->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
 
 		if (existing) {
 			history::CableRemove* h = new history::CableRemove;
@@ -2620,7 +2941,59 @@ struct NodalView : widget::OpaqueWidget {
 			rack->addCable(cw);
 			cableWidget = cw;
 		}
+		// Determine the actual missing endpoint type from the fixed endpoint
+		if (cableWidget && cableWidget->outputPort && !cableWidget->inputPort)
+			cableMissingType = engine::Port::INPUT;
+		else if (cableWidget && cableWidget->inputPort && !cableWidget->outputPort)
+			cableMissingType = engine::Port::OUTPUT;
+		else
+			cableMissingType = (port->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
 		cableOriginPort = port;
+		cableDragStarted = true;
+		cableHoverPort = NULL;
+	}
+
+	void beginVirtualCableDrag(int64_t vpId) {
+		RackWidget* rack = APP->scene->rack;
+		subpatch::VirtualPort* vp = subpatch::findVirtualPortById(subpatch::get(), vpId);
+		if (!vp || !rack)
+			return;
+		engine::Port::Type portType = vp->isInput ? engine::Port::INPUT : engine::Port::OUTPUT;
+		std::vector<PortWidget*> targets = virtualPortTargetWidgets(vpId, portType);
+		if (targets.empty())
+			return;
+		cableHistory = new history::ComplexAction;
+		cableHistory->name = string::translate("PortWidget.history.moveCable");
+		int mods = APP->window->getMods();
+		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
+		NVGcolor color = rack->getNextCableColor();
+		if (!forceNew) {
+			bool foundColor = false;
+			for (PortWidget* pw : targets) {
+				for (CableWidget* cw : rack->getCompleteCablesOnPort(pw)) {
+					if (!cw)
+						continue;
+					if (!foundColor) {
+						color = cw->color;
+						foundColor = true;
+					}
+					history::CableRemove* h = new history::CableRemove;
+					h->setCable(cw);
+					cableHistory->push(h);
+					rack->removeCable(cw);
+					delete cw;
+				}
+			}
+		}
+		CableWidget* cw = new CableWidget;
+		cw->color = color;
+		cw->getPort(portType) = targets.front();
+		rack->addCable(cw);
+		cableWidget = cw;
+		cableOriginVirtualPort = vpId;
+		cableOriginTargets = targets;
+		cableMissingType = (portType == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
+		cableOriginPort = targets.front();
 		cableDragStarted = true;
 		cableHoverPort = NULL;
 	}
@@ -2631,30 +3004,64 @@ struct NodalView : widget::OpaqueWidget {
 			return;
 		}
 		RackWidget* rack = APP->scene->rack;
-		bool attached = false;
-		if (cableWidget && cableHoverPort && cableWidget->getPort(cableMissingType) == NULL) {
-			PortWidget* outputPort = (cableMissingType == engine::Port::OUTPUT) ? cableHoverPort : cableWidget->getPort(engine::Port::OUTPUT);
-			PortWidget* inputPort = (cableMissingType == engine::Port::INPUT) ? cableHoverPort : cableWidget->getPort(engine::Port::INPUT);
-			if (outputPort && inputPort && !rack->getCable(outputPort, inputPort)) {
-				cableWidget->getPort(cableMissingType) = cableHoverPort;
-				cableWidget->updateCable();
-				if (cableWidget->isComplete()) {
-					history::CableAdd* h = new history::CableAdd;
-					h->setCable(cableWidget);
-					cableHistory->push(h);
-					attached = true;
+		NVGcolor color = cableWidget ? cableWidget->color : rack->getNextCableColor();
+
+		// Resolve fixed and destination port groups
+		std::vector<PortWidget*> fixedPorts;
+		if (cableOriginVirtualPort > 0) {
+			fixedPorts = cableOriginTargets;
+		}
+		else if (cableWidget) {
+			PortWidget* fixed = (cableMissingType == engine::Port::INPUT) ? cableWidget->outputPort : cableWidget->inputPort;
+			if (fixed)
+				fixedPorts.push_back(fixed);
+		}
+
+		std::vector<PortWidget*> destPorts;
+		if (cableHoverVirtualPort > 0)
+			destPorts = virtualPortTargetWidgets(cableHoverVirtualPort, cableMissingType);
+		else if (cableHoverPort && cableHoverPort->type == cableMissingType)
+			destPorts.push_back(cableHoverPort);
+
+		struct Pair {
+			PortWidget* out;
+			PortWidget* in;
+		};
+		std::vector<Pair> pairs;
+		if (cableMissingType == engine::Port::INPUT) {
+			for (PortWidget* out : fixedPorts) {
+				for (PortWidget* in : destPorts) {
+					if (out && in && out->type == engine::Port::OUTPUT && in->type == engine::Port::INPUT && !rack->getCable(out, in))
+						pairs.push_back({out, in});
 				}
 			}
 		}
-		if (!attached) {
-			// Remove incomplete or rejected cable
-			if (cableWidget) {
-				rack->removeCable(cableWidget);
-				delete cableWidget;
-				cableWidget = NULL;
+		else {
+			for (PortWidget* out : destPorts) {
+				for (PortWidget* in : fixedPorts) {
+					if (out && in && out->type == engine::Port::OUTPUT && in->type == engine::Port::INPUT && !rack->getCable(out, in))
+						pairs.push_back({out, in});
+				}
 			}
 		}
-		cableWidget = NULL;
+
+		// Remove temporary / grabbed cable widget
+		if (cableWidget) {
+			rack->removeCable(cableWidget);
+			delete cableWidget;
+			cableWidget = NULL;
+		}
+		for (const Pair& pair : pairs) {
+			CableWidget* cw = new CableWidget;
+			cw->color = color;
+			cw->outputPort = pair.out;
+			cw->inputPort = pair.in;
+			rack->addCable(cw);
+			cw->updateCable();
+			history::CableAdd* h = new history::CableAdd;
+			h->setCable(cw);
+			cableHistory->push(h);
+		}
 		pushCableHistory();
 		draggingCableReset();
 	}
@@ -3219,17 +3626,26 @@ struct NodalView : widget::OpaqueWidget {
 			nvgSave(vg);
 			nvgGlobalAlpha(vg, sp.dimmed ? 0.35f : 1.f);
 			for (const NodalSubpatchPort& port : sp.ports) {
-				bool hovered = (port.vpId == hoveredVirtualPort) ||
-					(cableHoverVirtualValid && cableHoverPort && cableHoverPort == port.pw);
-				if (hovered && port.pw && !sp.collapsed) {
-					auto pp = portPositions.find(port.pw);
-					if (pp != portPositions.end()) {
-						nvgBeginPath(vg);
-						nvgMoveTo(vg, VEC_ARGS(port.pos));
-						nvgLineTo(vg, VEC_ARGS(pp->second));
-						nvgStrokeWidth(vg, hovered ? 1.6f : 1.f);
-						nvgStrokeColor(vg, color::alpha(c, hovered ? 0.8f : 0.35f));
-						nvgStroke(vg);
+				bool hovered = (port.vpId == hoveredVirtualPort);
+				if (!hovered && cableHoverVirtualValid && cableHoverPort) {
+					for (PortWidget* pw : port.pws) {
+						if (pw == cableHoverPort) {
+							hovered = true;
+							break;
+						}
+					}
+				}
+				if (hovered && !sp.collapsed) {
+					for (PortWidget* pw : port.pws) {
+						auto pp = portPositions.find(pw);
+						if (pp != portPositions.end()) {
+							nvgBeginPath(vg);
+							nvgMoveTo(vg, VEC_ARGS(port.pos));
+							nvgLineTo(vg, VEC_ARGS(pp->second));
+							nvgStrokeWidth(vg, 1.4f);
+							nvgStrokeColor(vg, color::alpha(c, 0.75f));
+							nvgStroke(vg);
+						}
 					}
 				}
 				// Label background
@@ -3344,16 +3760,14 @@ struct NodalView : widget::OpaqueWidget {
 			}
 			if (port && port->module) {
 				int64_t subId = subpatch::deepestSubpatchForModule(sm, port->module->id);
-				if (subId != 0 && !subpatch::findVirtualPort(sm, subId, port->module->id, port->portId, portIsInput)) {
+				if (subId != 0) {
 					e.consume(this);
 					int64_t moduleId = port->module->id;
 					int portId = port->portId;
 					bool isInput = portIsInput;
 					ui::Menu* menu = createMenu();
 					menu->addChild(createMenuLabel(port->getPortInfo() ? port->getPortInfo()->getFullName() : ""));
-					menu->addChild(createMenuItem(string::translate("Subpatch.exposePort"), "", [subId, moduleId, portId, isInput]() {
-						subpatch::addVirtualPortAction(subId, moduleId, portId, isInput);
-					}));
+					appendVirtualPortMenu(menu, subId, moduleId, portId, isInput);
 					return;
 				}
 			}
@@ -3601,8 +4015,11 @@ struct NodalView : widget::OpaqueWidget {
 		if (dragMode == DRAG_CABLE) {
 			if (!cableDragStarted) {
 				if (pressedPort && mousePos.minus(pressedPortPos).norm() > 4.f) {
-					beginCableDrag(pressedPort);
-					if (pressedVirtualPort > 0 && virtualPortPositions.count(pressedVirtualPort)) {
+					if (pressedVirtualPort > 0 && subpatch::findVirtualPortById(subpatch::get(), pressedVirtualPort))
+						beginVirtualCableDrag(pressedVirtualPort);
+					else
+						beginCableDrag(pressedPort);
+					if (cableDragStarted && pressedVirtualPort > 0 && virtualPortPositions.count(pressedVirtualPort)) {
 						cableStartOverrideWorld = virtualPortPositions[pressedVirtualPort];
 						cableStartOverrideValid = true;
 					}
@@ -3629,6 +4046,7 @@ struct NodalView : widget::OpaqueWidget {
 				cableHoverPort = hovered;
 				cableHoverIsPreview = hoveredPreview;
 				cableHoverVirtualValid = false;
+				cableHoverVirtualPort = (hovered && hoveredVirtual) ? hoveredVp : 0;
 				if (hovered && hoveredVirtual) {
 					auto it = virtualPortPositions.find(hoveredVp);
 					if (it != virtualPortPositions.end()) {

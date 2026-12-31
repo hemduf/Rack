@@ -30,13 +30,18 @@ struct Info {
 };
 
 
+struct PortTarget {
+	int64_t moduleId = 0;
+	int portId = 0;
+};
+
+
 struct VirtualPort {
 	int64_t id = 0;
 	int64_t subpatchId = 0;
 	std::string name;
 	bool isInput = true;
-	int64_t moduleId = 0;
-	int portId = 0;
+	std::vector<PortTarget> targets;
 };
 
 
@@ -90,8 +95,12 @@ void moveSubtreeNodal(Manager& m, RackWidget* rack, int64_t subpatchId, math::Ve
 
 VirtualPort* addVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput, const std::string& name = "");
 void removeVirtualPort(Manager& m, int64_t virtualPortId);
+bool virtualPortContains(const VirtualPort& vp, int64_t moduleId, int portId);
 VirtualPort* findVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput);
 VirtualPort* findVirtualPortById(Manager& m, int64_t virtualPortId);
+VirtualPort* findVirtualPortContaining(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput);
+bool addVirtualPortTarget(Manager& m, int64_t virtualPortId, int64_t moduleId, int portId);
+void removeVirtualPortTarget(Manager& m, int64_t virtualPortId, int64_t moduleId, int portId);
 std::vector<const VirtualPort*> virtualPortsFor(Manager& m, int64_t subpatchId, bool isInput);
 int64_t boundaryVirtualPortForCable(Manager& m, engine::Cable* cable, int64_t moduleId, int portId, bool isInput);
 std::string uniquePortName(Manager& m, int64_t subpatchId, const std::string& base);
@@ -126,6 +135,8 @@ void setSubpatchColorAction(int64_t subpatchId, NVGcolor color);
 void setSubpatchCollapsedAction(int64_t subpatchId, bool collapsed);
 void setSubpatchPosAction(int64_t subpatchId, math::Vec pos);
 void addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool isInput);
+void addVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId);
+void removeVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId);
 void removeVirtualPortAction(int64_t virtualPortId);
 void renameVirtualPortAction(int64_t virtualPortId, const std::string& name);
 void moveSelectionIntoSubpatchAction(RackWidget* rack, int64_t parentId, math::Vec nodalDelta = math::Vec(0.f, 0.f));

@@ -656,19 +656,36 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 				json_array_foreach(portsJ, pi, portJ) {
 					if (!json_is_object(portJ))
 						continue;
-					int64_t oldModuleId = json_integer_value(json_object_get(portJ, "moduleId"));
-					auto nmIt = newModules.find(oldModuleId);
-					if (nmIt == newModules.end() || !nmIt->second->module)
-						continue;
 					subpatch::VirtualPort vp;
 					vp.id = sm.nextId++;
 					vp.subpatchId = newId;
 					json_t* pnameJ = json_object_get(portJ, "name");
 					vp.name = pnameJ && json_is_string(pnameJ) ? json_string_value(pnameJ) : "Port";
 					vp.isInput = json_is_true(json_object_get(portJ, "isInput"));
-					vp.moduleId = nmIt->second->module->id;
-					vp.portId = (int) json_integer_value(json_object_get(portJ, "portId"));
-					sm.virtualPorts[vp.id] = vp;
+					auto addTarget = [&](int64_t oldModuleId, int portId) {
+						auto nmIt = newModules.find(oldModuleId);
+						if (nmIt == newModules.end() || !nmIt->second->module)
+							return;
+						subpatch::PortTarget target;
+						target.moduleId = nmIt->second->module->id;
+						target.portId = portId;
+						vp.targets.push_back(target);
+					};
+					json_t* targetsJ = json_object_get(portJ, "targets");
+					if (targetsJ && json_is_array(targetsJ)) {
+						size_t ti;
+						json_t* targetJ;
+						json_array_foreach(targetsJ, ti, targetJ) {
+							if (!json_is_object(targetJ))
+								continue;
+							addTarget(json_integer_value(json_object_get(targetJ, "moduleId")), (int) json_integer_value(json_object_get(targetJ, "portId")));
+						}
+					}
+					else {
+						addTarget(json_integer_value(json_object_get(portJ, "moduleId")), (int) json_integer_value(json_object_get(portJ, "portId")));
+					}
+					if (!vp.targets.empty())
+						sm.virtualPorts[vp.id] = vp;
 				}
 			}
 		}
@@ -858,7 +875,14 @@ void RackWidget::removeModule(ModuleWidget* m) {
 		int64_t moduleId = m->module->id;
 		sm.moduleParent.erase(moduleId);
 		for (auto it = sm.virtualPorts.begin(); it != sm.virtualPorts.end();) {
-			if (it->second.moduleId == moduleId) {
+			subpatch::VirtualPort& vp = it->second;
+			for (auto tit = vp.targets.begin(); tit != vp.targets.end();) {
+				if (tit->moduleId == moduleId)
+					tit = vp.targets.erase(tit);
+				else
+					++tit;
+			}
+			if (vp.targets.empty()) {
 				sm.jackPositions.erase(it->first);
 				it = sm.virtualPorts.erase(it);
 			}
@@ -1287,8 +1311,18 @@ json_t* RackWidget::selectionToJson(bool cables) {
 				json_t* portJ = json_object();
 				json_object_set_new(portJ, "name", json_string(vp.name.c_str()));
 				json_object_set_new(portJ, "isInput", json_boolean(vp.isInput));
-				json_object_set_new(portJ, "moduleId", json_integer(vp.moduleId));
-				json_object_set_new(portJ, "portId", json_integer(vp.portId));
+				json_t* targetsJ = json_array();
+				for (const subpatch::PortTarget& t : vp.targets) {
+					json_t* targetJ = json_object();
+					json_object_set_new(targetJ, "moduleId", json_integer(t.moduleId));
+					json_object_set_new(targetJ, "portId", json_integer(t.portId));
+					json_array_append_new(targetsJ, targetJ);
+				}
+				json_object_set_new(portJ, "targets", targetsJ);
+				if (!vp.targets.empty()) {
+					json_object_set_new(portJ, "moduleId", json_integer(vp.targets.front().moduleId));
+					json_object_set_new(portJ, "portId", json_integer(vp.targets.front().portId));
+				}
 				json_array_append_new(portsJ, portJ);
 			}
 			json_object_set_new(subJ, "ports", portsJ);

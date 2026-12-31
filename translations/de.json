@@ -463,5 +463,11 @@
 	"Subpatch.inspector": "Unter-Patch",
 	"Subpatch.ports": "Virtuelle Ports",
 	"Subpatch.noPorts": "Keine virtuellen Ports",
-	"Subpatch.stats": "%d Module · %d Unter-Patches · %d Ports"
+	"Subpatch.stats": "%d Module · %d Unter-Patches · %d Ports",
+	"Nodal.menu": "Menü",
+	"Nodal.menuEmpty": "Keine Menüoptionen für dieses Modul",
+	"Subpatch.newVirtualPort": "Neuer virtueller Port",
+	"Subpatch.removeFromPort": "Aus virtuellem Port „%s“ entfernen",
+	"Subpatch.history.addPortTarget": "Ziel zu virtuellem Port hinzufügen",
+	"Subpatch.history.removePortTarget": "Ziel aus virtuellem Port entfernen"
 }

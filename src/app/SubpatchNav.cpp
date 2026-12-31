@@ -8,6 +8,8 @@
 #include <ui/MenuItem.hpp>
 #include <ui/MenuSeparator.hpp>
 #include <ui/Tooltip.hpp>
+#include <ui/Menu.hpp>
+#include <ui/MenuItem.hpp>
 #include <helpers.hpp>
 #include <color.hpp>
 #include <context.hpp>
@@ -472,6 +474,38 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 		OpaqueWidget::onHide(e);
 	}
 };
+
+
+void appendVirtualPortMenu(ui::Menu* menu, int64_t subpatchId, int64_t moduleId, int portId, bool isInput) {
+	if (subpatchId == 0)
+		return;
+	subpatch::Manager& sm = subpatch::get();
+	subpatch::VirtualPort* existing = subpatch::findVirtualPort(sm, subpatchId, moduleId, portId, isInput);
+	if (existing) {
+		int64_t vpId = existing->id;
+		std::string name = existing->name;
+		menu->addChild(createMenuItem(string::f(string::translate("Subpatch.removeFromPort"), name.c_str()), "", [vpId, moduleId, portId]() {
+			subpatch::removeVirtualPortTargetAction(vpId, moduleId, portId);
+		}));
+		return;
+	}
+	menu->addChild(createSubmenuItem(string::translate("Subpatch.exposePort"), "", [subpatchId, moduleId, portId, isInput](ui::Menu* submenu) {
+		submenu->addChild(createMenuItem(string::translate("Subpatch.newVirtualPort"), "", [subpatchId, moduleId, portId, isInput]() {
+			subpatch::addVirtualPortAction(subpatchId, moduleId, portId, isInput);
+		}));
+		subpatch::Manager& m = subpatch::get();
+		std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(m, subpatchId, isInput);
+		for (const subpatch::VirtualPort* vp : vps) {
+			if (subpatch::virtualPortContains(*vp, moduleId, portId))
+				continue;
+			int64_t vpId = vp->id;
+			std::string name = vp->name;
+			submenu->addChild(createMenuItem(name, "", [vpId, moduleId, portId]() {
+				subpatch::addVirtualPortTargetAction(vpId, moduleId, portId);
+			}));
+		}
+	}));
+}
 
 
 widget::Widget* createSubpatchNavBar() {

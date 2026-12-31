@@ -463,5 +463,11 @@
 	"Subpatch.inspector": "子补丁",
 	"Subpatch.ports": "虚拟端口",
 	"Subpatch.noPorts": "无虚拟端口",
-	"Subpatch.stats": "%d 个模块 · %d 个子补丁 · %d 个端口"
+	"Subpatch.stats": "%d 个模块 · %d 个子补丁 · %d 个端口",
+	"Nodal.menu": "菜单",
+	"Nodal.menuEmpty": "此模块没有菜单选项",
+	"Subpatch.newVirtualPort": "新建虚拟端口",
+	"Subpatch.removeFromPort": "从虚拟端口“%s”移除",
+	"Subpatch.history.addPortTarget": "向虚拟端口添加目标",
+	"Subpatch.history.removePortTarget": "从虚拟端口移除目标"
 }

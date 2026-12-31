@@ -463,5 +463,11 @@
 	"Subpatch.inspector": "サブパッチ",
 	"Subpatch.ports": "仮想ポート",
 	"Subpatch.noPorts": "仮想ポートなし",
-	"Subpatch.stats": "%d モジュール · %d サブパッチ · %d ポート"
+	"Subpatch.stats": "%d モジュール · %d サブパッチ · %d ポート",
+	"Nodal.menu": "メニュー",
+	"Nodal.menuEmpty": "このモジュールにメニュー オプションはありません",
+	"Subpatch.newVirtualPort": "新しい仮想ポート",
+	"Subpatch.removeFromPort": "仮想ポート「%s」から削除",
+	"Subpatch.history.addPortTarget": "仮想ポートにターゲットを追加",
+	"Subpatch.history.removePortTarget": "仮想ポートからターゲットを削除"
 }

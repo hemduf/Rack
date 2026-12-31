@@ -324,13 +324,27 @@ static std::string basePortName(int64_t moduleId, int portId, bool isInput) {
 }
 
 
+bool virtualPortContains(const VirtualPort& vp, int64_t moduleId, int portId) {
+	for (const PortTarget& t : vp.targets) {
+		if (t.moduleId == moduleId && t.portId == portId)
+			return true;
+	}
+	return false;
+}
+
+
 VirtualPort* findVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput) {
 	for (auto& pair : m.virtualPorts) {
 		VirtualPort& vp = pair.second;
-		if (vp.subpatchId == subpatchId && vp.moduleId == moduleId && vp.portId == portId && vp.isInput == isInput)
+		if (vp.subpatchId == subpatchId && vp.isInput == isInput && virtualPortContains(vp, moduleId, portId))
 			return &vp;
 	}
 	return NULL;
+}
+
+
+VirtualPort* findVirtualPortContaining(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput) {
+	return findVirtualPort(m, subpatchId, moduleId, portId, isInput);
 }
 
 
@@ -348,13 +362,66 @@ VirtualPort* addVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, in
 	VirtualPort vp;
 	vp.id = m.nextId++;
 	vp.subpatchId = subpatchId;
-	vp.moduleId = moduleId;
-	vp.portId = portId;
 	vp.isInput = isInput;
+	PortTarget target;
+	target.moduleId = moduleId;
+	target.portId = portId;
+	vp.targets.push_back(target);
 	vp.name = uniquePortName(m, subpatchId, name.empty() ? basePortName(moduleId, portId, isInput) : name);
 	m.virtualPorts[vp.id] = vp;
 	touch(m);
 	return &m.virtualPorts[vp.id];
+}
+
+
+bool addVirtualPortTarget(Manager& m, int64_t virtualPortId, int64_t moduleId, int portId) {
+	auto it = m.virtualPorts.find(virtualPortId);
+	if (it == m.virtualPorts.end())
+		return false;
+	VirtualPort& vp = it->second;
+	if (virtualPortContains(vp, moduleId, portId))
+		return true;
+	// A physical port can only belong to one virtual port of the same subpatch/direction.
+	if (findVirtualPort(m, vp.subpatchId, moduleId, portId, vp.isInput))
+		return false;
+	if (APP && APP->engine) {
+		engine::Module* module = APP->engine->getModule(moduleId);
+		if (!module)
+			return false;
+		if (vp.isInput) {
+			if (portId < 0 || portId >= (int) module->inputInfos.size())
+				return false;
+		}
+		else {
+			if (portId < 0 || portId >= (int) module->outputInfos.size())
+				return false;
+		}
+	}
+	PortTarget target;
+	target.moduleId = moduleId;
+	target.portId = portId;
+	vp.targets.push_back(target);
+	touch(m);
+	return true;
+}
+
+
+void removeVirtualPortTarget(Manager& m, int64_t virtualPortId, int64_t moduleId, int portId) {
+	auto it = m.virtualPorts.find(virtualPortId);
+	if (it == m.virtualPorts.end())
+		return;
+	VirtualPort& vp = it->second;
+	for (auto tit = vp.targets.begin(); tit != vp.targets.end(); ++tit) {
+		if (tit->moduleId == moduleId && tit->portId == portId) {
+			vp.targets.erase(tit);
+			break;
+		}
+	}
+	if (vp.targets.empty()) {
+		m.jackPositions.erase(virtualPortId);
+		m.virtualPorts.erase(it);
+	}
+	touch(m);
 }
 
 
@@ -382,8 +449,15 @@ std::vector<const VirtualPort*> virtualPortsFor(Manager& m, int64_t subpatchId, 
 void pruneInvalidPorts(Manager& m) {
 	for (auto it = m.virtualPorts.begin(); it != m.virtualPorts.end();) {
 		VirtualPort& vp = it->second;
-		bool moduleExists = !APP || !APP->engine || APP->engine->getModule(vp.moduleId) != NULL;
-		if (!m.subpatches.count(vp.subpatchId) || !moduleExists || !isModuleInSubtree(m, vp.moduleId, vp.subpatchId)) {
+		bool subExists = m.subpatches.count(vp.subpatchId) > 0;
+		for (auto tit = vp.targets.begin(); tit != vp.targets.end();) {
+			bool moduleExists = !APP || !APP->engine || APP->engine->getModule(tit->moduleId) != NULL;
+			if (!subExists || !moduleExists || !isModuleInSubtree(m, tit->moduleId, vp.subpatchId))
+				tit = vp.targets.erase(tit);
+			else
+				++tit;
+		}
+		if (vp.targets.empty()) {
 			m.jackPositions.erase(it->first);
 			it = m.virtualPorts.erase(it);
 		}
@@ -397,13 +471,20 @@ void pruneInvalidPorts(Manager& m) {
 static void pruneInvalidPortsFor(Manager& m, int64_t subId) {
 	for (auto it = m.virtualPorts.begin(); it != m.virtualPorts.end();) {
 		VirtualPort& vp = it->second;
-		if (vp.subpatchId == subId && !isModuleInSubtree(m, vp.moduleId, subId)) {
-			m.jackPositions.erase(it->first);
-			it = m.virtualPorts.erase(it);
+		if (vp.subpatchId == subId) {
+			for (auto tit = vp.targets.begin(); tit != vp.targets.end();) {
+				if (!isModuleInSubtree(m, tit->moduleId, subId))
+					tit = vp.targets.erase(tit);
+				else
+					++tit;
+			}
+			if (vp.targets.empty()) {
+				m.jackPositions.erase(it->first);
+				it = m.virtualPorts.erase(it);
+				continue;
+			}
 		}
-		else {
-			++it;
-		}
+		++it;
 	}
 }
 
@@ -722,8 +803,18 @@ static json_t* infoToJson(const Info& info, Manager& m) {
 		json_object_set_new(portJ, "id", json_integer(vp.id));
 		json_object_set_new(portJ, "name", json_string(vp.name.c_str()));
 		json_object_set_new(portJ, "isInput", json_boolean(vp.isInput));
-		json_object_set_new(portJ, "moduleId", json_integer(vp.moduleId));
-		json_object_set_new(portJ, "portId", json_integer(vp.portId));
+		json_t* targetsJ = json_array();
+		for (const PortTarget& t : vp.targets) {
+			json_t* targetJ = json_object();
+			json_object_set_new(targetJ, "moduleId", json_integer(t.moduleId));
+			json_object_set_new(targetJ, "portId", json_integer(t.portId));
+			json_array_append_new(targetsJ, targetJ);
+		}
+		json_object_set_new(portJ, "targets", targetsJ);
+		if (!vp.targets.empty()) {
+			json_object_set_new(portJ, "moduleId", json_integer(vp.targets.front().moduleId));
+			json_object_set_new(portJ, "portId", json_integer(vp.targets.front().portId));
+		}
 		json_array_append_new(portsJ, portJ);
 	}
 	json_object_set_new(obj, "ports", portsJ);
@@ -824,8 +915,29 @@ void fromJson(Manager& m, json_t* rootJ) {
 					json_t* pnameJ = json_object_get(portJ, "name");
 					vp.name = pnameJ && json_is_string(pnameJ) ? json_string_value(pnameJ) : "Port";
 					vp.isInput = json_is_true(json_object_get(portJ, "isInput"));
-					vp.moduleId = json_integer_value(json_object_get(portJ, "moduleId"));
-					vp.portId = json_integer_value(json_object_get(portJ, "portId"));
+					json_t* targetsJ = json_object_get(portJ, "targets");
+					if (targetsJ && json_is_array(targetsJ)) {
+						size_t ti;
+						json_t* targetJ;
+						json_array_foreach(targetsJ, ti, targetJ) {
+							if (!json_is_object(targetJ))
+								continue;
+							PortTarget target;
+							target.moduleId = json_integer_value(json_object_get(targetJ, "moduleId"));
+							target.portId = (int) json_integer_value(json_object_get(targetJ, "portId"));
+							if (target.moduleId > 0)
+								vp.targets.push_back(target);
+						}
+					}
+					else {
+						PortTarget target;
+						target.moduleId = json_integer_value(json_object_get(portJ, "moduleId"));
+						target.portId = (int) json_integer_value(json_object_get(portJ, "portId"));
+						if (target.moduleId > 0)
+							vp.targets.push_back(target);
+					}
+					if (vp.targets.empty())
+						continue;
 					m.virtualPorts[vp.id] = vp;
 					m.nextId = std::max(m.nextId, vp.id + 1);
 				}
@@ -1204,6 +1316,35 @@ void addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool
 	json_t* beforeJ = snapshot(m);
 	addVirtualPort(m, subpatchId, moduleId, portId, isInput);
 	pushSnapshotAction(string::translate("Subpatch.history.addPort"), beforeJ);
+}
+
+
+void addVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId) {
+	Manager& m = get();
+	auto it = m.virtualPorts.find(virtualPortId);
+	if (it == m.virtualPorts.end())
+		return;
+	if (virtualPortContains(it->second, moduleId, portId))
+		return;
+	if (findVirtualPort(m, it->second.subpatchId, moduleId, portId, it->second.isInput))
+		return;
+	json_t* beforeJ = snapshot(m);
+	if (!addVirtualPortTarget(m, virtualPortId, moduleId, portId)) {
+		json_decref(beforeJ);
+		return;
+	}
+	pushSnapshotAction(string::translate("Subpatch.history.addPortTarget"), beforeJ);
+}
+
+
+void removeVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId) {
+	Manager& m = get();
+	auto it = m.virtualPorts.find(virtualPortId);
+	if (it == m.virtualPorts.end() || !virtualPortContains(it->second, moduleId, portId))
+		return;
+	json_t* beforeJ = snapshot(m);
+	removeVirtualPortTarget(m, virtualPortId, moduleId, portId);
+	pushSnapshotAction(string::translate("Subpatch.history.removePortTarget"), beforeJ);
 }
 
 

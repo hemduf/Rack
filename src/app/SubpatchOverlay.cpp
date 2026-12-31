@@ -148,12 +148,10 @@ static const float kFramePadBottom = 14.f;
 
 struct EPort {
 	int64_t vpId = 0;
-	PortWidget* pw = NULL;
+	std::vector<PortWidget*> pws;
 	math::Vec pos;
 	bool isInput = true;
 	std::string name;
-	int64_t moduleId = 0;
-	int portId = 0;
 	float maxLabelW = 0.f;
 };
 
@@ -197,6 +195,10 @@ struct SubpatchOverlay : widget::Widget {
 	engine::Port::Type jackMissingType = engine::Port::INPUT;
 	history::ComplexAction* jackHistory = NULL;
 	bool jackDragStarted = false;
+	std::vector<PortWidget*> jackOriginTargets;
+	std::vector<PortWidget*> jackHoverGroup;
+	int64_t dragHoverJackId = 0;
+	history::ComplexAction* pendingHistory = NULL;
 
 	SubpatchOverlay(RackWidget* rack) : rack(rack) {
 		box.pos = math::Vec(0.f, 0.f);
@@ -204,6 +206,10 @@ struct SubpatchOverlay : widget::Widget {
 
 	~SubpatchOverlay() {
 		cancelJackDrag();
+		if (pendingHistory) {
+			delete pendingHistory;
+			pendingHistory = NULL;
+		}
 	}
 
 	void cancelJackDrag() {
@@ -222,9 +228,18 @@ struct SubpatchOverlay : widget::Widget {
 		pressedJack = 0;
 		jackTarget = NULL;
 		jackHoverPort = NULL;
+		jackOriginTargets.clear();
+		jackHoverGroup.clear();
 	}
 
 	void step() override {
+		if (pendingHistory) {
+			if (!pendingHistory->isEmpty())
+				APP->history->push(pendingHistory);
+			else
+				delete pendingHistory;
+			pendingHistory = NULL;
+		}
 		if (parent)
 			box.size = parent->box.size;
 		updateFrames();
@@ -364,33 +379,62 @@ struct SubpatchOverlay : widget::Widget {
 				std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(m, id, isInput);
 				struct ValidPort {
 					const subpatch::VirtualPort* vp;
-					PortWidget* pw;
+					std::vector<PortWidget*> pws;
+					float y = 0.f;
 				};
 				std::vector<ValidPort> valid;
 				for (const subpatch::VirtualPort* vp : vps) {
-					ModuleWidget* mw = rack->getModule(vp->moduleId);
-					if (!mw)
+					ValidPort item;
+					item.vp = vp;
+					for (const subpatch::PortTarget& target : vp->targets) {
+						ModuleWidget* mw = rack->getModule(target.moduleId);
+						if (!mw)
+							continue;
+						PortWidget* pw = isInput ? mw->getInput(target.portId) : mw->getOutput(target.portId);
+						if (pw)
+							item.pws.push_back(pw);
+					}
+					if (item.pws.empty())
 						continue;
-					PortWidget* pw = isInput ? mw->getInput(vp->portId) : mw->getOutput(vp->portId);
-					if (pw)
-						valid.push_back({vp, pw});
+					float sumY = 0.f;
+					for (PortWidget* pw : item.pws)
+						sumY += targetPortPos(pw).y;
+					item.y = sumY / (float) item.pws.size();
+					valid.push_back(item);
 				}
 				int n = (int) valid.size();
 				if (n == 0)
 					return;
 				float x = isInput ? (collapsed ? frame.rect.pos.x + 16.f : frame.rect.pos.x)
 					: (collapsed ? frame.rect.pos.x + frame.rect.size.x - 16.f : frame.rect.pos.x + frame.rect.size.x);
+				if (collapsed || n == 1) {
+					for (int i = 0; i < n; i++)
+						valid[i].y = (n == 1) ? (top + bottom) * 0.5f : top + (bottom - top) * ((float) i / (float) (n - 1));
+				}
+				else {
+					std::sort(valid.begin(), valid.end(), [](const ValidPort& a, const ValidPort& b) { return a.y < b.y; });
+					float minSpacing = 22.f;
+					if (bottom - top < minSpacing * (n - 1)) {
+						for (int i = 0; i < n; i++)
+							valid[i].y = top + (bottom - top) * ((float) i / (float) (n - 1));
+					}
+					else {
+						for (int i = 0; i < n; i++)
+							valid[i].y = math::clamp(valid[i].y, top, bottom);
+						for (int i = 1; i < n; i++)
+							valid[i].y = std::max(valid[i].y, valid[i - 1].y + minSpacing);
+						for (int i = n - 2; i >= 0; i--)
+							valid[i].y = std::min(valid[i].y, valid[i + 1].y - minSpacing);
+					}
+				}
 				for (int i = 0; i < n; i++) {
 					EPort port;
 					port.vpId = valid[i].vp->id;
-					port.pw = valid[i].pw;
+					port.pws = valid[i].pws;
 					port.isInput = isInput;
 					port.name = valid[i].vp->name;
-					port.moduleId = valid[i].vp->moduleId;
-					port.portId = valid[i].vp->portId;
 					port.maxLabelW = collapsed ? (isInput ? leftAvail : rightAvail) : 0.f;
-					float y = (n == 1) ? (top + bottom) * 0.5f : top + (bottom - top) * ((float) i / (float) (n - 1));
-					port.pos = math::Vec(x, y);
+					port.pos = math::Vec(x, valid[i].y);
 					frame.ports.push_back(port);
 					m.jackPositions[port.vpId] = port.pos;
 				}
@@ -448,6 +492,40 @@ struct SubpatchOverlay : widget::Widget {
 		if (!pw || !rack)
 			return math::Vec(0.f, 0.f);
 		return pw->getRelativeOffset(pw->box.zeroPos().getCenter(), rack);
+	}
+
+	EPort* findJackByVpId(int64_t vpId) {
+		for (EFrame& f : frames)
+			for (EPort& p : f.ports)
+				if (p.vpId == vpId)
+					return &p;
+		return NULL;
+	}
+
+	static bool samePortSet(const std::vector<PortWidget*>& a, const std::vector<PortWidget*>& b) {
+		if (a.size() != b.size())
+			return false;
+		for (PortWidget* p : a) {
+			if (std::find(b.begin(), b.end(), p) == b.end())
+				return false;
+		}
+		return true;
+	}
+
+	void addCablePair(history::ComplexAction* action, PortWidget* out, PortWidget* in, NVGcolor color) {
+		if (!rack || !out || !in || out->type != engine::Port::OUTPUT || in->type != engine::Port::INPUT)
+			return;
+		if (rack->getCable(out, in))
+			return;
+		CableWidget* cw = new CableWidget;
+		cw->color = color;
+		cw->outputPort = out;
+		cw->inputPort = in;
+		rack->addCable(cw);
+		cw->updateCable();
+		history::CableAdd* h = new history::CableAdd;
+		h->setCable(cw);
+		action->push(h);
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -546,14 +624,16 @@ struct SubpatchOverlay : widget::Widget {
 			// Virtual ports
 			for (const EPort& port : frame.ports) {
 				bool hover = (port.vpId == hoveredJack);
-				if (hover && port.pw && !frame.proxy) {
-					math::Vec target = targetPortPos(port.pw);
-					nvgBeginPath(vg);
-					nvgMoveTo(vg, port.pos.x, port.pos.y);
-					nvgLineTo(vg, target.x, target.y);
-					nvgStrokeWidth(vg, 1.2f);
-					nvgStrokeColor(vg, color::alpha(c, 0.65f));
-					nvgStroke(vg);
+				if (hover && !frame.proxy) {
+					for (PortWidget* pw : port.pws) {
+						math::Vec target = targetPortPos(pw);
+						nvgBeginPath(vg);
+						nvgMoveTo(vg, port.pos.x, port.pos.y);
+						nvgLineTo(vg, target.x, target.y);
+						nvgStrokeWidth(vg, 1.2f);
+						nvgStrokeColor(vg, color::alpha(c, 0.65f));
+						nvgStroke(vg);
+					}
 				}
 				nvgBeginPath(vg);
 				nvgCircle(vg, port.pos.x, port.pos.y, hover ? 8.f : 6.5f);
@@ -599,15 +679,21 @@ struct SubpatchOverlay : widget::Widget {
 		hoveredJack = -1;
 	}
 
-	PortWidget* findPortTarget(math::Vec pos, engine::Port::Type type, CableWidget* excludeCable) {
+	std::vector<PortWidget*> findPortTargets(math::Vec pos, engine::Port::Type type, CableWidget* excludeCable) {
+		std::vector<PortWidget*> result;
 		if (!rack)
-			return NULL;
+			return result;
 		// Prefer virtual jacks
 		if (EPort* port = findJack(pos, 14.f)) {
-			if (port->pw && port->pw->type == type) {
-				if (!excludeCable || !excludeCable->getPort(engine::Port::INPUT) || !excludeCable->getPort(engine::Port::OUTPUT))
-					return port->pw;
+			for (PortWidget* pw : port->pws) {
+				if (pw && pw->type == type) {
+					if (!excludeCable || !excludeCable->getPort(engine::Port::INPUT) || !excludeCable->getPort(engine::Port::OUTPUT)) {
+						result.push_back(pw);
+					}
+				}
 			}
+			if (!result.empty())
+				return result;
 		}
 		PortWidget* best = NULL;
 		float bestDist = 18.f;
@@ -625,36 +711,56 @@ struct SubpatchOverlay : widget::Widget {
 				}
 			}
 		}
-		return best;
+		if (best)
+			result.push_back(best);
+		return result;
 	}
 
 	void beginJackDrag(EPort* port) {
-		if (!port || !port->pw || !rack)
+		if (!port || !rack)
 			return;
+		std::vector<PortWidget*> targets;
+		for (PortWidget* pw : port->pws) {
+			if (pw)
+				targets.push_back(pw);
+		}
+		if (targets.empty())
+			return;
+		PortWidget* firstPw = targets.front();
 		jackHistory = new history::ComplexAction;
 		jackHistory->name = string::translate("PortWidget.history.moveCable");
-		jackTarget = port->pw;
-		jackMissingType = (jackTarget->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
+		jackTarget = firstPw;
+		jackOriginTargets = targets;
+		jackMissingType = (firstPw->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
 		int mods = APP->window->getMods();
 		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
-		CableWidget* existing = forceNew ? NULL : rack->getTopCable(jackTarget);
-		if (existing) {
-			history::CableRemove* h = new history::CableRemove;
-			h->setCable(existing);
-			jackHistory->push(h);
-			existing->getPort(jackTarget->type) = NULL;
-			existing->updateCable();
-			jackCable = existing;
+		NVGcolor color = rack->getNextCableColor();
+		if (!forceNew) {
+			bool foundColor = false;
+			for (PortWidget* pw : targets) {
+				for (CableWidget* cw : rack->getCompleteCablesOnPort(pw)) {
+					if (!cw)
+						continue;
+					if (!foundColor) {
+						color = cw->color;
+						foundColor = true;
+					}
+					history::CableRemove* h = new history::CableRemove;
+					h->setCable(cw);
+					jackHistory->push(h);
+					rack->removeCable(cw);
+					delete cw;
+				}
+			}
 		}
-		else {
-			CableWidget* cw = new CableWidget;
-			cw->color = rack->getNextCableColor();
-			cw->getPort(jackTarget->type) = jackTarget;
-			rack->addCable(cw);
-			jackCable = cw;
-		}
+		CableWidget* cw = new CableWidget;
+		cw->color = color;
+		cw->getPort(firstPw->type) = firstPw;
+		rack->addCable(cw);
+		jackCable = cw;
 		jackDragStarted = true;
 		jackHoverPort = NULL;
+		jackHoverGroup.clear();
 	}
 
 	void pushJackHistory() {
@@ -677,40 +783,51 @@ struct SubpatchOverlay : widget::Widget {
 	void finishJackDrag() {
 		if (!jackDragStarted) {
 			jackDragStarted = false;
+			draggingJack = 0;
+			jackHoverPort = NULL;
+			jackHoverGroup.clear();
+			jackOriginTargets.clear();
+			jackTarget = NULL;
 			return;
 		}
-		bool attached = false;
-		if (jackCable && jackHoverPort) {
-			if (jackMissingType == engine::Port::OUTPUT) {
-				if (!jackCable->outputPort && !rack->getCable(jackHoverPort, jackCable->inputPort)) {
-					jackCable->outputPort = jackHoverPort;
-					jackCable->hoveredOutputPort = NULL;
+		NVGcolor color = jackCable ? jackCable->color : rack->getNextCableColor();
+		std::vector<PortWidget*> fixedPorts = jackOriginTargets;
+		std::vector<PortWidget*> destPorts = jackHoverGroup;
+		struct Pair {
+			PortWidget* out;
+			PortWidget* in;
+		};
+		std::vector<Pair> pairs;
+		if (jackMissingType == engine::Port::INPUT) {
+			for (PortWidget* out : fixedPorts) {
+				for (PortWidget* in : destPorts) {
+					if (out && in && out->type == engine::Port::OUTPUT && in->type == engine::Port::INPUT && !rack->getCable(out, in))
+						pairs.push_back({out, in});
 				}
-			}
-			else {
-				if (!jackCable->inputPort && !rack->getCable(jackCable->outputPort, jackHoverPort)) {
-					jackCable->inputPort = jackHoverPort;
-					jackCable->hoveredInputPort = NULL;
-				}
-			}
-			if (jackCable->isComplete()) {
-				jackCable->updateCable();
-				history::CableAdd* h = new history::CableAdd;
-				h->setCable(jackCable);
-				jackHistory->push(h);
-				attached = true;
 			}
 		}
-		if (!attached && jackCable) {
+		else {
+			for (PortWidget* out : destPorts) {
+				for (PortWidget* in : fixedPorts) {
+					if (out && in && out->type == engine::Port::OUTPUT && in->type == engine::Port::INPUT && !rack->getCable(out, in))
+						pairs.push_back({out, in});
+				}
+			}
+		}
+		if (jackCable) {
 			rack->removeCable(jackCable);
 			delete jackCable;
+			jackCable = NULL;
 		}
-		jackCable = NULL;
-		jackHoverPort = NULL;
+		for (const Pair& pair : pairs)
+			addCablePair(jackHistory, pair.out, pair.in, color);
 		pushJackHistory();
 		jackDragStarted = false;
 		draggingJack = 0;
 		jackTarget = NULL;
+		jackHoverPort = NULL;
+		jackHoverGroup.clear();
+		jackOriginTargets.clear();
 	}
 
 	void openFrameMenu(EFrame* frame) {
@@ -846,6 +963,85 @@ struct SubpatchOverlay : widget::Widget {
 				if (!jackDragStarted)
 					pressedJack = 0;
 			}
+			else if (findJack(pos)) {
+				e.consume(this);
+			}
+		}
+	}
+
+	void onDragHover(const DragHoverEvent& e) override {
+		if (!rack)
+			return;
+		if (dynamic_cast<PortWidget*>(e.origin)) {
+			if (EPort* port = findJack(e.pos, 14.f)) {
+				dragHoverJackId = port->vpId;
+				e.consume(this);
+				return;
+			}
+		}
+		dragHoverJackId = 0;
+	}
+
+	void onDragLeave(const DragLeaveEvent& e) override {
+		dragHoverJackId = 0;
+	}
+
+	void onDragDrop(const DragDropEvent& e) override {
+		if (!rack || !dynamic_cast<PortWidget*>(e.origin))
+			return;
+		int64_t vpId = dragHoverJackId;
+		if (vpId == 0) {
+			if (EPort* port = findJack(rack->getMousePos(), 14.f))
+				vpId = port->vpId;
+		}
+		dragHoverJackId = 0;
+		EPort* port = findJackByVpId(vpId);
+		if (!port)
+			return;
+		engine::Port::Type targetType = port->isInput ? engine::Port::INPUT : engine::Port::OUTPUT;
+		std::vector<PortWidget*> targets;
+		for (PortWidget* pw : port->pws) {
+			if (pw && pw->type == targetType)
+				targets.push_back(pw);
+		}
+		if (targets.empty())
+			return;
+		std::vector<CableWidget*> incomplete = rack->getIncompleteCables();
+		if (incomplete.empty())
+			return;
+		history::ComplexAction* action = new history::ComplexAction;
+		action->name = string::translate("PortWidget.history.moveCable");
+		for (CableWidget* cw : incomplete) {
+			if (!cw)
+				continue;
+			NVGcolor color = cw->color;
+			if (cw->outputPort && !cw->inputPort && targetType == engine::Port::INPUT) {
+				for (PortWidget* in : targets)
+					addCablePair(action, cw->outputPort, in, color);
+			}
+			else if (cw->inputPort && !cw->outputPort && targetType == engine::Port::OUTPUT) {
+				for (PortWidget* out : targets)
+					addCablePair(action, out, cw->inputPort, color);
+			}
+		}
+		for (CableWidget* cw : incomplete) {
+			if (!cw)
+				continue;
+			rack->removeCable(cw);
+			delete cw;
+		}
+		if (!action->isEmpty()) {
+			if (!pendingHistory)
+				pendingHistory = action;
+			else {
+				for (history::Action* a : action->actions)
+					pendingHistory->push(a);
+				action->actions.clear();
+				delete action;
+			}
+		}
+		else {
+			delete action;
 		}
 	}
 
@@ -853,15 +1049,8 @@ struct SubpatchOverlay : widget::Widget {
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
 		if (pressedJack) {
-			EPort* port = NULL;
-			for (EFrame& f : frames)
-				for (EPort& p : f.ports)
-					if (p.vpId == pressedJack)
-						port = &p;
-			if (port) {
-				draggingJack = port->vpId;
-				beginJackDrag(port);
-			}
+			draggingJack = pressedJack;
+			jackDragStarted = false;
 			return;
 		}
 		if (pressedHeader) {
@@ -901,21 +1090,33 @@ struct SubpatchOverlay : widget::Widget {
 			}
 			return;
 		}
-		if (draggingJack && jackDragStarted && jackCable) {
-			PortWidget* hovered = findPortTarget(local, jackMissingType, jackCable);
-			if (hovered == jackTarget)
-				hovered = NULL;
-			if (hovered) {
-				if (jackMissingType == engine::Port::OUTPUT)
-					jackCable->hoveredOutputPort = hovered;
-				else
-					jackCable->hoveredInputPort = hovered;
+		if (draggingJack) {
+			if (!jackDragStarted) {
+				if (local.minus(pressPos).norm() <= 4.f)
+					return;
+				EPort* port = findJackByVpId(draggingJack);
+				if (!port)
+					return;
+				beginJackDrag(port);
 			}
-			else {
-				jackCable->hoveredOutputPort = NULL;
-				jackCable->hoveredInputPort = NULL;
+			if (jackDragStarted && jackCable) {
+				std::vector<PortWidget*> hovered = findPortTargets(local, jackMissingType, jackCable);
+				if (samePortSet(hovered, jackOriginTargets))
+					hovered.clear();
+				jackHoverGroup = hovered;
+				PortWidget* preview = hovered.empty() ? NULL : hovered.front();
+				if (preview) {
+					if (jackMissingType == engine::Port::OUTPUT)
+						jackCable->hoveredOutputPort = preview;
+					else
+						jackCable->hoveredInputPort = preview;
+				}
+				else {
+					jackCable->hoveredOutputPort = NULL;
+					jackCable->hoveredInputPort = NULL;
+				}
+				jackHoverPort = preview;
 			}
-			jackHoverPort = hovered;
 		}
 	}
 
