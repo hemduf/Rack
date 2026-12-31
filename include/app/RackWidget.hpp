@@ -147,6 +147,11 @@ struct RackWidget : widget::OpaqueWidget {
 	ParamWidget* getTouchedParam();
 	void setTouchedParam(ParamWidget* pw);
 
+	// Nodal view positions (optional, persisted in patch JSON)
+
+	bool getNodalPos(ModuleWidget* mw, math::Vec* pos);
+	void setNodalPos(ModuleWidget* mw, math::Vec pos);
+
 	PRIVATE void updateExpanders();
 };
 

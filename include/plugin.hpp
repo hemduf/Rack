@@ -12,6 +12,15 @@ namespace plugin {
 
 
 PRIVATE void init();
+PRIVATE void initCore();
+PRIVATE void loadUserPlugins();
+PRIVATE void loadPluginsForJson(json_t* rootJ);
+PRIVATE bool loadPluginBySlug(const std::string& pluginSlug);
+PRIVATE void startLoadingUserPlugins();
+PRIVATE void stopLoadingUserPlugins();
+PRIVATE int commitStagedPlugins();
+/** Increments whenever the global plugin/model registry changes. */
+PRIVATE int getPluginsRevision();
 PRIVATE void destroy();
 PRIVATE void settingsMergeJson(json_t* rootJ);
 

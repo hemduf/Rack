@@ -16,6 +16,7 @@
 /Rack
 /dep
 /dist
+/adapters/vst3/build
 
 # Rack folders
 /plugins

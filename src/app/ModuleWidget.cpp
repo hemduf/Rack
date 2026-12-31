@@ -560,18 +560,18 @@ void ModuleWidget::copyClipboard() {
 	DEFER({json_decref(moduleJ);});
 	char* json = json_dumps(moduleJ, JSON_INDENT(2));
 	DEFER({std::free(json);});
-	glfwSetClipboardString(APP->window->win, json);
+	APP->window->setClipboardString(json);
 }
 
 bool ModuleWidget::pasteClipboardAction() {
-	const char* json = glfwGetClipboardString(APP->window->win);
-	if (!json) {
+	std::string json = APP->window->getClipboardString();
+	if (json.empty()) {
 		WARN("Could not get text from clipboard.");
 		return false;
 	}
 
 	json_error_t error;
-	json_t* moduleJ = json_loads(json, 0, &error);
+	json_t* moduleJ = json_loads(json.c_str(), 0, &error);
 	if (!moduleJ) {
 		WARN("JSON parsing error at %s %d:%d %s", error.source, error.line, error.column, error.text);
 		return false;

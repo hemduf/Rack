@@ -1,4 +1,5 @@
 #include <ui/Button.hpp>
+#include <ui/Icon.hpp>
 #include <context.hpp>
 
 
@@ -21,7 +22,15 @@ void Button::draw(const DrawArgs& args) {
 	std::string text = this->text;
 	if (text.empty() && quantity)
 		text = quantity->getLabel();
-	bndToolButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, text.c_str());
+	IconSpec icon = getIcon(this);
+	if (icon.name.empty()) {
+		bndToolButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, text.c_str());
+	}
+	else {
+		bndToolButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, "");
+		NVGcolor color = bndTextColor(&bndGetTheme()->toolTheme, state);
+		drawIconLabelCentered(args.vg, icon.name, text, math::Rect(math::Vec(), box.size), icon.size, icon.gap, color);
+	}
 }
 
 

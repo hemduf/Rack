@@ -104,6 +104,29 @@ STANDALONE_OBJECTS += $(TARGET)
 $(STANDALONE_TARGET): $(STANDALONE_SOURCES) $(STANDALONE_OBJECTS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(STANDALONE_LDFLAGS)
 
+# VST3 adapter
+
+VST3SDK_DIR ?= dep/vst3sdk
+VST3_BUILD_DIR ?= adapters/vst3/build
+VST3_RESOURCES_DIR ?= $(abspath .)
+VST3_TARGET ?= $(VST3_BUILD_DIR)/VST3/Release/RackVST3.vst3
+
+vst3: $(TARGET)
+	cmake -S adapters/vst3 -B "$(VST3_BUILD_DIR)" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DRACK_DIR="$(abspath .)" \
+		-DRACK_LIB="$(abspath $(TARGET))" \
+		-DRACK_RESOURCES_DIR="$(VST3_RESOURCES_DIR)" \
+		-DVST3SDK_DIR="$(abspath $(VST3SDK_DIR))"
+	cmake --build "$(VST3_BUILD_DIR)" --target RackVST3 -j
+
+vst3-install: vst3
+	sh adapters/vst3/install.sh "$(VST3_TARGET)"
+
+vst3-clean:
+	rm -rf "$(VST3_BUILD_DIR)"
+
+
 # Convenience targets
 
 all: $(TARGET) $(STANDALONE_TARGET)
@@ -148,6 +171,7 @@ valgrind: $(STANDALONE_TARGET)
 
 clean:
 	rm -rfv build dist $(TARGET) $(STANDALONE_TARGET) *.a
+	rm -rfv "$(VST3_BUILD_DIR)"
 
 # Windows resources
 build/%.res: %.rc
@@ -320,4 +344,4 @@ cleandist:
 
 
 .DEFAULT_GOAL := all
-.PHONY: all dep run debug clean plugins dist sdk package lipo notarize
+.PHONY: all dep run debug clean plugins dist sdk package lipo notarize vst3 vst3-install vst3-clean

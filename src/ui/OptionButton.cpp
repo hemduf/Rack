@@ -1,4 +1,6 @@
 #include <ui/OptionButton.hpp>
+#include <ui/Icon.hpp>
+#include <context.hpp>
 
 
 namespace rack {
@@ -7,6 +9,8 @@ namespace ui {
 
 void OptionButton::draw(const DrawArgs& args) {
 	BNDwidgetState state = BND_DEFAULT;
+	if (APP->event->getHoveredWidget() == this)
+		state = BND_HOVER;
 	if (quantity) {
 		if (quantity->isMax())
 			state = BND_ACTIVE;
@@ -15,7 +19,15 @@ void OptionButton::draw(const DrawArgs& args) {
 	std::string text = this->text;
 	if (text.empty() && quantity)
 		text = quantity->getLabel();
-	bndOptionButton(args.vg, 0.0, 0.0, INFINITY, box.size.y, state, text.c_str());
+	IconSpec icon = getIcon(this);
+	if (icon.name.empty()) {
+		bndOptionButton(args.vg, 0.0, 0.0, INFINITY, box.size.y, state, text.c_str());
+	}
+	else {
+		bndOptionButton(args.vg, 0.0, 0.0, INFINITY, box.size.y, state, "");
+		NVGcolor color = bndTextColor(&bndGetTheme()->optionTheme, state);
+		drawIconLabelLeft(args.vg, icon.name, text, math::Rect(math::Vec(), box.size), icon.size, icon.gap, 12.f, color);
+	}
 }
 
 

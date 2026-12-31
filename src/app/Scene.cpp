@@ -4,8 +4,12 @@
 
 #include <app/Scene.hpp>
 #include <app/Browser.hpp>
+#include <app/SettingsWindow.hpp>
 #include <app/TipWindow.hpp>
 #include <app/MenuBar.hpp>
+#include <app/Toolbar.hpp>
+#include <app/NodalView.hpp>
+#include <ui/common.hpp>
 #include <context.hpp>
 #include <system.hpp>
 #include <network.hpp>
@@ -43,8 +47,64 @@ struct ResizeHandle : widget::OpaqueWidget {
 };
 
 
+struct ViewSplitter : widget::OpaqueWidget {
+	float* ratio = NULL;
+	float contentTop = 0.f;
+	float contentHeight = 1.f;
+
+	ViewSplitter() {
+		box.size.y = 9.f;
+	}
+
+	void draw(const DrawArgs& args) override {
+		const BNDtheme* theme = bndGetTheme();
+		NVGcolor bg = theme->menuTheme.innerColor;
+		NVGcolor fg = theme->menuItemTheme.textColor;
+		bool active = APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this;
+
+		nvgBeginPath(args.vg);
+		nvgRect(args.vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(args.vg, bg);
+		nvgFill(args.vg);
+
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, 0.f, 0.5f);
+		nvgLineTo(args.vg, box.size.x, 0.5f);
+		nvgMoveTo(args.vg, 0.f, box.size.y - 0.5f);
+		nvgLineTo(args.vg, box.size.x, box.size.y - 0.5f);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStrokeColor(args.vg, color::alpha(fg, 0.10f));
+		nvgStroke(args.vg);
+
+		NVGcolor handle = active ? nvgRGB(0x4f, 0x8c, 0xff) : color::alpha(fg, 0.28f);
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, box.size.x * 0.5f - 28.f, box.size.y * 0.5f - 2.f, 56.f, 4.f, 2.f);
+		nvgFillColor(args.vg, handle);
+		nvgFill(args.vg);
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		if (!ratio || !APP || !APP->scene)
+			return;
+		float usable = std::max(1.f, contentHeight - box.size.y);
+		float y = APP->scene->getMousePos().y;
+		*ratio = math::clamp((y - contentTop - box.size.y * 0.5f) / usable, 0.15f, 0.85f);
+	}
+
+	void onDoubleClick(const DoubleClickEvent& e) override {
+		if (ratio)
+			*ratio = 0.5f;
+	}
+};
+
+
 struct Scene::Internal {
 	ResizeHandle* resizeHandle;
+	widget::Widget* toolbar;
+	widget::Widget* footer;
+	widget::Widget* nodalView;
+	ViewSplitter* splitter;
+	float splitRatio = 0.5f;
 
 	double lastAutosaveTime = 0.0;
 
@@ -58,10 +118,25 @@ Scene::Scene() {
 	rackScroll = new RackScrollWidget;
 	addChild(rackScroll);
 
+	internal->nodalView = createNodalView();
+	internal->nodalView->hide();
+	addChild(internal->nodalView);
+
+	internal->splitter = new ViewSplitter;
+	internal->splitter->ratio = &internal->splitRatio;
+	internal->splitter->hide();
+	addChild(internal->splitter);
+
 	rack = rackScroll->rackWidget;
 
 	menuBar = createMenuBar();
 	addChild(menuBar);
+
+	internal->toolbar = createToolbar();
+	addChild(internal->toolbar);
+
+	internal->footer = createFooter();
+	addChild(internal->footer);
 
 	browser = browserCreate();
 	browser->hide();
@@ -89,21 +164,55 @@ math::Vec Scene::getMousePos() {
 
 
 void Scene::step() {
-	if (APP->window->isFullScreen()) {
-		// Expand RackScrollWidget to cover entire screen if fullscreen
-		rackScroll->box.pos.y = 0;
+	bool fullscreen = APP->window->isFullScreen();
+	if (fullscreen) {
+		internal->toolbar->hide();
 	}
 	else {
-		// Always show MenuBar if not fullscreen
+		// Always show MenuBar and toolbar if not fullscreen
 		menuBar->show();
-		rackScroll->box.pos.y = menuBar->box.size.y;
+		internal->toolbar->show();
 	}
 
 	internal->resizeHandle->box.pos = box.size.minus(internal->resizeHandle->box.size);
 
 	// Resize owned descendants
 	menuBar->box.size.x = box.size.x;
-	rackScroll->box.size = box.size.minus(rackScroll->box.pos);
+	internal->toolbar->box.size.x = box.size.x;
+	internal->toolbar->box.pos = math::Vec(0.f, fullscreen ? -internal->toolbar->box.size.y : menuBar->box.size.y);
+	internal->footer->box.size.x = box.size.x;
+	internal->footer->box.pos = math::Vec(0.f, box.size.y - internal->footer->box.size.y);
+
+	float contentTop = fullscreen ? 0.f : (menuBar->box.size.y + internal->toolbar->box.size.y);
+	float contentBottom = box.size.y - internal->footer->box.size.y;
+	float contentHeight = std::max(0.f, contentBottom - contentTop);
+	int viewMode = getNodalViewMode();
+	internal->splitter->contentTop = contentTop;
+	internal->splitter->contentHeight = contentHeight;
+
+	if (viewMode == 1) {
+		rackScroll->hide();
+		internal->nodalView->box = math::Rect(0.f, contentTop, box.size.x, contentHeight);
+		internal->nodalView->show();
+		internal->splitter->hide();
+	}
+	else if (viewMode == 2) {
+		float splitterH = internal->splitter->box.size.y;
+		float usable = std::max(0.f, contentHeight - splitterH);
+		float topH = usable * internal->splitRatio;
+		rackScroll->box = math::Rect(0.f, contentTop, box.size.x, topH);
+		internal->nodalView->box = math::Rect(0.f, contentTop + topH + splitterH, box.size.x, usable - topH);
+		internal->splitter->box = math::Rect(0.f, contentTop + topH, box.size.x, splitterH);
+		rackScroll->show();
+		internal->nodalView->show();
+		internal->splitter->show();
+	}
+	else {
+		rackScroll->box = math::Rect(0.f, contentTop, box.size.x, contentHeight);
+		rackScroll->show();
+		internal->nodalView->hide();
+		internal->splitter->hide();
+	}
 
 	// Autosave periodically
 	if (settings::autosaveInterval > 0.0) {
@@ -229,6 +338,10 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			APP->scene->rackScroll->setZoom(1.f);
 			e.consume(this);
 		}
+		if (e.isKeyCommand(GLFW_KEY_COMMA, RACK_MOD_CTRL)) {
+			openSettingsWindow(0);
+			e.consume(this);
+		}
 		if (e.isKeyCommand(GLFW_KEY_F1)) {
 			system::openBrowser("https://vcvrack.com/manual/");
 			e.consume(this);
@@ -341,6 +454,10 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 				APP->window->setFullScreen(false);
 				e.consume(this);
 			}
+		}
+		if (e.isKeyCommand(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			toggleNodalView();
+			e.consume(this);
 		}
 		if (e.isKeyCommand(GLFW_KEY_V, RACK_MOD_CTRL)) {
 			rack->pasteClipboardAction();

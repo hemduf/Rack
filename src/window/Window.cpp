@@ -1,5 +1,6 @@
 #include <arch.hpp>
 
+#include <cstddef>
 #include <map>
 #include <queue>
 #include <thread>
@@ -37,7 +38,37 @@ namespace rack {
 namespace window {
 
 
+// ABI guard: Rack plugins are compiled against the public Window layout.
+// Keep these fields in this exact order and at these offsets. New plugin-only
+// state must live in Window::Internal, never in the public struct.
+static_assert(offsetof(Window, internal) == 0, "Window ABI: internal offset changed");
+static_assert(offsetof(Window, win) == sizeof(void*), "Window ABI: win offset changed");
+static_assert(offsetof(Window, vg) == 2 * sizeof(void*), "Window ABI: vg offset changed");
+static_assert(offsetof(Window, fbVg) == 3 * sizeof(void*), "Window ABI: fbVg offset changed");
+static_assert(offsetof(Window, pixelRatio) == 4 * sizeof(void*), "Window ABI: pixelRatio offset changed");
+static_assert(offsetof(Window, windowRatio) == 4 * sizeof(void*) + sizeof(float), "Window ABI: windowRatio offset changed");
+static_assert(offsetof(Window, uiFont) == 4 * sizeof(void*) + 2 * sizeof(float), "Window ABI: uiFont offset changed");
+static_assert(sizeof(Window) == 4 * sizeof(void*) + 2 * sizeof(float) + sizeof(std::shared_ptr<Font>), "Window ABI: size changed");
+
+
 static const math::Vec WINDOW_SIZE_MIN = math::Vec(640, 480);
+
+
+/** The UI frame rate limit, boosted to at least 60 Hz while the module browser
+ * is visible (and always in plugin editors) so interactive browsing stays fluid
+ * even when the standalone frame rate limit is low.
+ */
+static float getEffectiveFrameRateLimit() {
+	float limit = settings::frameRateLimit;
+	if (limit > 0.f) {
+		bool boost = settings::isPlugin;
+		if (APP && APP->scene && APP->scene->browser && APP->scene->browser->isVisible())
+			boost = true;
+		if (boost && limit < 60.f)
+			limit = 60.f;
+	}
+	return limit;
+}
 
 
 Font::~Font() {
@@ -90,6 +121,7 @@ std::shared_ptr<Image> Image::load(const std::string& filename) {
 
 
 struct Window::Internal {
+	Backend* backend = NULL;
 	std::string lastWindowTitle;
 
 	int lastWindowX = 0;
@@ -257,9 +289,66 @@ static void errorCallback(int error, const char* description) {
 }
 
 
+static void initWindowGraphics(Window* window) {
+	int err;
+
+	// Set up GLEW
+	glewExperimental = GL_TRUE;
+	err = glewInit();
+	if (err != GLEW_OK) {
+		if (!settings::isPlugin)
+			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize GLEW. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
+		throw Exception("Could not initialize GLEW");
+	}
+
+	const GLubyte* vendor = glGetString(GL_VENDOR);
+	const GLubyte* renderer = glGetString(GL_RENDERER);
+	const GLubyte* version = glGetString(GL_VERSION);
+	INFO("Renderer: %s %s", vendor, renderer);
+	INFO("OpenGL: %s", version);
+
+	// GLEW generates GL error because it calls glGetString(GL_EXTENSIONS), we'll consume it here.
+	glGetError();
+
+	// Set up NanoVG
+	int nvgFlags = NVG_ANTIALIAS;
+#if defined NANOVG_GL2
+	window->vg = nvgCreateGL2(nvgFlags);
+	window->fbVg = nvgCreateSharedGL2(window->vg, nvgFlags);
+#elif defined NANOVG_GL3
+	window->vg = nvgCreateGL3(nvgFlags);
+#elif defined NANOVG_GLES2
+	window->vg = nvgCreateGLES2(nvgFlags);
+#endif
+	if (!window->vg) {
+		if (!settings::isPlugin)
+			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize NanoVG. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
+		throw Exception("Could not initialize NanoVG");
+	}
+
+	// Load UI fonts (Inter, with DejaVu Sans fallback for symbols like ✔/→)
+	window->uiFont = window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
+	if (window->uiFont) {
+		std::shared_ptr<Font> symbolFont = window->loadFontWithoutFallbacks(asset::system("res/fonts/DejaVuSans.ttf"));
+		if (symbolFont)
+			nvgAddFallbackFontId(window->vg, window->uiFont->handle, symbolFont->handle);
+	}
+	else {
+		window->uiFont = window->loadFont(asset::system("res/fonts/DejaVuSans.ttf"));
+	}
+	if (window->uiFont)
+		bndSetFont(window->uiFont->handle);
+
+	if (APP->scene) {
+		widget::Widget::ContextCreateEvent e;
+		e.vg = window->vg;
+		APP->scene->onContextCreate(e);
+	}
+}
+
+
 Window::Window() {
 	internal = new Internal;
-	int err;
 
 	// Set window hints
 #if defined NANOVG_GL2
@@ -328,48 +417,14 @@ Window::Window() {
 	glfwSetKeyCallback(win, keyCallback);
 	glfwSetDropCallback(win, dropCallback);
 
-	// Set up GLEW
-	glewExperimental = GL_TRUE;
-	err = glewInit();
-	if (err != GLEW_OK) {
-		osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize GLEW. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
-		throw Exception("Could not initialize GLEW");
-	}
+	initWindowGraphics(this);
+}
 
-	const GLubyte* vendor = glGetString(GL_VENDOR);
-	const GLubyte* renderer = glGetString(GL_RENDERER);
-	const GLubyte* version = glGetString(GL_VERSION);
-	INFO("Renderer: %s %s", vendor, renderer);
-	INFO("OpenGL: %s", version);
 
-	// GLEW generates GL error because it calls glGetString(GL_EXTENSIONS), we'll consume it here.
-	glGetError();
-
-	// Set up NanoVG
-	int nvgFlags = NVG_ANTIALIAS;
-#if defined NANOVG_GL2
-	vg = nvgCreateGL2(nvgFlags);
-	fbVg = nvgCreateSharedGL2(vg, nvgFlags);
-#elif defined NANOVG_GL3
-	vg = nvgCreateGL3(nvgFlags);
-#elif defined NANOVG_GLES2
-	vg = nvgCreateGLES2(nvgFlags);
-#endif
-	if (!vg) {
-		osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize NanoVG. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
-		throw Exception("Could not initialize NanoVG");
-	}
-
-	// Load UI fonts
-	uiFont = loadFont(asset::system("res/fonts/DejaVuSans.ttf"));
-	if (uiFont)
-		bndSetFont(uiFont->handle);
-
-	if (APP->scene) {
-		widget::Widget::ContextCreateEvent e;
-		e.vg = vg;
-		APP->scene->onContextCreate(e);
-	}
+Window::Window(Backend* backend) {
+	internal = new Internal;
+	internal->backend = backend;
+	initWindowGraphics(this);
 }
 
 
@@ -395,12 +450,15 @@ Window::~Window() {
 	nvgDeleteGLES2(vg);
 #endif
 
-	glfwDestroyWindow(win);
+	if (win)
+		glfwDestroyWindow(win);
 	delete internal;
 }
 
 
 math::Vec Window::getSize() {
+	if (internal->backend)
+		return internal->backend->getSize();
 	int width, height;
 	glfwGetWindowSize(win, &width, &height);
 	return math::Vec(width, height);
@@ -409,11 +467,17 @@ math::Vec Window::getSize() {
 
 void Window::setSize(math::Vec size) {
 	size = size.max(WINDOW_SIZE_MIN);
+	if (internal->backend) {
+		internal->backend->setSize(size);
+		return;
+	}
 	glfwSetWindowSize(win, size.x, size.y);
 }
 
 
 void Window::run() {
+	if (internal->backend)
+		return;
 	internal->frame = 0;
 	while (!glfwWindowShouldClose(win)) {
 		step();
@@ -438,31 +502,33 @@ void Window::step() {
 	// Poll events
 	// Save and restore context because event handler set their own context based on which window they originate from.
 	Context* context = contextGet();
-	glfwPollEvents();
-	contextSet(context);
+	if (!internal->backend) {
+		glfwPollEvents();
+		contextSet(context);
 
-	// In case glfwPollEvents() sets another OpenGL context
-	glfwMakeContextCurrent(win);
+		// In case glfwPollEvents() sets another OpenGL context
+		glfwMakeContextCurrent(win);
 
-	// Call cursorPosCallback every frame, not just when the mouse moves
-	{
-		double xpos, ypos;
-		glfwGetCursorPos(win, &xpos, &ypos);
-		cursorPosCallback(win, xpos, ypos);
-	}
-	gamepad::step();
+		// Call cursorPosCallback every frame, not just when the mouse moves
+		{
+			double xpos, ypos;
+			glfwGetCursorPos(win, &xpos, &ypos);
+			cursorPosCallback(win, xpos, ypos);
+		}
+		gamepad::step();
 
-	// Set window title
-	std::string windowTitle = APP_NAME + " " + APP_EDITION_NAME + " " + APP_VERSION;
-	if (APP->patch->path != "") {
-		windowTitle += " - ";
-		if (!APP->history->isSaved())
-			windowTitle += "*";
-		windowTitle += system::getFilename(APP->patch->path);
-	}
-	if (windowTitle != internal->lastWindowTitle) {
-		glfwSetWindowTitle(win, windowTitle.c_str());
-		internal->lastWindowTitle = windowTitle;
+		// Set window title
+		std::string windowTitle = APP_NAME + " " + APP_EDITION_NAME + " " + APP_VERSION;
+		if (APP->patch->path != "") {
+			windowTitle += " - ";
+			if (!APP->history->isSaved())
+				windowTitle += "*";
+			windowTitle += system::getFilename(APP->patch->path);
+		}
+		if (windowTitle != internal->lastWindowTitle) {
+			glfwSetWindowTitle(win, windowTitle.c_str());
+			internal->lastWindowTitle = windowTitle;
+		}
 	}
 
 	// Get desired pixel ratio
@@ -471,7 +537,12 @@ void Window::step() {
 		newPixelRatio = settings::pixelRatio;
 	}
 	else {
-		glfwGetWindowContentScale(win, &newPixelRatio, NULL);
+		if (internal->backend) {
+			newPixelRatio = internal->backend->getContentScale();
+		}
+		else {
+			glfwGetWindowContentScale(win, &newPixelRatio, NULL);
+		}
 		newPixelRatio = std::floor(newPixelRatio + 0.5);
 	}
 	if (newPixelRatio != pixelRatio) {
@@ -481,9 +552,19 @@ void Window::step() {
 
 	// Get framebuffer/window ratio
 	int fbWidth, fbHeight;
-	glfwGetFramebufferSize(win, &fbWidth, &fbHeight);
 	int winWidth, winHeight;
-	glfwGetWindowSize(win, &winWidth, &winHeight);
+	if (internal->backend) {
+		internal->backend->getFramebufferSize(&fbWidth, &fbHeight);
+		math::Vec winSize = internal->backend->getSize();
+		winWidth = winSize.x;
+		winHeight = winSize.y;
+	}
+	else {
+		glfwGetFramebufferSize(win, &fbWidth, &fbHeight);
+		glfwGetWindowSize(win, &winWidth, &winHeight);
+	}
+	if (winWidth <= 0)
+		winWidth = 1;
 	windowRatio = (float)fbWidth / winWidth;
 	// t1 = system::getTime();
 
@@ -497,7 +578,7 @@ void Window::step() {
 		// t2 = system::getTime();
 
 		// Render scene
-		bool visible = glfwGetWindowAttrib(win, GLFW_VISIBLE) && !glfwGetWindowAttrib(win, GLFW_ICONIFIED);
+		bool visible = internal->backend ? internal->backend->isVisible() : (glfwGetWindowAttrib(win, GLFW_VISIBLE) && !glfwGetWindowAttrib(win, GLFW_ICONIFIED));
 		if (visible) {
 			// Update and render
 			nvgBeginFrame(vg, fbWidth, fbHeight, pixelRatio);
@@ -518,10 +599,13 @@ void Window::step() {
 		// t4 = system::getTime();
 	}
 
-	glfwSwapBuffers(win);
+	if (internal->backend)
+		internal->backend->swapBuffers();
+	else
+		glfwSwapBuffers(win);
 
 	// Limit frame rate
-	if (settings::frameRateLimit > 0) {
+	if (!internal->backend && getEffectiveFrameRateLimit() > 0) {
 		double remaining = getFrameDurationRemaining();
 		if (remaining > 0.0) {
 			system::sleep(remaining);
@@ -637,6 +721,10 @@ void Window::screenshotModules(const std::string& screenshotsDir, float zoom) {
 
 
 void Window::close() {
+	if (internal->backend) {
+		internal->backend->close();
+		return;
+	}
 	glfwSetWindowShouldClose(win, GLFW_TRUE);
 }
 
@@ -646,6 +734,12 @@ void Window::cursorLock() {
 		return;
 	if (internal->cursorLocked)
 		return;
+
+	if (internal->backend) {
+		internal->cursorLocked = true;
+		internal->backend->cursorLock();
+		return;
+	}
 
 	// GLFW_CURSOR_DISABLED is buggy.
 	// https://github.com/glfw/glfw/issues/2523
@@ -666,6 +760,12 @@ void Window::cursorUnlock() {
 	if (!internal->cursorLocked)
 		return;
 
+	if (internal->backend) {
+		internal->cursorLocked = false;
+		internal->backend->cursorUnlock();
+		return;
+	}
+
 	// Restore cursor position when locked
 	glfwSetCursorPos(win, internal->cursorLockedPosX, internal->cursorLockedPosY);
 	internal->cursorLocked = false;
@@ -674,11 +774,15 @@ void Window::cursorUnlock() {
 
 
 bool Window::isCursorLocked() {
+	if (internal->backend)
+		return internal->backend->isCursorLocked();
 	return internal->cursorLocked;
 }
 
 
 int Window::getMods() {
+	if (internal->backend)
+		return internal->backend->getMods();
 	int mods = 0;
 #if defined ARCH_LIN
 	// On Linux X11, get mods directly from X11 display, to support X11 key remapping
@@ -714,7 +818,28 @@ int Window::getMods() {
 }
 
 
+std::string Window::getClipboardString() {
+	if (internal->backend)
+		return internal->backend->getClipboardString();
+	const char* str = glfwGetClipboardString(win);
+	return str ? str : "";
+}
+
+
+void Window::setClipboardString(const std::string& str) {
+	if (internal->backend) {
+		internal->backend->setClipboardString(str);
+		return;
+	}
+	glfwSetClipboardString(win, str.c_str());
+}
+
+
 void Window::setFullScreen(bool fullScreen) {
+	if (internal->backend) {
+		internal->backend->setFullScreen(fullScreen);
+		return;
+	}
 	if (!fullScreen) {
 		glfwSetWindowMonitor(win, NULL, internal->lastWindowX, internal->lastWindowY, internal->lastWindowWidth, internal->lastWindowHeight, GLFW_DONT_CARE);
 	}
@@ -729,12 +854,16 @@ void Window::setFullScreen(bool fullScreen) {
 
 
 bool Window::isFullScreen() {
+	if (internal->backend)
+		return internal->backend->isFullScreen();
 	GLFWmonitor* monitor = glfwGetWindowMonitor(win);
 	return monitor != NULL;
 }
 
 
 double Window::getMonitorRefreshRate() {
+	if (internal->backend)
+		return internal->backend->getMonitorRefreshRate();
 	return internal->monitorRefreshRate;
 }
 
@@ -750,7 +879,10 @@ double Window::getLastFrameDuration() {
 
 
 double Window::getFrameDurationRemaining() {
-	double frameDuration = 1.f / settings::frameRateLimit;
+	float frameRateLimit = getEffectiveFrameRateLimit();
+	if (frameRateLimit <= 0.f)
+		return INFINITY;
+	double frameDuration = 1.0 / frameRateLimit;
 	return frameDuration - (system::getTime() - internal->frameTime);
 }
 
@@ -835,14 +967,15 @@ void init() {
 
 	// Set up GLFW
 #if defined ARCH_MAC
-	glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_TRUE);
+	glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, settings::isPlugin ? GLFW_FALSE : GLFW_TRUE);
 	glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
 #endif
 
 	glfwSetErrorCallback(errorCallback);
 	err = glfwInit();
 	if (err != GLFW_TRUE) {
-		osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize GLFW.");
+		if (!settings::isPlugin)
+			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize GLFW.");
 		throw Exception("Could not initialize GLFW");
 	}
 }

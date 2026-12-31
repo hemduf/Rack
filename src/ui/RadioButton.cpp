@@ -1,4 +1,5 @@
 #include <ui/RadioButton.hpp>
+#include <ui/Icon.hpp>
 #include <context.hpp>
 
 
@@ -19,7 +20,15 @@ void RadioButton::draw(const DrawArgs& args) {
 	std::string text = this->text;
 	if (text.empty() && quantity)
 		text = quantity->getLabel();
-	bndRadioButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, text.c_str());
+	IconSpec icon = getIcon(this);
+	if (icon.name.empty()) {
+		bndRadioButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, text.c_str());
+	}
+	else {
+		bndRadioButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, "");
+		NVGcolor color = bndTextColor(&bndGetTheme()->radioTheme, state);
+		drawIconLabelCentered(args.vg, icon.name, text, math::Rect(math::Vec(), box.size), icon.size, icon.gap, color);
+	}
 }
 
 

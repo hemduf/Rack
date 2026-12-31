@@ -4,10 +4,19 @@
 #include <window/Window.hpp>
 #include <system.hpp>
 #include <string.hpp>
+#include <settings.hpp>
 
 
 namespace rack {
 namespace widget {
+
+
+/** Returns a key name without calling GLFW, which may not be initialized in plugin adapters. */
+static std::string getKeyNameForEvent(int key) {
+	if (key >= 32 && key < 128)
+		return std::string(1, (char) key);
+	return "";
+}
 
 
 std::string getKeyName(int key) {
@@ -276,7 +285,7 @@ bool EventState::handleHover(math::Vec pos, math::Vec mouseDelta) {
 	if (!cursorLocked) {
 		int mods = APP->window->getMods();
 		for (int key : heldKeys) {
-			int scancode = glfwGetKeyScancode(key);
+			int scancode = settings::isPlugin ? 0 : glfwGetKeyScancode(key);
 			handleKey(pos, key, scancode, RACK_HELD, mods);
 		}
 	}
@@ -397,9 +406,14 @@ bool EventState::handleKey(math::Vec pos, int key, int scancode, int action, int
 		eSelectKey.context = &cSelectKey;
 		eSelectKey.key = key;
 		eSelectKey.scancode = scancode;
-		const char* keyName = glfwGetKeyName(key, GLFW_KEY_UNKNOWN);
-		if (keyName)
-			eSelectKey.keyName = keyName;
+		if (settings::isPlugin) {
+			eSelectKey.keyName = getKeyNameForEvent(key);
+		}
+		else {
+			const char* keyName = glfwGetKeyName(key, GLFW_KEY_UNKNOWN);
+			if (keyName)
+				eSelectKey.keyName = keyName;
+		}
 		eSelectKey.action = action;
 		eSelectKey.mods = mods;
 		selectedWidget->onSelectKey(eSelectKey);
@@ -414,9 +428,14 @@ bool EventState::handleKey(math::Vec pos, int key, int scancode, int action, int
 	eHoverKey.pos = pos;
 	eHoverKey.key = key;
 	eHoverKey.scancode = scancode;
-	const char* keyName = glfwGetKeyName(key, GLFW_KEY_UNKNOWN);
-	if (keyName)
-		eHoverKey.keyName = keyName;
+	if (settings::isPlugin) {
+		eHoverKey.keyName = getKeyNameForEvent(key);
+	}
+	else {
+		const char* keyName = glfwGetKeyName(key, GLFW_KEY_UNKNOWN);
+		if (keyName)
+			eHoverKey.keyName = keyName;
+	}
 	eHoverKey.action = action;
 	eHoverKey.mods = mods;
 	rootWidget->onHoverKey(eHoverKey);

@@ -1,9 +1,22 @@
 #include <ui/MenuItem.hpp>
+#include <ui/Icon.hpp>
 #include <ui/MenuOverlay.hpp>
 
 
 namespace rack {
 namespace ui {
+
+
+/** Returns whether any visible child of the menu has an icon. */
+static bool menuHasIcons(const widget::Widget* menu) {
+	if (!menu)
+		return false;
+	for (widget::Widget* child : menu->children) {
+		if (child->visible && !getIcon(child).name.empty())
+			return true;
+	}
+	return false;
+}
 
 
 void MenuItem::draw(const DrawArgs& args) {
@@ -23,6 +36,7 @@ void MenuItem::drawOffset(NVGcontext* vg, float offset) {
 
 	// Main text and background
 	const BNDtheme* theme = bndGetTheme();
+	NVGcolor textColor;
 	if (!disabled) {
 		// bndMenuItem(vg, 0.0, 0.0, box.size.x, box.size.y, state, -1, text.c_str());
 		// From bndMenuItem() implementation
@@ -32,15 +46,27 @@ void MenuItem::drawOffset(NVGcontext* vg, float offset) {
 				bndOffsetColor(theme->menuItemTheme.innerSelectedColor, theme->menuItemTheme.shadeDown));
 			state = BND_ACTIVE;
 		}
-		bndIconLabelValue(vg, offset + 0.0, 0.0, box.size.x - offset, box.size.y, -1,
-			bndTextColor(&theme->menuItemTheme, state), BND_LEFT,
-			BND_LABEL_FONT_SIZE, text.c_str(), NULL);
+		textColor = bndTextColor(&theme->menuItemTheme, state);
 	}
 	else {
 		// bndMenuLabel(vg, 0.0, 0.0, box.size.x, box.size.y, -1, text.c_str());
 		// From bndMenuLabel() implementation
-		bndIconLabelValue(vg, offset + 0.0, 0.0, box.size.x, box.size.y, -1, theme->menuTheme.textColor, BND_LEFT, BND_LABEL_FONT_SIZE, text.c_str(), NULL);
+		textColor = theme->menuTheme.textColor;
 	}
+	// bndIconLabelValue() adds BND_PAD_LEFT (8) before drawing the label.
+	// Keep the icon gutter compact and align icon-less items with icon items.
+	float gutter = 0.f;
+	IconSpec icon = getIcon(this);
+	if (!icon.name.empty()) {
+		drawIcon(vg, icon.name, math::Vec(offset + 8.f, (box.size.y - icon.size) * 0.5f), icon.size, textColor);
+		gutter = icon.size + icon.gap;
+	}
+	else if (offset == 0.f && menuHasIcons(parent)) {
+		gutter = 14.f + 6.f;
+	}
+	float textOffset = offset + gutter;
+	bndIconLabelValue(vg, textOffset, 0.0, box.size.x - textOffset, box.size.y, -1,
+		textColor, BND_LEFT, BND_LABEL_FONT_SIZE, text.c_str(), NULL);
 
 	// Right text
 	float x = box.size.x - bndLabelWidth(vg, -1, rightText.c_str());
@@ -52,6 +78,11 @@ void MenuItem::step() {
 	// HACK use APP->window->vg from the window.
 	// All this does is inspect the font, so it shouldn't modify APP->window->vg and should work when called from a widget::FramebufferWidget for example.
 	box.size.x = bndLabelWidth(APP->window->vg, -1, text.c_str());
+	IconSpec icon = getIcon(this);
+	if (!icon.name.empty())
+		box.size.x += icon.size + icon.gap;
+	else if (menuHasIcons(parent))
+		box.size.x += 14.f + 6.f;
 	if (!rightText.empty())
 		box.size.x += bndLabelWidth(APP->window->vg, -1, rightText.c_str()) - 10.0;
 	// Add 10 more pixels because measurements on high-DPI screens are sometimes too small for some reason

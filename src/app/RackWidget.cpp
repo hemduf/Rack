@@ -37,6 +37,7 @@ struct RackWidget::Internal {
 	math::Vec selectionEnd;
 	std::set<ModuleWidget*> selectedModules;
 	std::map<widget::Widget*, math::Vec> moduleOldPositions;
+	std::map<int64_t, math::Vec> nodalPositions;
 };
 
 
@@ -256,6 +257,7 @@ math::Vec RackWidget::getMousePos() {
 void RackWidget::clear() {
 	// This isn't required because removing all ModuleWidgets should remove all cables, but do it just in case.
 	clearCables();
+	internal->nodalPositions.clear();
 	// Remove ModuleWidgets
 	for (ModuleWidget* mw : getModules()) {
 		removeModule(mw);
@@ -288,6 +290,13 @@ void RackWidget::mergeJson(json_t* rootJ) {
 		pos = pos.div(RACK_GRID_SIZE).round();
 		json_t* posJ = json_pack("[i, i]", (int) pos.x, (int) pos.y);
 		json_object_set_new(moduleJ, "pos", posJ);
+
+		// nodalPos (optional, ignored by older Rack versions)
+		auto nodalIt = internal->nodalPositions.find(id);
+		if (nodalIt != internal->nodalPositions.end()) {
+			json_t* nodalPosJ = json_pack("[f, f]", nodalIt->second.x, nodalIt->second.y);
+			json_object_set_new(moduleJ, "nodalPos", nodalPosJ);
+		}
 	}
 
 	// Calculate plug orders
@@ -385,6 +394,14 @@ void RackWidget::fromJson(json_t* rootJ) {
 		}
 		pos = pos.plus(RACK_OFFSET);
 		setModulePosForce(mw, pos);
+
+		// Optional nodal position
+		json_t* nodalPosJ = json_object_get(moduleJ, "nodalPos");
+		if (nodalPosJ) {
+			double nx, ny;
+			if (json_unpack(nodalPosJ, "[F, F]", &nx, &ny) == 0)
+				internal->nodalPositions[id] = math::Vec(nx, ny);
+		}
 
 		internal->moduleContainer->addChild(mw);
 	}
@@ -630,14 +647,14 @@ void RackWidget::pasteModuleJsonAction(json_t* moduleJ) {
 }
 
 void RackWidget::pasteClipboardAction() {
-	const char* json = glfwGetClipboardString(APP->window->win);
-	if (!json) {
+	std::string json = APP->window->getClipboardString();
+	if (json.empty()) {
 		WARN("Could not get text from clipboard.");
 		return;
 	}
 
 	json_error_t error;
-	json_t* rootJ = json_loads(json, 0, &error);
+	json_t* rootJ = json_loads(json.c_str(), 0, &error);
 	if (!rootJ) {
 		WARN("JSON parsing error at %s %d:%d %s", error.source, error.line, error.column, error.text);
 		return;
@@ -1179,7 +1196,7 @@ void RackWidget::copyClipboardSelection() {
 	DEFER({json_decref(rootJ);});
 	char* moduleJson = json_dumps(rootJ, JSON_INDENT(2));
 	DEFER({std::free(moduleJson);});
-	glfwSetClipboardString(APP->window->win, moduleJson);
+	APP->window->setClipboardString(moduleJson);
 }
 
 void RackWidget::resetSelectionAction() {
@@ -1630,6 +1647,25 @@ NVGcolor RackWidget::getNextCableColor() {
 	if (internal->nextCableColorId >= (int) settings::cableColors.size())
 		internal->nextCableColorId = 0;
 	return settings::cableColors[id];
+}
+
+
+bool RackWidget::getNodalPos(ModuleWidget* mw, math::Vec* pos) {
+	if (!mw || !mw->module)
+		return false;
+	auto it = internal->nodalPositions.find(mw->module->id);
+	if (it == internal->nodalPositions.end())
+		return false;
+	if (pos)
+		*pos = it->second;
+	return true;
+}
+
+
+void RackWidget::setNodalPos(ModuleWidget* mw, math::Vec pos) {
+	if (!mw || !mw->module)
+		return;
+	internal->nodalPositions[mw->module->id] = pos;
 }
 
 

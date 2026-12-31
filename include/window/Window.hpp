@@ -67,7 +67,36 @@ struct Window {
 	float windowRatio = 1.f;
 	std::shared_ptr<Font> uiFont;
 
+	/** Optional platform backend for windows embedded in another application (e.g. a plugin editor).
+	When set, GLFW is not used and the owner drives rendering and input events.
+	The backend pointer is stored in Window::Internal so the public Window layout
+	remains byte-for-byte ABI-compatible with precompiled Rack plugins.
+	*/
+	struct Backend {
+		virtual ~Backend() {}
+		virtual math::Vec getSize() = 0;
+		virtual void setSize(math::Vec size) = 0;
+		virtual void getFramebufferSize(int* width, int* height) = 0;
+		virtual float getContentScale() = 0;
+		virtual int getMods() = 0;
+		virtual bool isFullScreen() = 0;
+		virtual void setFullScreen(bool fullScreen) = 0;
+		virtual void cursorLock() = 0;
+		virtual void cursorUnlock() = 0;
+		virtual bool isCursorLocked() = 0;
+		virtual std::string getClipboardString() = 0;
+		virtual void setClipboardString(const std::string& str) = 0;
+		virtual void swapBuffers() = 0;
+		virtual bool isVisible() = 0;
+		virtual double getMonitorRefreshRate() = 0;
+		virtual void close() = 0;
+	};
+
 	PRIVATE Window();
+	/** Creates a Window that renders into an existing OpenGL context owned by `backend`.
+	The OpenGL context must be current when this constructor is called.
+	*/
+	Window(Backend* backend);
 	PRIVATE ~Window();
 	math::Vec getSize();
 	void setSize(math::Vec size);
@@ -88,6 +117,8 @@ struct Window {
 	Don't call this from a Key event. Simply use `e.mods` instead.
 	*/
 	int getMods();
+	std::string getClipboardString();
+	void setClipboardString(const std::string& str);
 	void setFullScreen(bool fullScreen);
 	bool isFullScreen();
 	/** Returns the primary monitor's refresh rate in Hz. */

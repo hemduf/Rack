@@ -2,6 +2,8 @@
 
 #include <thread>
 #include <map>
+#include <mutex>
+#include <atomic>
 #include <stdexcept>
 #include <tuple>
 #include <regex>
@@ -43,6 +45,45 @@ namespace plugin {
 ////////////////////
 // private API
 ////////////////////
+
+
+/** Protects the global plugin registry (the `plugins` vector) and the staged
+ * plugin list. Only quick operations may hold this lock.
+ */
+static std::recursive_mutex pluginMutex;
+/** Serializes the expensive dlopen() + plugin init() calls between the
+ * background loader and on-demand loads from the main/UI thread.
+ */
+static std::mutex pluginLoadMutex;
+static std::vector<Plugin*> stagedPlugins;
+static std::thread userPluginLoaderThread;
+static std::mutex loaderLifecycleMutex;
+static std::atomic<bool> userPluginLoaderStop{false};
+static std::atomic<bool> userPluginLoaderRunning{false};
+static std::atomic<int> pluginsRevision{0};
+
+static void destroyPlugin(Plugin* plugin);
+
+static bool hasStagedPluginLocked(const std::string& slug) {
+	for (Plugin* p : stagedPlugins) {
+		if (p->slug == slug)
+			return true;
+	}
+	return false;
+}
+
+static bool promoteStagedPluginLocked(const std::string& slug) {
+	for (auto it = stagedPlugins.begin(); it != stagedPlugins.end(); ++it) {
+		if ((*it)->slug == slug) {
+			Plugin* plugin = *it;
+			stagedPlugins.erase(it);
+			plugins.push_back(plugin);
+			pluginsRevision.fetch_add(1, std::memory_order_release);
+			return true;
+		}
+	}
+	return false;
+}
 
 
 static void* getSymbol(void* handle, const char* name) {
@@ -125,8 +166,8 @@ static InitCallback loadPluginCallback(Plugin* plugin) {
 }
 
 
-/** If path is blank, loads Core */
-static Plugin* loadPlugin(std::string path) {
+/** If path is blank, loads Core. Does not append to the global registry. */
+static Plugin* loadPluginInternal(std::string path) {
 	if (path == "")
 		INFO("Loading Core plugin");
 	else
@@ -204,9 +245,29 @@ static Plugin* loadPlugin(std::string path) {
 		delete plugin;
 		return NULL;
 	}
+	catch (const std::exception& e) {
+		WARN("Could not load plugin %s: %s", path.c_str(), e.what());
+		delete plugin;
+		return NULL;
+	}
+	catch (...) {
+		WARN("Could not load plugin %s: unknown exception", path.c_str());
+		delete plugin;
+		return NULL;
+	}
 
 	INFO("Loaded plugin %s %s", plugin->slug.c_str(), plugin->version.c_str());
-	plugins.push_back(plugin);
+	return plugin;
+}
+
+
+static Plugin* loadPlugin(std::string path) {
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+	Plugin* plugin = loadPluginInternal(path);
+	if (plugin) {
+		plugins.push_back(plugin);
+		pluginsRevision.fetch_add(1, std::memory_order_release);
+	}
 	return plugin;
 }
 
@@ -219,6 +280,24 @@ static void loadPlugins(std::string path) {
 			// Ignore bad plugins. They are reported in the log.
 		}
 	}
+}
+
+
+static std::string readPluginManifestSlug(const std::string& path) {
+	std::string manifestFilename = system::join(path, "plugin.json");
+	FILE* file = std::fopen(manifestFilename.c_str(), "r");
+	if (!file)
+		return "";
+	DEFER({std::fclose(file);});
+	json_error_t error;
+	json_t* rootJ = json_loadf(file, 0, &error);
+	if (!rootJ)
+		return "";
+	DEFER({json_decref(rootJ);});
+	json_t* slugJ = json_object_get(rootJ, "slug");
+	if (!slugJ || !json_is_string(slugJ))
+		return "";
+	return normalizeSlug(json_string_value(slugJ));
 }
 
 
@@ -244,7 +323,7 @@ static void extractPackages(std::string path) {
 		// Remove package
 		system::remove(packagePath.c_str());
 	}
-	if (!message.empty()) {
+	if (!message.empty() && !settings::isPlugin) {
 		osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK, message.c_str());
 	}
 }
@@ -262,8 +341,38 @@ static std::string getFundamentalPackagePath() {
 // public API
 ////////////////////
 
-void init() {
-	// Don't re-initialize
+static bool loadBundledFundamental() {
+	if (settings::devMode || getPlugin("Fundamental"))
+		return getPlugin("Fundamental") != NULL;
+	std::string fundamentalDir = system::join(pluginsPath, "Fundamental");
+	// Prefer the user's installed Fundamental if present.
+	if (system::isFile(system::join(fundamentalDir, "plugin.json"))) {
+		if (loadPlugin(fundamentalDir))
+			return true;
+	}
+	std::string fundamentalPackage = getFundamentalPackagePath();
+	if (fundamentalPackage == "" || !system::isFile(fundamentalPackage))
+		return false;
+	INFO("Extracting bundled Fundamental package");
+	try {
+		system::unarchiveToDirectory(fundamentalPackage.c_str(), pluginsPath.c_str());
+		return loadPlugin(fundamentalDir) != NULL;
+	}
+	catch (Exception& e) {
+		WARN("Could not extract Fundamental package: %s", e.what());
+		return false;
+	}
+}
+
+/** Loads Core and sets up pluginsPath.
+ * Does NOT load the user's other plugins, so plugin hosts do not freeze while
+ * hundreds of .vcvplugin libraries are loaded.
+ * In plugin mode, Fundamental is loaded synchronously because the default
+ * template patch depends on it; in standalone mode, packages are extracted
+ * and Fundamental is loaded by loadUserPlugins() before any user plugin.
+ */
+void initCore() {
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
 	assert(plugins.empty());
 
 	// Load Core
@@ -288,29 +397,180 @@ void init() {
 
 	system::createDirectory(pluginsPath);
 
-	// Don't load plugins if safe mode is enabled
 	if (settings::safeMode)
 		return;
 
-	// Extract packages and load plugins
+	if (settings::isPlugin)
+		loadBundledFundamental();
+}
+
+void loadUserPlugins() {
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+	if (settings::safeMode)
+		return;
+	// Only standalone Rack extracts .vcvplugin packages. In a DAW, extracting
+	// packages while plugins are already loaded (or while Rack's library
+	// updater is downloading them) could overwrite mapped dylibs or block the
+	// host UI with a modal dialog.
 	extractPackages(pluginsPath);
 	loadPlugins(pluginsPath);
+	loadBundledFundamental();
+}
 
-	// If Fundamental wasn't loaded, copy the bundled Fundamental package and load it
-	if (!settings::devMode && !getPlugin("Fundamental")) {
-		std::string fundamentalPackage = getFundamentalPackagePath();
-		std::string fundamentalDir = system::join(pluginsPath, "Fundamental");
-		if (fundamentalPackage != "" && system::isFile(fundamentalPackage)) {
-			INFO("Extracting bundled Fundamental package");
-			try {
-				system::unarchiveToDirectory(fundamentalPackage.c_str(), pluginsPath.c_str());
-				loadPlugin(fundamentalDir);
+void init() {
+	initCore();
+	loadUserPlugins();
+}
+
+
+static void userPluginLoaderRun() {
+	system::setThreadName("Rack plugin loader");
+	try {
+		std::vector<std::string> entries = system::getEntries(pluginsPath);
+
+		for (const std::string& pluginPath : entries) {
+			if (userPluginLoaderStop.load(std::memory_order_acquire))
+				break;
+			if (!system::isDirectory(pluginPath))
+				continue;
+			std::string slug = readPluginManifestSlug(pluginPath);
+			if (slug.empty())
+				continue;
+
+			// Quick pre-check without taking the heavy load lock.
+			{
+				std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+				if (userPluginLoaderStop.load(std::memory_order_acquire))
+					break;
+				if (getPlugin(slug) || hasStagedPluginLocked(slug))
+					continue;
 			}
-			catch (Exception& e) {
-				WARN("Could not extract Fundamental package: %s", e.what());
+
+			// Serialize the actual dlopen()/init() with on-demand loads.
+			std::lock_guard<std::mutex> loadLock(pluginLoadMutex);
+			{
+				std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+				if (userPluginLoaderStop.load(std::memory_order_acquire))
+					break;
+				if (getPlugin(slug) || hasStagedPluginLocked(slug))
+					continue;
+			}
+			Plugin* plugin = loadPluginInternal(pluginPath);
+			if (plugin) {
+				std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+				if (!getPlugin(plugin->slug) && !hasStagedPluginLocked(plugin->slug))
+					stagedPlugins.push_back(plugin);
+				else
+					destroyPlugin(plugin);
 			}
 		}
 	}
+	catch (const std::exception& e) {
+		WARN("Background plugin loader stopped: %s", e.what());
+	}
+	catch (...) {
+		WARN("Background plugin loader stopped: unknown exception");
+	}
+	userPluginLoaderRunning.store(false, std::memory_order_release);
+}
+
+void startLoadingUserPlugins() {
+	if (settings::safeMode)
+		return;
+	std::lock_guard<std::mutex> lifecycleLock(loaderLifecycleMutex);
+	if (userPluginLoaderRunning.load(std::memory_order_acquire))
+		return;
+	if (userPluginLoaderThread.joinable())
+		userPluginLoaderThread.join();
+	userPluginLoaderStop.store(false, std::memory_order_release);
+	userPluginLoaderRunning.store(true, std::memory_order_release);
+	userPluginLoaderThread = std::thread(userPluginLoaderRun);
+}
+
+void stopLoadingUserPlugins() {
+	std::lock_guard<std::mutex> lifecycleLock(loaderLifecycleMutex);
+	userPluginLoaderStop.store(true, std::memory_order_release);
+	if (userPluginLoaderThread.joinable())
+		userPluginLoaderThread.join();
+	userPluginLoaderRunning.store(false, std::memory_order_release);
+}
+
+int commitStagedPlugins() {
+	// Rebuilding the browser model database on every UI tick while the loader
+	// runs would stall the editor. Wait until the loader has finished, then
+	// commit all staged plugins at once.
+	if (userPluginLoaderRunning.load(std::memory_order_acquire))
+		return 0;
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+	int count = 0;
+	for (Plugin* plugin : stagedPlugins) {
+		if (!getPlugin(plugin->slug)) {
+			plugins.push_back(plugin);
+			count++;
+		}
+		else {
+			destroyPlugin(plugin);
+		}
+	}
+	stagedPlugins.clear();
+	if (count > 0)
+		pluginsRevision.fetch_add(count, std::memory_order_release);
+	return count;
+}
+
+int getPluginsRevision() {
+	return pluginsRevision.load(std::memory_order_acquire);
+}
+
+static std::string findPluginPathBySlug(const std::string& pluginSlug) {
+	// Fast path: directory names match plugin slugs for standard installs.
+	std::string direct = system::join(pluginsPath, pluginSlug);
+	if (system::isDirectory(direct) && system::isFile(system::join(direct, "plugin.json")))
+		return direct;
+	// Slow path: scan manifests.
+	for (const std::string& pluginPath : system::getEntries(pluginsPath)) {
+		if (!system::isDirectory(pluginPath))
+			continue;
+		if (readPluginManifestSlug(pluginPath) == pluginSlug)
+			return pluginPath;
+	}
+	return "";
+}
+
+bool loadPluginBySlug(const std::string& pluginSlug) {
+	if (pluginSlug.empty())
+		return false;
+	{
+		std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+		if (getPlugin(pluginSlug))
+			return true;
+		if (promoteStagedPluginLocked(pluginSlug))
+			return true;
+	}
+	if (settings::safeMode)
+		return false;
+
+	std::string pluginPath = findPluginPathBySlug(pluginSlug);
+	if (pluginPath.empty())
+		return false;
+
+	std::lock_guard<std::mutex> loadLock(pluginLoadMutex);
+	{
+		std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+		if (getPlugin(pluginSlug))
+			return true;
+		if (promoteStagedPluginLocked(pluginSlug))
+			return true;
+	}
+	Plugin* plugin = loadPluginInternal(pluginPath);
+	if (!plugin)
+		return false;
+	{
+		std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+		plugins.push_back(plugin);
+		pluginsRevision.fetch_add(1, std::memory_order_release);
+	}
+	return true;
 }
 
 
@@ -347,6 +607,13 @@ static void destroyPlugin(Plugin* plugin) {
 
 
 void destroy() {
+	stopLoadingUserPlugins();
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+	while (!stagedPlugins.empty()) {
+		Plugin* plugin = stagedPlugins.back();
+		stagedPlugins.pop_back();
+		destroyPlugin(plugin);
+	}
 	while (!plugins.empty()) {
 		Plugin* plugin = plugins.back();
 		INFO("Destroying plugin %s", plugin->name.c_str());
@@ -389,6 +656,7 @@ static const std::map<std::string, std::string> pluginSlugFallbacks = {
 Plugin* getPlugin(const std::string& pluginSlug) {
 	if (pluginSlug.empty())
 		return NULL;
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
 
 	auto it = std::find_if(plugins.begin(), plugins.end(), [=](Plugin* p) {
 		return p->slug == pluginSlug;
@@ -396,6 +664,30 @@ Plugin* getPlugin(const std::string& pluginSlug) {
 	if (it != plugins.end())
 		return *it;
 	return NULL;
+}
+
+
+void loadPluginsForJson(json_t* rootJ) {
+	if (!rootJ)
+		return;
+	json_t* modulesJ = json_object_get(rootJ, "modules");
+	if (!modulesJ || !json_is_array(modulesJ))
+		return;
+	size_t index;
+	json_t* moduleJ;
+	json_array_foreach(modulesJ, index, moduleJ) {
+		json_t* pluginSlugJ = json_object_get(moduleJ, "plugin");
+		if (!pluginSlugJ || !json_is_string(pluginSlugJ))
+			continue;
+		std::string slug = normalizeSlug(json_string_value(pluginSlugJ));
+		if (slug.empty() || getPlugin(slug))
+			continue;
+		if (loadPluginBySlug(slug))
+			continue;
+		auto it = pluginSlugFallbacks.find(slug);
+		if (it != pluginSlugFallbacks.end())
+			loadPluginBySlug(it->second);
+	}
 }
 
 

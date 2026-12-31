@@ -2,6 +2,7 @@
 
 #include <widget/Widget.hpp>
 #include <context.hpp>
+#include <ui/Icon.hpp>
 
 
 namespace rack {
@@ -11,6 +12,7 @@ namespace widget {
 Widget::~Widget() {
 	// You should only delete orphaned widgets
 	assert(!parent);
+	ui::removeIcon(this);
 	clearChildren();
 }
 

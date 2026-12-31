@@ -1,4 +1,5 @@
 #include <ui/TextField.hpp>
+#include <ui/Icon.hpp>
 #include <ui/MenuItem.hpp>
 #include <helpers.hpp>
 #include <context.hpp>
@@ -79,11 +80,19 @@ void TextField::draw(const DrawArgs& args) {
 		drawText = text;
 	}
 
-	bndTextField(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, drawText.c_str(), begin, end);
+	IconSpec icon = getIcon(this);
+	int iconid = icon.name.empty() ? -1 : -(100 + static_cast<int>(std::lround(icon.padding)));
+	bndTextField(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, iconid, drawText.c_str(), begin, end);
 
 	// Draw placeholder text
 	if (text.empty()) {
-		bndIconLabelCaret(args.vg, 0.0, 0.0, box.size.x, box.size.y, -1, bndGetTheme()->textFieldTheme.itemColor, 13, placeholder.c_str(), bndGetTheme()->textFieldTheme.itemColor, 0, -1);
+		bndIconLabelCaret(args.vg, 0.0, 0.0, box.size.x, box.size.y, iconid, bndGetTheme()->textFieldTheme.itemColor, 13, placeholder.c_str(), bndGetTheme()->textFieldTheme.itemColor, 0, -1);
+	}
+
+	if (!icon.name.empty()) {
+		NVGcolor iconColor = bndGetTheme()->textFieldTheme.textColor;
+		iconColor.a *= 0.65f;
+		drawIcon(args.vg, icon.name, math::Vec(8.f, (box.size.y - icon.size) * 0.5f), icon.size, iconColor);
 	}
 
 	nvgResetScissor(args.vg);
@@ -317,7 +326,9 @@ void TextField::onSelectKey(const SelectKeyEvent& e) {
 }
 
 int TextField::getTextPosition(math::Vec mousePos) {
-	return bndTextFieldTextPosition(APP->window->vg, 0.0, 0.0, box.size.x, box.size.y, -1, text.c_str(), mousePos.x, mousePos.y);
+	IconSpec icon = getIcon(this);
+	int iconid = icon.name.empty() ? -1 : -(100 + static_cast<int>(std::lround(icon.padding)));
+	return bndTextFieldTextPosition(APP->window->vg, 0.0, 0.0, box.size.x, box.size.y, iconid, text.c_str(), mousePos.x, mousePos.y);
 }
 
 std::string TextField::getText() {
@@ -373,7 +384,7 @@ void TextField::insertText(std::string text) {
 void TextField::copyClipboard() {
 	if (cursor == selection)
 		return;
-	glfwSetClipboardString(APP->window->win, getSelectedText().c_str());
+	APP->window->setClipboardString(getSelectedText());
 }
 
 void TextField::cutClipboard() {
@@ -382,8 +393,8 @@ void TextField::cutClipboard() {
 }
 
 void TextField::pasteClipboard() {
-	const char* newText = glfwGetClipboardString(APP->window->win);
-	if (!newText)
+	std::string newText = APP->window->getClipboardString();
+	if (newText.empty())
 		return;
 	insertText(newText);
 }

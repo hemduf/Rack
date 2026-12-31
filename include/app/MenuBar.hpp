@@ -9,6 +9,7 @@ namespace app {
 
 
 PRIVATE widget::Widget* createMenuBar();
+PRIVATE widget::Widget* createFooter();
 PRIVATE void appendLanguageMenu(ui::Menu* menu);
 
 

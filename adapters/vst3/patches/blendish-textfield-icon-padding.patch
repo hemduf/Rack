@@ -1,0 +1,23 @@
+diff --git a/blendish.c b/blendish.c
+index 7839780..fbfbd14 100644
+--- a/blendish.c
++++ b/blendish.c
+@@ -1036,6 +1036,8 @@ int bndIconLabelTextPosition(NVGcontext *ctx, float x, float y, float w, float h
+     if (!label) return -1;
+     if (iconid >= 0)
+         pleft += BND_ICON_SHEET_RES;
++    else if (iconid <= -100)
++        pleft += (float) (-iconid - 100);
+ 
+     if (bnd_font < 0) return -1;
+ 
+@@ -1099,6 +1101,9 @@ void bndIconLabelCaret(NVGcontext *ctx, float x, float y, float w, float h,
+         bndIcon(ctx,x+4,y+2,iconid);
+         pleft += BND_ICON_SHEET_RES;
+     }
++    else if (iconid <= -100) {
++        pleft += (float) (-iconid - 100);
++    }
+ 
+     if (bnd_font < 0) return;
+ 
