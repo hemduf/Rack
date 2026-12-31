@@ -87,7 +87,7 @@ point as group panels), then attach it to the root patch in any of these ways:
 Instead of writing AngelScript, the root presentation can be built and edited
 with the Panel Designer:
 
-- **UI**: press `F6`, click the toolbar pencil, choose **View → Panel
+- **UI**: press `F6`, use the presentation **Edit** pill, or choose **View → Panel
   designer**, or open the presentation view and click **Edit**. The overlay
   edits the presentation design with live preview, palette, inspector
   (component/macros/views), drag/resize and undo/redo; `F5` previews directly
@@ -188,7 +188,7 @@ void buildPanel(Panel@ p) {
 | Rebuilds on | source/name change or reload | source/name change, reload, **window resize** |
 | Binding scope | group subtree modules | all modules in the patch |
 | Toggle | panel always visible on collapsed group | presentation mode (F5 / MCP / API) |
-| WYSIWYG designer | `:designer <id>`, right-click group → Edit in panel designer, `rack_open_panel_designer({target:"panel", subpatchId})` | `F6` / toolbar / `:designer` / Edit pill, `rack_open_panel_designer()` |
+| WYSIWYG designer | `:designer <id>`, right-click group → Edit in panel designer, `rack_open_panel_designer({target:"panel", subpatchId})` | `F6` / `:designer` / Edit pill, `rack_open_panel_designer()` |
 | Attach API | `Subpatch.setPanel/ setPanelSource/ clearPanel` | `rack.setPresentation/ setPresentationSource/ clearPresentation` |
 | MCP tools | `rack_set_panel`, `rack_get_panel`, `rack_set_panel_view`, design tools (`target:"panel"`) | `rack_set_presentation`, `rack_get_presentation`, `rack_set_panel_view`, design tools (`target:"presentation"`) |
 | `Panel.isPresentation` | `false` | `true` |

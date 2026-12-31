@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "Porta in primo piano",
 	"Designer.bringForward": "Porta avanti di un livello",
 	"Designer.sendBackward": "Invia indietro di un livello",
-	"Designer.sendToBack": "Porta in fondo"
+	"Designer.sendToBack": "Porta in fondo",
+	"Designer.editMenu": "Modifica",
+	"Designer.cut": "Taglia",
+	"Designer.copy": "Copia",
+	"Designer.paste": "Incolla",
+	"Designer.pasteInPlace": "Incolla sul posto",
+	"Designer.duplicate": "Duplica",
+	"Designer.selectAll": "Seleziona tutto",
+	"Designer.deleteSelection": "Elimina selezione"
 }

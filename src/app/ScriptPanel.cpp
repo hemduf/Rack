@@ -47,6 +47,12 @@ using doc::ScriptAttachment;
 namespace {
 
 
+// Console panel top splitter: identical metrics/rendering to Scene::ViewSplitter.
+static const float kScriptSplitterH = 9.f;
+static const float kScriptHeaderH = 30.f;
+static const float kScriptTopH = kScriptSplitterH + kScriptHeaderH;
+
+
 static const char* getString(json_t* obj, const char* key, const char* fallback = "") {
 	json_t* v = obj ? json_object_get(obj, key) : NULL;
 	return (v && json_is_string(v)) ? json_string_value(v) : fallback;
@@ -2268,7 +2274,7 @@ void ScriptPanel::step() {
 		}
 	}
 	// Layout child widgets according to tab and the measured width of localized labels
-	const float headerH = 30.f;
+	const float headerH = kScriptTopH;
 	float x = 8.f;
 	float w = std::max(100.f, box.size.x - 16.f);
 	NVGcontext* layoutVg = (APP && APP->window) ? APP->window->vg : NULL;
@@ -2301,20 +2307,42 @@ void ScriptPanel::step() {
 void ScriptPanel::draw(const DrawArgs& args) {
 	NVGcontext* vg = args.vg;
 	const ScriptPalette p = scriptPalette();
-	const float headerH = 30.f;
+	const float layoutTop = kScriptSplitterH;
+	const float headerH = kScriptTopH;
+	math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 
 	// Background
 	drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 0.f, p.panel);
-	// Header
-	drawRoundRect(vg, 0.f, 0.f, box.size.x, headerH, 0.f, p.header);
+	// Top splitter: same size, colors, borders and handle as Scene::ViewSplitter.
+	{
+		const BNDtheme* theme = bndGetTheme();
+		NVGcolor splitBg = theme->menuTheme.innerColor;
+		NVGcolor splitFg = theme->menuItemTheme.textColor;
+		bool active = resizing || (mouse.y >= 0.f && mouse.y < layoutTop);
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, box.size.x, layoutTop);
+		nvgFillColor(vg, splitBg);
+		nvgFill(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.f, 0.5f);
+		nvgLineTo(vg, box.size.x, 0.5f);
+		nvgMoveTo(vg, 0.f, layoutTop - 0.5f);
+		nvgLineTo(vg, box.size.x, layoutTop - 0.5f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, alpha(splitFg, 0.10f));
+		nvgStroke(vg);
+		NVGcolor handleColor = active ? p.accent : alpha(splitFg, 0.28f);
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, box.size.x * 0.5f - 28.f, layoutTop * 0.5f - 2.f, 56.f, 4.f, 2.f);
+		nvgFillColor(vg, handleColor);
+		nvgFill(vg);
+	}
+	// Header (below the splitter)
+	drawRoundRect(vg, 0.f, layoutTop, box.size.x, kScriptHeaderH, 0.f, p.header);
 	drawLine(vg, 0.f, headerH - 0.5f, box.size.x, headerH - 0.5f, p.separator);
-	drawLine(vg, 0.f, 0.5f, box.size.x, 0.5f, p.border);
-	// Resize handle
-	drawLine(vg, box.size.x * 0.5f - 24.f, 3.f, box.size.x * 0.5f + 24.f, 3.f, alpha(p.muted, 0.35f), 2.f);
 
 	internal->hits.clear();
 	internal->consoleMetricsValid = false;
-	math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 
 	auto addHit = [&](math::Rect r, std::function<void()> fn, std::function<void()> doubleFn = std::function<void()>()) {
 		Hit h; h.rect = r; h.action = fn; h.doubleAction = doubleFn; h.enabled = true;
@@ -2361,34 +2389,35 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	float tabX = 8.f;
 	for (int i = 0; i < 4; i++) {
 		float tw = tabWidths[i];
-		math::Rect r(tabX, 0.f, tw, headerH);
+		math::Rect r(tabX, layoutTop, tw, kScriptHeaderH);
 		bool active = internal->tab == i;
 		bool hover = r.contains(mouse);
+		float tabMidY = layoutTop + kScriptHeaderH * 0.5f;
 		if (active) {
-			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.accent, 0.12f));
+			drawRoundRect(vg, r.pos.x + 4.f, layoutTop + 6.f, r.size.x - 8.f, kScriptHeaderH - 6.f, 3.f, alpha(p.accent, 0.12f));
 			drawLine(vg, r.pos.x + 8.f, headerH - 1.5f, r.pos.x + r.size.x - 8.f, headerH - 1.5f, p.accent, 2.f);
 		}
 		else if (hover) {
-			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.control, 0.5f));
+			drawRoundRect(vg, r.pos.x + 4.f, layoutTop + 6.f, r.size.x - 8.f, kScriptHeaderH - 6.f, 3.f, alpha(p.control, 0.5f));
 		}
 		NVGcolor tabColor = active ? p.accent : p.text;
 		bool showIcon = r.size.x >= 66.f;
 		if (showIcon)
-			ui::drawIcon(vg, tabIcons[i], math::Vec(r.pos.x + 11.f, headerH * 0.5f - 6.f), 12.f, tabColor);
+			ui::drawIcon(vg, tabIcons[i], math::Vec(r.pos.x + 11.f, tabMidY - 6.f), 12.f, tabColor);
 		float labelMaxW = std::max(12.f, r.size.x - (showIcon ? 34.f : 12.f));
 		std::string tabLabel = ellipsizeText(vg, tabLabels[i], 11.5f, labelMaxW, 1);
 		if (showIcon)
-			drawText(vg, tabLabel, r.pos.x + 27.f, headerH * 0.5f + 0.5f, 11.5f, tabColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 2 : 1);
+			drawText(vg, tabLabel, r.pos.x + 27.f, tabMidY + 0.5f, 11.5f, tabColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 2 : 1);
 		else
-			drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f, tabColor, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
+			drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, tabMidY + 0.5f, 11.5f, tabColor, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
 		addHit(r, [this, i]() { showTab(i); });
 		tabX += tw;
 	}
 	// Right side: status/close
-	math::Rect closeR(box.size.x - 34.f, 4.f, 26.f, 22.f);
+	math::Rect closeR(box.size.x - 34.f, layoutTop + 4.f, 26.f, 22.f);
 	drawButton(closeR, "", false, true, [this]() { toggle(); }, "x");
 	// shortcut hint
-	drawText(vg, shortcut, box.size.x - 44.f, headerH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+	drawText(vg, shortcut, box.size.x - 44.f, layoutTop + kScriptHeaderH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
 	if (internal->tab == 0) {
 		// Console
@@ -2925,7 +2954,7 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		internal->lastMousePos = e.pos;
 	}
 	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-		if (e.pos.y < 6.f) {
+		if (e.pos.y >= 0.f && e.pos.y < kScriptSplitterH) {
 			resizing = true;
 			e.consume(this);
 			return;
@@ -2958,6 +2987,11 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 
 
 void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
+	if (internal->lastMousePos.y >= 0.f && internal->lastMousePos.y < kScriptSplitterH) {
+		panelHeight = 330.f;
+		e.consume(this);
+		return;
+	}
 	if (std::fabs(internal->lastMousePos.x - internal->prevMousePos.x) > 5.f ||
 	    std::fabs(internal->lastMousePos.y - internal->prevMousePos.y) > 5.f)
 		return;

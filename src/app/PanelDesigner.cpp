@@ -25,6 +25,7 @@
 #include <history.hpp>
 #include <settings.hpp>
 #include <widget/OpaqueWidget.hpp>
+#include <widget/event.hpp>
 
 #include <jansson.h>
 
@@ -34,7 +35,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,6 +51,10 @@ namespace {
 
 static bool gDesignerActive = false;
 static widget::Widget* gDesignerView = NULL;
+// Editor clipboard: survives page switches and designer close/reopen within the app.
+static std::string gDesignClipboard;
+static std::string gDesignClipboardView;
+static int gDesignPasteSerial = 0;
 
 
 static std::string tr(const char* id) {
@@ -1938,6 +1945,438 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 	}
 
+	json_t* findDesignAssetById(const std::string& id) {
+		if (!design || id.empty())
+			return NULL;
+		json_t* assets = json_object_get(design, "assets");
+		if (!assets || !json_is_array(assets))
+			return NULL;
+		size_t i;
+		json_t* a;
+		json_array_foreach(assets, i, a) {
+			if (json_is_object(a) && getStr(a, "id") == id)
+				return a;
+		}
+		return NULL;
+	}
+
+	bool designHasViewNamed(const std::string& name) const {
+		if (!design || name.empty())
+			return false;
+		json_t* views = json_object_get(design, "views");
+		if (!views || !json_is_array(views))
+			return false;
+		size_t i;
+		json_t* v;
+		json_array_foreach(views, i, v) {
+			if (json_is_object(v) && getStr(v, "name") == name)
+				return true;
+		}
+		return false;
+	}
+
+	bool designHasMacroNamed(const std::string& name) const {
+		if (!design || name.empty())
+			return false;
+		json_t* macros = json_object_get(design, "macros");
+		if (!macros || !json_is_array(macros))
+			return false;
+		size_t i;
+		json_t* m;
+		json_array_foreach(macros, i, m) {
+			if (json_is_object(m) && getStr(m, "name") == name)
+				return true;
+		}
+		return false;
+	}
+
+	int editableSelectionCount() {
+		int count = 0;
+		for (const std::string& n : selectedComps) {
+			json_t* c = componentByName(n);
+			if (c && !getBoolVal(c, "locked", false))
+				count++;
+		}
+		return count;
+	}
+
+	// Deep-copy selected components (in z-order) and the assets they reference.
+	bool buildSelectionSnapshot(json_t** compsOut, json_t** assetsOut) {
+		*compsOut = NULL;
+		*assetsOut = NULL;
+		normalizeSelection();
+		if (selectedComps.empty())
+			return false;
+		json_t* comps = currentComponents();
+		if (!comps || !json_is_array(comps))
+			return false;
+		json_t* arr = json_array();
+		std::vector<std::string> assetIds;
+		size_t i;
+		json_t* c;
+		json_array_foreach(comps, i, c) {
+			if (!json_is_object(c) || !isSelected(getStr(c, "name")))
+				continue;
+			json_array_append_new(arr, json_deep_copy(c));
+			std::string aid = getStr(c, "asset");
+			if (!aid.empty() && std::find(assetIds.begin(), assetIds.end(), aid) == assetIds.end())
+				assetIds.push_back(aid);
+		}
+		if (json_array_size(arr) == 0) {
+			json_decref(arr);
+			return false;
+		}
+		json_t* assets = json_array();
+		for (const std::string& id : assetIds) {
+			json_t* a = findDesignAssetById(id);
+			if (a)
+				json_array_append_new(assets, json_deep_copy(a));
+		}
+		*compsOut = arr;
+		*assetsOut = assets;
+		return true;
+	}
+
+	bool copySelection() {
+		json_t* comps = NULL;
+		json_t* assets = NULL;
+		if (!buildSelectionSnapshot(&comps, &assets))
+			return false;
+		json_t* root = json_object();
+		json_object_set_new(root, "sourceView", json_string(currentViewName().c_str()));
+		json_object_set_new(root, "components", comps);
+		json_object_set_new(root, "assets", assets);
+		char* dumped = json_dumps(root, JSON_COMPACT);
+		gDesignClipboard = dumped ? dumped : "";
+		if (dumped)
+			std::free(dumped);
+		json_decref(root);
+		gDesignClipboardView = currentViewName();
+		gDesignPasteSerial = 0;
+		return !gDesignClipboard.empty();
+	}
+
+	// Paste component snapshots into the current page with fresh unique names and remapped assets.
+	bool pasteSnapshot(json_t* compsArr, json_t* clipAssets, double offsetX, double offsetY) {
+		if (!design || !compsArr || !json_is_array(compsArr) || json_array_size(compsArr) == 0)
+			return false;
+		std::string viewName = currentViewName();
+		if (viewName.empty())
+			return false;
+		std::vector<std::pair<std::string, json_t*>> ops;
+		auto discardOps = [&]() {
+			for (auto& op : ops) {
+				if (op.second) {
+					json_decref(op.second);
+					op.second = NULL;
+				}
+			}
+			ops.clear();
+		};
+		std::map<std::string, std::string> assetRemap;
+		std::set<std::string> reservedAssets;
+		auto makeAssetId = [&]() -> std::string {
+			for (int i = 1; i < 10000; i++) {
+				std::string candidate = "asset" + std::to_string(i);
+				if (!findDesignAssetById(candidate) && !reservedAssets.count(candidate)) {
+					reservedAssets.insert(candidate);
+					return candidate;
+				}
+			}
+			return "";
+		};
+		if (clipAssets && json_is_array(clipAssets)) {
+			size_t ai;
+			json_t* a;
+			json_array_foreach(clipAssets, ai, a) {
+				if (!json_is_object(a))
+					continue;
+				std::string id = getStr(a, "id");
+				std::string data = getStr(a, "data");
+				if (id.empty() || data.empty())
+					continue;
+				std::string newId = id;
+				json_t* existing = findDesignAssetById(id);
+				if (existing) {
+					if (getStr(existing, "data") == data) {
+						assetRemap[id] = id;
+						continue;
+					}
+					newId = makeAssetId();
+					if (newId.empty())
+						continue;
+				}
+				else {
+					if (reservedAssets.count(id))
+						newId = makeAssetId();
+					else
+						reservedAssets.insert(id);
+				}
+				json_t* aa = json_object();
+				json_object_set_new(aa, "id", json_string(newId.c_str()));
+				json_object_set_new(aa, "name", json_string(getStr(a, "name", newId).c_str()));
+				json_object_set_new(aa, "format", json_string(getStr(a, "format", "png").c_str()));
+				json_object_set_new(aa, "width", json_real(getNum(a, "width", 1.0)));
+				json_object_set_new(aa, "height", json_real(getNum(a, "height", 1.0)));
+				json_object_set_new(aa, "data", json_string(data.c_str()));
+				ops.push_back({"addAsset", aa});
+				assetRemap[id] = newId;
+			}
+		}
+		std::vector<std::string> reservedNames;
+		std::vector<std::string> newNames;
+		auto uniqueForPaste = [&](const std::string& raw, const std::string& fallback) -> std::string {
+			std::string base = sanitizeName(raw.empty() ? fallback : raw, fallback.empty() ? "comp" : fallback);
+			if (base.empty())
+				base = "comp";
+			for (int i = 1; i < 10000; i++) {
+				std::string cand = base + std::to_string(i);
+				if (cand.size() > 64)
+					cand.resize(64);
+				if (!designComponentNameExists(cand) && std::find(reservedNames.begin(), reservedNames.end(), cand) == reservedNames.end()) {
+					reservedNames.push_back(cand);
+					return cand;
+				}
+			}
+			return base;
+		};
+		size_t ci;
+		json_t* cJ;
+		json_array_foreach(compsArr, ci, cJ) {
+			if (!json_is_object(cJ))
+				continue;
+			std::string kind = getStr(cJ, "kind", "knob");
+			bool knownKind = false;
+			for (size_t k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); k++)
+				if (kind == kKinds[k])
+					knownKind = true;
+			if (!knownKind)
+				continue;
+			std::string newName = uniqueForPaste(getStr(cJ, "name"), kind);
+			std::string assetIn;
+			if (kind == "image" || kind == "filmstrip") {
+				std::string rawAsset = getStr(cJ, "asset");
+				auto it = assetRemap.find(rawAsset);
+				if (it == assetRemap.end() || it->second.empty())
+					continue; // asset unavailable in clipboard/target
+				assetIn = it->second;
+			}
+			json_t* args = json_object();
+			json_object_set_new(args, "kind", json_string(kind.c_str()));
+			json_object_set_new(args, "name", json_string(newName.c_str()));
+			json_object_set_new(args, "view", json_string(viewName.c_str()));
+			json_object_set_new(args, "label", json_string(getStr(cJ, "label").c_str()));
+			json_object_set_new(args, "x", json_real(getNum(cJ, "x", 0.0) + offsetX));
+			json_object_set_new(args, "y", json_real(getNum(cJ, "y", 0.0) + offsetY));
+			const char* nums[] = {"w", "h", "fontSize", "value", "opacity"};
+			for (const char* key : nums) {
+				json_t* v = json_object_get(cJ, key);
+				if (v && json_is_number(v))
+					json_object_set_new(args, key, json_real(json_number_value(v)));
+			}
+			const char* bools[] = {"horizontal", "visible", "enabled", "locked", "invert"};
+			for (const char* key : bools) {
+				json_t* v = json_object_get(cJ, key);
+				if (v && json_is_boolean(v))
+					json_object_set_new(args, key, json_boolean(json_is_true(v)));
+			}
+			const char* strs[] = {"color", "background", "behavior", "fit"};
+			for (const char* key : strs) {
+				json_t* v = json_object_get(cJ, key);
+				if (v && json_is_string(v))
+					json_object_set_new(args, key, json_string(json_string_value(v)));
+			}
+			const char* ints[] = {"frames", "columns", "rows"};
+			for (const char* key : ints) {
+				json_t* v = json_object_get(cJ, key);
+				if (v && json_is_integer(v))
+					json_object_set_new(args, key, json_integer(json_integer_value(v)));
+				else if (v && json_is_number(v))
+					json_object_set_new(args, key, json_integer((json_int_t) std::lround(json_number_value(v))));
+			}
+			if (!assetIn.empty())
+				json_object_set_new(args, "asset", json_string(assetIn.c_str()));
+			std::string macroName = getStr(cJ, "macro");
+			if (!macroName.empty() && designHasMacroNamed(macroName))
+				json_object_set_new(args, "macro", json_string(macroName.c_str()));
+			std::string viewTarget = getStr(cJ, "viewTarget");
+			if (!viewTarget.empty() && designHasViewNamed(viewTarget))
+				json_object_set_new(args, "viewTarget", json_string(viewTarget.c_str()));
+			ops.push_back({"addComponent", args});
+			json_t* bindings = json_object_get(cJ, "bindings");
+			if (bindings && json_is_array(bindings)) {
+				size_t bi;
+				json_t* b;
+				json_array_foreach(bindings, bi, b) {
+					if (!json_is_object(b))
+						continue;
+					json_t* ba = json_object();
+					json_object_set_new(ba, "target", json_string("component"));
+					json_object_set_new(ba, "name", json_string(newName.c_str()));
+					json_object_set_new(ba, "module", json_string(getStr(b, "module").c_str()));
+					json_object_set_new(ba, "moduleId", json_integer((json_int_t) std::llround(getNum(b, "moduleId", 0.0))));
+					json_object_set_new(ba, "param", json_string(getStr(b, "param").c_str()));
+					json_object_set_new(ba, "min", json_real(getNum(b, "min", 0.0)));
+					json_object_set_new(ba, "max", json_real(getNum(b, "max", 1.0)));
+					ops.push_back({"addBinding", ba});
+				}
+			}
+			newNames.push_back(newName);
+		}
+		if (newNames.empty()) {
+			discardOps();
+			lastError = "Nothing to paste (missing assets)";
+			pendingRebuild = true;
+			return false;
+		}
+		bool ok = runBatch(ops);
+		if (ok) {
+			clearSelection();
+			for (const std::string& n : newNames)
+				selectAdd(n);
+			inspectorTab = 0;
+			inspectorScroll = 0.f;
+			pendingRebuild = true;
+		}
+		return ok;
+	}
+
+	bool pasteClipboard(bool inPlace) {
+		if (!design || gDesignClipboard.empty())
+			return false;
+		json_error_t jerr;
+		json_t* root = json_loads(gDesignClipboard.c_str(), 0, &jerr);
+		if (!root || !json_is_object(root)) {
+			if (root)
+				json_decref(root);
+			lastError = "Clipboard is empty";
+			pendingRebuild = true;
+			return false;
+		}
+		json_t* comps = json_object_get(root, "components");
+		json_t* assets = json_object_get(root, "assets");
+		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
+		int index = gDesignPasteSerial;
+		if (!inPlace && gDesignClipboardView == currentViewName())
+			index += 1;
+		double offset = inPlace ? 0.0 : step * (double) index;
+		bool ok = pasteSnapshot(comps, assets, offset, offset);
+		json_decref(root);
+		if (ok && !inPlace)
+			gDesignPasteSerial++;
+		return ok;
+	}
+
+	bool cutSelection() {
+		if (editableSelectionCount() == 0) {
+			lastError = "Selection is locked";
+			pendingRebuild = true;
+			return false;
+		}
+		if (!copySelection())
+			return false;
+		deleteSelection();
+		return true;
+	}
+
+	bool duplicateSelection() {
+		json_t* comps = NULL;
+		json_t* assets = NULL;
+		if (!buildSelectionSnapshot(&comps, &assets))
+			return false;
+		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
+		bool ok = pasteSnapshot(comps, assets, step, step);
+		json_decref(comps);
+		json_decref(assets);
+		return ok;
+	}
+
+	void selectAllComponents() {
+		normalizeSelection();
+		clearSelection();
+		json_t* comps = currentComponents();
+		if (comps && json_is_array(comps)) {
+			size_t i;
+			json_t* c;
+			json_array_foreach(comps, i, c) {
+				if (!json_is_object(c) || getBoolVal(c, "locked", false) || !getBoolVal(c, "visible", true))
+					continue;
+				selectAdd(getStr(c, "name"));
+			}
+		}
+		inspectorTab = 0;
+		inspectorScroll = 0.f;
+		pendingRebuild = true;
+	}
+
+	void openEditMenu() {
+		if (!design)
+			return;
+		normalizeSelection();
+		int editable = editableSelectionCount();
+		bool noSel = selectedComps.empty();
+		bool noClip = gDesignClipboard.empty();
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuItem(tr("Designer.cut"), widget::getKeyCommandName(GLFW_KEY_X, RACK_MOD_CTRL), [this]() { cutSelection(); }, editable == 0));
+		menu->addChild(createMenuItem(tr("Designer.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL), [this]() { copySelection(); }, noSel));
+		menu->addChild(createMenuItem(tr("Designer.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL), [this]() { pasteClipboard(false); }, noClip));
+		menu->addChild(createMenuItem(tr("Designer.pasteInPlace"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [this]() { pasteClipboard(true); }, noClip));
+		menu->addChild(createMenuItem(tr("Designer.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL), [this]() { duplicateSelection(); }, noSel));
+		menu->addChild(createMenuItem(tr("Designer.deleteSelection"), widget::getKeyCommandName(GLFW_KEY_DELETE), [this]() { deleteSelection(); }, editable == 0));
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(tr("Designer.selectAll"), widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL), [this]() { selectAllComponents(); }, false));
+	}
+
+	void openContextMenu(math::Vec pos) {
+		if (!design)
+			return;
+		normalizeSelection();
+		int mods = (APP && APP->window) ? APP->window->getMods() : 0;
+		bool multiMod = (mods & (GLFW_MOD_SHIFT | RACK_MOD_CTRL)) != 0;
+		if (viewportRect.contains(pos) && !overviewMode) {
+			math::Vec logical = localToLogical(pos);
+			json_t* comp = componentAtLogical(logical.x, logical.y);
+			if (comp) {
+				std::string nm = getStr(comp, "name");
+				if (multiMod) {
+					if (!isSelected(nm))
+						selectAdd(nm);
+					else
+						selectedComp = nm;
+				}
+				else if (!isSelected(nm)) {
+					selectOnly(nm);
+				}
+				else {
+					selectedComp = nm;
+				}
+				inspectorTab = 0;
+				inspectorScroll = 0.f;
+				pendingRebuild = true;
+			}
+			openEditMenu();
+			return;
+		}
+		for (int i = (int) sourceRows.size() - 1; i >= 0; i--) {
+			if (!sourceRows[i].rect.contains(pos))
+				continue;
+			const SourceRow row = sourceRows[i];
+			if (row.kind == 2) {
+				if (multiMod)
+					selectToggle(row.layerName);
+				else if (!isSelected(row.layerName))
+					selectOnly(row.layerName);
+				else
+					selectedComp = row.layerName;
+				inspectorTab = 0;
+				inspectorScroll = 0.f;
+				pendingRebuild = true;
+			}
+			break;
+		}
+		openEditMenu();
+	}
+
 	void openParamPicker(const std::string& target, const std::string& ownerName, int index, bool addNew) {
 		std::vector<ModuleOption> mods = collectModuleOptions();
 		ui::Menu* menu = createMenu();
@@ -2825,6 +3264,19 @@ struct DesignerWidget : widget::OpaqueWidget {
 				if (APP && APP->history)
 					APP->history->undo();
 			}, 5, true);
+			if (APP && APP->window) {
+				std::string editLabel = tr("Designer.editMenu");
+				float ew = std::max(52.f, measureText(APP->window->vg, editLabel, 11.f, 1) + 28.f);
+				bx -= ew;
+				UiButton editBtn;
+				editBtn.rect = math::Rect(bx, 7.f, ew, 26.f);
+				editBtn.text = editLabel;
+				editBtn.style = 0;
+				editBtn.tooltip = tr("Designer.editMenu");
+				editBtn.onClick = [this]() { openEditMenu(); };
+				addButton(std::move(editBtn));
+				bx -= 4.f;
+			}
 		}
 
 		if (promptReplace) {
@@ -2939,9 +3391,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		float contentY = ty + 32.f;
 		float contentBottom = paletteRect.pos.y + paletteRect.size.y - 8.f;
-		float leftMaxY = contentY;
+		float viewH = std::max(1.f, contentBottom - contentY);
 		if (leftTab == 1) {
 			std::vector<ModuleOption> mods = collectModuleOptions();
+			// Clamp scrolling BEFORE laying out rows so the last overscrolled frame never renders empty.
+			float totalH = 0.f;
+			for (const ModuleOption& mo : mods)
+				totalH += 22.f + (float) mo.params.size() * 24.f + 6.f;
+			int maxScroll = (int) std::ceil(std::max(0.f, totalH + 8.f - viewH));
+			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
 			float y = contentY - (float) patchScroll;
 			if (mods.empty()) {
 				addLabel(tr("Designer.noModules"), paletteRect.pos.x + paletteRect.size.x * 0.5f, contentY + 20.f, 10.f, 1, 1, 1);
@@ -2968,14 +3426,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				y += 6.f;
 			}
-			leftMaxY = y + patchScroll;
-			int maxScroll = (int) std::max(0.f, leftMaxY - contentBottom + 12.f);
-			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
 		}
 		else {
 			// Layers list (topmost first)
 			json_t* comps = currentComponents();
 			int n = comps && json_is_array(comps) ? (int) json_array_size(comps) : 0;
+			int maxScroll = (int) std::ceil(std::max(0.f, (float) n * 26.f + 8.f - viewH));
+			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
 			float y = contentY - (float) patchScroll;
 			if (n == 0) {
 				addLabel(tr("Designer.noSelection"), paletteRect.pos.x + paletteRect.size.x * 0.5f, contentY + 20.f, 10.f, 1, 1, 1);
@@ -3029,9 +3486,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				y += 26.f;
 			}
-			leftMaxY = y + patchScroll;
-			int maxScroll = (int) std::max(0.f, leftMaxY - contentBottom + 12.f);
-			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
 		}
 
 		// Floating component toolbar (bottom-center of canvas, draggable by grip/background)
@@ -4747,6 +5201,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+			if (!promptReplace && !scriptAuthored && design) {
+				openContextMenu(e.pos);
+				e.consume(this);
+				return;
+			}
+		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			if (APP && APP->event)
 				APP->event->setSelectedWidget(this);
@@ -4974,7 +5435,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void onHoverScroll(const HoverScrollEvent& e) override {
 		math::Vec pos = e.pos;
 		if (inspectorRect.contains(pos)) {
-			inspectorScroll += (float) e.scrollDelta.y * 28.f;
+			inspectorScroll -= (float) e.scrollDelta.y * 28.f;
 			inspectorScroll = std::max(0.f, std::min(800.f, inspectorScroll));
 			pendingRebuild = true;
 			e.consume(this);
@@ -4982,7 +5443,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		float leftContentY = viewsRect.pos.y + viewsRect.size.y + 38.f;
 		if (paletteRect.contains(pos) && pos.y >= leftContentY) {
-			patchScroll = std::max(0, patchScroll + (int) std::lround(e.scrollDelta.y * 28.0));
+			patchScroll = std::max(0, patchScroll - (int) std::lround(e.scrollDelta.y * 28.0));
 			pendingRebuild = true;
 			e.consume(this);
 			return;
@@ -5112,22 +5573,33 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL)) {
+			copySelection();
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_X, RACK_MOD_CTRL)) {
+			cutSelection();
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			pasteClipboard(true);
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_V, RACK_MOD_CTRL)) {
+			pasteClipboard(false);
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_D, RACK_MOD_CTRL)) {
+			duplicateSelection();
+			e.consume(this);
+			return;
+		}
 		if (pressed && e.isKeyCommand(GLFW_KEY_A, RACK_MOD_CTRL)) {
-			normalizeSelection();
-			clearSelection();
-			json_t* comps = currentComponents();
-			if (comps && json_is_array(comps)) {
-				size_t i;
-				json_t* c;
-				json_array_foreach(comps, i, c) {
-					if (!json_is_object(c) || getBoolVal(c, "locked", false) || !getBoolVal(c, "visible", true))
-						continue;
-					selectAdd(getStr(c, "name"));
-				}
-			}
-			inspectorTab = 0;
-			inspectorScroll = 0.f;
-			pendingRebuild = true;
+			selectAllComponents();
 			e.consume(this);
 			return;
 		}

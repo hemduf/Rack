@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "Mettre au premier plan",
 	"Designer.bringForward": "Avancer d'un niveau",
 	"Designer.sendBackward": "Reculer d'un niveau",
-	"Designer.sendToBack": "Mettre à l'arrière-plan"
+	"Designer.sendToBack": "Mettre à l'arrière-plan",
+	"Designer.editMenu": "Édition",
+	"Designer.cut": "Couper",
+	"Designer.copy": "Copier",
+	"Designer.paste": "Coller",
+	"Designer.pasteInPlace": "Coller sur place",
+	"Designer.duplicate": "Dupliquer",
+	"Designer.selectAll": "Tout sélectionner",
+	"Designer.deleteSelection": "Supprimer la sélection"
 }

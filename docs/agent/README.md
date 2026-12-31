@@ -59,7 +59,7 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
    `p.height`, no `p.hp`), inspect with `rack_get_presentation`, toggle with
    `rack_set_presentation_active` or F5; see [`presentation.md`](presentation.md).
 7. **WYSIWYG panel designer**: design group panels or the root presentation
-   without writing AngelScript — open with F6 / toolbar / `:designer` /
+   without writing AngelScript — open with F6 / presentation Edit pill / `:designer` /
    `rack_open_panel_designer`, or build incrementally with
    `rack_create_panel_design` → `rack_design_add_component` /
    `rack_design_add_macro` / `rack_design_add_binding` / `rack_design_add_view`

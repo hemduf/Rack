@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "Traer al frente",
 	"Designer.bringForward": "Traer adelante",
 	"Designer.sendBackward": "Enviar atrás",
-	"Designer.sendToBack": "Enviar al fondo"
+	"Designer.sendToBack": "Enviar al fondo",
+	"Designer.editMenu": "Editar",
+	"Designer.cut": "Cortar",
+	"Designer.copy": "Copiar",
+	"Designer.paste": "Pegar",
+	"Designer.pasteInPlace": "Pegar en el sitio",
+	"Designer.duplicate": "Duplicar",
+	"Designer.selectAll": "Seleccionar todo",
+	"Designer.deleteSelection": "Eliminar selección"
 }

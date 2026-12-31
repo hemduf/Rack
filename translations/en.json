@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "Bring to front",
 	"Designer.bringForward": "Bring forward",
 	"Designer.sendBackward": "Send backward",
-	"Designer.sendToBack": "Send to back"
+	"Designer.sendToBack": "Send to back",
+	"Designer.editMenu": "Edit",
+	"Designer.cut": "Cut",
+	"Designer.copy": "Copy",
+	"Designer.paste": "Paste",
+	"Designer.pasteInPlace": "Paste in place",
+	"Designer.duplicate": "Duplicate",
+	"Designer.selectAll": "Select all",
+	"Designer.deleteSelection": "Delete selection"
 }

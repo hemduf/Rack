@@ -513,19 +513,6 @@ struct Toolbar : widget::OpaqueWidget {
 			std::function<bool()>(),
 			[]() { return presentationIsActive(); });
 
-		add("pencil",
-			[]() { return withShortcut(string::translate("Designer.title"), widget::getKeyCommandName(GLFW_KEY_F6)); },
-			[]() {
-				if (panelDesignerIsActive())
-					panelDesignerClose();
-				else {
-					presentationSetActive(false);
-					panelDesignerOpen(true, 0);
-				}
-			},
-			std::function<bool()>(),
-			[]() { return panelDesignerIsActive(); });
-
 		contentWidth = x;
 	}
 

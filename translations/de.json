@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "In den Vordergrund",
 	"Designer.bringForward": "Eine Ebene nach vorn",
 	"Designer.sendBackward": "Eine Ebene nach hinten",
-	"Designer.sendToBack": "In den Hintergrund"
+	"Designer.sendToBack": "In den Hintergrund",
+	"Designer.editMenu": "Bearbeiten",
+	"Designer.cut": "Ausschneiden",
+	"Designer.copy": "Kopieren",
+	"Designer.paste": "Einfügen",
+	"Designer.pasteInPlace": "An Ort und Stelle einfügen",
+	"Designer.duplicate": "Duplizieren",
+	"Designer.selectAll": "Alles auswählen",
+	"Designer.deleteSelection": "Auswahl löschen"
 }

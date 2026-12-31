@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "置于顶层",
 	"Designer.bringForward": "上移一层",
 	"Designer.sendBackward": "下移一层",
-	"Designer.sendToBack": "置于底层"
+	"Designer.sendToBack": "置于底层",
+	"Designer.editMenu": "编辑",
+	"Designer.cut": "剪切",
+	"Designer.copy": "复制",
+	"Designer.paste": "粘贴",
+	"Designer.pasteInPlace": "原位粘贴",
+	"Designer.duplicate": "创建副本",
+	"Designer.selectAll": "全选",
+	"Designer.deleteSelection": "删除所选"
 }

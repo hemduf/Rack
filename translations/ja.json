@@ -698,5 +698,13 @@
 	"Designer.bringToFront": "最前面へ",
 	"Designer.bringForward": "前面へ",
 	"Designer.sendBackward": "背面へ",
-	"Designer.sendToBack": "最背面へ"
+	"Designer.sendToBack": "最背面へ",
+	"Designer.editMenu": "編集",
+	"Designer.cut": "切り取り",
+	"Designer.copy": "コピー",
+	"Designer.paste": "貼り付け",
+	"Designer.pasteInPlace": "同じ位置に貼り付け",
+	"Designer.duplicate": "複製",
+	"Designer.selectAll": "すべて選択",
+	"Designer.deleteSelection": "選択を削除"
 }

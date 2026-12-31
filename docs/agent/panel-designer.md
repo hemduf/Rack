@@ -28,11 +28,12 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
 
 ## Opening, previewing and closing
 
-- **Toolbar**: pencil button (toggles the presentation designer), tooltip
-  `Panel designer (F6)`. The Pages panel is always visible at the top of the
-  left sidebar and lists every view/page with a thumbnail; the overview button
-  (`layout-grid`) shows all pages as a grid and lets you pick one to edit; `+`
-  adds a page.
+- **Presentation toolbar**: the presentation button toggles presentation, and
+  its **Edit** pill opens the panel designer (the former dedicated toolbar
+  pencil button was removed). The Pages panel is always visible at the top of
+  the left sidebar and lists every view/page with a thumbnail; the overview
+  button (`layout-grid`) shows all pages as a grid and lets you pick one to
+  edit; `+` adds a page.
 - **Menu**: **View → Panel designer**.
 - **Keyboard**: `F6` toggles presentation designer; `F5` previews (applies the
   design then leaves the designer and enters presentation mode for the root
@@ -115,6 +116,29 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
 - **Multi-selection canvas overlay**: each selected component gets a blue
   outline; the selection union box shows a blue `N selected` tag and `W × H`
   dimensions tag.
+
+### Clipboard and edit commands
+
+- **Edit menu** (top bar `Edit` button and right-click on the canvas/layers):
+  Cut, Copy, Paste, Paste in place, Duplicate, Delete selection, Select all,
+  with platform shortcut hints.
+- **Shortcuts**: `Cmd/Ctrl+C` copy, `Cmd/Ctrl+X` cut, `Cmd/Ctrl+V` paste,
+  `Cmd/Ctrl+Shift+V` paste in place, `Cmd/Ctrl+D` duplicate, `Cmd/Ctrl+A`
+  select all unlocked visible components, `Delete`/`Backspace` delete.
+- **Cross-page clipboard**: copy/cut components on one page, switch to another
+  page (Pages panel) and paste; the internal editor clipboard survives page
+  switches and designer close/reopen. Component fields are preserved (label,
+  geometry, value, colors, visibility/enabled/locked/horizontal, macro link,
+  view target, bindings, image/filmstrip asset/fit/opacity/behavior/frames/
+  columns/rows/invert), with fresh globally unique names.
+- **Paste placement**: first paste into another page lands in place; repeated
+  pastes and same-page pastes offset by two grid steps. **Paste in place**
+  always keeps original coordinates; **Duplicate** creates offset copies
+  without touching the clipboard. Referenced assets travel with the snapshot
+  (existing identical assets are reused, conflicting ids are remapped); macro
+  or view-target references that do not exist in the destination design are
+  cleared safely. Each paste/duplicate is one undoable history action and the
+  new copies become the selection.
 
 ### Grid and snapping
 
