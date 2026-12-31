@@ -254,6 +254,11 @@ static std::string lowerStr(const std::string& s) {
 }
 
 
+static std::string tr(const char* id) {
+	return string::translate(id);
+}
+
+
 static std::string stripExt(const std::string& name) {
 	if (name.size() > 3 && name.substr(name.size() - 3) == ".as")
 		return name.substr(0, name.size() - 3);
@@ -339,7 +344,7 @@ struct ConsoleInput : MonoTextField {
 	ConsoleInput() {
 		fontSize = 12.5f;
 		padding = 7.f;
-		placeholder = "AngelScript — tapez une commande ou :help";
+		placeholder = tr("Script.placeholder");
 	}
 
 	void onAction(const ActionEvent& e) override {
@@ -769,30 +774,7 @@ ScriptPanel::ScriptPanel() {
 			}
 			std::string err, out;
 			if (cmd == "help") {
-				const char* helpText =
-					"Console commands:\n"
-					"  :help                 show this help\n"
-					"  :clear                clear console output\n"
-					"  :models [query]       search available models (e.g. :models tag:oscillator)\n"
-					"  :modules [query]      list patch modules\n"
-					"  :inspect <id>         inspect a module\n"
-					"  :scripts              list scripts and attached scripts\n"
-					"  :examples             list example scripts\n"
-					"  :load <name>          open a script in the editor\n"
-					"  :save [name]          save the editor to the user scripts folder\n"
-					"  :run [name]           run a script (or the editor content)\n"
-					"  :reload               reload the editor from disk\n"
-					"  :attach <name>        attach a script to the current patch\n"
-					"  :detach <name>        detach a script from the current patch\n"
-					"  :api [query]          open the API reference with an optional filter\n"
-					"  :undo / :redo         undo / redo the last document action\n"
-					"  :patch info|save|load\n"
-					"  :mcp [on|off|restart] show MCP server status or control it\n"
-					"  :limits               show script limits\n"
-					"\n"
-					"Script API: type help() or help(\"addModule\") inside AngelScript.\n"
-					"Shortcuts: Ctrl/Cmd+Enter runs the editor, Ctrl/Cmd+S saves.\n";
-				LogLine l; l.text = helpText; l.color = theme::palette().text; internal->log.push_back(l);
+				LogLine l; l.text = tr("Script.helpText"); l.color = theme::palette().text; internal->log.push_back(l);
 			}
 			else if (cmd == "clear") {
 				internal->log.clear();
@@ -812,10 +794,10 @@ ScriptPanel::ScriptPanel() {
 							LogLine l; l.text = line; l.color = theme::palette().text; internal->log.push_back(l);
 						}
 						if (n > limit) {
-							LogLine l; l.text = string::f("... %d more models", (int) (n - limit)); l.color = theme::palette().muted; internal->log.push_back(l);
+							LogLine l; l.text = string::f(tr("Script.moreModels").c_str(), (int) (n - limit)); l.color = theme::palette().muted; internal->log.push_back(l);
 						}
 						if (n == 0) {
-							LogLine l; l.text = "No model found."; l.color = theme::palette().muted; internal->log.push_back(l);
+							LogLine l; l.text = tr("Script.noModel"); l.color = theme::palette().muted; internal->log.push_back(l);
 						}
 					}
 					else if (!err.empty()) {
@@ -836,11 +818,14 @@ ScriptPanel::ScriptPanel() {
 						size_t n = json_array_size(res);
 						for (size_t i = 0; i < n && i < 100; i++) {
 							json_t* m = json_array_get(res, i);
-							std::string line = string::f("%lld  %s  [%s]", (long long) getInt(m, "id", -1), getString(m, "fullName", ""), getString(m, "subpatchName", "root"));
+							std::string subName = getString(m, "subpatchName", "");
+							if (subName.empty())
+								subName = tr("Script.root");
+							std::string line = string::f("%lld  %s  [%s]", (long long) getInt(m, "id", -1), getString(m, "fullName", ""), subName.c_str());
 							LogLine l; l.text = line; l.color = theme::palette().text; internal->log.push_back(l);
 						}
 						if (n == 0) {
-							LogLine l; l.text = "No module."; l.color = theme::palette().muted; internal->log.push_back(l);
+							LogLine l; l.text = tr("Script.noModule"); l.color = theme::palette().muted; internal->log.push_back(l);
 						}
 					}
 					else if (!err.empty()) {
@@ -857,7 +842,10 @@ ScriptPanel::ScriptPanel() {
 					json_t* res = NULL;
 					if (doc->dispatchCall("modules.get", args, true, &res, &err) && res) {
 						LogLine l;
-						l.text = string::f("#%lld %s (%s:%s) subpatch=%s bypassed=%s", (long long) getInt(res, "id", -1), getString(res, "fullName", ""), getString(res, "plugin", ""), getString(res, "slug", ""), getString(res, "subpatchName", "root"), getBool(res, "bypassed", false) ? "yes" : "no");
+						std::string subName = getString(res, "subpatchName", "");
+						if (subName.empty())
+							subName = tr("Script.root");
+						l.text = string::f(tr("Script.inspectLine").c_str(), (long long) getInt(res, "id", -1), getString(res, "fullName", ""), getString(res, "plugin", ""), getString(res, "slug", ""), subName.c_str(), getBool(res, "bypassed", false) ? tr("Script.yes").c_str() : tr("Script.no").c_str());
 						l.color = theme::palette().text; internal->log.push_back(l);
 					}
 					if (res) json_decref(res);
@@ -874,7 +862,7 @@ ScriptPanel::ScriptPanel() {
 					json_decref(args);
 				}
 				else {
-					LogLine l; l.text = "Usage: :inspect <moduleId>"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.usageInspect"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "scripts" || cmd == "examples") {
@@ -889,34 +877,34 @@ ScriptPanel::ScriptPanel() {
 						LogLine l;
 						l.text = std::string("  ") + getString(e, "name", "");
 						if (std::strcmp(key, "examples") == 0)
-							l.text += "  [example]";
+							l.text += "  [" + tr("Script.example") + "]";
 						l.color = theme::palette().text;
 						internal->log.push_back(l);
 					}
 					if (n == 0) {
-						LogLine l; l.text = "  (empty)"; l.color = theme::palette().muted; internal->log.push_back(l);
+						LogLine l; l.text = std::string("  ") + tr("Script.empty"); l.color = theme::palette().muted; internal->log.push_back(l);
 					}
 				};
 				if (cmd == "scripts" || cmd == "examples") {
 					if (doc && !doc->attachedScripts().empty()) {
-						LogLine h; h.text = "Patch scripts:"; h.color = theme::palette().muted; internal->log.push_back(h);
+						LogLine h; h.text = tr("Script.patchScripts"); h.color = theme::palette().muted; internal->log.push_back(h);
 						for (ScriptAttachment& s : doc->attachedScripts()) {
 							LogLine l;
-							l.text = std::string("  ") + s.name + (s.enabled ? "  [enabled]" : "  [disabled]") + (s.autorun ? "  [autorun]" : "");
+							l.text = std::string("  ") + s.name + "  [" + (s.enabled ? tr("Script.tag.enabled") : tr("Script.tag.disabled")) + "]" + (s.autorun ? "  [" + tr("Script.autorun") + "]" : "");
 							l.color = theme::palette().text;
 							internal->log.push_back(l);
 						}
 					}
-					LogLine h; h.text = "User scripts:"; h.color = theme::palette().muted; internal->log.push_back(h);
+					LogLine h; h.text = tr("Script.userScripts"); h.color = theme::palette().muted; internal->log.push_back(h);
 					printList("user");
-					LogLine h2; h2.text = "Examples:"; h2.color = theme::palette().muted; internal->log.push_back(h2);
+					LogLine h2; h2.text = tr("Script.examples"); h2.color = theme::palette().muted; internal->log.push_back(h2);
 					printList("examples");
 				}
 				json_decref(listJ);
 			}
 			else if (cmd == "load") {
 				if (arg.empty()) {
-					LogLine l; l.text = "Usage: :load <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.usageLoad"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 				else {
 					openScript(arg, scriptrepo::exists(arg, true) && !scriptrepo::exists(arg, false));
@@ -971,28 +959,28 @@ ScriptPanel::ScriptPanel() {
 					if (scriptrepo::read(arg, &source, builtin, &rerr)) {
 						doc->attachScript(scriptrepo::normalizeName(arg), source, builtin, false);
 						refreshLibrary();
-						LogLine l; l.text = "Attached " + scriptrepo::normalizeName(arg); l.color = scriptPalette().success; internal->log.push_back(l);
+						LogLine l; l.text = string::f(tr("Script.attached").c_str(), scriptrepo::normalizeName(arg).c_str()); l.color = scriptPalette().success; internal->log.push_back(l);
 					}
 					else {
 						LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l);
 					}
 				}
 				else {
-					LogLine l; l.text = "Usage: :attach <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.usageAttach"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "detach") {
 				if (doc && !arg.empty()) {
 					if (doc->detachScript(scriptrepo::normalizeName(arg))) {
 						refreshLibrary();
-						LogLine l; l.text = "Detached " + arg; l.color = scriptPalette().success; internal->log.push_back(l);
+						LogLine l; l.text = string::f(tr("Script.detached").c_str(), arg.c_str()); l.color = scriptPalette().success; internal->log.push_back(l);
 					}
 					else {
-						LogLine l; l.text = "Attached script not found: " + arg; l.color = theme::palette().danger; internal->log.push_back(l);
+						LogLine l; l.text = string::f(tr("Script.attachedNotFound").c_str(), arg.c_str()); l.color = theme::palette().danger; internal->log.push_back(l);
 					}
 				}
 				else {
-					LogLine l; l.text = "Usage: :detach <name>"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.usageDetach"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "api") {
@@ -1005,11 +993,11 @@ ScriptPanel::ScriptPanel() {
 			}
 			else if (cmd == "undo") {
 				APP->history->undo();
-				LogLine l; l.text = "Undo"; l.color = theme::palette().muted; internal->log.push_back(l);
+				LogLine l; l.text = tr("Script.undo"); l.color = theme::palette().muted; internal->log.push_back(l);
 			}
 			else if (cmd == "redo") {
 				APP->history->redo();
-				LogLine l; l.text = "Redo"; l.color = theme::palette().muted; internal->log.push_back(l);
+				LogLine l; l.text = tr("Script.redo"); l.color = theme::palette().muted; internal->log.push_back(l);
 			}
 			else if (cmd == "patch") {
 				std::string sub, subarg;
@@ -1019,9 +1007,11 @@ ScriptPanel::ScriptPanel() {
 					json_t* res = NULL;
 					if (doc->dispatchCall("patch.info", json_object(), true, &res, &err) && res) {
 						LogLine l;
-						l.text = string::f("patch: %s\ndirty: %s\nmodules: %d  cables: %d  subpatches: %d",
-							getString(res, "path", "(unsaved)"),
-							getBool(res, "dirty", false) ? "yes" : "no",
+						std::string patchPath = getString(res, "path", "");
+						if (patchPath.empty())
+							patchPath = tr("Script.unsaved");
+						l.text = string::f(tr("Script.patchInfo").c_str(), patchPath.c_str(),
+							getBool(res, "dirty", false) ? tr("Script.yes").c_str() : tr("Script.no").c_str(),
 							(int) getInt(res, "moduleCount", 0), (int) getInt(res, "cableCount", 0), (int) getInt(res, "subpatchCount", 0));
 						l.color = theme::palette().text; internal->log.push_back(l);
 					}
@@ -1030,7 +1020,7 @@ ScriptPanel::ScriptPanel() {
 				else if (sub == "save" && doc) {
 					std::string serr;
 					if (doc->savePatch(subarg, &serr)) {
-						LogLine l; l.text = "Saved " + (subarg.empty() ? doc->apiManifest() ? "" : "" : subarg); l.color = scriptPalette().success; internal->log.push_back(l);
+						LogLine l; l.text = tr("Script.saved") + (subarg.empty() ? "" : " " + subarg); l.color = scriptPalette().success; internal->log.push_back(l);
 					}
 					else {
 						LogLine l; l.text = serr; l.color = theme::palette().danger; internal->log.push_back(l);
@@ -1039,7 +1029,7 @@ ScriptPanel::ScriptPanel() {
 				else if (sub == "load" && doc) {
 					std::string lerr;
 					if (doc->loadPatch(subarg, &lerr)) {
-						LogLine l; l.text = "Loaded " + subarg; l.color = scriptPalette().success; internal->log.push_back(l);
+						LogLine l; l.text = tr("Script.loaded") + " " + subarg; l.color = scriptPalette().success; internal->log.push_back(l);
 						refreshLibrary();
 					}
 					else {
@@ -1047,7 +1037,7 @@ ScriptPanel::ScriptPanel() {
 					}
 				}
 				else {
-					LogLine l; l.text = "Usage: :patch info|save [path]|load <path>"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.usagePatch"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "mcp") {
@@ -1056,39 +1046,39 @@ ScriptPanel::ScriptPanel() {
 					settings::save();
 					if (doc && doc->mcpServer())
 						doc->mcpServer()->requestRestart();
-					LogLine l; l.text = std::string("MCP server ") + (settings::mcpEnabled ? "enabled" : "disabled"); l.color = scriptPalette().success; internal->log.push_back(l);
+					LogLine l; l.text = tr(settings::mcpEnabled ? "Script.mcpEnabled" : "Script.mcpDisabled"); l.color = scriptPalette().success; internal->log.push_back(l);
 				}
 				else if (arg == "restart") {
 					if (doc && doc->mcpServer())
 						doc->mcpServer()->requestRestart();
-					LogLine l; l.text = "MCP server restart requested"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.mcpRestart"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 				else if (doc && doc->mcpServer()) {
 					json_t* st = doc->mcpServer()->statusJson();
 					bool running = getBool(st, "running", false);
 					LogLine l1;
-					l1.text = string::f("MCP server: %s  endpoint=%s:%lld", running ? "running" : "stopped", "127.0.0.1", (long long) getInt(st, "port", 0));
+					l1.text = string::f(tr("Script.mcpStatus").c_str(), running ? tr("Script.running").c_str() : tr("Script.stopped").c_str(), "127.0.0.1", (long long) getInt(st, "port", 0));
 					l1.color = running ? scriptPalette().success : theme::palette().muted;
 					internal->log.push_back(l1);
-					LogLine l2; l2.text = "  discovery: " + std::string(getString(st, "discoveryPath", "")); l2.color = theme::palette().text; internal->log.push_back(l2);
+					LogLine l2; l2.text = string::f(tr("Script.mcpDiscovery").c_str(), getString(st, "discoveryPath", "")); l2.color = theme::palette().text; internal->log.push_back(l2);
 					if (running) {
-						LogLine l3; l3.text = "  token: " + std::string(getString(st, "token", "")); l3.color = theme::palette().muted; internal->log.push_back(l3);
+						LogLine l3; l3.text = string::f(tr("Script.mcpToken").c_str(), getString(st, "token", "")); l3.color = theme::palette().muted; internal->log.push_back(l3);
 					}
 					if (getString(st, "error", "")[0])
-						{ LogLine le; le.text = std::string("  error: ") + getString(st, "error", ""); le.color = theme::palette().danger; internal->log.push_back(le); }
+						{ LogLine le; le.text = string::f(tr("Script.mcpError").c_str(), getString(st, "error", "")); le.color = theme::palette().danger; internal->log.push_back(le); }
 					json_decref(st);
 				}
 				else {
-					LogLine l; l.text = "MCP server unavailable"; l.color = theme::palette().muted; internal->log.push_back(l);
+					LogLine l; l.text = tr("Script.mcpUnavailable"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "limits") {
 				LogLine l;
-				l.text = "Script limits: timeout 1500 ms (console/editor), 80 ms (onTick), memory budget 64 MB, max 20000 API calls, stack 128 KB, nested calls 32.";
+				l.text = tr("Script.limits");
 				l.color = theme::palette().text; internal->log.push_back(l);
 			}
 			else {
-				LogLine l; l.text = "Unknown command :" + cmd + " (try :help)"; l.color = theme::palette().danger; internal->log.push_back(l);
+				LogLine l; l.text = string::f(tr("Script.unknownCommand").c_str(), cmd.c_str()); l.color = theme::palette().danger; internal->log.push_back(l);
 			}
 		}
 		else if (doc) {
@@ -1103,7 +1093,7 @@ ScriptPanel::ScriptPanel() {
 				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
 			}
 			else if (out.empty()) {
-				LogLine l; l.text = string::f("ok (%lld ms)", (long long) ms); l.color = theme::palette().muted; internal->log.push_back(l);
+				LogLine l; l.text = string::f(tr("Script.okMs").c_str(), (long long) ms); l.color = theme::palette().muted; internal->log.push_back(l);
 			}
 		}
 		internal->logScroll = 0;
@@ -1218,7 +1208,7 @@ ScriptPanel::ScriptPanel() {
 	};
 
 	internal->apiSearch = new MonoTextField;
-	internal->apiSearch->placeholder = "Rechercher dans l'API…";
+	internal->apiSearch->placeholder = tr("Script.apiSearchPlaceholder");
 	internal->apiSearch->fontSize = 12.f;
 	addChild(internal->apiSearch);
 	internal->apiSearch->onChanged = [this]() {
@@ -1231,7 +1221,7 @@ ScriptPanel::ScriptPanel() {
 	internal->nameField->fontSize = 12.f;
 	addChild(internal->nameField);
 
-	internal->log.push_back(LogLine{"Script console prête. Tapez :help pour les commandes, help() pour l'API AngelScript.", theme::palette().muted});
+	internal->log.push_back(LogLine{tr("Script.ready"), theme::palette().muted});
 	refreshLibrary();
 }
 
@@ -1395,7 +1385,7 @@ void ScriptPanel::runEditor() {
 		internal->statusError = true;
 	}
 	else {
-		internal->status = string::f("Exécuté en %lld ms", (long long) ms);
+		internal->status = string::f(tr("Script.executedIn").c_str(), (long long) ms);
 		internal->statusError = false;
 	}
 	refreshLibrary();
@@ -1410,7 +1400,7 @@ void ScriptPanel::saveEditor(const std::string& name) {
 		target = internal->editorName;
 	std::string normalized = scriptrepo::normalizeName(target);
 	if (normalized.empty()) {
-		internal->status = "Nom de script invalide";
+		internal->status = tr("Script.invalidName");
 		internal->statusError = true;
 		return;
 	}
@@ -1425,7 +1415,7 @@ void ScriptPanel::saveEditor(const std::string& name) {
 	internal->editorDirty = false;
 	if (internal->nameField)
 		internal->nameField->setText(normalized);
-	internal->status = "Enregistré : " + normalized;
+	internal->status = string::f(tr("Script.savedStatus").c_str(), normalized.c_str());
 	internal->statusError = false;
 	refreshLibrary();
 }
@@ -1558,9 +1548,19 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		if (enabled)
 			addHit(r, fn);
 	};
+	auto buttonWidth = [&](const std::string& label, bool hasIcon = false) {
+		return std::max(44.f, measureText(vg, label, 10.5f, 1) + (hasIcon ? 36.f : 22.f));
+	};
+	auto drawToolbarButton = [&](float& bx, float y, float h, const char* labelKey, const char* icon, std::function<void()> fn) {
+		std::string label = tr(labelKey);
+		bool hasIcon = icon && *icon;
+		float bw = buttonWidth(label, hasIcon);
+		drawButton(math::Rect(bx, y, bw, h), label, false, true, fn, hasIcon ? icon : "");
+		bx += bw + 4.f;
+	};
 
 	// Tabs
-	const char* tabLabels[4] = {"Console", "Éditeur", "Bibliothèque", "API"};
+	std::string tabLabels[4] = {tr("Script.tab.console"), tr("Script.tab.editor"), tr("Script.tab.library"), tr("Script.tab.api")};
 	float tabX = 8.f;
 	for (int i = 0; i < 4; i++) {
 		float tw = std::max(72.f, measureText(vg, tabLabels[i], 11.5f, 1) + 24.f);
@@ -1653,7 +1653,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		// Prompt
 		drawText(vg, ">", 12.f, box.size.y - inputH * 0.5f - 8.f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
 		// Hint under console
-		drawText(vg, "Entrée: exécuter · ↑/↓: historique · Tab: complétion · :help", box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		drawText(vg, tr("Script.consoleHint"), box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -1663,10 +1663,10 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		float bx = 8.f;
 		float by = headerH + 7.f;
 		float bh = 24.f;
-		drawButton(math::Rect(bx, by, 62.f, bh), "Exécuter", false, true, [this]() { runEditor(); }, "play"); bx += 66.f;
-		drawButton(math::Rect(bx, by, 58.f, bh), "Sauver", false, true, [this]() { saveEditor(); }, "save"); bx += 62.f;
-		drawButton(math::Rect(bx, by, 64.f, bh), "Recharger", false, true, [this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); }, "refresh-cw"); bx += 68.f;
-		drawButton(math::Rect(bx, by, 54.f, bh), "Nouveau", false, true, [this]() {
+		drawToolbarButton(bx, by, bh, "Script.run", "play", [this]() { runEditor(); });
+		drawToolbarButton(bx, by, bh, "Script.save", "save", [this]() { saveEditor(); });
+		drawToolbarButton(bx, by, bh, "Script.reload", "refresh-cw", [this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); });
+		drawToolbarButton(bx, by, bh, "Script.new", "file-plus", [this]() {
 			internal->loadingEditor = true;
 			internal->editor->setText("");
 			internal->loadingEditor = false;
@@ -1674,13 +1674,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			internal->editorName = "untitled.as";
 			internal->nameField->setText(internal->editorName);
 			internal->status.clear();
-		}, "file-plus"); bx += 58.f;
+		});
 		if (internal->editorDirty)
 			drawText(vg, "●", bx + 4.f, by + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		// status bar
 		float statusY = box.size.y - 12.f;
 		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
-		std::string statusText = internal->status.empty() ? ("Prêt — Ctrl/Cmd+Entrée pour exécuter") : internal->status;
+		std::string statusText = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
 		drawText(vg, ellipsizeText(vg, statusText, 9.f, box.size.x - 160.f), 10.f, statusY, 9.f,
 		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		// Ln/Col
@@ -1689,7 +1689,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			if (internal->editor->text[i] == '\n') { line++; col = 1; }
 			else col++;
 		}
-		drawText(vg, string::f("Ln %d, Col %d", line, col), box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		drawText(vg, string::f(tr("Script.lineCol").c_str(), line, col), box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -1704,12 +1704,12 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				return &internal->lib[internal->libSel];
 			return NULL;
 		};
-		drawButton(math::Rect(bx, by, 62.f, bh), "Ouvrir", false, true, [this, selected]() {
+		drawToolbarButton(bx, by, bh, "Script.open", "file-text", [this, selected]() {
 			if (LibItem* it = selected()) {
 				openScript(it->name, it->builtin);
 			}
-		}, "file-text"); bx += 66.f;
-		drawButton(math::Rect(bx, by, 54.f, bh), "Lancer", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.run", "play", [this, selected]() {
 			LibItem* it = selected();
 			if (!it) return;
 			std::string source, err;
@@ -1733,8 +1733,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
 				if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
 			}
-		}, "play"); bx += 58.f;
-		drawButton(math::Rect(bx, by, 68.f, bh), "Attacher", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.attach", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || it->attached) return;
 			Document* doc = APP->scene ? APP->scene->document : NULL;
@@ -1744,8 +1744,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
 				refreshLibrary();
 			}
-		}); bx += 72.f;
-		drawButton(math::Rect(bx, by, 68.f, bh), "Détacher", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.detach", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || !it->attached) return;
 			Document* doc = APP->scene ? APP->scene->document : NULL;
@@ -1753,8 +1753,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				doc->detachScript(it->name);
 				refreshLibrary();
 			}
-		}); bx += 72.f;
-		drawButton(math::Rect(bx, by, 68.f, bh), "Activer", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.enable", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || !it->attached) return;
 			Document* doc = APP->scene ? APP->scene->document : NULL;
@@ -1772,8 +1772,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				}
 			}
 			refreshLibrary();
-		}); bx += 72.f;
-		drawButton(math::Rect(bx, by, 74.f, bh), "Autorun", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.autorun", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || !it->attached) return;
 			Document* doc = APP->scene ? APP->scene->document : NULL;
@@ -1782,22 +1782,22 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				s->autorun = !s->autorun;
 				refreshLibrary();
 			}
-		}); bx += 78.f;
-		drawButton(math::Rect(bx, by, 56.f, bh), "Copier", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.copy", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || !it->builtin || it->attached) return;
 			std::string err;
 			scriptrepo::copyExample(it->name, &err);
 			refreshLibrary();
-		}); bx += 60.f;
-		drawButton(math::Rect(bx, by, 58.f, bh), "Suppr.", false, true, [this, selected]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.delete", "", [this, selected]() {
 			LibItem* it = selected();
 			if (!it || it->builtin || it->attached) return;
 			std::string err;
 			scriptrepo::remove(it->name, &err);
 			refreshLibrary();
-		}); bx += 62.f;
-		drawButton(math::Rect(bx, by, 56.f, bh), "Refresh", false, true, [this]() { refreshLibrary(); }, "refresh-cw");
+		});
+		drawToolbarButton(bx, by, bh, "Script.refresh", "refresh-cw", [this]() { refreshLibrary(); });
 
 		// List
 		float listX = 8.f;
@@ -1809,17 +1809,17 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		// Build rows with headers
 		struct Row { int item; bool header; std::string label; };
 		std::vector<Row> rows;
-		rows.push_back({-1, true, "SCRIPTS DU PATCH"});
+		rows.push_back({-1, true, tr("Script.lib.patchScripts")});
 		for (int i = 0; i < (int) internal->lib.size(); i++) {
 			if (internal->lib[i].attached)
 				rows.push_back({i, false, ""});
 		}
-		rows.push_back({-1, true, "SCRIPTS UTILISATEUR"});
+		rows.push_back({-1, true, tr("Script.lib.userScripts")});
 		for (int i = 0; i < (int) internal->lib.size(); i++) {
 			if (!internal->lib[i].attached && !internal->lib[i].builtin)
 				rows.push_back({i, false, ""});
 		}
-		rows.push_back({-1, true, "EXEMPLES"});
+		rows.push_back({-1, true, tr("Script.lib.examples")});
 		for (int i = 0; i < (int) internal->lib.size(); i++) {
 			if (!internal->lib[i].attached && internal->lib[i].builtin)
 				rows.push_back({i, false, ""});
@@ -1849,14 +1849,14 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			drawText(vg, ellipsizeText(vg, it.name, 10.5f, listW - 190.f, 0, true), listX + 12.f, y + rowH * 0.5f, 10.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			std::string badges;
 			if (it.attached) {
-				badges = it.enabled ? "actif" : "inactif";
-				if (it.autorun) badges += " · autorun";
+				badges = it.enabled ? tr("Script.active") : tr("Script.inactive");
+				if (it.autorun) badges += " · " + tr("Script.autorun");
 			}
 			else if (it.builtin) {
-				badges = "exemple";
+				badges = tr("Script.example");
 			}
 			else {
-				badges = "utilisateur";
+				badges = tr("Script.user");
 			}
 			drawText(vg, badges, listX + listW - 10.f, y + rowH * 0.5f, 8.5f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		}
@@ -1881,14 +1881,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		float bx = 8.f + 288.f;
 		float by = headerH + 7.f;
 		float bh = 26.f;
-		drawButton(math::Rect(bx, by, 86.f, bh), "Copier", false, true, [this]() {
+		drawToolbarButton(bx, by, bh, "Script.copy", "copy", [this]() {
 			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
 				APP->window->setClipboardString(internal->api[internal->apiSel].signature);
-				internal->status = "Signature copiée";
+				internal->status = tr("Script.signatureCopied");
 			}
-		}, "copy");
-		bx += 90.f;
-		drawButton(math::Rect(bx, by, 80.f, bh), "Insérer", false, true, [this]() {
+		});
+		drawToolbarButton(bx, by, bh, "Script.insert", "", [this]() {
 			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
 				const ApiItem& it = internal->api[internal->apiSel];
 				std::string insert = it.name;
@@ -1898,8 +1897,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				internal->editor->insertText(insert);
 			}
 		});
-		bx += 84.f;
-		drawButton(math::Rect(bx, by, 76.f, bh), "Refresh", false, true, [this]() { refreshApi(); }, "refresh-cw");
+		drawToolbarButton(bx, by, bh, "Script.refresh", "refresh-cw", [this]() { refreshApi(); });
 
 		float listX = 8.f;
 		float listY = headerH + 38.f;
@@ -1931,7 +1929,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		}
 		nvgRestore(vg);
 		if (internal->api.empty())
-			drawText(vg, "Aucune entrée API", listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			drawText(vg, tr("Script.apiEmpty"), listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}

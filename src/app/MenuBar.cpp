@@ -505,7 +505,7 @@ struct ViewButton : MenuButton {
 		), "rows-2"));
 
 		std::string scriptShortcut = widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createCheckMenuItem("Script Console", scriptShortcut,
+		menu->addChild(withIcon(createCheckMenuItem(string::translate("Script.console"), scriptShortcut,
 			[]() { return scriptPanelIsVisible(); },
 			[]() { scriptPanelToggle(); }
 		), "terminal"));

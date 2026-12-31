@@ -500,7 +500,7 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { return getNodalViewMode() == 2; });
 
 		add("terminal",
-			[]() { return withShortcut("Script Console", widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
+			[]() { return withShortcut(string::translate("Script.console"), widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
 			[]() { scriptPanelToggle(); },
 			std::function<bool()>(),
 			[]() { return scriptPanelIsVisible(); });

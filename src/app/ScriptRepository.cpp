@@ -121,13 +121,13 @@ bool read(const std::string& name, std::string* source, bool builtin, std::strin
 	std::string path = pathFor(name, builtin, &ok);
 	if (!ok) {
 		if (error)
-			*error = "Invalid script name";
+			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
 	std::ifstream file(path, std::ios::binary);
 	if (!file) {
 		if (error)
-			*error = "Script not found: " + name;
+			*error = string::f(string::translate("Script.error.notFound").c_str(), name.c_str());
 		return false;
 	}
 	std::ostringstream ss;
@@ -143,12 +143,12 @@ bool write(const std::string& name, const std::string& source, std::string* erro
 	std::string path = pathFor(name, false, &ok);
 	if (!ok) {
 		if (error)
-			*error = "Invalid script name";
+			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
 	if (source.size() > 1024 * 1024) {
 		if (error)
-			*error = "Script is too large (max 1 MB)";
+			*error = string::translate("Script.error.tooLarge");
 		return false;
 	}
 	std::string tmp = path + ".tmp";
@@ -156,20 +156,20 @@ bool write(const std::string& name, const std::string& source, std::string* erro
 		std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
 		if (!file) {
 			if (error)
-				*error = "Could not write script: " + path;
+				*error = string::f(string::translate("Script.error.writeFailed").c_str(), path.c_str());
 			return false;
 		}
 		file.write(source.data(), (std::streamsize) source.size());
 		if (!file.good()) {
 			if (error)
-				*error = "Could not write script: " + path;
+				*error = string::f(string::translate("Script.error.writeFailed").c_str(), path.c_str());
 			return false;
 		}
 	}
 	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
 		std::remove(tmp.c_str());
 		if (error)
-			*error = "Could not replace script: " + path;
+			*error = string::f(string::translate("Script.error.replaceFailed").c_str(), path.c_str());
 		return false;
 	}
 	return true;
@@ -181,12 +181,12 @@ bool remove(const std::string& name, std::string* error) {
 	std::string path = pathFor(name, false, &ok);
 	if (!ok) {
 		if (error)
-			*error = "Invalid script name";
+			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
 	if (std::remove(path.c_str()) != 0) {
 		if (error)
-			*error = "Could not delete script: " + name;
+			*error = string::f(string::translate("Script.error.deleteFailed").c_str(), name.c_str());
 		return false;
 	}
 	return true;
@@ -199,17 +199,17 @@ bool rename(const std::string& oldName, const std::string& newName, std::string*
 	std::string to = pathFor(newName, false, &ok2);
 	if (!ok1 || !ok2) {
 		if (error)
-			*error = "Invalid script name";
+			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
 	if (system::isFile(to)) {
 		if (error)
-			*error = "A script with this name already exists";
+			*error = string::translate("Script.error.exists");
 		return false;
 	}
 	if (std::rename(from.c_str(), to.c_str()) != 0) {
 		if (error)
-			*error = "Could not rename script";
+			*error = string::translate("Script.error.renameFailed");
 		return false;
 	}
 	return true;
