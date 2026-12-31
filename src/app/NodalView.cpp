@@ -3620,7 +3620,7 @@ struct NodalView : widget::OpaqueWidget {
 				nvgFillColor(vg, p.miniBg);
 				nvgFill(vg);
 				nvgSave(vg);
-				nvgScissor(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y);
+				nvgIntersectScissor(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y);
 				if (node.ext && node.ext->drawMiniView && mw->module) {
 					nvgSave(vg);
 					nvgTranslate(vg, mini.pos.x, mini.pos.y);
