@@ -27,16 +27,6 @@ float normalizeValue(float value, float minValue, float maxValue) {
 	return clamp01((static_cast<double>(value) - minValue) / (maxValue - minValue));
 }
 
-rack::engine::ParamQuantity* resolveParamQuantity(rack::engine::Engine* engine, int64_t moduleId, int paramId) {
-	if (!engine || moduleId < 0 || paramId < 0)
-		return nullptr;
-	rack::engine::Module* module = engine->getModule(moduleId);
-	if (!module)
-		return nullptr;
-	if (paramId >= static_cast<int>(module->paramQuantities.size()))
-		return nullptr;
-	return module->paramQuantities[paramId];
-}
 
 } // namespace
 
@@ -162,11 +152,11 @@ bool ParameterSurface::getNormalized(int slot, double* value) const {
 	if (!entry.active)
 		return false;
 	rack::Context* context = rack::contextGet();
-	rack::engine::ParamQuantity* pq = resolveParamQuantity(context ? context->engine : nullptr, entry.moduleId, entry.paramId);
-	if (!pq)
+	float raw = 0.f;
+	if (!context || !context->engine || !context->engine->getModuleParamValue(entry.moduleId, entry.paramId, &raw))
 		return false;
 	if (value)
-		*value = normalizeValue(pq->getValue(), entry.minValue, entry.maxValue);
+		*value = normalizeValue(raw, entry.minValue, entry.maxValue);
 	return true;
 }
 
@@ -178,13 +168,11 @@ bool ParameterSurface::setNormalized(int slot, double value) const {
 	if (!entry.active)
 		return false;
 	rack::Context* context = rack::contextGet();
-	rack::engine::ParamQuantity* pq = resolveParamQuantity(context ? context->engine : nullptr, entry.moduleId, entry.paramId);
-	if (!pq)
+	if (!context || !context->engine)
 		return false;
 	float normalized = clamp01(value);
 	float plain = entry.minValue + normalized * (entry.maxValue - entry.minValue);
-	pq->setValue(plain);
-	return true;
+	return context->engine->setModuleParamValue(entry.moduleId, entry.paramId, plain);
 }
 
 std::vector<ParameterSlotBinding> ParameterSurface::exportMapping() const {

@@ -28,7 +28,7 @@ public:
 	/** Serializes UI/state mutations that touch Rack's process-global UI state
 	 * (SVG cache, Blendish globals, settings, random IDs during patch edits).
 	 */
-	std::mutex& globalUiMutex() { return globalUiMutex_; }
+	std::recursive_mutex& globalUiMutex() { return globalUiMutex_; }
 
 	int allocateInstanceId();
 
@@ -45,7 +45,7 @@ private:
 	bool ok_ = false;
 	std::string bundlePath_;
 	std::string resourcesDir_;
-	std::mutex globalUiMutex_;
+	std::recursive_mutex globalUiMutex_;
 	std::mutex instanceMutex_;
 	int activeInstances_ = 0;
 	int nextInstanceId_ = 1;

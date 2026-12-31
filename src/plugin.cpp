@@ -62,6 +62,14 @@ static std::atomic<bool> userPluginLoaderStop{false};
 static std::atomic<bool> userPluginLoaderRunning{false};
 static std::atomic<int> pluginsRevision{0};
 
+PluginLock::PluginLock() {
+	pluginMutex.lock();
+}
+
+PluginLock::~PluginLock() {
+	pluginMutex.unlock();
+}
+
 static void destroyPlugin(Plugin* plugin);
 
 static bool hasStagedPluginLocked(const std::string& slug) {

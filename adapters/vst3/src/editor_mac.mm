@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "instance.h"
+#include "runtime.h"
 
 #if defined(__APPLE__)
 
@@ -16,6 +17,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <OpenGL/OpenGL.h>
+#import <dispatch/dispatch.h>
 
 #include <pluginterfaces/base/keycodes.h>
 
@@ -312,6 +314,7 @@ public:
 		EditorHost* host = host_;
 		if (!host)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context())
 			return;
@@ -350,6 +353,7 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context() || !window_)
 			return;
@@ -380,16 +384,23 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context() || !window_)
 			return;
 		@autoreleasepool {
 			ContextGuard guard(instance->context());
+			makeCurrent();
+			CGLContextObj cgl = [view_.openGLContext CGLContextObj];
+			if (cgl)
+				CGLLockContext(cgl);
 			rack::math::Vec pos = mousePos(event);
 			rack::math::Vec delta = pos.minus(lastMousePos_);
 			lastMousePos_ = pos;
 			if (APP && APP->event)
 				APP->event->handleHover(pos, delta);
+			if (cgl)
+				CGLUnlockContext(cgl);
 		}
 	}
 
@@ -397,6 +408,7 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context())
 			return;
@@ -409,6 +421,7 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context() || !window_)
 			return;
@@ -432,6 +445,7 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context() || !window_)
 			return;
@@ -448,11 +462,11 @@ public:
 			bool handled = false;
 			if (APP && APP->event) {
 				handled = APP->event->handleKey(pos, key, 0, action, mods);
-				if (down && !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER))) {
+				if (!handled && down && !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER))) {
 					NSString* chars = [event characters];
 					for (NSUInteger i = 0; i < [chars length]; i++) {
 						unichar c = [chars characterAtIndex:i];
-						if (c >= 0x20 && c != 0x7f)
+						if (c >= 0x20 && c != 0x7f && !(c >= 0xF700 && c <= 0xF8FF))
 							APP->event->handleText(pos, c);
 					}
 				}
@@ -472,6 +486,7 @@ public:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context() || !window_)
 			return;
@@ -485,8 +500,9 @@ public:
 			int mods = glfwModsFromVst(modifiers);
 			int action = down ? GLFW_PRESS : GLFW_RELEASE;
 			if (APP && APP->event) {
-				APP->event->handleKey(lastMousePos_, key, 0, action, mods);
-				if (down && keyChar >= 0x20 && keyChar != 0x7f && !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)))
+				bool handled = APP->event->handleKey(lastMousePos_, key, 0, action, mods);
+				if (!handled && down && keyChar >= 0x20 && keyChar != 0x7f && !(keyChar >= 0xF700 && keyChar <= 0xF8FF) &&
+				    !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)))
 					APP->event->handleText(lastMousePos_, keyChar);
 			}
 			if (cgl)
@@ -833,7 +849,17 @@ public:
 	}
 
 	~RackEditorView() {
-		detachBackend();
+		if (backend_) {
+			if (![NSThread isMainThread]) {
+				RackEditorView* self = this;
+				dispatch_sync(dispatch_get_main_queue(), ^{
+					self->detachBackend();
+				});
+			}
+			else {
+				detachBackend();
+			}
+		}
 		if (host_) {
 			host_->editorViewClosed(this);
 			host_->editorRelease();
@@ -1007,11 +1033,17 @@ Steinberg::IPlugView* createEditorView(EditorHost* host) {
 void detachEditorView(Steinberg::IPlugView* view) {
 	if (!view)
 		return;
-	if (![NSThread isMainThread])
-		return;
 	// Only our own views are tracked by the plugin; queryInterface would add a reference.
 	// Use a dynamic_cast through the IPlugView pointer (RackEditorView is the only implementation).
 	RackEditorView* rackView = static_cast<RackEditorView*>(view);
+	if (![NSThread isMainThread]) {
+		// AppKit/OpenGL teardown must happen on the main thread; block until done
+		// so terminate() cannot destroy the Rack context while the view still ticks.
+		dispatch_sync(dispatch_get_main_queue(), ^{
+			rackView->detachBackend();
+		});
+		return;
+	}
 	rackView->detachBackend();
 }
 

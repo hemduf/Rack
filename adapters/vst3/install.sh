@@ -33,19 +33,41 @@ mkdir -p "$(dirname "$DEST")"
 NEW="${DEST}.new-$$"
 OLD="${DEST}.old-$$"
 rm -rf "$NEW" "$OLD"
-ditto "$BUNDLE" "$NEW"
+cleanup() {
+	rm -rf "$NEW"
+}
+trap cleanup EXIT INT TERM
+
+if command -v ditto >/dev/null 2>&1; then
+	ditto "$BUNDLE" "$NEW"
+else
+	cp -R "$BUNDLE" "$NEW"
+fi
+
+# Verify the staged bundle before touching the installed copy.
+if command -v codesign >/dev/null 2>&1; then
+	if ! codesign --verify --deep --strict "$NEW"; then
+		echo "Staged bundle failed codesign verification; keeping current installation." >&2
+		exit 1
+	fi
+fi
+if [ -f "$BUNDLE/Contents/Resources/libRack.dylib" ] && [ -f "$NEW/Contents/Resources/libRack.dylib" ]; then
+	if ! cmp -s "$BUNDLE/Contents/Resources/libRack.dylib" "$NEW/Contents/Resources/libRack.dylib"; then
+		echo "Staged libRack.dylib does not match the built bundle." >&2
+		exit 1
+	fi
+fi
 
 if [ -e "$DEST" ]; then
 	mv "$DEST" "$OLD"
 fi
-mv "$NEW" "$DEST"
-rm -rf "$OLD"
-
-codesign --verify --deep --strict "$DEST"
-if [ -f "$BUNDLE/Contents/Resources/libRack.dylib" ] && [ -f "$DEST/Contents/Resources/libRack.dylib" ]; then
-	if ! cmp -s "$BUNDLE/Contents/Resources/libRack.dylib" "$DEST/Contents/Resources/libRack.dylib"; then
-		echo "Installed libRack.dylib does not match the built bundle" >&2
-		exit 1
+if ! mv "$NEW" "$DEST"; then
+	if [ -e "$OLD" ]; then
+		mv "$OLD" "$DEST" || true
 	fi
+	echo "Could not install $DEST; restored previous bundle." >&2
+	exit 1
 fi
+trap - EXIT INT TERM
+rm -rf "$OLD"
 echo "Installed $DEST"

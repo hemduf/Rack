@@ -188,7 +188,12 @@ bool Runtime::init() {
 	rack::midiloopback::init();
 	rack::keyboard::init();
 
-	if (rack::plugin::plugins.empty()) {
+	bool pluginsEmpty = false;
+	{
+		rack::plugin::PluginLock lock;
+		pluginsEmpty = rack::plugin::plugins.empty();
+	}
+	if (pluginsEmpty) {
 		// Load Core + Fundamental only. The other user plugins are loaded by
 		// patch state on demand and in the background, so a DAW never freezes
 		// while hundreds of .vcvplugin libraries are initialized.
@@ -218,6 +223,11 @@ void Runtime::releaseInstance() {
 		// Make sure no background Rack plugin loader keeps executing code
 		// from libRack/plugins after the last VST3 component is destroyed.
 		rack::plugin::stopLoadingUserPlugins();
+		try {
+			rack::settings::save();
+		}
+		catch (...) {
+		}
 	}
 }
 

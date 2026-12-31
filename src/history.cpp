@@ -60,6 +60,9 @@ void ModuleAdd::setModule(app::ModuleWidget* mw) {
 	moduleJ = APP->engine->moduleToJson(mw->getModule());
 	app::subpatch::Manager& sm = app::subpatch::get();
 	json_object_set_new(moduleJ, "_subpatchParent", json_integer(app::subpatch::moduleParent(sm, moduleId)));
+	math::Vec nodalPos;
+	if (APP->scene && APP->scene->rack && APP->scene->rack->getNodalPos(mw, &nodalPos))
+		json_object_set_new(moduleJ, "_nodalPos", json_pack("[f, f]", nodalPos.x, nodalPos.y));
 }
 
 void ModuleAdd::undo() {
@@ -86,6 +89,12 @@ void ModuleAdd::redo() {
 	app::ModuleWidget* mw = model->createModuleWidget(module);
 	mw->box.pos = pos;
 	APP->scene->rack->addModule(mw);
+	if (moduleJ) {
+		json_t* nodalPosJ = json_object_get(moduleJ, "_nodalPos");
+		double nx = 0.0, ny = 0.0;
+		if (nodalPosJ && json_unpack(nodalPosJ, "[F, F]", &nx, &ny) == 0)
+			APP->scene->rack->setNodalPos(mw, math::Vec(nx, ny));
+	}
 
 	// Restore the subpatch membership saved when the module was removed/added
 	app::subpatch::Manager& sm = app::subpatch::get();

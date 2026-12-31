@@ -517,7 +517,10 @@ struct ViewButton : MenuButton {
 		menu->addChild(zoomSlider);
 
 		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.view.zoomFit"), widget::getKeyCommandName(GLFW_KEY_F4, 0), [=]() {
-			APP->scene->rackScroll->zoomToModules();
+			if (getNodalViewMode() != 0)
+				nodalViewZoomFit();
+			else
+				APP->scene->rackScroll->zoomToModules();
 		}), "maximize"));
 
 		// Cable colors
@@ -1225,12 +1228,16 @@ void appendLanguageMenu(ui::Menu* menu) {
 		}, [=]() {
 			if (settings::language == language)
 				return;
+			std::string oldLang = settings::language;
 			settings::language = language;
 			// Request restart
 			std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language"));
 			if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
 				APP->window->close();
 				settings::restart = true;
+			}
+			else {
+				settings::language = oldLang;
 			}
 		}));
 	}

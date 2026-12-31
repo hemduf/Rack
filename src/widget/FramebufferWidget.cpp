@@ -197,11 +197,8 @@ void FramebufferWidget::render(math::Vec scale, math::Vec offsetF, math::Rect cl
 	internal->fbBox = math::Rect::fromMinMax(min, max);
 	// DEBUG("%g %g %g %g", RECT_ARGS(internal->fbBox));
 
-	// fbBox is already in device pixels: the world transform passed in `scale`
-	// includes the window's pixelRatio (Window::step scales by pixelRatio).
-	// Multiplying by pixelRatio again would allocate/rendered framebuffers at
-	// pixelRatio^2 (4x area on Retina), causing huge memory use and slow draws.
-	math::Vec newFbSize = internal->fbBox.size.ceil();
+	float pixelRatio = std::fmax(1.f, std::floor(APP->window->pixelRatio));
+	math::Vec newFbSize = internal->fbBox.size.mult(pixelRatio).ceil();
 
 	// Create framebuffer if a new size is needed
 	if (!internal->fb || !newFbSize.equals(internal->fbSize)) {

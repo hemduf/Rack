@@ -33,8 +33,9 @@ private:
 };
 
 struct MidiOutputEvent {
-	uint8_t bytes[16] = {};
-	uint8_t size = 0;
+	static constexpr size_t kMaxBytes = 256;
+	uint8_t bytes[kMaxBytes] = {};
+	uint16_t size = 0;
 	int32_t sampleOffset = 0;
 };
 
@@ -54,6 +55,7 @@ public:
 
 	void prepare(double sampleRate, int maxBlockSize);
 	void setActive(bool active);
+	bool isActive() const { return active_; }
 
 	/** Starts a process block: resets MIDI output collection and records the engine frame. */
 	void prepareBlock(int frames);
@@ -75,6 +77,7 @@ public:
 
 	int midiOutputCount() const;
 	bool getMidiOutput(int index, MidiOutputEvent* event) const;
+	const MidiOutputEvent* midiOutputEvent(int index) const;
 
 	void onMidiOutput(const rack::midi::Message& message) override;
 

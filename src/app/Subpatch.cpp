@@ -520,6 +520,26 @@ int64_t boundaryVirtualPortForCable(Manager& m, engine::Cable* cable, int64_t mo
 }
 
 
+void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable) {
+	if (!cable || !cable->inputModule || !cable->outputModule)
+		return;
+	auto ensureEndpoint = [&](int64_t moduleId, int portId, bool isInput, int64_t otherModuleId) {
+		int64_t cur = deepestSubpatchForModule(m, moduleId);
+		int guard = 0;
+		while (cur != 0 && guard++ < 1000) {
+			if (!isModuleInSubtree(m, otherModuleId, cur))
+				addVirtualPort(m, cur, moduleId, portId, isInput);
+			auto it = m.subpatches.find(cur);
+			if (it == m.subpatches.end())
+				break;
+			cur = it->second.parent;
+		}
+	};
+	ensureEndpoint(cable->outputModule->id, cable->outputId, false, cable->inputModule->id);
+	ensureEndpoint(cable->inputModule->id, cable->inputId, true, cable->outputModule->id);
+}
+
+
 void autoCreateBoundaryPorts(Manager& m, int64_t subpatchId) {
 	if (subpatchId == 0 || !m.subpatches.count(subpatchId))
 		return;
@@ -1072,21 +1092,34 @@ json_t* snapshot(Manager& m) {
 void restore(Manager& m, json_t* rootJ) {
 	fromJson(m, rootJ);
 	if (rootJ && APP && APP->scene && APP->scene->rack) {
+		RackWidget* rack = APP->scene->rack;
+		std::set<int64_t> restoredIds;
 		json_t* nodalJ = json_object_get(rootJ, "nodalPositions");
-		if (nodalJ && json_is_array(nodalJ)) {
+		bool hasNodalSnapshot = nodalJ && json_is_array(nodalJ);
+		if (hasNodalSnapshot) {
 			size_t i;
 			json_t* entry;
 			json_array_foreach(nodalJ, i, entry) {
 				if (!json_is_object(entry))
 					continue;
 				int64_t moduleId = json_integer_value(json_object_get(entry, "module"));
-				ModuleWidget* mw = APP->scene->rack->getModule(moduleId);
+				ModuleWidget* mw = rack->getModule(moduleId);
 				if (!mw)
 					continue;
 				json_t* posJ = json_object_get(entry, "pos");
 				double x = 0.0, y = 0.0;
-				if (posJ && json_unpack(posJ, "[F, F]", &x, &y) == 0)
-					APP->scene->rack->setNodalPos(mw, math::Vec(x, y));
+				if (posJ && json_unpack(posJ, "[F, F]", &x, &y) == 0) {
+					rack->setNodalPos(mw, math::Vec(x, y));
+					restoredIds.insert(moduleId);
+				}
+			}
+		}
+		// Modules that had no custom nodal position in the snapshot must not
+		// keep a stale position from the current state.
+		if (hasNodalSnapshot) {
+			for (ModuleWidget* mw : rack->getModules()) {
+				if (mw && mw->module && !restoredIds.count(mw->module->id))
+					rack->eraseNodalPos(mw->module->id);
 			}
 		}
 	}
@@ -1117,7 +1150,7 @@ struct SnapshotAction : history::Action {
 
 history::Action* makeSnapshotAction(const std::string& name, json_t* beforeJ) {
 	Manager& m = get();
-	json_t* afterJ = toJson(m);
+	json_t* afterJ = snapshot(m);
 	if (!beforeJ) {
 		json_decref(afterJ);
 		return NULL;

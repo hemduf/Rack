@@ -310,11 +310,18 @@ struct SubpatchOverlay : widget::Widget {
 		};
 
 		// Hide modules belonging to collapsed subpatches (engine keeps running)
+		bool visibilityChanged = false;
 		for (ModuleWidget* mw : rack->getModules()) {
 			if (!mw || !mw->module)
 				continue;
-			mw->visible = !subpatch::isModuleHiddenInRack(m, mw->module->id);
+			bool vis = !subpatch::isModuleHiddenInRack(m, mw->module->id);
+			if (mw->visible != vis) {
+				mw->visible = vis;
+				visibilityChanged = true;
+			}
 		}
+		if (visibilityChanged)
+			rack->updateExpanders();
 
 		int64_t focus = m.subpatches.count(m.focus) ? m.focus : 0;
 		std::vector<int64_t> ids;
@@ -877,6 +884,7 @@ struct SubpatchOverlay : widget::Widget {
 		if (pm) {
 			EFrame* pf = findCustomPanelAt(e.pos);
 			int64_t pid = pf ? pf->id : 0;
+			int64_t prevHover = hoveredPanel;
 			if (pid != hoveredPanel) {
 				if (hoveredPanel)
 					pm->leavePanel(hoveredPanel);
@@ -885,10 +893,12 @@ struct SubpatchOverlay : widget::Widget {
 				lastPanelMouse = e.pos;
 			}
 			if (pf) {
-				math::Vec delta = (lastPanelMouseId == pid) ? e.pos.minus(lastPanelMouse) : math::Vec(0.f, 0.f);
+				math::Vec delta = (prevHover == pid && lastPanelMouseId == pid) ? e.pos.minus(lastPanelMouse) : math::Vec(0.f, 0.f);
+				bool moved = (prevHover != pid) || !delta.isZero();
 				lastPanelMouse = e.pos;
 				lastPanelMouseId = pid;
-				pm->mouseHover(pid, e.pos.minus(panelBodyRect(*pf).pos), (APP && APP->window) ? APP->window->getMods() : 0, delta);
+				if (moved)
+					pm->mouseHover(pid, e.pos.minus(panelBodyRect(*pf).pos), (APP && APP->window) ? APP->window->getMods() : 0, delta);
 			}
 		}
 		// Do not consume: rack modules and cables need hover events
@@ -959,7 +969,7 @@ struct SubpatchOverlay : widget::Widget {
 		PortWidget* best = NULL;
 		float bestDist = 18.f;
 		for (ModuleWidget* mw : rack->getModules()) {
-			if (!mw)
+			if (!mw || !mw->visible)
 				continue;
 			for (PortWidget* pw : mw->getPorts()) {
 				if (!pw || pw->type != type)
@@ -1219,9 +1229,11 @@ struct SubpatchOverlay : widget::Widget {
 				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 				if (!doc)
 					return;
+				json_t* args = json_object();
 				json_t* res = NULL;
 				std::string err;
-				doc->dispatchCall("subpatches.reloadPanels", json_object(), true, &res, &err);
+				doc->dispatchCall("subpatches.reloadPanels", args, true, &res, &err);
+				json_decref(args);
 				if (res)
 					json_decref(res);
 			}));
@@ -1230,6 +1242,8 @@ struct SubpatchOverlay : widget::Widget {
 		menu->addChild(createMenuItem(string::translate("RackWidget.copy"), "", [id]() {
 			subpatch::Manager& mm = subpatch::get();
 			mm.selectedSubpatches.clear();
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->deselectAll();
 			subpatch::selectSubpatch(mm, id, true);
 			if (APP->scene && APP->scene->rack)
 				APP->scene->rack->copyClipboardSelection();
@@ -1237,6 +1251,8 @@ struct SubpatchOverlay : widget::Widget {
 		menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), "", [id]() {
 			subpatch::Manager& mm = subpatch::get();
 			mm.selectedSubpatches.clear();
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->deselectAll();
 			subpatch::selectSubpatch(mm, id, true);
 			if (APP->scene && APP->scene->rack)
 				APP->scene->rack->cloneSelectionAction(false);
@@ -1260,8 +1276,9 @@ struct SubpatchOverlay : widget::Widget {
 				int64_t vpId = port->vpId;
 				ui::Menu* menu = createMenu();
 				menu->addChild(createMenuLabel(port->name));
-				menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, name = port->name]() {
-					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), name.c_str());
+				std::string portName = port->name;
+				menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, portName]() {
+					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), portName.c_str());
 					if (s) {
 						subpatch::renameVirtualPortAction(vpId, s);
 						std::free(s);
@@ -1555,9 +1572,9 @@ struct SubpatchOverlay : widget::Widget {
 				int64_t pid = draggingPanel ? draggingPanel : pressedPanel;
 				EFrame* f = frameById(pid);
 				panel::Manager* pm = panelManager();
-				if (f && pm) {
+				if (pm) {
 					math::Vec local = rack->getMousePos();
-					math::Vec plocal = local.minus(panelBodyRect(*f).pos);
+					math::Vec plocal = f ? local.minus(panelBodyRect(*f).pos) : math::Vec(0.f, 0.f);
 					pm->mouseRelease(pid, plocal, (APP && APP->window) ? APP->window->getMods() : 0);
 				}
 			}

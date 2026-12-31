@@ -82,6 +82,8 @@ struct Document::Internal {
 	panel::Manager* panels = NULL;
 	std::vector<ScriptAttachment> attached;
 	std::vector<std::string> eventMessages;
+	std::vector<std::string> pendingSaves;
+	bool inScriptRun = false;
 	int frameCounter = 0;
 	std::map<std::string, int> eventErrors;
 };
@@ -119,6 +121,10 @@ void Document::step() {
 	if ((internal->frameCounter % 4) != 0)
 		return;
 	if (!internal->runtime->ready())
+		return;
+	// Do not report errors for onTick scripts while another action (e.g. a
+	// panel drag or cable move) owns the active history transaction.
+	if (APP->history && APP->history->isTransactionActive())
 		return;
 	// Run onTick handlers for enabled+autorun attached scripts
 	for (ScriptAttachment& s : internal->attached) {
@@ -217,6 +223,9 @@ json_t* Document::apiManifest() {
 }
 
 
+static bool savePatchNow(const std::string& target, std::string* error);
+
+
 bool Document::runScript(const std::string& source, const std::string& filename, const std::string& mode,
                          bool privileged, std::string* output, std::string* error, int timeoutMs) {
 	if (!APP || !APP->history) {
@@ -231,10 +240,28 @@ bool Document::runScript(const std::string& source, const std::string& filename,
 	}
 	std::string txName = "script: " + (filename.empty() ? std::string("console") : filename);
 	APP->history->beginTransaction(txName);
+	internal->pendingSaves.clear();
+	internal->inScriptRun = true;
 	std::string runErr;
 	bool ok = internal->runtime->run(this, source, filename, mode, privileged, output, &runErr, timeoutMs);
+	internal->inScriptRun = false;
+	bool savedDeferred = false;
+	if (ok) {
+		// Flush deferred savePatch() requests only if the script succeeded,
+		// before committing the transaction so a failed save rolls back cleanly.
+		for (const std::string& target : internal->pendingSaves) {
+			if (!savePatchNow(target, &runErr)) {
+				ok = false;
+				break;
+			}
+			savedDeferred = true;
+		}
+	}
+	internal->pendingSaves.clear();
 	if (ok) {
 		APP->history->commitTransaction();
+		if (savedDeferred)
+			APP->history->setSaved();
 	}
 	else {
 		APP->history->abortTransaction();
@@ -245,26 +272,10 @@ bool Document::runScript(const std::string& source, const std::string& filename,
 }
 
 
-bool Document::savePatch(const std::string& path, std::string* error) {
+static bool savePatchNow(const std::string& target, std::string* error) {
 	if (!APP || !APP->patch) {
 		if (error)
 			*error = "No patch manager";
-		return false;
-	}
-	if (APP->history->isTransactionActive()) {
-		if (error)
-			*error = "Cannot save patch inside a transaction";
-		return false;
-	}
-	std::string target = path.empty() ? APP->patch->path : path;
-	if (target.empty()) {
-		if (error)
-			*error = "No patch path set; use savePatch(\"/path/to/patch.vcv\")";
-		return false;
-	}
-	if (target.size() > 4096) {
-		if (error)
-			*error = "Path too long";
 		return false;
 	}
 	try {
@@ -279,6 +290,37 @@ bool Document::savePatch(const std::string& path, std::string* error) {
 	APP->history->setSaved();
 	APP->patch->pushRecentPath(target);
 	return true;
+}
+
+
+bool Document::savePatch(const std::string& path, std::string* error) {
+	if (!APP || !APP->patch) {
+		if (error)
+			*error = "No patch manager";
+		return false;
+	}
+	std::string target = path.empty() ? APP->patch->path : path;
+	if (target.empty()) {
+		if (error)
+			*error = "No patch path set; use savePatch(\"/path/to/patch.vcv\")";
+		return false;
+	}
+	if (target.size() > 4096) {
+		if (error)
+			*error = "Path too long";
+		return false;
+	}
+	if (APP->history->isTransactionActive()) {
+		if (internal->inScriptRun) {
+			// Defer until the script finishes and the transaction commits.
+			internal->pendingSaves.push_back(target);
+			return true;
+		}
+		if (error)
+			*error = "Cannot save patch inside a transaction";
+		return false;
+	}
+	return savePatchNow(target, error);
 }
 
 
@@ -565,6 +607,7 @@ static std::vector<ModelMatch> searchModels(const std::string& query) {
 	}
 	flush();
 
+	plugin::PluginLock pluginLock;
 	for (plugin::Plugin* plugin : plugin::plugins) {
 		if (!plugin)
 			continue;
@@ -1118,15 +1161,18 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!module)
 			return fail("Model failed to create module: " + model->getFullName());
 		module->model = model;
+		ModuleWidget* mw = NULL;
+		bool rackAdded = false;
 		try {
 			APP->engine->addModule(module);
-			ModuleWidget* mw = model->createModuleWidget(module);
+			mw = model->createModuleWidget(module);
 			if (!mw) {
 				APP->engine->removeModule(module);
 				delete module;
 				return fail("Model failed to create module widget: " + model->getFullName());
 			}
 			rack->addModule(mw);
+			rackAdded = true;
 
 			// Subpatch membership
 			int64_t subId = -1;
@@ -1177,9 +1223,27 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return succeed(moduleJson(module));
 		}
 		catch (Exception& e) {
+			if (mw) {
+				if (rackAdded)
+					rack->removeModule(mw);
+				delete mw;
+			}
+			else {
+				APP->engine->removeModule(module);
+				delete module;
+			}
 			return fail(e.what());
 		}
 		catch (std::exception& e) {
+			if (mw) {
+				if (rackAdded)
+					rack->removeModule(mw);
+				delete mw;
+			}
+			else {
+				APP->engine->removeModule(module);
+				delete module;
+			}
 			return fail(e.what());
 		}
 	}
@@ -1630,6 +1694,8 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		it->second.panelName = name;
 		it->second.panelHp = hp;
 		subpatch::touch(sm);
+		if (internal->panels)
+			internal->panels->reloadPanel(id);
 		if (history::Action* snap = subpatch::makeSnapshotAction("set custom panel", beforeJ))
 			APP->history->push(snap);
 		return succeed(subpatchJson(sm, sm.subpatches[id]));

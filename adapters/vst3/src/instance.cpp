@@ -211,7 +211,7 @@ void RackInstance::setActive(bool active) {
 
 void RackInstance::prepareBlock(int frames) {
 	blockStartFrame_ = context_ && context_->engine ? context_->engine->getFrame() : 0;
-	blockFrames_ = frames;
+	blockFrames_ = active_ ? std::max(0, frames) : 0;
 	midiOutCount_.store(0);
 }
 
@@ -290,6 +290,12 @@ bool RackInstance::getMidiOutput(int index, MidiOutputEvent* event) const {
 	return true;
 }
 
+const MidiOutputEvent* RackInstance::midiOutputEvent(int index) const {
+	if (index < 0 || index >= midiOutputCount())
+		return nullptr;
+	return &midiOutEvents_[index];
+}
+
 void RackInstance::onMidiOutput(const rack::midi::Message& message) {
 	if (blockFrames_ <= 0)
 		return;
@@ -297,7 +303,7 @@ void RackInstance::onMidiOutput(const rack::midi::Message& message) {
 	if (index < 0 || index >= kMaxMidiOutEvents)
 		return;
 	MidiOutputEvent& event = midiOutEvents_[index];
-	event.size = static_cast<uint8_t>(std::min<size_t>(message.bytes.size(), sizeof(event.bytes)));
+	event.size = static_cast<uint16_t>(std::min<size_t>(message.bytes.size(), MidiOutputEvent::kMaxBytes));
 	if (event.size > 0)
 		std::memcpy(event.bytes, message.bytes.data(), event.size);
 	if (message.getFrame() >= 0) {
@@ -539,28 +545,40 @@ bool RackInstance::loadState(const std::vector<uint8_t>& data) {
 		return false;
 	std::vector<uint8_t> archive(data.begin() + offset, data.begin() + offset + size);
 
-	ContextGuard guard(context_);
+	std::string stageDir = rack::system::join(tempDir_, "restore-stage");
 	try {
-		context_->patch->clear();
-		rack::system::removeRecursively(context_->patch->autosavePath);
-		rack::system::createDirectories(context_->patch->autosavePath);
-		rack::system::unarchiveToDirectory(archive, context_->patch->autosavePath);
-		std::string patchPath = rack::system::join(context_->patch->autosavePath, "patch.json");
-		FILE* file = std::fopen(patchPath.c_str(), "r");
-		if (!file)
+		// Validate and extract the archive into a staging directory before
+		// clearing the current patch, so corrupt state never destroys it.
+		rack::system::removeRecursively(stageDir);
+		rack::system::createDirectories(stageDir);
+		rack::system::unarchiveToDirectory(archive, stageDir);
+		std::string stagedPatchPath = rack::system::join(stageDir, "patch.json");
+		FILE* stagedFile = std::fopen(stagedPatchPath.c_str(), "r");
+		if (!stagedFile) {
+			rack::system::removeRecursively(stageDir);
 			return false;
+		}
 		json_error_t error;
-		json_t* rootJ = json_loadf(file, 0, &error);
-		std::fclose(file);
-		if (!rootJ)
+		json_t* rootJ = json_loadf(stagedFile, 0, &error);
+		std::fclose(stagedFile);
+		if (!rootJ) {
+			rack::system::removeRecursively(stageDir);
 			return false;
+		}
 		// Load only the user plugins referenced by this patch (promoting
 		// background-staged plugins when possible) before instantiating modules.
 		// The browser model database is refreshed later on the UI thread.
 		rack::plugin::loadPluginsForJson(rootJ);
 		sanitizePatchJson(rootJ);
+
+		ContextGuard guard(context_);
+		context_->patch->clear();
+		rack::system::removeRecursively(context_->patch->autosavePath);
+		rack::system::createDirectories(context_->patch->autosavePath);
+		rack::system::unarchiveToDirectory(archive, context_->patch->autosavePath);
 		context_->patch->fromJson(rootJ);
 		json_decref(rootJ);
+		rack::system::removeRecursively(stageDir);
 		context_->patch->path = "";
 		if (context_->history)
 			context_->history->setSaved();
@@ -582,14 +600,17 @@ bool RackInstance::loadState(const std::vector<uint8_t>& data) {
 		surface_.refresh(context_->engine);
 	}
 	catch (rack::Exception& e) {
+		rack::system::removeRecursively(rack::system::join(tempDir_, "restore-stage"));
 		WARN("Could not restore Rack state: %s", e.what());
 		return false;
 	}
 	catch (const std::exception& e) {
+		rack::system::removeRecursively(rack::system::join(tempDir_, "restore-stage"));
 		WARN("Could not restore Rack state: %s", e.what());
 		return false;
 	}
 	catch (...) {
+		rack::system::removeRecursively(rack::system::join(tempDir_, "restore-stage"));
 		WARN("Could not restore Rack state: unknown exception");
 		return false;
 	}

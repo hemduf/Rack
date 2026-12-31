@@ -76,7 +76,9 @@ struct Component {
 	bool horizontal = false;
 	bool visible = true;
 	bool enabled = true;
+	bool removed = false;
 	double value = 0.0;
+	double lastValue = 0.0;
 	std::string color;
 	std::string background;
 	std::string onDraw;
@@ -104,6 +106,7 @@ struct Macro {
 	Panel* owner = nullptr;
 	std::string name;
 	double value = 0.5;
+	double lastValue = 0.5;
 	std::vector<Binding> bindings;
 	std::string onChange;
 	bool pressed = false;
@@ -251,6 +254,12 @@ public:
 	/** Called by component/macro value setters. */
 	void componentValueChanged(Panel* panel, Component* component, bool user);
 	void macroValueChanged(Panel* panel, Macro* macro, bool user);
+
+	/** Restores a panel value from an undo/redo action. */
+	void applyHistoryValue(int64_t subpatchId, const std::string& name, double value);
+
+	/** Requests a rebuild of a panel instance (safe during callbacks). */
+	void reloadPanel(int64_t subpatchId);
 
 private:
 	struct Impl;

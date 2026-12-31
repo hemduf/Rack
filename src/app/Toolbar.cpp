@@ -42,7 +42,7 @@ struct ToolButton : widget::OpaqueWidget {
 	ui::Tooltip* tooltip = NULL;
 
 	ToolButton() {
-		box.size = math::Vec(30.f, 24.f);
+		box.size = math::Vec(26.f, 24.f);
 	}
 
 	bool enabled() const {
@@ -183,7 +183,7 @@ struct CableColorButton : widget::OpaqueWidget {
 	ui::Tooltip* tooltip = NULL;
 
 	CableColorButton() {
-		box.size = math::Vec(38.f, 24.f);
+		box.size = math::Vec(34.f, 24.f);
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -202,7 +202,7 @@ struct CableColorButton : widget::OpaqueWidget {
 		int id = nextCableColorId();
 		NVGcolor swatch = (id >= 0) ? settings::cableColors[id] : nvgRGB(0x80, 0x80, 0x80);
 		float sw = 14.f;
-		float sx = 6.f;
+		float sx = 4.f;
 		float sy = (box.size.y - sw) * 0.5f;
 		nvgBeginPath(args.vg);
 		nvgRoundedRect(args.vg, sx, sy, sw, sw, 4.f);
@@ -316,8 +316,8 @@ struct Toolbar : widget::OpaqueWidget {
 		box.size.y = 34.f;
 
 		float x = 6.f;
-		const float buttonW = 30.f;
-		const float gap = 2.f;
+		const float buttonW = 26.f;
+		const float gap = 1.f;
 
 		auto add = [&](const std::string& icon, std::function<std::string()> label, std::function<void()> action,
 		               std::function<bool()> enabled = std::function<bool()>(),
@@ -335,9 +335,9 @@ struct Toolbar : widget::OpaqueWidget {
 		};
 
 		auto addSeparator = [&]() {
-			x += 4.f;
+			x += 2.f;
 			separators.push_back(x);
-			x += 1.f + 4.f;
+			x += 1.f + 2.f;
 		};
 
 		// History
@@ -447,7 +447,7 @@ struct Toolbar : widget::OpaqueWidget {
 		add("maximize",
 			[]() { return withShortcut(string::translate("MenuBar.view.zoomFit"), widget::getKeyCommandName(GLFW_KEY_F4, 0)); },
 			[]() {
-				if (getNodalViewMode() == 1)
+				if (getNodalViewMode() != 0)
 					nodalViewZoomFit();
 				else
 					APP->scene->rackScroll->zoomToModules();
@@ -455,7 +455,7 @@ struct Toolbar : widget::OpaqueWidget {
 
 		add("lock",
 			[]() { return string::translate("MenuBar.view.lockModules"); },
-			[]() { settings::lockModules ^= true; },
+			[]() { settings::lockModules ^= true; settings::save(); },
 			std::function<bool()>(),
 			[]() { return settings::lockModules; });
 

@@ -2660,14 +2660,19 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 	}
 
 	std::string entry;
-	if (mod->GetFunctionByName("main"))
+	if (isEvent) {
+		if (mod->GetFunctionByName("onTick"))
+			entry = "onTick";
+	}
+	else if (mod->GetFunctionByName("main"))
 		entry = "main";
-	else if (!isEvent && mod->GetFunctionByName("onLoad"))
+	else if (mod->GetFunctionByName("onLoad"))
 		entry = "onLoad";
-	else if (isEvent && mod->GetFunctionByName("onTick"))
-		entry = "onTick";
 	if (entry.empty()) {
 		if (isEvent)
+			return true;
+		// Event-only scripts are valid to enable/validate even without main()/onLoad().
+		if (!wrap && mod->GetFunctionByName("onTick"))
 			return true;
 		// A script file with top-level statements is handled by wrapping
 		if (!wrap) {

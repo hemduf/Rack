@@ -1595,6 +1595,8 @@ struct SubpatchInspector : widget::OpaqueWidget {
 		}
 		if (duplicateRect.contains(pos)) {
 			sm.selectedSubpatches.clear();
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->deselectAll();
 			subpatch::selectSubpatch(sm, subpatchId, true);
 			if (APP->scene && APP->scene->rack)
 				APP->scene->rack->cloneSelectionAction(false);
@@ -2802,6 +2804,8 @@ struct NodalView : widget::OpaqueWidget {
 		menu->addChild(createMenuItem(string::translate("RackWidget.copy"), "", [id]() {
 			subpatch::Manager& mm = subpatch::get();
 			mm.selectedSubpatches.clear();
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->deselectAll();
 			subpatch::selectSubpatch(mm, id, true);
 			if (APP->scene && APP->scene->rack)
 				APP->scene->rack->copyClipboardSelection();
@@ -2809,6 +2813,8 @@ struct NodalView : widget::OpaqueWidget {
 		menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), "", [id]() {
 			subpatch::Manager& mm = subpatch::get();
 			mm.selectedSubpatches.clear();
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->deselectAll();
 			subpatch::selectSubpatch(mm, id, true);
 			if (APP->scene && APP->scene->rack)
 				APP->scene->rack->cloneSelectionAction(false);
@@ -4083,6 +4089,8 @@ struct NodalView : widget::OpaqueWidget {
 			dragStartWorld = mouseWorld;
 			dragStartPositions.clear();
 			for (ModuleWidget* mw : rack->getSelected()) {
+				if (!mw || !mw->module || !visibleModuleIds.count(mw->module->id))
+					continue;
 				math::Vec pos;
 				if (rack->getNodalPos(mw, &pos))
 					dragStartPositions[mw] = pos;
@@ -4262,16 +4270,12 @@ struct NodalView : widget::OpaqueWidget {
 			int64_t focus = currentFocus();
 			int64_t targetId = targetSp ? targetSp->id : focus;
 			std::vector<int64_t> moduleIds;
-			for (ModuleWidget* mw : rack->getSelected()) {
-				if (mw && mw->module) {
-					moduleIds.push_back(mw->module->id);
-					if (subpatch::moduleParent(sm, mw->module->id) != targetId)
-						changed = true;
-				}
-			}
 			for (auto& pair : dragStartPositions) {
 				if (!pair.first || !pair.first->module)
 					continue;
+				moduleIds.push_back(pair.first->module->id);
+				if (subpatch::moduleParent(sm, pair.first->module->id) != targetId)
+					changed = true;
 				math::Vec pos;
 				if (rack->getNodalPos(pair.first, &pos) && !pos.equals(pair.second))
 					changed = true;

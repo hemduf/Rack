@@ -27,6 +27,7 @@
 #endif
 
 #include <app/Browser.hpp>
+#include <app/Theme.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <widget/TransparentWidget.hpp>
 #include <widget/ZoomWidget.hpp>
@@ -81,7 +82,7 @@ static int modelDbGeneration = 0;
 
 constexpr uint32_t kPreviewCacheMagic = 0x31504B52; // "RKP1"
 constexpr uint32_t kPreviewCacheFormatVersion = 2;
-constexpr size_t kPreviewCacheMaxPixels = 8192ull * 8192ull;
+constexpr size_t kPreviewCacheMaxPixels = 2048ull * 2048ull;
 constexpr size_t kPreviewCacheMaxCompressed = 64ull * 1024ull * 1024ull;
 
 struct PreviewCacheResult {
@@ -409,6 +410,7 @@ static std::string previewCachePathForModel(plugin::Model* model) {
 
 
 static void modelDbInit() {
+	plugin::PluginLock pluginLock;
 	modelDb = fuzzysearch::Database<plugin::Model*>();
 	modelDb.setWeights({0.9f, 0.75f, 1.0f, 0.8f, 0.9f});
 	modelDb.setThreshold(0.5f);
@@ -1286,6 +1288,7 @@ struct Browser : widget::OpaqueWidget {
 		searchCacheValid = false;
 		cachedSearchScores.clear();
 		modelContainer->markDirty();
+		plugin::PluginLock pluginLock;
 		for (plugin::Plugin* plugin : plugin::plugins) {
 			int modelIndex = 0;
 			for (plugin::Model* model : plugin->models) {
@@ -1775,7 +1778,7 @@ inline void ModelBox::draw(const DrawArgs& args) {
 		// Only shown if a module preview failed to render.
 		nvgBeginPath(args.vg);
 		nvgRoundedRect(args.vg, 2.f, 2.f, std::max(0.f, box.size.x - 4.f), std::max(0.f, box.size.y - 4.f), 4.f);
-		nvgFillColor(args.vg, nvgRGBAf(0.13f, 0.13f, 0.15f, 1.f));
+		nvgFillColor(args.vg, theme::palette().panelAlt);
 		nvgFill(args.vg);
 	}
 
@@ -1925,6 +1928,7 @@ inline void BrandButton::onAction(const ActionEvent& e) {
 
 	// Collect brands from all plugins
 	std::set<std::string, string::CaseInsensitiveCompare> brands;
+	plugin::PluginLock pluginLock;
 	for (plugin::Plugin* plugin : plugin::plugins) {
 		brands.insert(plugin->brand);
 	}
@@ -2032,9 +2036,9 @@ inline void TagButton::step() {
 		bool firstTag = true;
 		for (int tagId : browser->tagIds) {
 			std::string tag = string::translate("tag." + tag::getTag(tagId));
-			text += tag;
 			if (!firstTag)
 				text += ", ";
+			text += tag;
 			firstTag = false;
 		}
 	}

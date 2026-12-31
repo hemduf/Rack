@@ -151,6 +151,7 @@ struct RackWidget : widget::OpaqueWidget {
 
 	bool getNodalPos(ModuleWidget* mw, math::Vec* pos);
 	void setNodalPos(ModuleWidget* mw, math::Vec pos);
+	void eraseNodalPos(int64_t moduleId);
 
 	PRIVATE void updateExpanders();
 };

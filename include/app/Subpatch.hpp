@@ -97,6 +97,7 @@ void deleteSubpatchTree(Manager& m, int64_t subpatchId);
 void moveItemsToSubpatch(Manager& m, const std::vector<int64_t>& moduleIds,
                          const std::vector<int64_t>& subpatchIds, int64_t parentId);
 void autoCreateBoundaryPorts(Manager& m, int64_t subpatchId);
+void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable);
 void pruneInvalidPorts(Manager& m);
 void moveSubtreeNodal(Manager& m, RackWidget* rack, int64_t subpatchId, math::Vec delta);
 

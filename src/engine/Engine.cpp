@@ -1133,6 +1133,27 @@ float Engine::getParamValue(Module* module, int paramId) {
 }
 
 
+bool Engine::getModuleParamValue(int64_t moduleId, int paramId, float* value) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	Module* module = getModule_NoLock(moduleId);
+	if (!module || paramId < 0 || paramId >= (int) module->params.size())
+		return false;
+	if (value)
+		*value = module->params[paramId].getValue();
+	return true;
+}
+
+
+bool Engine::setModuleParamValue(int64_t moduleId, int paramId, float value) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	Module* module = getModule_NoLock(moduleId);
+	if (!module || paramId < 0 || paramId >= (int) module->params.size())
+		return false;
+	module->params[paramId].setValue(value);
+	return true;
+}
+
+
 void Engine::setParamSmoothValue(Module* module, int paramId, float value) {
 	// If another param is being smoothed, jump value
 	if (internal->smoothModule && !(internal->smoothModule == module && internal->smoothParamId == paramId)) {

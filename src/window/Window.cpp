@@ -664,6 +664,7 @@ void Window::screenshotModules(const std::string& screenshotsDir, float zoom) {
 
 	// Iterate plugins and create directories
 	system::createDirectories(screenshotsDir);
+	plugin::PluginLock pluginLock;
 	for (plugin::Plugin* p : plugin::plugins) {
 		std::string dir = system::join(screenshotsDir, p->slug);
 		system::createDirectory(dir);

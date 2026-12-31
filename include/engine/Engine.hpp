@@ -187,6 +187,10 @@ struct Engine {
 	// Params
 	void setParamValue(Module* module, int paramId, float value);
 	float getParamValue(Module* module, int paramId);
+	/** Thread-safely gets/sets a module parameter by ID while holding the engine lock,
+	preventing the module from being deleted mid-access. */
+	bool getModuleParamValue(int64_t moduleId, int paramId, float* value);
+	bool setModuleParamValue(int64_t moduleId, int paramId, float value);
 	/** Requests the parameter to smoothly change toward `value`.
 	*/
 	void setParamSmoothValue(Module* module, int paramId, float value);

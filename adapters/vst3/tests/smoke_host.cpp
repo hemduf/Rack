@@ -88,7 +88,7 @@ static bool processWithNote(IPtr<IComponent>& component, IPtr<IAudioProcessor>& 
 		}
 		for (auto& ch : outMain)
 			std::fill(ch.begin(), ch.end(), 0.f);
-		ProcessData data;
+		ProcessData data{};
 		data.processMode = kRealtime;
 		data.symbolicSampleSize = kSample32;
 		data.numSamples = frames;
@@ -172,7 +172,7 @@ static bool processWithMidiCC(IPtr<IComponent>& component, IPtr<IAudioProcessor>
 			int pointIndex = 0;
 			queue->addPoint(0, value, pointIndex);
 		}
-		ProcessData data;
+		ProcessData data{};
 		data.processMode = kRealtime;
 		data.symbolicSampleSize = kSample32;
 		data.numSamples = frames;

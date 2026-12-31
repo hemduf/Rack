@@ -24,6 +24,14 @@ PRIVATE int getPluginsRevision();
 PRIVATE void destroy();
 PRIVATE void settingsMergeJson(json_t* rootJ);
 
+/** RAII lock for readers iterating the global plugin registry. */
+struct PluginLock {
+	PluginLock();
+	~PluginLock();
+	PluginLock(const PluginLock&) = delete;
+	PluginLock& operator=(const PluginLock&) = delete;
+};
+
 /** Finds a loaded Plugin by slug. */
 Plugin* getPlugin(const std::string& pluginSlug);
 /** Finds a loaded Plugin by slug, or a fallback plugin if exists. */

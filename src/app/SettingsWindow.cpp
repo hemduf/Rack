@@ -546,10 +546,10 @@ struct SettingsPage : widget::Widget {
 	}
 
 	float preferredHeight() const {
-		float y = 78.f;
+		float y = 66.f;
 		for (SettingRow* row : rows)
 			y += row->rowHeight;
-		return y + 24.f;
+		return y + 12.f;
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -578,7 +578,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 	int page = 0;
 	std::vector<SettingsPage*> pages;
 	float sidebarWidth = 190.f;
-	float headerHeight = 60.f;
+	float headerHeight = 52.f;
 
 	SettingsPanel(int initialPage = 0) : page(initialPage) {
 		pages.resize(4);
@@ -795,6 +795,10 @@ struct SettingsOverlay : ui::MenuOverlay {
 		addChild(panel);
 	}
 
+	~SettingsOverlay() {
+		settings::save();
+	}
+
 	void step() override {
 		bgColor = getPalette().overlay;
 		MenuOverlay::step();
@@ -856,15 +860,15 @@ static void buildAppearancePage(SettingsPage* page) {
 		settings::uiTheme = themes[i];
 		ui::refreshTheme();
 	};
-	page->addRow(row("MenuBar.view.uiTheme", "Settings.uiTheme.desc", theme, theme->box.size.x, 26.f, 42.f));
+	page->addRow(row("MenuBar.view.uiTheme", "Settings.uiTheme.desc", theme, theme->box.size.x, 26.f, 34.f));
 
-	page->addRow(row("MenuBar.view.preferDarkPanels", "Settings.preferDarkPanels.desc", makeToggle(&settings::preferDarkPanels), 42.f, 22.f, 42.f));
-	page->addRow(row("MenuBar.view.showTooltips", "Settings.showTooltips.desc", makeToggle(&settings::tooltips), 42.f, 22.f, 42.f));
-	page->addRow(row("MenuBar.view.roomBrightness", "Settings.rackBrightness.desc", makePercentSlider(&settings::rackBrightness, 1.f), 240.f, 34.f, 52.f));
-	page->addRow(row("MenuBar.view.lightBloom", "Settings.haloBrightness.desc", makePercentSlider(&settings::haloBrightness, 0.25f), 240.f, 34.f, 52.f));
-	page->addRow(row("MenuBar.view.cableOpacity", "Settings.cableOpacity.desc", makePercentSlider(&settings::cableOpacity, 0.5f), 240.f, 34.f, 52.f));
-	page->addRow(row("MenuBar.view.cableTension", "Settings.cableTension.desc", makePercentSlider(&settings::cableTension, 0.5f), 240.f, 34.f, 52.f));
-	page->addRow(row("MenuBar.view.cableColors.autoRotate", "Settings.cableAutoRotate.desc", makeToggle(&settings::cableAutoRotate), 42.f, 22.f, 42.f));
+	page->addRow(row("MenuBar.view.preferDarkPanels", "Settings.preferDarkPanels.desc", makeToggle(&settings::preferDarkPanels), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.showTooltips", "Settings.showTooltips.desc", makeToggle(&settings::tooltips), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.roomBrightness", "Settings.rackBrightness.desc", makePercentSlider(&settings::rackBrightness, 1.f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.lightBloom", "Settings.haloBrightness.desc", makePercentSlider(&settings::haloBrightness, 0.25f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableOpacity", "Settings.cableOpacity.desc", makePercentSlider(&settings::cableOpacity, 0.5f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableTension", "Settings.cableTension.desc", makePercentSlider(&settings::cableTension, 0.5f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableColors.autoRotate", "Settings.cableAutoRotate.desc", makeToggle(&settings::cableAutoRotate), 42.f, 22.f, 34.f));
 }
 
 static void buildInterfacePage(SettingsPage* page) {
@@ -892,11 +896,15 @@ static void buildInterfacePage(SettingsPage* page) {
 		std::string lang = languageCodes[i];
 		if (settings::language == lang)
 			return;
+		std::string oldLang = settings::language;
 		settings::language = lang;
 		std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language"));
 		if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
 			APP->window->close();
 			settings::restart = true;
+		}
+		else {
+			settings::language = oldLang;
 		}
 	};
 	page->addRow(row("MenuBar.help.language", "Settings.language.desc", language, language->box.size.x, 26.f, 42.f));
@@ -904,12 +912,26 @@ static void buildInterfacePage(SettingsPage* page) {
 	// Frame rate
 	SettingsChoice* frameRate = new SettingsChoice;
 	std::vector<float> frameRates;
-	std::vector<std::string> frameRateLabels;
-	for (int i = 1; i <= 6; i++) {
-		double rate = APP->window->getMonitorRefreshRate() / i;
+	const float builtinRates[] = {24.f, 30.f, 48.f, 60.f, 90.f, 120.f, 144.f, 240.f};
+	double monitorRate = APP->window ? APP->window->getMonitorRefreshRate() : 60.0;
+	auto addFrameRate = [&](double rate) {
+		if (!std::isfinite(rate) || rate < 1.0 || rate > 1000.0)
+			return;
+		for (float existing : frameRates) {
+			if (std::fabs(existing - rate) < 0.5f)
+				return;
+		}
 		frameRates.push_back((float) rate);
-		frameRateLabels.push_back(string::f("%.0f Hz", rate));
-	}
+	};
+	for (float rate : builtinRates)
+		addFrameRate(rate);
+	for (int i = 1; i <= 6; i++)
+		addFrameRate(monitorRate / i);
+	addFrameRate(settings::frameRateLimit);
+	std::sort(frameRates.begin(), frameRates.end());
+	std::vector<std::string> frameRateLabels;
+	for (float rate : frameRates)
+		frameRateLabels.push_back(string::f("%.1f Hz", rate));
 	frameRate->options = frameRateLabels;
 	frameRate->fitWidth();
 	frameRate->getSelected = [=]() -> int {

@@ -904,6 +904,8 @@ void RackWidget::addModuleAtMouse(ModuleWidget* mw) {
 
 void RackWidget::removeModule(ModuleWidget* m) {
 	// Unset touchedParamWidget
+	if (m && m->module)
+		internal->nodalPositions.erase(m->module->id);
 	if (touchedParam) {
 		ModuleWidget* touchedModule = touchedParam->getAncestorOfType<ModuleWidget>();
 		if (touchedModule == m)
@@ -1312,6 +1314,9 @@ json_t* RackWidget::selectionToJson(bool cables) {
 		pos = pos.div(RACK_GRID_SIZE).round();
 		json_t* posJ = json_pack("[i, i]", (int) pos.x, (int) pos.y);
 		json_object_set_new(moduleJ, "pos", posJ);
+		math::Vec nodalPos;
+		if (getNodalPos(mw, &nodalPos))
+			json_object_set_new(moduleJ, "nodalPos", json_pack("[f, f]", nodalPos.x, nodalPos.y));
 
 		json_array_append_new(modulesJ, moduleJ);
 		modules.insert(mw->getModule());
@@ -1991,6 +1996,11 @@ void RackWidget::setNodalPos(ModuleWidget* mw, math::Vec pos) {
 	if (!mw || !mw->module)
 		return;
 	internal->nodalPositions[mw->module->id] = pos;
+}
+
+
+void RackWidget::eraseNodalPos(int64_t moduleId) {
+	internal->nodalPositions.erase(moduleId);
 }
 
 
