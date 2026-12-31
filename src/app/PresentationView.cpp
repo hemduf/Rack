@@ -1,0 +1,337 @@
+#include <app/PresentationView.hpp>
+#include <app/Scene.hpp>
+#include <app/Document.hpp>
+#include <app/PanelRuntime.hpp>
+#include <app/Theme.hpp>
+#include <context.hpp>
+#include <asset.hpp>
+#include <string.hpp>
+#include <system.hpp>
+#include <ui/Icon.hpp>
+#include <window/Window.hpp>
+#include <color.hpp>
+#include <widget/OpaqueWidget.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+
+
+namespace rack {
+namespace app {
+
+
+static bool gPresentationActive = false;
+static widget::Widget* gPresentationView = NULL;
+
+
+namespace {
+
+
+static NVGcontext* gFontVg = NULL;
+static int gFontRegular = -1;
+static int gFontMedium = -1;
+static int gFontSemiBold = -1;
+static std::shared_ptr<window::Font> gFontRegularPtr;
+static std::shared_ptr<window::Font> gFontMediumPtr;
+static std::shared_ptr<window::Font> gFontSemiBoldPtr;
+
+
+static void ensureFonts(NVGcontext* vg) {
+	if (!vg || !APP || !APP->window)
+		return;
+	if (gFontVg == vg && gFontRegular >= 0)
+		return;
+	gFontVg = vg;
+	gFontRegularPtr = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
+	gFontMediumPtr = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
+	gFontSemiBoldPtr = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
+	gFontRegular = gFontRegularPtr ? gFontRegularPtr->handle : -1;
+	gFontMedium = gFontMediumPtr ? gFontMediumPtr->handle : -1;
+	gFontSemiBold = gFontSemiBoldPtr ? gFontSemiBoldPtr->handle : -1;
+	if (gFontRegular < 0)
+		gFontRegular = gFontMedium;
+	if (gFontMedium < 0)
+		gFontMedium = gFontRegular;
+	if (gFontSemiBold < 0)
+		gFontSemiBold = gFontMedium;
+}
+
+
+static int fontHandle(int weight) {
+	if (weight == 2)
+		return gFontSemiBold;
+	if (weight == 1)
+		return gFontMedium;
+	return gFontRegular;
+}
+
+
+static float measureText(NVGcontext* vg, const std::string& text, float size, int weight = 0) {
+	if (text.empty())
+		return 0.f;
+	ensureFonts(vg);
+	int font = fontHandle(weight);
+	if (font < 0)
+		return 0.f;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	return nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+}
+
+
+static void drawText(NVGcontext* vg, const std::string& text, float x, float y, float size, NVGcolor color,
+                     int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, int weight = 0) {
+	if (text.empty())
+		return;
+	ensureFonts(vg);
+	int font = fontHandle(weight);
+	if (font < 0)
+		return;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextAlign(vg, align);
+	nvgFillColor(vg, color);
+	nvgText(vg, x, y, text.c_str(), NULL);
+}
+
+
+static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, float maxW, int weight = 0) {
+	if (text.empty() || maxW <= 0.f)
+		return "";
+	if (measureText(vg, text, size, weight) <= maxW)
+		return text;
+	std::string s = text;
+	while (!s.empty() && measureText(vg, s + "…", size, weight) > maxW) {
+		s.pop_back();
+		while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+			s.pop_back();
+	}
+	return s + "…";
+}
+
+
+struct PresentationWidget : widget::OpaqueWidget {
+	math::Rect exitRect;
+	bool exitHovered = false;
+
+	static panel::Manager* panelManager() {
+		if (!APP || !APP->scene || !APP->scene->document)
+			return NULL;
+		return APP->scene->document->panels();
+	}
+
+	static int currentMods() {
+		return (APP && APP->window) ? APP->window->getMods() : 0;
+	}
+
+	void drawFallback(NVGcontext* vg, const std::string& err) {
+		ensureFonts(vg);
+		const theme::Palette pal = theme::palette();
+		bool hasError = !err.empty();
+		std::string title = string::translate(hasError ? "Presentation.errorTitle" : "Presentation.noPanelTitle");
+		std::string body = hasError ? err : string::translate("Presentation.noPanelBody");
+		float cx = box.size.x * 0.5f;
+		float cy = box.size.y * 0.5f;
+		float maxW = std::max(80.f, box.size.x - 80.f);
+		drawText(vg, ellipsizeText(vg, title, 22.f, maxW, 2), cx, cy - 28.f, 22.f,
+		         hasError ? pal.danger : pal.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 2);
+		const float lineH = 20.f;
+		size_t start = 0;
+		float y = cy + 6.f;
+		while (start <= body.size() && y < box.size.y - 40.f) {
+			size_t nl = body.find('\n', start);
+			std::string line = (nl == std::string::npos) ? body.substr(start) : body.substr(start, nl - start);
+			drawText(vg, ellipsizeText(vg, line, 13.f, maxW, 1), cx, y, 13.f, pal.muted,
+			         NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+			y += lineH;
+			if (nl == std::string::npos)
+				break;
+			start = nl + 1;
+		}
+	}
+
+
+	void drawExitButton(NVGcontext* argsVg) {
+		ensureFonts(argsVg);
+		std::string label = string::translate("Presentation.exit");
+		float tw = measureText(argsVg, label, 10.5f, 1);
+		float w = tw + 36.f;
+		float h = 24.f;
+		exitRect = math::Rect(box.size.x - w - 12.f, 12.f, w, h);
+		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
+		exitHovered = exitRect.contains(mouse);
+		nvgBeginPath(argsVg);
+		nvgRoundedRect(argsVg, exitRect.pos.x, exitRect.pos.y, exitRect.size.x, exitRect.size.y, 6.f);
+		nvgFillColor(argsVg, nvgRGBAf(0.f, 0.f, 0.f, exitHovered ? 0.72f : 0.52f));
+		nvgFill(argsVg);
+		nvgStrokeWidth(argsVg, 1.f);
+		nvgStrokeColor(argsVg, nvgRGBAf(1.f, 1.f, 1.f, exitHovered ? 0.35f : 0.18f));
+		nvgStroke(argsVg);
+		NVGcolor fg = exitHovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f);
+		ui::drawIcon(argsVg, "x", math::Vec(exitRect.pos.x + 9.f, exitRect.pos.y + (h - 12.f) * 0.5f), 12.f, fg);
+		drawText(argsVg, label, exitRect.pos.x + 26.f, exitRect.pos.y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+	}
+
+
+	void draw(const DrawArgs& args) override {
+		NVGcontext* vg = args.vg;
+		const theme::Palette pal = theme::palette();
+		// Fallback background; a built presentation panel paints its own background.
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(vg, pal.bg);
+		nvgFill(vg);
+		panel::Manager* pm = panelManager();
+		bool built = pm && pm->drawPanel(0, vg, math::Rect(0.f, 0.f, box.size.x, box.size.y), 1.f);
+		if (!built) {
+			std::string err = pm ? pm->panelError(0) : "";
+			drawFallback(vg, err);
+		}
+		drawExitButton(vg);
+	}
+
+
+	void onHover(const HoverEvent& e) override {
+		if (panel::Manager* pm = panelManager())
+			pm->mouseHover(0, e.pos, currentMods(), e.mouseDelta);
+		e.consume(this);
+	}
+
+	void onLeave(const LeaveEvent& e) override {
+		if (panel::Manager* pm = panelManager())
+			pm->leavePanel(0);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && exitRect.contains(e.pos)) {
+			presentationSetActive(false);
+			e.consume(this);
+			return;
+		}
+		if (panel::Manager* pm = panelManager()) {
+			if (e.action == GLFW_PRESS)
+				pm->mousePress(0, e.pos, e.button, e.mods);
+			else if (e.action == GLFW_RELEASE)
+				pm->mouseRelease(0, e.pos, e.mods);
+		}
+		e.consume(this);
+	}
+
+	void onDragStart(const DragStartEvent& e) override {
+		e.consume(this);
+	}
+
+	void onDragHover(const DragHoverEvent& e) override {
+		if (panel::Manager* pm = panelManager())
+			pm->mouseMove(0, e.pos, currentMods(), e.mouseDelta);
+		e.consume(this);
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		e.consume(this);
+	}
+
+	void onDragEnd(const DragEndEvent& e) override {
+		e.consume(this);
+	}
+
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		if (panel::Manager* pm = panelManager())
+			pm->mouseWheel(0, e.pos, e.scrollDelta, currentMods());
+		e.consume(this);
+	}
+
+	void forwardText(uint32_t codepoint) {
+		if (panel::Manager* pm = panelManager())
+			pm->textEvent(0, codepoint);
+	}
+
+	template <typename KeyEventT>
+	bool forwardKey(const KeyEventT& e) {
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+				if (e.action == GLFW_PRESS)
+					presentationSetActive(false);
+				e.consume(this);
+				return true;
+			}
+		}
+		panel::Manager* pm = panelManager();
+		bool handled = pm && pm->keyEvent(0, e.key, e.scancode, e.action, e.mods, e.keyName);
+		if (!handled && e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			presentationSetActive(false);
+			e.consume(this);
+			return true;
+		}
+		e.consume(this);
+		return handled;
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		forwardKey(e);
+	}
+
+	void onHoverKey(const HoverKeyEvent& e) override {
+		forwardKey(e);
+	}
+
+	void onSelectText(const SelectTextEvent& e) override {
+		forwardText(e.codepoint);
+		e.consume(this);
+	}
+
+	void onHoverText(const HoverTextEvent& e) override {
+		forwardText(e.codepoint);
+		e.consume(this);
+	}
+};
+
+
+} // anonymous namespace
+
+
+widget::Widget* createPresentationView() {
+	PresentationWidget* w = new PresentationWidget;
+	gPresentationView = w;
+	gPresentationActive = false;
+	return w;
+}
+
+
+bool presentationIsActive() {
+	return gPresentationActive && gPresentationView != NULL;
+}
+
+
+void presentationSetActive(bool active) {
+	if (!gPresentationView)
+		return;
+	if (gPresentationActive == active)
+		return;
+	gPresentationActive = active;
+	if (active) {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(gPresentationView);
+	}
+	else {
+		if (APP && APP->scene && APP->scene->document) {
+			if (panel::Manager* pm = APP->scene->document->panels()) {
+				pm->clearFocus();
+				pm->leavePanel(0);
+			}
+		}
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(NULL);
+	}
+}
+
+
+void presentationToggle() {
+	presentationSetActive(!gPresentationActive);
+}
+
+
+} // namespace app
+} // namespace rack

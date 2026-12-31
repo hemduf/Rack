@@ -119,7 +119,7 @@ static json_t* parseJsonText(const char* text) {
 static std::string dumpJson(json_t* value, int flags = JSON_INDENT(2) | JSON_REAL_PRECISION(9)) {
 	if (!value)
 		return "null";
-	char* s = json_dumps(value, flags);
+	char* s = json_dumps(value, flags | JSON_ENCODE_ANY);
 	if (!s)
 		return "null";
 	std::string out(s);
@@ -155,7 +155,11 @@ static const char* kGuideText =
 	"5. Use subpatch tools (`rack_group_modules`, `rack_add_virtual_port`, custom panels via `rack_set_panel`).\n"
 	"6. For batch/procedural work use `rack_run_script` with AngelScript. Read the scripting API with\n"
 	"   `rack_list_script_api` or resource `rack://api`; examples live in resource `rack://scripts`.\n"
-	"7. `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
+	"7. Presentation mode: attach a full-surface root patch interface with `rack_set_presentation`\n"
+	"   (script defines `buildPanel(Panel@ p)` using `p.width`/`p.height`; p.hp is not required),\n"
+	"   inspect with `rack_get_presentation`, control values with `rack_set_presentation_value`,\n"
+	"   and toggle the view with `rack_set_presentation_active` (or F5 in Rack).\n"
+	"8. `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
 	"\n"
 	"## Safety\n"
 	"- Prefer small, verifiable steps and inspect results with `rack_get_patch`/`rack_get_module`.\n"
@@ -184,7 +188,7 @@ struct ToolSpec {
 
 static const ToolSpec kTools[] = {
 	{"rack_get_patch", "Get patch snapshot",
-	 "Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts and custom panel values.",
+	 "Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts, custom panel values and root presentation info.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
 	{"rack_get_view", "Get view state", "Return current view mode, focus subpatch, selected modules and selected subpatch count.",
@@ -304,8 +308,26 @@ static const ToolSpec kTools[] = {
 	{"rack_set_panel_hp", "Set panel HP", "Set a group panel width in HP (the panel script also sets p.hp).",
 	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"hp":{"type":"integer","minimum":1,"maximum":128}},"required":["subpatchId","hp"],"additionalProperties":false})", false, false},
 
-	{"rack_reload_panels", "Reload panels", "Rebuild all custom panel instances.",
+	{"rack_reload_panels", "Reload panels", "Rebuild all custom panel and root presentation instances.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_get_presentation", "Get presentation panel", "Return the root patch presentation panel metadata, source, values, build state, error and active view state.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_set_presentation", "Set presentation panel", "Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines buildPanel(Panel@ p) and can use p.width/p.height (p.hp is not required).",
+	 R"({"type":"object","properties":{"script":{"type":"string","description":"User or example script name, e.g. presentation.as"},"source":{"type":"string","description":"Inline AngelScript presentation source"},"name":{"type":"string"}},"additionalProperties":false})", false, false},
+
+	{"rack_clear_presentation", "Clear presentation panel", "Remove the root patch presentation interface and exit presentation mode.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, true},
+
+	{"rack_set_presentation_value", "Set presentation value", "Set a root presentation panel macro/component value (0..1) by name.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"value":{"type":"number","minimum":0,"maximum":1}},"required":["name","value"],"additionalProperties":false})", false, false},
+
+	{"rack_get_presentation_value", "Get presentation value", "Get a root presentation panel macro/component value by name.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", true, false},
+
+	{"rack_set_presentation_active", "Toggle presentation mode", "Show or hide the full-surface presentation view for the current root patch.",
+	 R"({"type":"object","properties":{"active":{"type":"boolean"}},"required":["active"],"additionalProperties":false})", false, false},
 
 	{"rack_list_scripts", "List scripts", "List user scripts, examples, and patch-attached scripts.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
@@ -459,6 +481,7 @@ static json_t* buildDocumentSnapshot(Document* doc) {
 		{"cables", "cables.list"},
 		{"subpatches", "subpatches.list"},
 		{"virtualPorts", "virtualPorts.list"},
+		{"presentation", "presentation.get"},
 	};
 	for (const Part& part : parts) {
 		json_t* args = json_object();
@@ -905,6 +928,49 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_reload_panels") {
 		json_t* a = json_object();
 		json_t* r = simpleDocCall(doc, "subpatches.reloadPanels", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_get_presentation") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "presentation.get", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_set_presentation") {
+		json_t* a = json_object();
+		copyArg(a, args, "script");
+		copyArg(a, args, "source");
+		copyArg(a, args, "name");
+		json_t* r = simpleDocCall(doc, "presentation.set", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_clear_presentation") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "presentation.clear", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_set_presentation_value") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "value");
+		json_t* r = simpleDocCall(doc, "presentation.setValue", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_get_presentation_value") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		json_t* r = simpleDocCall(doc, "presentation.getValue", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_set_presentation_active") {
+		json_t* a = json_object();
+		copyArg(a, args, "active");
+		json_t* r = simpleDocCall(doc, "presentation.setActive", a);
 		json_decref(a);
 		return r;
 	}

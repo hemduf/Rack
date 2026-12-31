@@ -5,10 +5,11 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 56 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (426 entries, 18 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 62 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (438 entries, 18 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, Canvas drawing, events, persistence, debug |
+| [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 
 Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
@@ -19,6 +20,8 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
 - `on_tick.as` — attached patch event script (`onTick`, enable Autorun).
 - `custom_panel.as` — complete custom panel with macros, bindings, Canvas,
   mouse/wheel/key/text callbacks.
+- `presentation.as` — full-surface root patch presentation interface with
+  responsive layout, macro, binding and custom Canvas scope.
 
 ## Quick start for agents
 
@@ -50,6 +53,10 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
    timeouts roll back the script's mutations.
 5. **Custom panels**: `rack_set_panel` then `rack_get_panel` to verify
    `built:true`; see [`custom-panels.md`](custom-panels.md).
+6. **Presentation mode**: attach a root patch interface with
+   `rack_set_presentation` (same `buildPanel(Panel@ p)`, use `p.width`/
+   `p.height`, no `p.hp`), inspect with `rack_get_presentation`, toggle with
+   `rack_set_presentation_active` or F5; see [`presentation.md`](presentation.md).
 
 ## Enabling / controlling the MCP server
 
@@ -68,7 +75,8 @@ Installable skills live in [`skills/`](../../skills/):
 - `skills/rack-scripting/SKILL.md` — write/run AngelScript against the
   document model, API discovery, limits/rollback, examples.
 - `skills/rack-custom-panels/SKILL.md` — design and debug custom group
-  panels (components, bindings/macros, Canvas, events, persistence).
+  panels and root presentation interfaces (components, bindings/macros,
+  Canvas, events, persistence).
 
 They reference the full docs above and the `rack://api` / `rack_call` tools.
 Install them by symlinking into your agent skills directory:

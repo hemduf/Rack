@@ -3,6 +3,7 @@
 #include <app/Browser.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/PresentationView.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <widget/OpaqueWidget.hpp>
@@ -504,6 +505,12 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { scriptPanelToggle(); },
 			std::function<bool()>(),
 			[]() { return scriptPanelIsVisible(); });
+
+		add("layout-template",
+			[]() { return withShortcut(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5)); },
+			[]() { presentationToggle(); },
+			std::function<bool()>(),
+			[]() { return presentationIsActive(); });
 
 		contentWidth = x;
 	}

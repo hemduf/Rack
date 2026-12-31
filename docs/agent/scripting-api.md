@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **426 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **438 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -133,6 +133,16 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_cableCount` | `int Rack::get_cableCount() const` | Number of complete cables. |
 | method | `savePatch` | `void Rack::savePatch() const` | Save the current patch (to its path or the given path). |
 | method | `savePatch` | `void Rack::savePatch(const string&in path) const` | Save the current patch (to its path or the given path). |
+| method | `setPresentation` | `void Rack::setPresentation(const string&in script) const` | Attach a root patch presentation panel script (user script or bundled example). |
+| method | `setPresentationSource` | `void Rack::setPresentationSource(const string&in name, const string&in source) const` | Attach a root patch presentation panel from inline AngelScript source. |
+| method | `clearPresentation` | `void Rack::clearPresentation() const` | Remove the root patch presentation panel. |
+| method | `get_hasPresentation` | `bool Rack::get_hasPresentation() const` | True when the root patch has a presentation panel script. |
+| method | `get_presentationName` | `string Rack::get_presentationName() const` | Display name of the presentation panel script. |
+| method | `get_presentationError` | `string Rack::get_presentationError() const` | Last presentation panel build/runtime error, if any. |
+| method | `get_presentationActive` | `bool Rack::get_presentationActive() const` | True when the Rack window is showing presentation mode; assign to show or hide it. |
+| method | `set_presentationActive` | `void Rack::set_presentationActive(bool active)` | True when the Rack window is showing presentation mode; assign to show or hide it. |
+| method | `setPresentationValue` | `void Rack::setPresentationValue(const string&in name, double value) const` | Set a presentation panel macro/component value by name (0..1). |
+| method | `getPresentationValue` | `double Rack::getPresentationValue(const string&in name) const` | Get a presentation panel macro/component value by name. |
 | method | `connect` | `Cable Rack::connect(const Port&in outPort, const Port&in inPort) const` | Connect an output port to an input port. |
 
 ### ModelInfo
@@ -338,11 +348,12 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | Kind | Name | Signature | Description |
 | --- | --- | --- | --- |
 | type | `Panel` | `class Panel` | Panel model passed to buildPanel(Panel@ p) and callbacks. |
-| method | `get_hp` | `int Panel::get_hp() const` | Panel width in HP (required in buildPanel: p.hp = N). |
-| method | `set_hp` | `void Panel::set_hp(int hp)` | Panel width in HP (required in buildPanel: p.hp = N). |
+| method | `get_hp` | `int Panel::get_hp() const` | Panel width in HP (required in buildPanel for group panels; ignored for presentation panels). |
+| method | `set_hp` | `void Panel::set_hp(int hp)` | Panel width in HP (required in buildPanel for group panels; ignored for presentation panels). |
+| method | `get_isPresentation` | `bool Panel::get_isPresentation() const` | True when buildPanel is building the root patch full-surface presentation panel. |
 | method | `get_subpatchId` | `int64 Panel::get_subpatchId() const` | Owning group id. |
-| method | `get_width` | `double Panel::get_width() const` | Panel width in Rack pixels (hp * 15). |
-| method | `get_height` | `double Panel::get_height() const` | Panel body height in Rack pixels (3U minus the group header). |
+| method | `get_width` | `double Panel::get_width() const` | Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels). |
+| method | `get_height` | `double Panel::get_height() const` | Panel height in pixels (340 for group panels, full surface height for presentation panels). |
 | method | `get_title` | `string Panel::get_title() const` | Optional panel title metadata. |
 | method | `set_title` | `void Panel::set_title(const string&in title)` | Set panel title metadata. |
 | method | `get_background` | `string Panel::get_background() const` | Background color string (empty = theme panel). |
@@ -444,6 +455,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `bind` | `void Macro::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
 | method | `bind` | `void Macro::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
 | method | `bindId` | `void Macro::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
+| method | `bindParam` | `void Macro::bindParam(const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to the first module in the group/patch exposing the parameter. |
 | method | `clearBindings` | `void Macro::clearBindings()` | Remove all parameter bindings. |
 | method | `get_bindingCount` | `int Macro::get_bindingCount() const` | Number of parameter bindings. |
 
@@ -551,6 +563,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - `Port.connect()` replaces existing cables on the destination input; `Rack.connect()` is the explicit form.
 - Parameter bindings on custom panels use the parameter's **scaled 0..1** range; `min`/`max` restrict a sub-range.
 - `Subpatch.setPanel("name.as")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.
-- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build.
+- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.
+- Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
 

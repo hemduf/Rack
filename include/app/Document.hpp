@@ -9,6 +9,7 @@ namespace rack {
 namespace app {
 
 namespace panel { class Manager; }
+namespace subpatch { struct Info; }
 
 namespace doc {
 
@@ -78,6 +79,8 @@ struct Document {
 
 	// Scripted custom group panels
 	panel::Manager* panels();
+	/** Root patch presentation panel state (id 0). Owned by this Document. */
+	subpatch::Info* presentationInfo();
 	void pushEventMessage(const std::string& message);
 
 	// In-process MCP (Model Context Protocol) server

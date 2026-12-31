@@ -1318,6 +1318,126 @@ ScriptPanel::ScriptPanel() {
 					LogLine l; l.text = tr("Script.mcpUnavailable"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
+			else if (cmd == "presentation") {
+				std::string sub = arg;
+				std::string first, rest;
+				size_t sp3 = sub.find(' ');
+				if (sp3 == std::string::npos)
+					first = sub;
+				else {
+					first = sub.substr(0, sp3);
+					rest = trim(sub.substr(sp3 + 1));
+				}
+				auto appendLog = [&](const std::string& text, NVGcolor color) {
+					LogLine l; l.text = text; l.color = color; internal->log.push_back(l);
+				};
+				auto dispatchPresentation = [&](const char* method, json_t* req, json_t** resOut) -> bool {
+					*resOut = NULL;
+					if (!doc)
+						return false;
+					return doc->dispatchCall(method, req, true, resOut, &err);
+				};
+				if (first == "on" || first == "off") {
+					bool active = (first == "on");
+					json_t* req = json_object();
+					json_object_set_new(req, "active", json_boolean(active));
+					json_t* res = NULL;
+					bool ok = dispatchPresentation("presentation.setActive", req, &res);
+					if (ok)
+						appendLog(tr(active ? "Script.presentation.enabled" : "Script.presentation.disabled"), scriptPalette().success);
+					else
+						appendLog(err, theme::palette().danger);
+					if (res) json_decref(res);
+					json_decref(req);
+				}
+				else if (first == "use") {
+					std::string name = internal->nameField ? trim(internal->nameField->getText()) : "";
+					if (name.empty())
+						name = internal->editorName.empty() ? "presentation.as" : internal->editorName;
+					json_t* req = json_object();
+					json_object_set_new(req, "name", json_string(name.c_str()));
+					std::string source = internal->editor->getText();
+					json_object_set_new(req, "source", json_stringn(source.data(), source.size()));
+					json_t* res = NULL;
+					bool ok = dispatchPresentation("presentation.set", req, &res);
+					if (ok)
+						appendLog(tr("Script.presentation.attached"), scriptPalette().success);
+					else
+						appendLog(err, theme::palette().danger);
+					if (res) json_decref(res);
+					json_decref(req);
+				}
+				else if (first == "set") {
+					if (rest.empty()) {
+						appendLog(tr("Script.presentation.usage"), theme::palette().muted);
+					}
+					else {
+						json_t* req = json_object();
+						json_object_set_new(req, "script", json_string(rest.c_str()));
+						json_t* res = NULL;
+						bool ok = dispatchPresentation("presentation.set", req, &res);
+						if (ok)
+							appendLog(tr("Script.presentation.attached"), scriptPalette().success);
+						else
+							appendLog(err, theme::palette().danger);
+						if (res) json_decref(res);
+						json_decref(req);
+					}
+				}
+				else if (first == "clear") {
+					json_t* req = json_object();
+					json_t* res = NULL;
+					bool ok = dispatchPresentation("presentation.clear", req, &res);
+					if (ok)
+						appendLog(tr("Script.presentation.cleared"), scriptPalette().success);
+					else
+						appendLog(err, theme::palette().danger);
+					if (res) json_decref(res);
+					json_decref(req);
+				}
+				else if (first == "reload") {
+					json_t* req = json_object();
+					json_t* res = NULL;
+					bool ok = dispatchPresentation("presentation.reload", req, &res);
+					if (ok)
+						appendLog(tr("Script.presentation.reloaded"), scriptPalette().success);
+					else
+						appendLog(err, theme::palette().danger);
+					if (res) json_decref(res);
+					json_decref(req);
+				}
+				else if (!first.empty()) {
+					appendLog(tr("Script.presentation.usage"), theme::palette().muted);
+				}
+				else {
+					json_t* req = json_object();
+					json_t* res = NULL;
+					bool ok = dispatchPresentation("presentation.get", req, &res);
+					if (ok && res) {
+						bool has = getBool(res, "has", false);
+						if (!has) {
+							appendLog(tr("Script.presentation.none"), theme::palette().muted);
+						}
+						else {
+							bool built = getBool(res, "built", false);
+							bool active = getBool(res, "active", false);
+							std::string name = getString(res, "name", "");
+							std::string status = string::f(tr("Script.presentation.status").c_str(), name.c_str(),
+								built ? tr("Script.yes").c_str() : tr("Script.no").c_str(),
+								active ? tr("Script.yes").c_str() : tr("Script.no").c_str());
+							appendLog(status, built ? scriptPalette().success : scriptPalette().warning);
+							std::string perr = getString(res, "error", "");
+							if (!perr.empty())
+								appendLog("  " + perr, theme::palette().danger);
+						}
+					}
+					else {
+						appendLog(err, theme::palette().danger);
+					}
+					if (res) json_decref(res);
+					json_decref(req);
+				}
+			}
 			else if (cmd == "limits") {
 				LogLine l;
 				l.text = tr("Script.limits");
@@ -1379,7 +1499,7 @@ ScriptPanel::ScriptPanel() {
 		std::string token = text.substr(start, cur - start);
 		std::vector<std::string> candidates;
 		if (start == 0 && !text.empty() && text[0] == ':') {
-			static const char* metas[] = {"help", "clear", "models", "modules", "inspect", "scripts", "examples", "load", "save", "run", "reload", "attach", "detach", "api", "undo", "redo", "patch", "limits"};
+			static const char* metas[] = {"help", "clear", "models", "modules", "inspect", "scripts", "examples", "load", "save", "run", "reload", "attach", "detach", "api", "undo", "redo", "patch", "mcp", "presentation", "limits"};
 			for (const char* m : metas) {
 				if (std::strncmp(token.c_str(), m, token.size()) == 0)
 					candidates.push_back(std::string(":") + m);

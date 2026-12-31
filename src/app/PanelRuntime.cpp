@@ -416,6 +416,9 @@ void Panel::clear() {
 	macros.clear();
 	nextComponentId = 1;
 	hp = 0;
+	presentation = false;
+	presentationWidth = 320.0;
+	presentationHeight = 240.0;
 	title.clear();
 	background.clear();
 	accent.clear();
@@ -607,9 +610,18 @@ static void Panel_setHp(Panel* self, int hp) {
 	}
 	self->hp = hp;
 }
+static bool Panel_isPresentation(const Panel* self) { return self->presentation; }
 static int64_t Panel_getSubpatchId(const Panel* self) { return self->subpatchId; }
-static double Panel_getWidth(const Panel* self) { return (double) self->hp * RACK_GRID_WIDTH; }
-static double Panel_getHeight(const Panel*) { return (double) (RACK_GRID_HEIGHT - kProxyHeaderHeight); }
+static double Panel_getWidth(const Panel* self) {
+	if (self->presentation)
+		return std::max(1.0, self->presentationWidth);
+	return (double) self->hp * RACK_GRID_WIDTH;
+}
+static double Panel_getHeight(const Panel* self) {
+	if (self->presentation)
+		return std::max(1.0, self->presentationHeight);
+	return (double) (RACK_GRID_HEIGHT - kProxyHeaderHeight);
+}
 static std::string Panel_getTitle(const Panel* self) { return self->title; }
 static void Panel_setTitle(Panel* self, const std::string& title) { self->title = title.substr(0, 256); }
 static std::string Panel_getBackground(const Panel* self) { return self->background; }
@@ -833,6 +845,9 @@ static void Macro_bindQuery(Macro* self, const std::string& query, const std::st
 }
 static void Macro_bindId(Macro* self, int64_t moduleId, const std::string& param, double min, double max) {
 	bindModuleInternal(self->owner, self->bindings, moduleId, param, min, max);
+}
+static void Macro_bindParam(Macro* self, const std::string& param, double min, double max) {
+	addBindingInternal(self->owner, self->bindings, "", 0, param, min, max);
 }
 static void Macro_clearBindings(Macro* self) {
 	if (!self->owner || !checkBuilding(self->owner, "clearBindings()"))
@@ -1261,6 +1276,7 @@ void registerScriptApi(asIScriptEngine* engine) {
 	// Panel
 	PREG("Panel", "int get_hp() const", Panel_getHp);
 	PREG("Panel", "void set_hp(int hp)", Panel_setHp);
+	PREG("Panel", "bool get_isPresentation() const", Panel_isPresentation);
 	PREG("Panel", "int64 get_subpatchId() const", Panel_getSubpatchId);
 	PREG("Panel", "double get_width() const", Panel_getWidth);
 	PREG("Panel", "double get_height() const", Panel_getHeight);
@@ -1357,6 +1373,7 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Macro", "void bind(const Module &in m, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindModule);
 	PREG("Macro", "void bind(const string &in moduleQuery, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindQuery);
 	PREG("Macro", "void bindId(int64 moduleId, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindId);
+	PREG("Macro", "void bindParam(const string &in param, double min = 0.0, double max = 1.0)", Macro_bindParam);
 	PREG("Macro", "void clearBindings()", Macro_clearBindings);
 	PREG("Macro", "int get_bindingCount() const", Macro_getBindingCount);
 
@@ -1501,6 +1518,8 @@ static std::string formatPanelNumber(double v) {
 struct Manager::Impl {
 	struct Instance {
 		int64_t subpatchId = 0;
+		float surfaceWidth = 0.f;
+		float surfaceHeight = 0.f;
 		std::string source;
 		std::string moduleName;
 		std::unique_ptr<Panel> panel;
@@ -1529,6 +1548,8 @@ struct Manager::Impl {
 	Manager* manager = NULL;
 	std::map<int64_t, std::unique_ptr<Instance>> instances;
 	int64_t focusedPanelId = 0;
+	float presentationWidth = 320.f;
+	float presentationHeight = 240.f;
 	bool interactionActive = false;
 	bool interactionHadError = false;
 	int callbackDepth = 0;
@@ -1547,6 +1568,8 @@ struct Manager::Impl {
 	}
 
 	subpatch::Info* findInfo(int64_t id) {
+		if (id == 0)
+			return doc ? doc->presentationInfo() : NULL;
 		subpatch::Manager& sm = subpatch::get();
 		auto it = sm.subpatches.find(id);
 		return it == sm.subpatches.end() ? NULL : &it->second;
@@ -1564,10 +1587,13 @@ struct Manager::Impl {
 		if (inst.errorCount >= 3)
 			inst.panel->callbacksDisabled = true;
 		if (inst.errorCount == 1 || timeout || inst.panel->callbacksDisabled) {
-			std::string name;
-			if (subpatch::Info* info = findInfo(inst.subpatchId))
-				name = info->name;
-			std::string text = "[panel " + name + "] " + msg;
+			std::string name = "presentation";
+			if (inst.subpatchId != 0) {
+				name.clear();
+				if (subpatch::Info* info = findInfo(inst.subpatchId))
+					name = info->name;
+			}
+			std::string text = (inst.subpatchId == 0 ? "[presentation] " : ("[panel " + name + "] ")) + msg;
 			if (doc)
 				doc->pushEventMessage(text + "\n");
 			WARN("%s", text.c_str());
@@ -1811,8 +1837,13 @@ struct Manager::Impl {
 
 	void buildInstance(subpatch::Info info) {
 		int64_t id = info.id;
+		bool isPresentation = (id == 0);
 		std::unique_ptr<Instance> inst(new Instance());
 		inst->subpatchId = id;
+		if (isPresentation) {
+			inst->surfaceWidth = presentationWidth;
+			inst->surfaceHeight = presentationHeight;
+		}
 		inst->source = info.panelSource;
 		std::string err;
 		if (!doc) {
@@ -1834,9 +1865,14 @@ struct Manager::Impl {
 		}
 		uint64_t h = panelHashSource(inst->source) ^ ((uint64_t) id * 0x9e3779b97f4a7c15ull);
 		inst->moduleName = "panel_" + std::to_string(id) + "_" + string::f("%llx", (unsigned long long) (h & 0x7fffffffffffffffULL));
-		std::string filename = info.panelName.empty() ? ("panel_" + std::to_string(id) + ".as") : info.panelName;
+		std::string filename = info.panelName.empty() ? (isPresentation ? "presentation.as" : ("panel_" + std::to_string(id) + ".as")) : info.panelName;
 		std::unique_ptr<Panel> panel(new Panel());
 		panel->subpatchId = id;
+		panel->presentation = isPresentation;
+		if (isPresentation) {
+			panel->presentationWidth = std::max(1.0, (double) presentationWidth);
+			panel->presentationHeight = std::max(1.0, (double) presentationHeight);
+		}
 		panel->manager = manager;
 		panel->building = true;
 		bool ok = rt->compilePanel(inst->source, filename, inst->moduleName, &err);
@@ -1855,7 +1891,7 @@ struct Manager::Impl {
 			}
 		}
 		panel->building = false;
-		if (ok && (panel->hp < kMinHp || panel->hp > kMaxHp)) {
+		if (ok && !isPresentation && (panel->hp < kMinHp || panel->hp > kMaxHp)) {
 			err = "Panel must specify its HP width with p.hp = N (1..128)";
 			ok = false;
 		}
@@ -1864,7 +1900,7 @@ struct Manager::Impl {
 			inst->moduleName.clear();
 			inst->error = err.empty() ? "Panel build failed" : err;
 			inst->built = false;
-			std::string text = "[panel " + info.name + "] " + inst->error;
+			std::string text = (isPresentation ? std::string("[presentation] ") : ("[panel " + info.name + "] ")) + inst->error;
 			doc->pushEventMessage(text + "\n");
 			WARN("%s", text.c_str());
 			instances[id] = std::move(inst);
@@ -1919,10 +1955,12 @@ struct Manager::Impl {
 			if (cp)
 				cp->lastValue = cp->value;
 		}
-		if (subpatch::Info* liveInfo = findInfo(id)) {
-			if (liveInfo->panelHp != inst->panel->hp) {
-				liveInfo->panelHp = inst->panel->hp;
-				subpatch::touch(subpatch::get());
+		if (!isPresentation) {
+			if (subpatch::Info* liveInfo = findInfo(id)) {
+				if (liveInfo->panelHp != inst->panel->hp) {
+					liveInfo->panelHp = inst->panel->hp;
+					subpatch::touch(subpatch::get());
+				}
 			}
 		}
 		instances[id] = std::move(inst);
@@ -2424,8 +2462,23 @@ void Manager::step() {
 	if (!internal || !internal->doc || !APP)
 		return;
 	subpatch::Manager& sm = subpatch::get();
+	subpatch::Info* pres = internal->doc->presentationInfo();
+	if (APP->scene) {
+		internal->presentationWidth = (float) std::max(1.0, (double) APP->scene->box.size.x);
+		internal->presentationHeight = (float) std::max(1.0, (double) APP->scene->box.size.y);
+	}
+	// Remove the root presentation instance when no presentation script is attached.
+	auto presIt = internal->instances.find(0);
+	if (presIt != internal->instances.end() && (!pres || pres->panelSource.empty())) {
+		internal->destroyInstance(*presIt->second);
+		internal->instances.erase(presIt);
+	}
 	// Remove instances for deleted groups or groups without a panel script.
 	for (auto it = internal->instances.begin(); it != internal->instances.end();) {
+		if (it->first == 0) {
+			++it;
+			continue;
+		}
 		auto sit = sm.subpatches.find(it->first);
 		if (sit == sm.subpatches.end() || sit->second.panelSource.empty()) {
 			internal->destroyInstance(*it->second);
@@ -2435,7 +2488,21 @@ void Manager::step() {
 			++it;
 		}
 	}
-	// Build new or changed panels. Collect ids/copies first so a panel callback
+	// Build/rebuild the root presentation panel, including on surface resize.
+	if (pres && !pres->panelSource.empty()) {
+		Impl::Instance* inst = internal->findInstance(0);
+		bool pending = internal->pendingReload.count(0) > 0;
+		bool sizeChanged = !inst || inst->surfaceWidth != internal->presentationWidth || inst->surfaceHeight != internal->presentationHeight;
+		if (!inst || inst->source != pres->panelSource || pending || sizeChanged) {
+			internal->pendingReload.erase(0);
+			if (inst) {
+				internal->destroyInstance(*inst);
+				internal->instances.erase(0);
+			}
+			internal->buildInstance(*pres);
+		}
+	}
+	// Build new or changed group panels. Collect ids/copies first so a panel callback
 	// cannot invalidate the subpatch map while we iterate it.
 	std::vector<int64_t> panelIds;
 	for (auto& pair : sm.subpatches) {
@@ -2491,7 +2558,9 @@ int Manager::panelHp(int64_t subpatchId) const {
 
 
 bool Manager::hasPanel(int64_t subpatchId) const {
-	return panelHp(subpatchId) > 0;
+	if (!internal)
+		return false;
+	return internal->findBuilt(subpatchId) != NULL;
 }
 
 
@@ -3095,11 +3164,9 @@ bool Manager::getExternalValue(int64_t subpatchId, const std::string& name, doub
 			return true;
 		}
 	}
-	subpatch::Manager& sm = subpatch::get();
-	auto sit = sm.subpatches.find(subpatchId);
-	if (sit != sm.subpatches.end()) {
-		auto vit = sit->second.panelValues.find(name);
-		if (vit != sit->second.panelValues.end()) {
+	if (subpatch::Info* info = internal->findInfo(subpatchId)) {
+		auto vit = info->panelValues.find(name);
+		if (vit != info->panelValues.end()) {
 			if (valueOut) *valueOut = vit->second;
 			return true;
 		}

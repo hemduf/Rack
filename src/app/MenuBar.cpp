@@ -8,6 +8,7 @@
 #include <app/SettingsWindow.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/PresentationView.hpp>
 #include <app/TipWindow.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Button.hpp>
@@ -509,6 +510,11 @@ struct ViewButton : MenuButton {
 			[]() { return scriptPanelIsVisible(); },
 			[]() { scriptPanelToggle(); }
 		), "terminal"));
+
+		menu->addChild(withIcon(createCheckMenuItem(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5),
+			[]() { return presentationIsActive(); },
+			[]() { presentationToggle(); }
+		), "layout-template"));
 
 		menu->addChild(new ui::MenuSeparator);
 

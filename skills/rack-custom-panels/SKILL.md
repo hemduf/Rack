@@ -18,17 +18,34 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   — sections `Panel`, `Component`, `Macro`, `Canvas`, `MouseEvent`,
   `KeyEvent`, `TextEvent`, plus global helpers `rgba`, `themeColor`,
   `keyCode`, `hasShift`/`hasCtrl`/`hasAlt`.
-- Reference example: [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as)
-  (12 HP, macros, bindings, custom Canvas component, mouse/wheel/key/text).
-- MCP: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
+- Reference examples:
+  [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as)
+  (12 HP group panel: macros, bindings, custom Canvas component,
+  mouse/wheel/key/text) and
+  [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as)
+  (full-surface root patch presentation interface).
+- Root presentation mode: [`docs/agent/presentation.md`](../../docs/agent/presentation.md)
+  — same `buildPanel(Panel@ p)` with `p.isPresentation == true`, live
+  `p.width`/`p.height` full window surface, no required `p.hp`, rebuild on
+  resize; toggle with F5 / toolbar / menu / `rack.presentationActive` /
+  `:presentation on|off`; attach via `:presentation use|set <name>`,
+  `rack.setPresentation("presentation.as")` / `rack.setPresentationSource`,
+  or MCP `rack_set_presentation`.
+- MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
   `rack_set_panel_value`, `rack_get_panel_value`, `rack_set_panel_hp`,
-  `rack_reload_panels`; API manifest `rack://api` and guide `rack://guide`.
+  `rack_reload_panels`; presentation: `rack_get_presentation`,
+  `rack_set_presentation`, `rack_clear_presentation`,
+  `rack_set_presentation_value`, `rack_get_presentation_value`,
+  `rack_set_presentation_active`; API manifest `rack://api` and guide
+  `rack://guide`.
 
 ## Contract
 
+For a **group panel** (default):
+
 ```angelscript
 void buildPanel(Panel@ p) {
-    p.hp = 12;                  // REQUIRED: 1..128 HP (12 HP = 180 px)
+    p.hp = 12;                  // REQUIRED for group panels: 1..128 HP (12 HP = 180 px)
     p.title = "Mini Voice";     // optional
     p.background = "#1b1e26";   // optional theme override
     p.accent = "#4f8cff";       // optional accent
@@ -38,8 +55,12 @@ void buildPanel(Panel@ p) {
 void main() { /* optional: runs when the script is executed from the library */ }
 ```
 
-- `p.hp` **must** be set in `buildPanel` (`1..128`); otherwise the build fails
-  (`Panel must specify its HP width with p.hp = N (1..128)`).
+- `p.hp` **must** be set in `buildPanel` for **group panels** (`1..128`);
+  otherwise the build fails (`Panel must specify its HP width with p.hp = N
+  (1..128)`). For **root presentation panels** (`p.isPresentation == true`) do
+  NOT set `p.hp`: use `p.width` and `p.height` (live full-surface size); the
+  panel rebuilds on resize. Presentation bindings search all modules in the
+  patch, not just one group. See `docs/agent/presentation.md`.
 - Body coordinates: `p.width = hp * 15`, `p.height = 340` (3U minus the 40 px
   group header), origin top-left. Components use panel-local coordinates.
 - `buildPanel` runs once per instance with a 500 ms timeout; only
@@ -187,7 +208,9 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   unknown parameter/module (silently unresolved or error depending on call —
   verify with `rack_get_panel`/console).
 
-Start from `res/scripts/examples/custom_panel.as` rather than inventing a new
-layout; copy it via `rack_copy_example_script` or paste its source into
-`rack_set_panel({subpatchId, source})`, then inspect with `rack_get_panel`
-and iterate.
+Start from `res/scripts/examples/custom_panel.as` for group panels or
+`res/scripts/examples/presentation.as` for the root presentation interface
+rather than inventing a new layout; copy it via `rack_copy_example_script` or
+paste its source into `rack_set_panel({subpatchId, source})` /
+`rack_set_presentation({source})`, or in the console use `:presentation use`,
+then inspect with `rack_get_panel` / `rack_get_presentation` and iterate.

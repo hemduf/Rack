@@ -21,7 +21,8 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` and panel guide `docs/agent/custom-panels.md`.
+`docs/agent/scripting-api.md`, panel guide `docs/agent/custom-panels.md` and
+presentation guide `docs/agent/presentation.md`.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 `rack://status`.
 
@@ -78,9 +79,16 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `built`/`hp`/`error`; adjust values with `rack_set_panel_value` /
    `rack_get_panel_value`; `rack_reload_panels` after edits; see
    `rack-custom-panels` skill.
-7. **Persistence/history**: `rack_save_patch` (current or given path),
+7. **Root presentation mode**: `rack_set_presentation` (`script` or inline
+   `source`, optional `name`; same `buildPanel(Panel@ p)` using `p.width`/
+   `p.height`, no `p.hp`), inspect with `rack_get_presentation`
+   (`has`/`built`/`active`/`width`/`height`/`error`), values with
+   `rack_set_presentation_value` / `rack_get_presentation_value`, toggle view
+   with `rack_set_presentation_active` (or F5 in Rack); `rack_reload_panels`
+   rebuilds presentation too; see `docs/agent/presentation.md`.
+8. **Persistence/history**: `rack_save_patch` (current or given path),
    `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
-8. **Script library**: `rack_list_scripts`, `rack_read_script` (with
+9. **Script library**: `rack_list_scripts`, `rack_read_script` (with
    `builtin:true` for examples), `rack_write_script`, `rack_copy_example_script`,
    `rack_rename_script`, `rack_delete_script`, `rack_attach_script` (`autorun`),
    `rack_detach_script`.

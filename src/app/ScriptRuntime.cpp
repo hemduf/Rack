@@ -1668,6 +1668,75 @@ static void Rack_savePatchAs(const ScriptRack* self, const std::string& path) {
 	json_decref(args);
 	if (res) json_decref(res);
 }
+static json_t* presentationGet() {
+	return rpcCall("presentation.get", makeArgs());
+}
+static void Rack_setPresentation(const ScriptRack* self, const std::string& script) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "script", json_string(script.c_str()));
+	json_t* res = rpcCall("presentation.set", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_setPresentationSource(const ScriptRack* self, const std::string& name, const std::string& source) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "source", json_stringn(source.data(), source.size()));
+	json_t* res = rpcCall("presentation.set", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_clearPresentation(const ScriptRack* self) {
+	json_t* res = rpcCall("presentation.clear", makeArgs());
+	if (res) json_decref(res);
+}
+static bool Rack_hasPresentation(const ScriptRack* self) {
+	json_t* res = presentationGet();
+	bool v = getBool(res, "has", false);
+	if (res) json_decref(res);
+	return v;
+}
+static std::string Rack_presentationName(const ScriptRack* self) {
+	json_t* res = presentationGet();
+	std::string v = getString(res, "name", "");
+	if (res) json_decref(res);
+	return v;
+}
+static std::string Rack_presentationError(const ScriptRack* self) {
+	json_t* res = presentationGet();
+	std::string v = getString(res, "error", "");
+	if (res) json_decref(res);
+	return v;
+}
+static bool Rack_presentationActive(const ScriptRack* self) {
+	json_t* res = presentationGet();
+	bool v = getBool(res, "active", false);
+	if (res) json_decref(res);
+	return v;
+}
+static void Rack_setPresentationActive(const ScriptRack* self, bool active) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "active", json_boolean(active));
+	json_t* res = rpcCall("presentation.setActive", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Rack_setPresentationValue(const ScriptRack* self, const std::string& name, double value) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "value", json_real(value));
+	json_t* res = rpcCall("presentation.setValue", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static double Rack_getPresentationValue(const ScriptRack* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("presentation.getValue", args);
+	double v = res && json_is_number(res) ? json_number_value(res) : 0.0;
+	if (res) json_decref(res);
+	return v;
+}
 static ScriptCable Rack_connect(const ScriptRack* self, const ScriptPort& out, const ScriptPort& in) {
 	ScriptCable c;
 	if (out.isInput || !in.isInput) {
@@ -2049,6 +2118,16 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "int get_cableCount() const", Rack_cableCount);
 	REG_METHOD("Rack", "void savePatch() const", Rack_savePatch);
 	REG_METHOD("Rack", "void savePatch(const string &in path) const", Rack_savePatchAs);
+	REG_METHOD("Rack", "void setPresentation(const string &in script) const", Rack_setPresentation);
+	REG_METHOD("Rack", "void setPresentationSource(const string &in name, const string &in source) const", Rack_setPresentationSource);
+	REG_METHOD("Rack", "void clearPresentation() const", Rack_clearPresentation);
+	REG_METHOD("Rack", "bool get_hasPresentation() const", Rack_hasPresentation);
+	REG_METHOD("Rack", "string get_presentationName() const", Rack_presentationName);
+	REG_METHOD("Rack", "string get_presentationError() const", Rack_presentationError);
+	REG_METHOD("Rack", "bool get_presentationActive() const", Rack_presentationActive);
+	REG_METHOD("Rack", "void set_presentationActive(bool active)", Rack_setPresentationActive);
+	REG_METHOD("Rack", "void setPresentationValue(const string &in name, double value) const", Rack_setPresentationValue);
+	REG_METHOD("Rack", "double getPresentationValue(const string &in name) const", Rack_getPresentationValue);
 	REG_METHOD("Rack", "Cable connect(const Port &in outPort, const Port &in inPort) const", Rack_connect);
 
 	// Scripts handle type
@@ -2154,6 +2233,15 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.connect", "Connect an output port to an input port."},
 		{"rack.select", "Select a module or array of module ids."},
 		{"rack.savePatch", "Save the current patch (to its path or the given path)."},
+		{"rack.setPresentation", "Attach a root patch presentation panel script (user script or bundled example)."},
+		{"rack.setPresentationSource", "Attach a root patch presentation panel from inline AngelScript source."},
+		{"rack.clearPresentation", "Remove the root patch presentation panel."},
+		{"rack.hasPresentation", "True when the root patch has a presentation panel script."},
+		{"rack.presentationName", "Display name of the presentation panel script."},
+		{"rack.presentationError", "Last presentation panel build/runtime error, if any."},
+		{"rack.presentationActive", "True when the Rack window is showing presentation mode; assign to show or hide it."},
+		{"rack.setPresentationValue", "Set a presentation panel macro/component value by name (0..1)."},
+		{"rack.getPresentationValue", "Get a presentation panel macro/component value by name."},
 		{"rack.findModels", "Search available module models."},
 		{"Module.param", "Get a parameter by name or index."},
 		{"Module.setParam", "Set a parameter value by name or index."},
@@ -2185,9 +2273,10 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Subpatch.panelName", "Display name of the custom panel script."},
 		{"Subpatch.panelError", "Last panel build/runtime error, if any."},
 		{"Subpatch.addTarget", "Add a target port to this virtual port."},
-		{"Panel.hp", "Panel width in HP (required in buildPanel: p.hp = N)."},
-		{"Panel.width", "Panel width in Rack pixels (hp * 15)."},
-		{"Panel.height", "Panel body height in Rack pixels (3U minus the group header)."},
+		{"Panel.hp", "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."},
+		{"Panel.isPresentation", "True when buildPanel is building the root patch full-surface presentation panel."},
+		{"Panel.width", "Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels)."},
+		{"Panel.height", "Panel height in pixels (340 for group panels, full surface height for presentation panels)."},
 		{"Panel.addKnob", "Add a knob component. value is normalized 0..1; bind it to a parameter or macro."},
 		{"Panel.addSlider", "Add a vertical or horizontal slider component."},
 		{"Panel.addButton", "Add a momentary button component (use onClick)."},
@@ -2218,6 +2307,7 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Macro.name", "Macro name."},
 		{"Macro.value", "Macro value 0..1; changing it drives all bound parameters."},
 		{"Macro.bind", "Bind this macro to a module parameter (multiple bindings allowed)."},
+		{"Macro.bindParam", "Bind this macro to the first module in the group/patch exposing the parameter."},
 		{"Macro.set_value", "Set macro value (0..1) and propagate to bound parameters."},
 		{"Canvas.fillRect", "Fill a rectangle using the current fill paint or an optional color."},
 		{"Canvas.fillRoundRect", "Fill a rounded rectangle."},

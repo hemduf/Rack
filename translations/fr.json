@@ -480,7 +480,7 @@
 	"Script.placeholder": "AngelScript — tapez une commande ou :help",
 	"Script.ready": "Console de script prête. Tapez :help pour les commandes, help() pour l'API AngelScript.",
 	"Script.consoleHint": "Entrée : exécuter · ↑/↓ : historique · PgUp/PgDn : défilement · Tab : complétion · :help",
-	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :api [query]          ouvrir la référence API avec un filtre optionnel\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\nOnglets : Ctrl/Cmd+1..4 bascule Console / Éditeur / Bibliothèque / API.\nListes : flèches/PgUp/PgDn sélectionnent, Entrée ouvre ou insère, double-clic idem.\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre, Ctrl/Cmd+C/V copient/colle dans les champs et la sélection de la console.",
+	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :api [query]          ouvrir la référence API avec un filtre optionnel\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\n  :presentation [on|off|set <name>|use|clear|reload] contrôler l'interface de présentation racine\nOnglets : Ctrl/Cmd+1..4 bascule Console / Éditeur / Bibliothèque / API.\nListes : flèches/PgUp/PgDn sélectionnent, Entrée ouvre ou insère, double-clic idem.\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre, Ctrl/Cmd+C/V copient/colle dans les champs et la sélection de la console.",
 	"Script.moreModels": "... %d modèles de plus",
 	"Script.noModel": "Aucun modèle trouvé.",
 	"Script.noModule": "Aucun module.",
@@ -560,5 +560,18 @@
 	"Script.libHint": "↑/↓ sélectionner · Entrée ouvrir · double-clic ouvrir",
 	"Script.apiHint": "↑/↓ naviguer · PgUp/PgDn page · Entrée insérer · Échap effacer",
 	"Script.paste": "Coller",
-	"Script.clear": "Effacer"
+	"Script.clear": "Effacer",
+	"Presentation.mode": "Mode présentation",
+	"Presentation.exit": "Quitter (F5)",
+	"Presentation.noPanelTitle": "Aucune interface de présentation pour ce patch",
+	"Presentation.noPanelBody": "Attachez un script de panneau AngelScript avec buildPanel(Panel@ p)\nvia rack.setPresentation(...), MCP rack_set_presentation ou la console (:presentation use),\npuis appuyez sur F5.",
+	"Presentation.errorTitle": "Erreur du panneau de présentation",
+	"Script.presentation.usage": "Utilisation : :presentation [on|off|set <name>|use|clear|reload]",
+	"Script.presentation.enabled": "Mode présentation activé",
+	"Script.presentation.disabled": "Mode présentation désactivé",
+	"Script.presentation.attached": "Panneau de présentation attaché",
+	"Script.presentation.cleared": "Panneau de présentation effacé",
+	"Script.presentation.reloaded": "Panneaux rechargés",
+	"Script.presentation.none": "Aucun panneau de présentation attaché",
+	"Script.presentation.status": "Présentation : %s  construit=%s  actif=%s"
 }

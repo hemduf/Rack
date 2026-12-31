@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (56)
+## Tools (62)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -149,7 +149,7 @@ index.
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_patch` | *(none)* | Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts and custom panel values. |
+| `rack_get_patch` | *(none)* | Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts, custom panel values and root presentation info. |
 | `rack_get_view` | *(none)* | Return current view mode, focus subpatch, selected modules and selected subpatch count. |
 | `rack_set_view_mode` | `mode:num` | Switch between Eurorack (0), Nodal (1) and Split (2). |
 | `rack_focus_subpatch` | `subpatchId:num` | Navigate into a subpatch (0 returns to root). |
@@ -214,7 +214,18 @@ index.
 | `rack_set_panel_value` | `subpatchId:num name value:num` | Set a panel macro/component value (0..1) by name. |
 | `rack_get_panel_value` | `subpatchId:num name` | Get a panel macro/component value by name. |
 | `rack_set_panel_hp` | `subpatchId:num hp:num` | Set a group panel width in HP (the panel script also sets p.hp). |
-| `rack_reload_panels` | *(none)* | Rebuild all custom panel instances. |
+| `rack_reload_panels` | *(none)* | Rebuild all custom panel and root presentation instances. |
+
+### Root presentation
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
+| `rack_set_presentation` | `script? source? name?` | Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines `buildPanel(Panel@ p)` and can use `p.width`/`p.height`; `p.hp` is not required. |
+| `rack_clear_presentation` | *(none)* | Remove the root patch presentation interface and exit presentation mode. |
+| `rack_set_presentation_value` | `name value:num` | Set a root presentation panel macro/component value (0..1) by name. |
+| `rack_get_presentation_value` | `name` | Get a root presentation panel macro/component value by name. |
+| `rack_set_presentation_active` | `active:bool` | Show or hide presentation mode for the current root patch (same as F5). |
 | `rack_list_scripts` | *(none)* | List user scripts, examples, and patch-attached scripts. |
 
 ### Scripts and scripting API
@@ -258,6 +269,10 @@ index.
   `source` (inline AngelScript), optional `name` and `hp`. The script itself
   must set `p.hp` in `buildPanel(Panel@ p)`. Builds happen on the next UI
   step; check `rack_get_panel` (`built`, `hp`, `error`) afterwards.
+- Root presentation: `rack_set_presentation` uses the same `buildPanel` but no
+  `p.hp`; `p.isPresentation` is true and `p.width`/`p.height` are the live
+  full-surface size. It rebuilds on window resize; check `rack_get_presentation`
+  (`has`, `built`, `active`, `width`, `height`, `error`).
 - `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
@@ -274,7 +289,7 @@ index.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (426 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (438 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -330,6 +345,10 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
    [`scripting-api.md`](scripting-api.md) or `rack://api` for the full API.
 6. Use `rack_undo`/`rack_redo` on mistakes; verify panel builds with
    `rack_get_panel` and script output in the tool result.
+7. Presentation mode: `rack_set_presentation` (example `presentation.as` or
+   inline source) → `rack_get_presentation` (`built:true`) →
+   `rack_set_presentation_value` → `rack_set_presentation_active(true)`.
+   See [`presentation.md`](presentation.md).
 
 ## Security model
 
@@ -363,8 +382,9 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (56), `resources/read`
-  `rack://api` (426), `rack_run_script`, panel build, `rack_undo`/`rack_redo`.
+- Direct TCP: auth, `initialize`, `tools/list` (62), `resources/read`
+  `rack://api` (438), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+  presentation get/set/value/active.
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,
   `resources/read rack://guide`, clean exit on stdin EOF.
 - UI: Settings toggle and `:mcp` console output; server stops/restarts and

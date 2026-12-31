@@ -116,6 +116,10 @@ struct Macro {
 struct Panel {
 	int64_t subpatchId = 0;
 	int hp = 0;
+	/** True for the full-surface root patch presentation panel (subpatchId 0). */
+	bool presentation = false;
+	double presentationWidth = 320.0;
+	double presentationHeight = 240.0;
 	std::string title;
 	std::string background;
 	std::string accent;

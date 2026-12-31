@@ -480,7 +480,7 @@
 	"Script.placeholder": "AngelScript — 输入命令或 :help",
 	"Script.ready": "脚本控制台已就绪。输入 :help 查看命令，输入 help() 查看 AngelScript API。",
 	"Script.consoleHint": "Enter：运行 · ↑/↓：历史记录 · PgUp/PgDn：滚动 · Tab：补全 · :help",
-	"Script.helpText": "控制台命令:\n  :help                 显示此帮助\n  :clear                清空控制台输出\n  :models [query]       搜索可用模型 (例如 :models tag:oscillator)\n  :modules [query]      列出补丁中的模块\n  :inspect <id>         检查模块\n  :scripts              列出脚本和已附加脚本\n  :examples             列出示例脚本\n  :load <name>          在编辑器中打开脚本\n  :save [name]          将编辑器保存到用户脚本文件夹\n  :run [name]           运行脚本 (或编辑器内容)\n  :reload               从磁盘重新加载编辑器\n  :attach <name>        将脚本附加到当前补丁\n  :detach <name>        从当前补丁分离脚本\n  :api [query]          用可选过滤器打开 API 参考\n  :undo / :redo         撤销 / 重做上一个文档操作\n  :patch info|save|load\n  :mcp [on|off|restart] 显示或控制 MCP 服务器状态\n  :limits               显示脚本限制\n标签页：Ctrl/Cmd+1..4 切换控制台 / 编辑器 / 库 / API。\n列表：方向键/PgUp/PgDn 选择，Enter 打开或插入，双击同样。\n\n脚本 API：在 AngelScript 中输入 help() 或 help(\"addModule\")。\n快捷键：Ctrl/Cmd+Enter 运行编辑器，Ctrl/Cmd+S 保存，Ctrl/Cmd+C/V 在输入框和控制台选区中复制/粘贴。",
+	"Script.helpText": "控制台命令:\n  :help                 显示此帮助\n  :clear                清空控制台输出\n  :models [query]       搜索可用模型 (例如 :models tag:oscillator)\n  :modules [query]      列出补丁中的模块\n  :inspect <id>         检查模块\n  :scripts              列出脚本和已附加脚本\n  :examples             列出示例脚本\n  :load <name>          在编辑器中打开脚本\n  :save [name]          将编辑器保存到用户脚本文件夹\n  :run [name]           运行脚本 (或编辑器内容)\n  :reload               从磁盘重新加载编辑器\n  :attach <name>        将脚本附加到当前补丁\n  :detach <name>        从当前补丁分离脚本\n  :api [query]          用可选过滤器打开 API 参考\n  :undo / :redo         撤销 / 重做上一个文档操作\n  :patch info|save|load\n  :mcp [on|off|restart] 显示或控制 MCP 服务器状态\n  :limits               显示脚本限制\n  :presentation [on|off|set <name>|use|clear|reload] 控制根补丁演示界面\n标签页：Ctrl/Cmd+1..4 切换控制台 / 编辑器 / 库 / API。\n列表：方向键/PgUp/PgDn 选择，Enter 打开或插入，双击同样。\n\n脚本 API：在 AngelScript 中输入 help() 或 help(\"addModule\")。\n快捷键：Ctrl/Cmd+Enter 运行编辑器，Ctrl/Cmd+S 保存，Ctrl/Cmd+C/V 在输入框和控制台选区中复制/粘贴。",
 	"Script.moreModels": "……另有 %d 个模型",
 	"Script.noModel": "未找到模型。",
 	"Script.noModule": "没有模块。",
@@ -560,5 +560,18 @@
 	"Script.libHint": "↑/↓ 选择 · Enter 打开 · 双击打开",
 	"Script.apiHint": "↑/↓ 导航 · PgUp/PgDn 翻页 · Enter 插入 · Esc 清除",
 	"Script.paste": "粘贴",
-	"Script.clear": "清除"
+	"Script.clear": "清除",
+	"Presentation.mode": "演示模式",
+	"Presentation.exit": "退出 (F5)",
+	"Presentation.noPanelTitle": "此补丁没有演示界面",
+	"Presentation.noPanelBody": "通过 rack.setPresentation(...)、MCP rack_set_presentation 或控制台 (:presentation use)\n附加包含 buildPanel(Panel@ p) 的 AngelScript 面板脚本，\n然后按 F5。",
+	"Presentation.errorTitle": "演示面板错误",
+	"Script.presentation.usage": "用法: :presentation [on|off|set <name>|use|clear|reload]",
+	"Script.presentation.enabled": "已启用演示模式",
+	"Script.presentation.disabled": "已禁用演示模式",
+	"Script.presentation.attached": "已附加演示面板",
+	"Script.presentation.cleared": "已清除演示面板",
+	"Script.presentation.reloaded": "已重新加载面板",
+	"Script.presentation.none": "未附加演示面板",
+	"Script.presentation.status": "演示: %s  已构建=%s  活动=%s"
 }

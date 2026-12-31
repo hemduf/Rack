@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (426 entries, 18 categories)**:
+- **Complete API reference (438 entries, 18 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -24,9 +24,12 @@ mutations.
 - Console built-in help: `help()` or `help("query")`.
 - Examples: [`res/scripts/examples/`](../../res/scripts/examples/) —
   `hello.as`, `inspect_patch.as`, `build_voice.as`, `on_tick.as`,
-  `custom_panel.as`.
-- Custom UI scripts: see the `rack-custom-panels` skill and
-  [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md).
+  `custom_panel.as`, `presentation.as`.
+- Custom UI scripts: see the `rack-custom-panels` skill,
+  [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md) and
+  [`docs/agent/presentation.md`](../../docs/agent/presentation.md) (root patch
+  presentation mode: `rack.setPresentation`, `rack.presentationActive`,
+  `Panel.isPresentation`, `p.width`/`p.height`).
 
 ## Runtime model and limits
 
@@ -181,7 +184,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (426 entries, including
+the manifest has a signature and a description (438 entries, including
 operators).
 
 ## Running and debugging

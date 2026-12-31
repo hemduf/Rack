@@ -480,7 +480,7 @@
 	"Script.placeholder": "AngelScript — Befehl oder :help eingeben",
 	"Script.ready": "Script-Konsole bereit. :help für Befehle, help() für die AngelScript-API.",
 	"Script.consoleHint": "Enter: ausführen · ↑/↓: Verlauf · PgUp/PgDn: blättern · Tab: Vervollständigung · :help",
-	"Script.helpText": "Konsolenbefehle:\n  :help                 diese Hilfe anzeigen\n  :clear                Konsolenausgabe löschen\n  :models [query]       verfügbare Modelle suchen (z. B. :models tag:oscillator)\n  :modules [query]      Module des Patches auflisten\n  :inspect <id>         ein Modul prüfen\n  :scripts              Skripte und angehängte Skripte auflisten\n  :examples             Beispielskripte auflisten\n  :load <name>          ein Skript im Editor öffnen\n  :save [name]          den Editor im Benutzerskript-Ordner speichern\n  :run [name]           ein Skript (oder den Editorinhalt) ausführen\n  :reload               den Editor von der Festplatte neu laden\n  :attach <name>        ein Skript an den aktuellen Patch anhängen\n  :detach <name>        ein Skript vom aktuellen Patch trennen\n  :api [query]          die API-Referenz mit optionalem Filter öffnen\n  :undo / :redo         letzte Dokumentaktion rückgängig / wiederholen\n  :patch info|save|load\n  :mcp [on|off|restart] MCP-Serverstatus anzeigen oder steuern\n  :limits               Skriptlimits anzeigen\nTabs: Ctrl/Cmd+1..4 wechselt Konsole / Editor / Bibliothek / API.\nListen: Pfeile/PgUp/PgDn wählen, Enter öffnet oder fügt ein, Doppelklick ebenso.\n\nScript-API: help() oder help(\"addModule\") in AngelScript eingeben.\nTastenkürzel: Ctrl/Cmd+Enter führt den Editor aus, Ctrl/Cmd+S speichert, Ctrl/Cmd+C/V kopieren/einfügen in Feldern und Konsolenauswahl.",
+	"Script.helpText": "Konsolenbefehle:\n  :help                 diese Hilfe anzeigen\n  :clear                Konsolenausgabe löschen\n  :models [query]       verfügbare Modelle suchen (z. B. :models tag:oscillator)\n  :modules [query]      Module des Patches auflisten\n  :inspect <id>         ein Modul prüfen\n  :scripts              Skripte und angehängte Skripte auflisten\n  :examples             Beispielskripte auflisten\n  :load <name>          ein Skript im Editor öffnen\n  :save [name]          den Editor im Benutzerskript-Ordner speichern\n  :run [name]           ein Skript (oder den Editorinhalt) ausführen\n  :reload               den Editor von der Festplatte neu laden\n  :attach <name>        ein Skript an den aktuellen Patch anhängen\n  :detach <name>        ein Skript vom aktuellen Patch trennen\n  :api [query]          die API-Referenz mit optionalem Filter öffnen\n  :undo / :redo         letzte Dokumentaktion rückgängig / wiederholen\n  :patch info|save|load\n  :mcp [on|off|restart] MCP-Serverstatus anzeigen oder steuern\n  :limits               Skriptlimits anzeigen\n  :presentation [on|off|set <name>|use|clear|reload] Wurzel-Präsentationsoberfläche steuern\nTabs: Ctrl/Cmd+1..4 wechselt Konsole / Editor / Bibliothek / API.\nListen: Pfeile/PgUp/PgDn wählen, Enter öffnet oder fügt ein, Doppelklick ebenso.\n\nScript-API: help() oder help(\"addModule\") in AngelScript eingeben.\nTastenkürzel: Ctrl/Cmd+Enter führt den Editor aus, Ctrl/Cmd+S speichert, Ctrl/Cmd+C/V kopieren/einfügen in Feldern und Konsolenauswahl.",
 	"Script.moreModels": "... %d weitere Modelle",
 	"Script.noModel": "Kein Modell gefunden.",
 	"Script.noModule": "Kein Modul.",
@@ -560,5 +560,18 @@
 	"Script.libHint": "↑/↓ wählen · Enter öffnen · Doppelklick öffnen",
 	"Script.apiHint": "↑/↓ navigieren · PgUp/PgDn blättern · Enter einfügen · Esc löschen",
 	"Script.paste": "Einfügen",
-	"Script.clear": "Leeren"
+	"Script.clear": "Leeren",
+	"Presentation.mode": "Präsentationsmodus",
+	"Presentation.exit": "Beenden (F5)",
+	"Presentation.noPanelTitle": "Keine Präsentationsoberfläche für diesen Patch",
+	"Presentation.noPanelBody": "Hängen Sie ein AngelScript-Panel-Skript mit buildPanel(Panel@ p)\nüber rack.setPresentation(...), MCP rack_set_presentation oder die Konsole (:presentation use) an\nund drücken Sie dann F5.",
+	"Presentation.errorTitle": "Fehler im Präsentationspanel",
+	"Script.presentation.usage": "Verwendung: :presentation [on|off|set <name>|use|clear|reload]",
+	"Script.presentation.enabled": "Präsentationsmodus aktiviert",
+	"Script.presentation.disabled": "Präsentationsmodus deaktiviert",
+	"Script.presentation.attached": "Präsentationspanel angehängt",
+	"Script.presentation.cleared": "Präsentationspanel entfernt",
+	"Script.presentation.reloaded": "Panels neu geladen",
+	"Script.presentation.none": "Kein Präsentationspanel angehängt",
+	"Script.presentation.status": "Präsentation: %s  gebaut=%s  aktiv=%s"
 }

@@ -3,6 +3,7 @@
 #include <app/ScriptRepository.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/McpServer.hpp>
+#include <app/PresentationView.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
@@ -82,6 +83,8 @@ struct Document::Internal {
 	ScriptRuntime* runtime = NULL;
 	panel::Manager* panels = NULL;
 	McpServer* mcp = NULL;
+	/** Root patch presentation interface (subpatch id 0). */
+	subpatch::Info presentation;
 	std::vector<ScriptAttachment> attached;
 	std::vector<std::string> eventMessages;
 	std::vector<std::string> pendingSaves;
@@ -215,6 +218,13 @@ ScriptRuntime* Document::scriptRuntime() {
 
 panel::Manager* Document::panels() {
 	return internal->panels;
+}
+
+
+subpatch::Info* Document::presentationInfo() {
+	if (internal && internal->panels)
+		return &internal->presentation;
+	return NULL;
 }
 
 
@@ -437,6 +447,73 @@ json_t* Document::attachedScriptsJson() {
 }
 
 
+static json_t* presentationToJson(const subpatch::Info& info) {
+	json_t* obj = json_object();
+	json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
+	json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+	json_t* valsJ = json_object();
+	for (auto& vp : info.panelValues) {
+		if (!vp.first.empty() && vp.first.size() <= 128 && std::isfinite(vp.second))
+			json_object_set_new(valsJ, vp.first.c_str(), json_real(vp.second));
+	}
+	json_object_set_new(obj, "values", valsJ);
+	return obj;
+}
+
+
+static void presentationFromJson(subpatch::Info& info, json_t* obj) {
+	info = subpatch::Info();
+	info.id = 0;
+	if (!obj || !json_is_object(obj))
+		return;
+	json_t* nameJ = json_object_get(obj, "name");
+	if (nameJ && json_is_string(nameJ)) {
+		const char* n = json_string_value(nameJ);
+		if (n)
+			info.panelName = std::string(n).substr(0, 256);
+	}
+	json_t* sourceJ = json_object_get(obj, "source");
+	if (sourceJ && json_is_string(sourceJ)) {
+		size_t len = json_string_length(sourceJ);
+		if (len > 0 && len <= 256u * 1024u)
+			info.panelSource.assign(json_string_value(sourceJ), len);
+	}
+	json_t* valsJ = json_object_get(obj, "values");
+	if (valsJ && json_is_object(valsJ)) {
+		const char* key;
+		json_t* value;
+		int count = 0;
+		json_object_foreach(valsJ, key, value) {
+			if (++count > 512)
+				break;
+			if (!key || !*key || std::strlen(key) > 128 || !json_is_number(value))
+				continue;
+			double v = json_number_value(value);
+			if (std::isfinite(v))
+				info.panelValues[key] = (double) math::clamp((float) v, 0.f, 1.f);
+		}
+	}
+}
+
+
+struct PresentationSnapshotAction : history::Action {
+	Document* doc = NULL;
+	subpatch::Info before;
+	subpatch::Info after;
+
+	void restore(const subpatch::Info& info) {
+		if (!doc)
+			return;
+		if (subpatch::Info* cur = doc->presentationInfo())
+			*cur = info;
+		if (doc->panels())
+			doc->panels()->reloadPanel(0);
+	}
+	void undo() override { restore(before); }
+	void redo() override { restore(after); }
+};
+
+
 void Document::patchToJson(json_t* rootJ) {
 	if (!rootJ)
 		return;
@@ -449,36 +526,41 @@ void Document::patchToJson(json_t* rootJ) {
 		json_array_append_new(arr, obj);
 	}
 	json_object_set_new(rootJ, "scripts", arr);
+	const subpatch::Info& pres = internal->presentation;
+	if (!pres.panelSource.empty() || !pres.panelValues.empty())
+		json_object_set_new(rootJ, "presentation", presentationToJson(pres));
 }
 
 
 void Document::patchFromJson(json_t* rootJ) {
+	presentationSetActive(false);
 	clearAttachedScripts();
 	if (internal->panels)
 		internal->panels->clear();
+	presentationFromJson(internal->presentation, rootJ ? json_object_get(rootJ, "presentation") : NULL);
 	if (!rootJ)
 		return;
 	json_t* arr = json_object_get(rootJ, "scripts");
-	if (!arr || !json_is_array(arr))
-		return;
-	size_t i;
-	json_t* obj;
-	json_array_foreach(arr, i, obj) {
-		if (!json_is_object(obj))
-			continue;
-		const char* name = getString(obj, "name", "");
-		json_t* srcJ = json_object_get(obj, "source");
-		if (!name || !*name || !srcJ || !json_is_string(srcJ))
-			continue;
-		ScriptAttachment s;
-		s.name = name;
-		s.source = json_string_value(srcJ);
-		if (s.source.size() > 1024 * 1024)
-			continue;
-		s.autorun = getBool(obj, "autorun", false);
-		// Patch-provided scripts are never auto-enabled without explicit user action.
-		s.enabled = false;
-		internal->attached.push_back(s);
+	if (arr && json_is_array(arr)) {
+		size_t i;
+		json_t* obj;
+		json_array_foreach(arr, i, obj) {
+			if (!json_is_object(obj))
+				continue;
+			const char* name = getString(obj, "name", "");
+			json_t* srcJ = json_object_get(obj, "source");
+			if (!name || !*name || !srcJ || !json_is_string(srcJ))
+				continue;
+			ScriptAttachment s;
+			s.name = name;
+			s.source = json_string_value(srcJ);
+			if (s.source.size() > 1024 * 1024)
+				continue;
+			s.autorun = getBool(obj, "autorun", false);
+			// Patch-provided scripts are never auto-enabled without explicit user action.
+			s.enabled = false;
+			internal->attached.push_back(s);
+		}
 	}
 }
 
@@ -2062,6 +2144,127 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		bool ok = detachScript(name);
 		if (!ok)
 			return fail("Attached script not found: " + name);
+		return succeed(json_boolean(true));
+	}
+	if (method == "presentation.get") {
+		json_t* obj = presentationToJson(internal->presentation);
+		bool has = !internal->presentation.panelSource.empty();
+		bool built = internal->panels && internal->panels->hasPanel(0);
+		json_object_set_new(obj, "has", json_boolean(has));
+		json_object_set_new(obj, "built", json_boolean(built));
+		if (internal->panels) {
+			std::string perr = internal->panels->panelError(0);
+			if (!perr.empty())
+				json_object_set_new(obj, "error", json_string(perr.c_str()));
+			if (panel::Panel* p = internal->panels->panel(0)) {
+				json_object_set_new(obj, "width", json_real(p->presentationWidth));
+				json_object_set_new(obj, "height", json_real(p->presentationHeight));
+			}
+		}
+		json_object_set_new(obj, "active", json_boolean(presentationIsActive()));
+		return succeed(obj);
+	}
+	if (method == "presentation.set") {
+		std::string name, script, source;
+		bool hasName = argString(args, "name", &name, false);
+		bool hasSource = args && json_object_get(args, "source") && json_is_string(json_object_get(args, "source"));
+		bool hasScript = argString(args, "script", &script, false) && !script.empty();
+		if (hasSource) {
+			source = getString(args, "source", "");
+		}
+		else if (hasScript) {
+			std::string rerr;
+			if (!scriptrepo::read(script, &source, false, &rerr)) {
+				std::string rerr2;
+				if (!scriptrepo::read(script, &source, true, &rerr2))
+					return fail("Cannot read presentation script: " + rerr2);
+				if (!hasName)
+					name = scriptrepo::normalizeName(script);
+			}
+			else if (!hasName) {
+				name = scriptrepo::normalizeName(script);
+			}
+		}
+		else {
+			return fail("presentation.set requires source or script");
+		}
+		if (source.empty())
+			return fail("Presentation script source is empty");
+		if (source.size() > 256u * 1024u)
+			return fail("Presentation script source is too large (limit 256 KB)");
+		if (!hasName || name.empty())
+			name = internal->presentation.panelName.empty() ? "presentation.as" : internal->presentation.panelName;
+		if (name.size() > 256)
+			name = name.substr(0, 256);
+		subpatch::Info before = internal->presentation;
+		if (internal->presentation.panelSource != source) {
+			internal->presentation.panelSource = source;
+			internal->presentation.panelValues.clear();
+		}
+		internal->presentation.panelName = name;
+		if (internal->panels)
+			internal->panels->reloadPanel(0);
+		if (APP && APP->history) {
+			PresentationSnapshotAction* act = new PresentationSnapshotAction;
+			act->doc = this;
+			act->before = before;
+			act->after = internal->presentation;
+			act->name = "set presentation";
+			APP->history->push(act);
+		}
+		return succeed(json_boolean(true));
+	}
+	if (method == "presentation.clear") {
+		subpatch::Info before = internal->presentation;
+		if (!internal->presentation.panelSource.empty() || !internal->presentation.panelValues.empty()) {
+			internal->presentation = subpatch::Info();
+			internal->presentation.id = 0;
+			if (internal->panels)
+				internal->panels->reloadPanel(0);
+			if (APP && APP->history) {
+				PresentationSnapshotAction* act = new PresentationSnapshotAction;
+				act->doc = this;
+				act->before = before;
+				act->after = internal->presentation;
+				act->name = "clear presentation";
+				APP->history->push(act);
+			}
+		}
+		presentationSetActive(false);
+		return succeed(json_boolean(true));
+	}
+	if (method == "presentation.setValue") {
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty() || name.size() > 128)
+			return fail("presentation.setValue requires a valid name");
+		double value = 0.0;
+		if (!argNumber(args, "value", &value, true) || !std::isfinite(value))
+			return fail("presentation.setValue requires a finite value");
+		if (!internal->panels || !internal->panels->setExternalValue(0, name, value))
+			return fail("Cannot set presentation value");
+		return succeed(json_boolean(true));
+	}
+	if (method == "presentation.getValue") {
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty() || name.size() > 128)
+			return fail("presentation.getValue requires a valid name");
+		double value = 0.0;
+		if (!internal->panels || !internal->panels->getExternalValue(0, name, &value))
+			return fail("Presentation value not found: " + name);
+		return succeed(json_real(value));
+	}
+	if (method == "presentation.setActive") {
+		bool active = false;
+		if (!argBool(args, "active", &active))
+			return fail("presentation.setActive requires active");
+		if (!APP || !APP->scene)
+			return fail("Presentation view unavailable");
+		presentationSetActive(active);
+		return succeed(json_boolean(presentationIsActive()));
+	}
+	if (method == "presentation.reload") {
+		if (internal->panels)
+			internal->panels->reloadPanel(0);
 		return succeed(json_boolean(true));
 	}
 	return fail("Unknown script API method: " + method);

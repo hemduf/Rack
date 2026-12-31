@@ -1647,6 +1647,76 @@
   {
     "kind": "method",
     "category": "Rack",
+    "name": "setPresentation",
+    "signature": "void Rack::setPresentation(const string&in script) const",
+    "description": "Attach a root patch presentation panel script (user script or bundled example)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setPresentationSource",
+    "signature": "void Rack::setPresentationSource(const string&in name, const string&in source) const",
+    "description": "Attach a root patch presentation panel from inline AngelScript source."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "clearPresentation",
+    "signature": "void Rack::clearPresentation() const",
+    "description": "Remove the root patch presentation panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_hasPresentation",
+    "signature": "bool Rack::get_hasPresentation() const",
+    "description": "True when the root patch has a presentation panel script."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_presentationName",
+    "signature": "string Rack::get_presentationName() const",
+    "description": "Display name of the presentation panel script."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_presentationError",
+    "signature": "string Rack::get_presentationError() const",
+    "description": "Last presentation panel build/runtime error, if any."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_presentationActive",
+    "signature": "bool Rack::get_presentationActive() const",
+    "description": "True when the Rack window is showing presentation mode; assign to show or hide it."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "set_presentationActive",
+    "signature": "void Rack::set_presentationActive(bool active)",
+    "description": "True when the Rack window is showing presentation mode; assign to show or hide it."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setPresentationValue",
+    "signature": "void Rack::setPresentationValue(const string&in name, double value) const",
+    "description": "Set a presentation panel macro/component value by name (0..1)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "getPresentationValue",
+    "signature": "double Rack::getPresentationValue(const string&in name) const",
+    "description": "Get a presentation panel macro/component value by name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
     "name": "connect",
     "signature": "Cable Rack::connect(const Port&in outPort, const Port&in inPort) const",
     "description": "Connect an output port to an input port."
@@ -1747,14 +1817,21 @@
     "category": "Panel",
     "name": "get_hp",
     "signature": "int Panel::get_hp() const",
-    "description": "Panel width in HP (required in buildPanel: p.hp = N)."
+    "description": "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."
   },
   {
     "kind": "method",
     "category": "Panel",
     "name": "set_hp",
     "signature": "void Panel::set_hp(int hp)",
-    "description": "Panel width in HP (required in buildPanel: p.hp = N)."
+    "description": "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_isPresentation",
+    "signature": "bool Panel::get_isPresentation() const",
+    "description": "True when buildPanel is building the root patch full-surface presentation panel."
   },
   {
     "kind": "method",
@@ -1768,14 +1845,14 @@
     "category": "Panel",
     "name": "get_width",
     "signature": "double Panel::get_width() const",
-    "description": "Panel width in Rack pixels (hp * 15)."
+    "description": "Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels)."
   },
   {
     "kind": "method",
     "category": "Panel",
     "name": "get_height",
     "signature": "double Panel::get_height() const",
-    "description": "Panel body height in Rack pixels (3U minus the group header)."
+    "description": "Panel height in pixels (340 for group panels, full surface height for presentation panels)."
   },
   {
     "kind": "method",
@@ -2413,6 +2490,13 @@
     "name": "bindId",
     "signature": "void Macro::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)",
     "description": "Bind this macro to a module parameter (multiple bindings allowed)."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "bindParam",
+    "signature": "void Macro::bindParam(const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this macro to the first module in the group/patch exposing the parameter."
   },
   {
     "kind": "method",

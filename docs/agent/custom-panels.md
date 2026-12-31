@@ -11,6 +11,11 @@ Reference example: [`res/scripts/examples/custom_panel.as`](../../res/scripts/ex
 Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
 `Macro`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
 
+> **Root patch full-surface interfaces** use the same `Panel` API in
+> **presentation mode** (`p.isPresentation == true`, live `p.width`/`p.height`,
+> no `p.hp`). See [`presentation.md`](presentation.md) for the dedicated root
+> patch view, F5 toggle, persistence and MCP/AngelScript APIs.
+
 ## Attaching and detaching
 
 - **Rack UI**: right-click a group → **Custom Panel** (choose a script from
