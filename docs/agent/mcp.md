@@ -267,7 +267,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_rename_script` | `oldName newName` | Rename a user script. |
 | `rack_copy_example_script` | `name` | Copy a bundled example script into the user script library. |
 | `rack_list_attached_scripts` | *(none)* | List scripts attached to the current patch. |
-| `rack_attach_script` | `name autorun:bool?` | Attach a repository script to the current patch (disabled until enabled). |
+| `rack_attach_script` | `name autorun:bool? builtin:bool?` | Attach a repository script (or bundled example with `builtin:true`) to the current patch (disabled until enabled). |
 | `rack_detach_script` | `name` | Detach a script from the current patch. |
 | `rack_list_script_api` | `query? category? limit:num?` | Return the AngelScript API manifest (types, methods, functions) with optional filter. |
 | `rack_run_script` | `source filename? mode? privileged:bool? timeoutMs:num?` | Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error. |

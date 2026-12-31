@@ -105,9 +105,12 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return text;
 	std::string s = text;
 	while (!s.empty() && measureText(vg, s + "…", size, weight) > maxW) {
-		s.pop_back();
-		while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+		while (!s.empty()) {
+			unsigned char c = (unsigned char) s.back();
 			s.pop_back();
+			if ((c & 0xC0) != 0x80)
+				break;
+		}
 	}
 	return s + "…";
 }
@@ -118,6 +121,7 @@ struct PresentationWidget : widget::OpaqueWidget {
 	math::Rect editRect;
 	bool exitHovered = false;
 	bool editHovered = false;
+	int pressedPill = 0; // 0 none, 1 edit, 2 exit
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -216,16 +220,30 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 	void onButton(const ButtonEvent& e) override {
-		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && editRect.contains(e.pos)) {
-			presentationSetActive(false);
-			panelDesignerOpen(true, 0);
-			e.consume(this);
-			return;
-		}
-		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && exitRect.contains(e.pos)) {
-			presentationSetActive(false);
-			e.consume(this);
-			return;
+		if (e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			if (e.action == GLFW_PRESS && editRect.contains(e.pos)) {
+				pressedPill = 1;
+				e.consume(this);
+				return;
+			}
+			if (e.action == GLFW_PRESS && exitRect.contains(e.pos)) {
+				pressedPill = 2;
+				e.consume(this);
+				return;
+			}
+			if (e.action == GLFW_RELEASE && pressedPill != 0) {
+				int pill = pressedPill;
+				pressedPill = 0;
+				if (pill == 1) {
+					presentationSetActive(false);
+					panelDesignerOpen(true, 0);
+				}
+				else if (pill == 2) {
+					presentationSetActive(false);
+				}
+				e.consume(this);
+				return;
+			}
 		}
 		if (panel::Manager* pm = panelManager()) {
 			if (e.action == GLFW_PRESS)
@@ -271,6 +289,14 @@ struct PresentationWidget : widget::OpaqueWidget {
 			if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
 				if (e.action == GLFW_PRESS)
 					presentationSetActive(false);
+				e.consume(this);
+				return true;
+			}
+			if (e.isKeyCommand(GLFW_KEY_F6)) {
+				if (e.action == GLFW_PRESS) {
+					presentationSetActive(false);
+					panelDesignerOpen(true, 0);
+				}
 				e.consume(this);
 				return true;
 			}

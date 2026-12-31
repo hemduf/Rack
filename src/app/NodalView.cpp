@@ -1718,6 +1718,7 @@ struct NodalView : widget::OpaqueWidget {
 	int64_t cableOriginVirtualPort = 0;
 	std::vector<PortWidget*> cableOriginTargets;
 	bool cableOriginForceNew = false;
+	bool cableOriginExisting = false;
 	int64_t cableHoverVirtualPort = 0;
 	PortWidget* cableLinkTargetPort = NULL;
 	int64_t cableLinkTargetVp = 0;
@@ -2854,6 +2855,7 @@ struct NodalView : widget::OpaqueWidget {
 		cableOriginVirtualPort = 0;
 		cableOriginTargets.clear();
 		cableOriginForceNew = false;
+		cableOriginExisting = false;
 		cableHoverVirtualPort = 0;
 		cableLinkTargetPort = NULL;
 		cableLinkTargetVp = 0;
@@ -2901,10 +2903,12 @@ struct NodalView : widget::OpaqueWidget {
 		cableHistory->name = string::translate("PortWidget.history.moveCable");
 		cableOriginVirtualPort = 0;
 		cableOriginTargets.clear();
+		cableOriginExisting = false;
 
 		int mods = APP->window->getMods();
 		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
 		CableWidget* existing = forceNew ? NULL : rack->getTopCable(port);
+		cableOriginExisting = existing != NULL;
 
 		if (existing) {
 			history::CableRemove* h = new history::CableRemove;
@@ -3053,6 +3057,34 @@ struct NodalView : widget::OpaqueWidget {
 						pairs.push_back({out, in});
 				}
 			}
+		}
+
+		if (pairs.empty()) {
+			if (cableOriginExisting && cableWidget && cableOriginPort) {
+				cableWidget->getPort(cableOriginPort->type) = cableOriginPort;
+				cableWidget->updateCable();
+				cableWidget = NULL;
+				delete cableHistory;
+				cableHistory = NULL;
+			}
+			else {
+				if (cableWidget) {
+					rack->removeCable(cableWidget);
+					delete cableWidget;
+					cableWidget = NULL;
+				}
+				if (cableHistory) {
+					if (cableHistory->isEmpty()) {
+						delete cableHistory;
+						cableHistory = NULL;
+					}
+					else {
+						pushCableHistory();
+					}
+				}
+			}
+			draggingCableReset();
+			return;
 		}
 
 		// Default virtual-port drag moves existing connections; Ctrl drag adds new ones

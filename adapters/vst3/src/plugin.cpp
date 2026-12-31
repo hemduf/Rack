@@ -413,12 +413,14 @@ public:
 	}
 
 	tresult PLUGIN_API terminate() override {
+		std::vector<IPlugView*> views;
 		{
 			std::lock_guard<std::mutex> lock(editorViewsMutex_);
-			for (IPlugView* view : activeEditorViews_)
-				detachEditorView(view);
+			views.assign(activeEditorViews_.begin(), activeEditorViews_.end());
 			activeEditorViews_.clear();
 		}
+		for (IPlugView* view : views)
+			detachEditorView(view);
 		bool hadInstance = false;
 		{
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
@@ -606,14 +608,14 @@ public:
 		if (data.outputEvents) {
 			int count = instance_->midiOutputCount();
 			for (int i = 0; i < count; i++) {
-				const MidiOutputEvent* output = instance_->midiOutputEvent(i);
-				if (!output)
+				MidiOutputEvent output{};
+				if (!instance_->getMidiOutput(i, &output))
 					continue;
 				Event event{};
-				if (!midiToEvent(*output, &event))
+				if (!midiToEvent(output, &event))
 					continue;
 				event.busIndex = 0;
-				event.sampleOffset = output->sampleOffset;
+				event.sampleOffset = output.sampleOffset;
 				data.outputEvents->addEvent(event);
 			}
 		}
@@ -878,7 +880,7 @@ public:
 private:
 	void notifyParameterMetadataChanged() {
 		if (IComponentHandler* handler = getComponentHandler()) {
-			handler->restartComponent(kParamValuesChanged | kParamTitlesChanged);
+			handler->restartComponent(kParamValuesChanged | kParamTitlesChanged); // kParamTitlesChanged also covers ParameterFlags in VST3 3.8.1
 		}
 	}
 

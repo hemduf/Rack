@@ -491,6 +491,7 @@ void RackWidget::fromJson(json_t* rootJ) {
 	json_t* subpatchesJ = json_object_get(rootJ, "subpatches");
 	if (subpatchesJ) {
 		subpatch::fromJson(subpatch::get(), subpatchesJ);
+		subpatch::pruneInvalidPorts(subpatch::get());
 	}
 }
 

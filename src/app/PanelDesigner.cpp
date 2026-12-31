@@ -123,9 +123,12 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return text;
 	std::string s = text;
 	while (!s.empty() && measureText(vg, s + "…", size, weight) > maxW) {
-		s.pop_back();
-		while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+		while (!s.empty()) {
+			unsigned char c = (unsigned char) s.back();
 			s.pop_back();
+			if ((c & 0xC0) != 0x80)
+				break;
+		}
 	}
 	return s + "…";
 }
@@ -308,7 +311,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 	int inspectorTab = 0; // 0 Component, 1 Macros, 2 Views
 
 	bool dragging = false;
+	bool dragChanged = false;
+	bool suppressFieldCommits = false;
 	int dragMode = 0; // 0 move, 1 TL, 2 TR, 3 BL, 4 BR
+	int pressedButton = -1;
 	math::Vec dragStartLogical;
 	double dragOrigX = 0.0, dragOrigY = 0.0, dragOrigW = 0.0, dragOrigH = 0.0;
 	std::string dragCompName;
@@ -416,11 +422,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void removeFields() {
+		suppressFieldCommits = true;
 		for (DesignField* f : fields) {
+			f->onCommit = nullptr;
 			removeChild(f);
 			delete f;
 		}
 		fields.clear();
+		suppressFieldCommits = false;
 	}
 
 	void destroyDesign() {
@@ -500,10 +509,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 			closeSelf();
 			return;
 		}
-		if (dragging)
-			return;
 		if (info->panelDesign != lastStoredDesign || info->panelSource != lastStoredSource) {
-			// External change (Rack undo/redo, MCP or script)
+			// External change (Rack undo/redo, MCP or script): abort local drag.
+			dragging = false;
+			dragChanged = false;
 			loadFromStored();
 		}
 	}
@@ -645,6 +654,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 		*w = getNum(c, "w", 0.0);
 		*h = getNum(c, "h", 0.0);
 		std::string kind = getStr(c, "kind");
+		if (kind == "knob" || kind == "led") {
+			double side = std::min(*w, *h);
+			*x += (*w - side) * 0.5;
+			*y += (*h - side) * 0.5;
+			*w = side;
+			*h = side;
+		}
 		if (kind == "label") {
 			double fs = getNum(c, "fontSize", 11.0);
 			std::string label = getStr(c, "label");
@@ -1329,8 +1345,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (std::fabs(box.size.x - lastBoxW) > 0.5f || std::fabs(box.size.y - lastBoxH) > 0.5f)
 			pendingRebuild = true;
 		if (pendingRebuild && box.size.x > 0.f && box.size.y > 0.f) {
-			rebuildUi();
 			pendingRebuild = false;
+			rebuildUi();
 		}
 		// Update field positions? rebuild handles all layout changes.
 		Widget::step();
@@ -1583,6 +1599,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	void beginDrag(int mode, math::Vec logical, json_t* comp) {
 		dragging = true;
+		dragChanged = false;
 		dragMode = mode;
 		dragStartLogical = logical;
 		dragCompName = getStr(comp, "name");
@@ -1590,13 +1607,21 @@ struct DesignerWidget : widget::OpaqueWidget {
 		componentBounds(comp, &x, &y, &w, &h);
 		dragOrigX = x;
 		dragOrigY = y;
-		// For knobs/LEDs use actual stored geometry, not label estimates
-		dragOrigW = getNum(comp, "w", w);
-		dragOrigH = getNum(comp, "h", h);
-		double ox = getNum(comp, "x", 0.0), oy = getNum(comp, "y", 0.0);
-		if (std::string(getStr(comp, "kind")) != "label") {
-			dragOrigX = ox;
-			dragOrigY = oy;
+		dragOrigW = w;
+		dragOrigH = h;
+		std::string kind = getStr(comp, "kind");
+		if (kind != "label") {
+			dragOrigX = getNum(comp, "x", 0.0);
+			dragOrigY = getNum(comp, "y", 0.0);
+			dragOrigW = getNum(comp, "w", w);
+			dragOrigH = getNum(comp, "h", h);
+			if (kind == "knob" || kind == "led") {
+				double side = std::min(dragOrigW, dragOrigH);
+				dragOrigX += (dragOrigW - side) * 0.5;
+				dragOrigY += (dragOrigH - side) * 0.5;
+				dragOrigW = side;
+				dragOrigH = side;
+			}
 		}
 		dragStartLogical = logical;
 	}
@@ -1628,8 +1653,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return snap8 ? std::round(v / 8.0) * 8.0 : std::round(v);
 		};
 		if (dragMode == 0) {
-			json_object_set_new(comp, "x", json_real(snap(dragOrigX + dx)));
-			json_object_set_new(comp, "y", json_real(snap(dragOrigY + dy)));
+			double nx = snap(dragOrigX + dx);
+			double ny = snap(dragOrigY + dy);
+			if (nx != getNum(comp, "x", 0.0) || ny != getNum(comp, "y", 0.0)) {
+				json_object_set_new(comp, "x", json_real(nx));
+				json_object_set_new(comp, "y", json_real(ny));
+				dragChanged = true;
+			}
 			return;
 		}
 		if (kind == "label")
@@ -1642,14 +1672,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		else if (dragMode == 2) { x2 = dragOrigX + dragOrigW + dx; y1 = dragOrigY + dy; }
 		else if (dragMode == 3) { x1 = dragOrigX + dx; y2 = dragOrigY + dragOrigH + dy; }
 		else if (dragMode == 4) { x2 = dragOrigX + dragOrigW + dx; y2 = dragOrigY + dragOrigH + dy; }
-		if (square) {
-			double size = std::max(minSize, std::max(std::fabs(x2 - x1), std::fabs(y2 - y1)));
-			if (dragMode == 1) { x2 = dragOrigX + dragOrigW; y2 = dragOrigY + dragOrigH; x1 = x2 - size; y1 = y2 - size; }
-			else if (dragMode == 2) { x1 = dragOrigX; y2 = dragOrigY + dragOrigH; x2 = x1 + size; y1 = y2 - size; }
-			else if (dragMode == 3) { x2 = dragOrigX + dragOrigW; y1 = dragOrigY; x1 = x2 - size; y2 = y1 + size; }
-			else { x1 = dragOrigX; y1 = dragOrigY; x2 = x1 + size; y2 = y1 + size; }
-		}
-		else {
+		if (!square) {
 			if (x2 - x1 < minSize) {
 				if (dragMode == 1 || dragMode == 3) x1 = x2 - minSize;
 				else x2 = x1 + minSize;
@@ -1658,35 +1681,66 @@ struct DesignerWidget : widget::OpaqueWidget {
 				if (dragMode == 1 || dragMode == 2) y1 = y2 - minSize;
 				else y2 = y1 + minSize;
 			}
+			x1 = snap(x1);
+			y1 = snap(y1);
+			x2 = snap(x2);
+			y2 = snap(y2);
 		}
-		x1 = snap(x1);
-		y1 = snap(y1);
-		x2 = snap(x2);
-		y2 = snap(y2);
+		else {
+			double size = std::max(minSize, std::max(std::fabs(x2 - x1), std::fabs(y2 - y1)));
+			size = std::max(minSize, snap(size));
+			if (dragMode == 1) {
+				x2 = snap(dragOrigX + dragOrigW); y2 = snap(dragOrigY + dragOrigH);
+				x1 = x2 - size; y1 = y2 - size;
+			}
+			else if (dragMode == 2) {
+				x1 = snap(dragOrigX); y2 = snap(dragOrigY + dragOrigH);
+				x2 = x1 + size; y1 = y2 - size;
+			}
+			else if (dragMode == 3) {
+				x2 = snap(dragOrigX + dragOrigW); y1 = snap(dragOrigY);
+				x1 = x2 - size; y2 = y1 + size;
+			}
+			else {
+				x1 = snap(dragOrigX); y1 = snap(dragOrigY);
+				x2 = x1 + size; y2 = y1 + size;
+			}
+		}
+		double nw = std::max(minSize, x2 - x1);
+		double nh = std::max(minSize, y2 - y1);
 		if (square) {
-			x2 = x1 + (x2 - x1);
-			y2 = y1 + (y2 - y1);
+			double side = std::max(minSize, std::max(nw, nh));
+			nw = nh = side;
 		}
-		json_object_set_new(comp, "x", json_real(x1));
-		json_object_set_new(comp, "y", json_real(y1));
-		json_object_set_new(comp, "w", json_real(std::max(minSize, x2 - x1)));
-		json_object_set_new(comp, "h", json_real(std::max(minSize, y2 - y1)));
+		if (x1 != getNum(comp, "x", 0.0) || y1 != getNum(comp, "y", 0.0) ||
+		    nw != getNum(comp, "w", 0.0) || nh != getNum(comp, "h", 0.0)) {
+			json_object_set_new(comp, "x", json_real(x1));
+			json_object_set_new(comp, "y", json_real(y1));
+			json_object_set_new(comp, "w", json_real(nw));
+			json_object_set_new(comp, "h", json_real(nh));
+			dragChanged = true;
+		}
 	}
 
 	void finishDrag() {
 		if (!dragging)
 			return;
 		dragging = false;
-		applyLocalDesign(true);
+		bool changed = dragChanged;
+		dragChanged = false;
+		if (changed)
+			applyLocalDesign(true);
 	}
 
 	void onButton(const ButtonEvent& e) override {
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			if (APP && APP->event)
 				APP->event->setSelectedWidget(this);
-			for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
-				if (it->enabled && it->rect.contains(e.pos)) {
-					invokeButton(&*it);
+			pressedButton = -1;
+			for (int i = (int) buttons.size() - 1; i >= 0; i--) {
+				const UiButton& b = buttons[i];
+				if (b.enabled && b.rect.contains(e.pos)) {
+					pressedButton = i;
 					e.consume(this);
 					return;
 				}
@@ -1705,6 +1759,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 					std::string kind = getStr(comp, "kind");
 					if (kind != "label") {
 						math::Rect r = logicalRectToLocal(getNum(comp, "x", 0.0), getNum(comp, "y", 0.0), getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
+						if (kind == "knob" || kind == "led") {
+							double side = std::min(getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
+							r = logicalRectToLocal(x, y, side, side);
+						}
 						math::Vec corners[4] = {
 							math::Vec(r.pos.x, r.pos.y),
 							math::Vec(r.pos.x + r.size.x, r.pos.y),
@@ -1745,6 +1803,19 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 		}
 		else if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			int idx = pressedButton;
+			pressedButton = -1;
+			if (idx >= 0) {
+				if (idx < (int) buttons.size() && buttons[idx].enabled) {
+					std::function<void()> fn = buttons[idx].onClick;
+					if (fn) {
+						// Copy out before invoking: the callback may rebuild the UI.
+						fn();
+					}
+				}
+				e.consume(this);
+				return;
+			}
 			if (dragging)
 				finishDrag();
 		}
@@ -1793,15 +1864,26 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void onSelectKey(const SelectKeyEvent& e) override {
 		if (e.action != GLFW_PRESS && e.action != GLFW_REPEAT)
 			return;
-		if (e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL)) {
+		bool pressed = (e.action == GLFW_PRESS);
+		if (pressed && e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL)) {
 			if (APP && APP->history)
 				APP->history->undo();
 			e.consume(this);
 			return;
 		}
-		if (e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL | GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_Y, RACK_MOD_CTRL)) {
+		if (pressed && (e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL | GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_Y, RACK_MOD_CTRL))) {
 			if (APP && APP->history)
 				APP->history->redo();
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_F6)) {
+			closeSelf();
+			e.consume(this);
+			return;
+		}
+		if (pressed && e.isKeyCommand(GLFW_KEY_ESCAPE) && (promptReplace || scriptAuthored || !design)) {
+			closeSelf();
 			e.consume(this);
 			return;
 		}
@@ -1809,15 +1891,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
-		if (e.isKeyCommand(GLFW_KEY_F6)) {
-			closeSelf();
-			e.consume(this);
-			return;
-		}
-		if (e.isKeyCommand(GLFW_KEY_F5)) {
+		if (pressed && e.isKeyCommand(GLFW_KEY_F5)) {
 			// Preview directly instead of forwarding a fake event
-			if (!applyLocalDesign())
+			if (!applyLocalDesign()) {
+				e.consume(this);
 				return;
+			}
 			if (presentation) {
 				panelDesignerClose();
 				presentationSetActive(true);
@@ -1844,7 +1923,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (e.isKeyCommand(GLFW_KEY_RIGHT)) { nudgeSelected(e.mods & GLFW_MOD_SHIFT ? 8.0 : 1.0, 0.0); e.consume(this); return; }
 		if (e.isKeyCommand(GLFW_KEY_UP)) { nudgeSelected(0.0, e.mods & GLFW_MOD_SHIFT ? -8.0 : -1.0); e.consume(this); return; }
 		if (e.isKeyCommand(GLFW_KEY_DOWN)) { nudgeSelected(0.0, e.mods & GLFW_MOD_SHIFT ? 8.0 : 1.0); e.consume(this); return; }
-		if (e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+		if (pressed && e.isKeyCommand(GLFW_KEY_ESCAPE)) {
 			if (!selectedComp.empty()) {
 				selectedComp.clear();
 				pendingRebuild = true;

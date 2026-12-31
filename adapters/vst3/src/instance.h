@@ -125,6 +125,7 @@ private:
 
 	// MIDI output collection (single audio producer in Rack's engine, but
 	// modules can emit from UI/control paths too; keep it lock-free-ish).
+	mutable std::mutex midiOutMutex_;
 	std::atomic<int> midiOutCount_{0};
 	static constexpr int kMaxMidiOutEvents = 1024;
 	MidiOutputEvent midiOutEvents_[kMaxMidiOutEvents];

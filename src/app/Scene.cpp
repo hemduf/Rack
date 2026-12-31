@@ -349,20 +349,24 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	// Key commands that override children
 	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
 		// DEBUG("key %d '%c' scancode %d keyName '%s' mods %02x", e.key, e.key, e.scancode, e.keyName.c_str(), e.mods);
-		if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+		if (e.action == GLFW_PRESS && (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT))) {
 			if (panelDesignerIsActive())
 				panelDesignerClose();
 			presentationToggle();
 			e.consume(this);
 			return;
 		}
-		if (e.isKeyCommand(GLFW_KEY_F6)) {
+		if (e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_F6)) {
 			if (panelDesignerIsActive())
 				panelDesignerClose();
 			else {
 				presentationSetActive(false);
 				panelDesignerOpen(true, 0);
 			}
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_F6)) {
 			e.consume(this);
 			return;
 		}

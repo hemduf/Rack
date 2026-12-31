@@ -1788,25 +1788,35 @@ static bool Rack_designerActive(const ScriptRack* self) {
 		json_decref(res);
 	return v;
 }
+static bool quietDocCall(const std::string& method, json_t* args) {
+	if (++gCallCount > kCallLimit) {
+		raiseScriptError("Too many API calls in one script (limit " + std::to_string(kCallLimit) + ")");
+		return false;
+	}
+	if (!gRt || !gRt->document)
+		return false;
+	json_t* resultJ = NULL;
+	std::string err;
+	bool ok = gRt->document->dispatchCall(method, args, gRt->privileged, &resultJ, &err);
+	if (resultJ)
+		json_decref(resultJ);
+	return ok;
+}
 static bool Rack_setPresentationView(const ScriptRack* self, const std::string& name) {
 	json_t* args = makeArgs();
 	json_object_set_new(args, "name", json_string(name.c_str()));
-	json_t* res = rpcCall("presentation.setView", args);
+	bool ok = quietDocCall("presentation.setView", args);
 	json_decref(args);
-	if (res)
-		json_decref(res);
-	return true;
+	return ok;
 }
 static bool Rack_setPanelView(const ScriptRack* self, int64_t subpatchId, const std::string& name) {
 	json_t* args = makeArgs();
 	json_object_set_new(args, "target", json_string("panel"));
 	json_object_set_new(args, "subpatchId", json_integer(subpatchId));
 	json_object_set_new(args, "name", json_string(name.c_str()));
-	json_t* res = rpcCall("panels.setView", args);
+	bool ok = quietDocCall("panels.setView", args);
 	json_decref(args);
-	if (res)
-		json_decref(res);
-	return true;
+	return ok;
 }
 static ScriptCable Rack_connect(const ScriptRack* self, const ScriptPort& out, const ScriptPort& in) {
 	ScriptCable c;

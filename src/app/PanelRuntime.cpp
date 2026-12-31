@@ -205,11 +205,11 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return text;
 	std::string s = text;
 	while (!s.empty() && panelMeasureText(vg, s + "…", size, bold) > maxWidth) {
-		unsigned char ch = (unsigned char) s.back();
-		s.pop_back();
-		if ((ch & 0xC0) == 0x80) {
-			while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
-				s.pop_back();
+		while (!s.empty()) {
+			unsigned char ch = (unsigned char) s.back();
+			s.pop_back();
+			if ((ch & 0xC0) != 0x80)
+				break;
 		}
 	}
 	return s + "…";
@@ -1641,10 +1641,19 @@ struct Manager::Impl {
 	bool interactionHadError = false;
 	int callbackDepth = 0;
 	std::set<int64_t> pendingReload;
+	std::map<int64_t, std::string> pendingViews;
 
 	Instance* findInstance(int64_t id) {
 		auto it = instances.find(id);
 		return it == instances.end() ? NULL : it->second.get();
+	}
+
+	void restoreView(int64_t id, const std::string& view) {
+		if (view.empty())
+			return;
+		Instance* inst = findBuilt(id);
+		if (inst && inst->panel && inst->panel->hasView(view))
+			inst->panel->activeView = view;
 	}
 
 	Instance* findBuilt(int64_t id) {
@@ -1689,9 +1698,9 @@ struct Manager::Impl {
 
 	void destroyInstance(Instance& inst) {
 		if (inst.ownTransaction) {
+			inst.ownTransaction = false;
 			if (APP && APP->history && APP->history->isTransactionActive())
 				APP->history->abortTransaction();
-			inst.ownTransaction = false;
 		}
 		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
 			doc->scriptRuntime()->unloadModule(inst.moduleName);
@@ -2218,8 +2227,12 @@ struct Manager::Impl {
 	void fireClick(Instance& inst, Component* comp) {
 		if (!comp)
 			return;
-		if (!comp->onClick.empty())
-			callChange(inst, comp, comp->onClick, comp->value, false);
+		if (!comp->onClick.empty()) {
+			if (!callChange(inst, comp, comp->onClick, comp->value, false))
+				return;
+		}
+		if (interactionHadError)
+			return;
 		if (!comp->viewTarget.empty())
 			switchView(inst, comp->viewTarget);
 	}
@@ -2260,7 +2273,7 @@ struct Manager::Impl {
 				float r = c->radius > 0.f ? c->radius : std::min(w, h) * 0.5f;
 				float cx = x + w * 0.5f;
 				float cy = y + h * 0.5f;
-				float start = -2.35619449f;
+				float start = 2.35619449f;
 				float span = 4.71238898f;
 				nvgBeginPath(vg);
 				nvgCircle(vg, cx, cy + 1.f, r + 1.5f);
@@ -2558,6 +2571,7 @@ void Manager::clear() {
 		internal->destroyInstance(*pair.second);
 	internal->instances.clear();
 	internal->pendingReload.clear();
+	internal->pendingViews.clear();
 	internal->focusedPanelId = 0;
 	internal->interactionActive = false;
 	internal->interactionHadError = false;
@@ -2607,11 +2621,21 @@ void Manager::step() {
 		bool sizeChanged = !inst || inst->surfaceWidth != internal->presentationWidth || inst->surfaceHeight != internal->presentationHeight;
 		if (!inst || inst->source != pres->panelSource || pending || sizeChanged) {
 			internal->pendingReload.erase(0);
+			std::string prevView;
+			if (inst && inst->panel)
+				prevView = inst->panel->activeView;
+			auto pvit = internal->pendingViews.find(0);
+			if (pvit != internal->pendingViews.end()) {
+				if (prevView.empty())
+					prevView = pvit->second;
+				internal->pendingViews.erase(pvit);
+			}
 			if (inst) {
 				internal->destroyInstance(*inst);
 				internal->instances.erase(0);
 			}
 			internal->buildInstance(*pres);
+			internal->restoreView(0, prevView);
 		}
 	}
 	// Build new or changed group panels. Collect ids/copies first so a panel callback
@@ -2630,11 +2654,21 @@ void Manager::step() {
 		bool pending = internal->pendingReload.count(pid) > 0;
 		if (!inst || inst->source != infoCopy.panelSource || pending) {
 			internal->pendingReload.erase(pid);
+			std::string prevView;
+			if (inst && inst->panel)
+				prevView = inst->panel->activeView;
+			auto pvit = internal->pendingViews.find(pid);
+			if (pvit != internal->pendingViews.end()) {
+				if (prevView.empty())
+					prevView = pvit->second;
+				internal->pendingViews.erase(pvit);
+			}
 			if (inst) {
 				internal->destroyInstance(*inst);
 				internal->instances.erase(pid);
 			}
 			internal->buildInstance(infoCopy);
+			internal->restoreView(pid, prevView);
 		}
 	}
 	// Keep bound values in sync with live parameters.
@@ -2771,11 +2805,8 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 		}
 	}
 	if (!handled || internal->interactionHadError) {
-		if (inst->ownTransaction) {
-			if (APP && APP->history)
-				APP->history->abortTransaction();
-			inst->ownTransaction = false;
-		}
+		bool own = inst->ownTransaction;
+		inst->ownTransaction = false;
 		if (comp) {
 			comp->pressed = false;
 			comp->dragging = false;
@@ -2786,6 +2817,8 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 		inst->hasLastMouse = false;
 		internal->interactionActive = false;
 		internal->interactionHadError = false;
+		if (own && APP && APP->history)
+			APP->history->abortTransaction();
 		return false;
 	}
 	internal->focusedPanelId = subpatchId;
@@ -2921,7 +2954,8 @@ bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
 			if (inside) {
 				comp->value = comp->value > 0.5 ? 0.0 : 1.0;
 				componentValueChanged(p, comp, true);
-				internal->fireClick(*inst, comp);
+				if (!internal->interactionHadError)
+					internal->fireClick(*inst, comp);
 			}
 			handled = true;
 		}
@@ -2940,20 +2974,19 @@ bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
 			handled = true;
 	}
 	bool failed = internal->interactionHadError;
+	bool own = inst->ownTransaction;
+	inst->ownTransaction = false;
 	inst->pressedId = -1;
 	inst->dragId = -1;
 	inst->dragging = false;
 	inst->hasLastMouse = false;
 	internal->interactionActive = false;
 	internal->interactionHadError = false;
-	if (inst->ownTransaction) {
-		if (APP && APP->history) {
-			if (failed)
-				APP->history->abortTransaction();
-			else
-				APP->history->commitTransaction();
-		}
-		inst->ownTransaction = false;
+	if (own && APP && APP->history) {
+		if (failed)
+			APP->history->abortTransaction();
+		else
+			APP->history->commitTransaction();
 	}
 	return handled || hadCapture;
 }
@@ -2974,9 +3007,11 @@ bool Manager::mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, i
 	ev.scrollY = delta.y;
 	bool handled = false;
 	bool prevInteraction = internal->interactionActive;
+	bool prevOwn = inst->ownTransaction;
 	internal->interactionActive = true;
 	internal->interactionHadError = false;
 	internal->ensureOwnTransaction(*inst);
+	bool startedTransaction = !prevOwn && inst->ownTransaction;
 	if (comp) {
 		std::string cb = !comp->onWheel.empty() ? comp->onWheel : comp->onMouse;
 		if (!cb.empty()) {
@@ -3004,16 +3039,16 @@ bool Manager::mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, i
 			handled = true;
 	}
 	bool failed = internal->interactionHadError;
+	bool own = inst->ownTransaction && startedTransaction;
+	if (startedTransaction)
+		inst->ownTransaction = false;
 	internal->interactionActive = prevInteraction;
 	internal->interactionHadError = false;
-	if (inst->ownTransaction) {
-		if (APP && APP->history) {
-			if (failed || !handled)
-				APP->history->abortTransaction();
-			else
-				APP->history->commitTransaction();
-		}
-		inst->ownTransaction = false;
+	if (own && APP && APP->history) {
+		if (failed || !handled)
+			APP->history->abortTransaction();
+		else
+			APP->history->commitTransaction();
 	}
 	return handled;
 }
@@ -3089,9 +3124,11 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 	ev.held = action == RACK_HELD;
 	bool handled = false;
 	bool prevInteraction = internal->interactionActive;
+	bool prevOwn = inst->ownTransaction;
 	internal->interactionActive = true;
 	internal->interactionHadError = false;
 	internal->ensureOwnTransaction(*inst);
+	bool startedTransaction = !prevOwn && inst->ownTransaction;
 	Component* comp = p->findComponentById(inst->focusedComponentId);
 	if (comp && !componentInView(p, comp))
 		comp = NULL;
@@ -3131,16 +3168,16 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 		}
 	}
 	bool failed = internal->interactionHadError;
+	bool own = inst->ownTransaction && startedTransaction;
+	if (startedTransaction)
+		inst->ownTransaction = false;
 	internal->interactionActive = prevInteraction;
 	internal->interactionHadError = false;
-	if (inst->ownTransaction) {
-		if (APP && APP->history) {
-			if (failed || !handled)
-				APP->history->abortTransaction();
-			else
-				APP->history->commitTransaction();
-		}
-		inst->ownTransaction = false;
+	if (own && APP && APP->history) {
+		if (failed || !handled)
+			APP->history->abortTransaction();
+		else
+			APP->history->commitTransaction();
 	}
 	return handled;
 }
@@ -3183,9 +3220,11 @@ bool Manager::textEvent(int64_t subpatchId, uint32_t codepoint) {
 	ev.text = utf8FromCodepoint(codepoint);
 	bool handled = false;
 	bool prevInteraction = internal->interactionActive;
+	bool prevOwn = inst->ownTransaction;
 	internal->interactionActive = true;
 	internal->interactionHadError = false;
 	internal->ensureOwnTransaction(*inst);
+	bool startedTransaction = !prevOwn && inst->ownTransaction;
 	Component* comp = p->findComponentById(inst->focusedComponentId);
 	if (comp && !componentInView(p, comp))
 		comp = NULL;
@@ -3199,16 +3238,16 @@ bool Manager::textEvent(int64_t subpatchId, uint32_t codepoint) {
 			handled = true;
 	}
 	bool failed = internal->interactionHadError;
+	bool own = inst->ownTransaction && startedTransaction;
+	if (startedTransaction)
+		inst->ownTransaction = false;
 	internal->interactionActive = prevInteraction;
 	internal->interactionHadError = false;
-	if (inst->ownTransaction) {
-		if (APP && APP->history) {
-			if (failed || !handled)
-				APP->history->abortTransaction();
-			else
-				APP->history->commitTransaction();
-		}
-		inst->ownTransaction = false;
+	if (own && APP && APP->history) {
+		if (failed || !handled)
+			APP->history->abortTransaction();
+		else
+			APP->history->commitTransaction();
 	}
 	return handled;
 }
@@ -3223,10 +3262,35 @@ void Manager::clearFocus() {
 	if (!internal)
 		return;
 	internal->focusedPanelId = 0;
+	bool ownTransaction = false;
 	for (auto& pair : internal->instances) {
-		if (pair.second)
-			pair.second->focusedComponentId = -1;
+		Impl::Instance* inst = pair.second.get();
+		if (!inst)
+			continue;
+		inst->focusedComponentId = -1;
+		inst->pressedId = -1;
+		inst->dragId = -1;
+		inst->dragging = false;
+		inst->hasLastMouse = false;
+		if (inst->panel) {
+			for (auto& cp : inst->panel->components) {
+				Component* c = cp.get();
+				if (!c)
+					continue;
+				c->pressed = false;
+				c->dragging = false;
+				c->hovered = false;
+			}
+		}
+		if (inst->ownTransaction) {
+			inst->ownTransaction = false;
+			ownTransaction = true;
+		}
 	}
+	internal->interactionActive = false;
+	internal->interactionHadError = false;
+	if (ownTransaction && APP && APP->history && APP->history->isTransactionActive())
+		APP->history->abortTransaction();
 }
 
 
@@ -3356,14 +3420,17 @@ void Manager::macroValueChanged(Panel* p, Macro* m, bool user) {
 	}
 	for (const Binding& b : m->bindings)
 		internal->applyBinding(p, b, v, withHistory);
+	subpatch::Info* info = internal->findInfo(p->subpatchId);
 	for (auto& cp : p->components) {
 		Component* c = cp.get();
 		if (c && !c->removed && c->macroName == m->name) {
 			c->value = v;
 			c->lastValue = v;
+			if (info)
+				info->panelValues[c->name] = v;
 		}
 	}
-	if (subpatch::Info* info = internal->findInfo(p->subpatchId))
+	if (info)
 		info->panelValues[m->name] = v;
 	if (user && !p->building && internal->callbackDepth == 0 && !m->onChange.empty())
 		internal->callChange(*inst, NULL, m->onChange, v, false);
@@ -3379,11 +3446,14 @@ void Manager::applyHistoryValue(int64_t subpatchId, const std::string& name, dou
 		if (Macro* m = p->findMacro(name)) {
 			m->value = value;
 			m->lastValue = value;
+			subpatch::Info* info = internal->findInfo(subpatchId);
 			for (auto& cp : p->components) {
 				Component* c = cp.get();
 				if (c && !c->removed && c->macroName == m->name) {
 					c->value = value;
 					c->lastValue = value;
+					if (info)
+						info->panelValues[c->name] = value;
 				}
 			}
 		}
@@ -3400,12 +3470,14 @@ void Manager::applyHistoryValue(int64_t subpatchId, const std::string& name, dou
 void Manager::reloadPanel(int64_t subpatchId) {
 	if (!internal)
 		return;
-	if (internal->callbackDepth > 0) {
+	if (internal->callbackDepth > 0 || internal->interactionActive) {
 		internal->pendingReload.insert(subpatchId);
 		return;
 	}
 	Impl::Instance* inst = internal->findInstance(subpatchId);
 	if (inst) {
+		if (inst->panel && !inst->panel->activeView.empty())
+			internal->pendingViews[subpatchId] = inst->panel->activeView;
 		internal->destroyInstance(*inst);
 		internal->instances.erase(subpatchId);
 	}

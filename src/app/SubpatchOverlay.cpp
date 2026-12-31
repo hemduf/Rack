@@ -1106,7 +1106,7 @@ struct SubpatchOverlay : widget::Widget {
 			}
 		}
 		// Default drag moves existing connections; Ctrl drag adds new connections
-		if (!jackForceNew) {
+		if (!pairs.empty() && !jackForceNew) {
 			std::vector<CableWidget*> oldCables;
 			for (PortWidget* pw : fixedPorts) {
 				for (CableWidget* cw : rack->getCompleteCablesOnPort(pw)) {

@@ -197,10 +197,12 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return text;
 	std::string s = text;
 	while (!s.empty() && measureText(vg, s + "…", size, weight, mono) > maxW) {
-		unsigned char c = (unsigned char) s.back();
-		s.pop_back();
-		while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+		while (!s.empty()) {
+			unsigned char c = (unsigned char) s.back();
 			s.pop_back();
+			if ((c & 0xC0) != 0x80)
+				break;
+		}
 	}
 	return s + "…";
 }
@@ -725,10 +727,17 @@ struct CodeEditor : MonoTextField {
 		int lineEnd = pos;
 		while (lineEnd < (int) text.size() && text[lineEnd] != '\n')
 			lineEnd++;
-		int lineLen = lineEnd - pos;
-		if (col > lineLen)
-			col = lineLen;
-		return pos + col;
+		// Map requested display column to a UTF-8 byte offset without splitting codepoints.
+		int byteOffset = 0;
+		int curCol = 0;
+		while (pos + byteOffset < lineEnd && curCol < col) {
+			unsigned char c = (unsigned char) text[pos + byteOffset];
+			byteOffset++;
+			while (pos + byteOffset < lineEnd && ((unsigned char) text[pos + byteOffset] & 0xC0) == 0x80)
+				byteOffset++;
+			curCol++;
+		}
+		return pos + byteOffset;
 	}
 };
 
@@ -955,6 +964,9 @@ struct ScriptPanel::Internal {
 	int consoleFirstLine = 0;
 	int consoleTotalLines = 0;
 	math::Vec lastMousePos;
+	math::Vec prevMousePos;
+	int consoleWrapCols = -1;
+	int consoleWrapTotal = -1;
 
 	std::vector<Hit> hits;
 	NVGcolor hoverColor;
@@ -1897,6 +1909,9 @@ bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col)
 		return false;
 	float relY = pos.y - (internal->consoleOutY + 6.f);
 	int row = (int) std::floor(relY / std::max(1.f, internal->consoleLineH));
+	int visible = std::max(1, internal->consolePageLines);
+	if (row < 0 || row >= visible)
+		return false;
 	int idx = internal->consoleFirstLine + row;
 	int total = (int) internal->wrappedLog.size();
 	if (idx < 0)
@@ -1936,7 +1951,7 @@ bool ScriptPanel::copyConsoleOutput(bool all, bool fallbackToAll) {
 		int bC = internal->consoleSelFocusCol;
 		int n = (int) internal->wrappedLog.size();
 		if (n == 0 || aL < 0 || bL < 0 || aL >= n || bL >= n)
-			return false;
+			return fallbackToAll ? copyConsoleOutput(true, true) : false;
 		auto clampCol = [&](int l, int c) {
 			int len = (int) internal->wrappedLog[l].size();
 			return math::clamp(c, 0, len);
@@ -2139,6 +2154,16 @@ void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_UP)) {
+			internal->logScroll += internal->consolePageLines;
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+			internal->logScroll = std::max(0, internal->logScroll - internal->consolePageLines);
+			e.consume(this);
+			return;
+		}
 	}
 	if (handleListKey(e))
 		e.consume(this);
@@ -2289,7 +2314,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	}
 	// Right side: status/close
 	math::Rect closeR(box.size.x - 34.f, 4.f, 26.f, 22.f);
-	drawButton(closeR, "", false, true, [this]() { hide(); }, "x");
+	drawButton(closeR, "", false, true, [this]() { toggle(); }, "x");
 	// shortcut hint
 	drawText(vg, shortcut, box.size.x - 44.f, headerH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
@@ -2343,6 +2368,12 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		internal->wrappedLog.resize(total);
 		for (int i = 0; i < total; i++)
 			internal->wrappedLog[i] = wrapped[i].text;
+		if (internal->consoleWrapCols != maxCols || internal->consoleWrapTotal != total) {
+			internal->consoleWrapCols = maxCols;
+			internal->consoleWrapTotal = total;
+			internal->consoleSelAnchorLine = -1;
+			internal->consoleSelFocusLine = -1;
+		}
 		if (internal->consoleSelAnchorLine >= total || internal->consoleSelFocusLine >= total) {
 			internal->consoleSelAnchorLine = std::min(internal->consoleSelAnchorLine, total - 1);
 			internal->consoleSelFocusLine = std::min(internal->consoleSelFocusLine, total - 1);
@@ -2802,8 +2833,10 @@ void ScriptPanel::draw(const DrawArgs& args) {
 
 
 void ScriptPanel::onButton(const ButtonEvent& e) {
-	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT)
+	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+		internal->prevMousePos = internal->lastMousePos;
 		internal->lastMousePos = e.pos;
+	}
 	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 		if (e.pos.y < 6.f) {
 			resizing = true;
@@ -2827,7 +2860,8 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 				auto action = it->action;
 				if (action)
 					action();
-				e.consume(this);
+				widget::Widget* focus = (APP && APP->event && APP->event->selectedWidget) ? APP->event->selectedWidget : this;
+				e.consume(focus);
 				return;
 			}
 		}
@@ -2837,6 +2871,9 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 
 
 void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
+	if (std::fabs(internal->lastMousePos.x - internal->prevMousePos.x) > 5.f ||
+	    std::fabs(internal->lastMousePos.y - internal->prevMousePos.y) > 5.f)
+		return;
 	for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction) {
 			auto action = it->doubleAction;

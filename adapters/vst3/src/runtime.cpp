@@ -212,14 +212,10 @@ void Runtime::retainInstance() {
 }
 
 void Runtime::releaseInstance() {
-	bool stopLoader = false;
-	{
-		std::lock_guard<std::mutex> lock(instanceMutex_);
-		if (activeInstances_ > 0)
-			activeInstances_--;
-		stopLoader = activeInstances_ == 0;
-	}
-	if (stopLoader) {
+	std::lock_guard<std::mutex> lock(instanceMutex_);
+	if (activeInstances_ > 0)
+		activeInstances_--;
+	if (activeInstances_ == 0) {
 		// Make sure no background Rack plugin loader keeps executing code
 		// from libRack/plugins after the last VST3 component is destroyed.
 		rack::plugin::stopLoadingUserPlugins();

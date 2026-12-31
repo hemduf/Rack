@@ -232,9 +232,13 @@ std::vector<int64_t> subtreeSubpatches(Manager& m, int64_t subpatchId) {
 	if (!m.subpatches.count(subpatchId))
 		return out;
 	out.push_back(subpatchId);
+	std::set<int64_t> seen;
+	seen.insert(subpatchId);
 	for (size_t i = 0; i < out.size(); i++) {
-		for (int64_t c : childSubpatches(m, out[i]))
-			out.push_back(c);
+		for (int64_t c : childSubpatches(m, out[i])) {
+			if (seen.insert(c).second)
+				out.push_back(c);
+		}
 	}
 	return out;
 }
@@ -692,6 +696,7 @@ void moveItemsToSubpatch(Manager& m, const std::vector<int64_t>& moduleIds,
 		if (old != parentId && old != 0)
 			pruneInvalidPortsFor(m, old);
 	}
+	pruneInvalidPorts(m);
 	if (parentId != 0)
 		autoCreateBoundaryPorts(m, parentId);
 	touch(m);
@@ -1038,9 +1043,32 @@ void fromJson(Manager& m, json_t* rootJ) {
 			}
 		}
 	}
-	// Fix up parents pointing to missing subpatches
+	// Fix up parents pointing to missing subpatches or cycles
+	size_t subCount = m.subpatches.size();
 	for (auto& pair : m.subpatches) {
 		if (pair.second.parent != 0 && !m.subpatches.count(pair.second.parent))
+			pair.second.parent = 0;
+	}
+	for (auto& pair : m.subpatches) {
+		int64_t cur = pair.second.parent;
+		size_t guard = 0;
+		while (cur != 0 && guard++ <= subCount) {
+			if (cur == pair.first) {
+				pair.second.parent = 0;
+				break;
+			}
+			auto it = m.subpatches.find(cur);
+			if (it == m.subpatches.end()) {
+				pair.second.parent = 0;
+				break;
+			}
+			if (it->second.parent == cur) {
+				it->second.parent = 0;
+				break;
+			}
+			cur = it->second.parent;
+		}
+		if (guard > subCount)
 			pair.second.parent = 0;
 	}
 

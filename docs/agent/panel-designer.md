@@ -59,7 +59,7 @@ The designer is a full-window overlay with three areas:
 
 - **Top bar**: title, target badge (`Presentation` or `Group: <name>`),
   **Preview** (`F5`), **Undo**, **Redo**, **Close**.
-- **Left palette**: ten component kinds — Knob, Slider, Button, Toggle, Label,
+- **Left palette**: nine component kinds — Knob, Slider, Button, Toggle, Label,
   LED, Meter, Display, Custom. Clicking adds one to the current view near the
   canvas center (offset to avoid stacking), selects it and opens the Component
   inspector tab.
@@ -214,8 +214,8 @@ Views are named pages within one panel:
     runtime view via `Manager::setView` after build, returns false for unknown
     views or panels without views.
   - `Rack.setPresentationView(name)` and `Rack.setPanelView(subpatchId, name)`
-    return true on success; an unknown view (or unknown subpatch) raises a
-    script error (document dispatch returns an error).
+    return true on success and false for an unknown view or subpatch (no
+    exception; document dispatch/MCP returns an error).
   - MCP `rack_set_panel_view({target?, subpatchId?, name})` (default target
     `presentation`; for `target:"panel"` pass the group `subpatchId`) returns
     `true` or an MCP error for an unknown view.
@@ -270,7 +270,7 @@ rack.openPanelDesigner(false, id);
 rack.closePanelDesigner();
 bool active = rack.designerActive;
 
-// Switch view (unknown view raises a script error)
+// Switch view (returns true on success, false for an unknown view)
 rack.setPresentationView("Page 2");
 rack.setPanelView(id, "Alt");
 ```

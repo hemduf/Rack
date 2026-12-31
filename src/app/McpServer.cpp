@@ -410,7 +410,7 @@ static const ToolSpec kTools[] = {
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
 	{"rack_attach_script", "Attach script", "Attach a repository script to the current patch (disabled until enabled).",
-	 R"({"type":"object","properties":{"name":{"type":"string"},"autorun":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", false, false},
+	 R"({"type":"object","properties":{"name":{"type":"string"},"autorun":{"type":"boolean","default":false},"builtin":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_detach_script", "Detach script", "Detach a script from the current patch.",
 	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
@@ -506,6 +506,14 @@ static json_t* simpleDocCall(Document* doc, const std::string& method, json_t* a
 }
 
 
+static json_t* simpleDocCallOwned(Document* doc, const std::string& method, json_t* args) {
+	json_t* r = simpleDocCall(doc, method, args);
+	if (args)
+		json_decref(args);
+	return r;
+}
+
+
 static json_t* panelDesignOpCall(Document* doc, json_t* args, const char* op, json_t* opArgs) {
 	json_t* a = json_object();
 	copyArg(a, args, "target");
@@ -595,7 +603,13 @@ static json_t* resolvePortForTool(Document* doc, int64_t moduleId, json_t* portA
 		return NULL;
 	}
 	if (json_is_integer(portArg)) {
-		*portIdOut = (int) json_integer_value(portArg);
+		int64_t v = json_integer_value(portArg);
+		if (v < 0 || v > 1000000) {
+			if (errOut)
+				*errOut = "Port index out of range";
+			return NULL;
+		}
+		*portIdOut = (int) v;
 		return json_boolean(true);
 	}
 	if (!json_is_string(portArg)) {
@@ -642,7 +656,7 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_set_view_mode") {
 		json_t* a = json_object();
 		copyArg(a, args, "mode");
-		return simpleDocCall(doc, "view.setMode", a);
+		return simpleDocCallOwned(doc, "view.setMode", a);
 	}
 	if (name == "rack_focus_subpatch") {
 		json_t* a = json_object();
@@ -650,7 +664,7 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* v = args ? json_object_get(args, "subpatchId") : NULL;
 		if (v)
 			json_object_set_new(a, "id", json_incref(v));
-		return simpleDocCall(doc, "subpatches.focus", a);
+		return simpleDocCallOwned(doc, "subpatches.focus", a);
 	}
 	if (name == "rack_fit_view") {
 		json_t* a = json_object();
@@ -661,7 +675,7 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_select_modules") {
 		json_t* a = json_object();
 		copyArg(a, args, "moduleIds");
-		return simpleDocCall(doc, "view.select", a);
+		return simpleDocCallOwned(doc, "view.select", a);
 	}
 	if (name == "rack_deselect_all") {
 		json_t* a = json_object();
@@ -694,18 +708,18 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_resolve_model") {
 		json_t* a = json_object();
 		copyArg(a, args, "query");
-		return simpleDocCall(doc, "models.resolve", a);
+		return simpleDocCallOwned(doc, "models.resolve", a);
 	}
 	if (name == "rack_list_modules") {
 		bool hasQuery = args && json_object_get(args, "query") && json_is_string(json_object_get(args, "query")) && *json_string_value(json_object_get(args, "query"));
 		json_t* a = json_object();
-		if (hasQuery) {
-			copyArg(a, args, "query");
-			return simpleDocCall(doc, "modules.find", a);
-		}
 		copyArg(a, args, "subpatchId");
 		copyArg(a, args, "deep");
-		return simpleDocCall(doc, "modules.list", a);
+		if (hasQuery) {
+			copyArg(a, args, "query");
+			return simpleDocCallOwned(doc, "modules.find", a);
+		}
+		return simpleDocCallOwned(doc, "modules.list", a);
 	}
 	if (name == "rack_get_module") {
 		int64_t moduleId = jsonInt(args, "moduleId", -1);
@@ -718,6 +732,7 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			return toolError(err);
 		}
 		json_t* params = callDocument(doc, "modules.params", a, &err);
+		json_t* ports = callDocument(doc, "ports.list", a, &err);
 		json_decref(a);
 		json_t* out = json_object();
 		json_object_set_new(out, "module", mod);
@@ -725,6 +740,10 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			json_object_set_new(out, "params", params);
 		else
 			json_object_set_new(out, "paramsError", json_string(err.c_str()));
+		if (ports)
+			json_object_set_new(out, "ports", ports);
+		else
+			json_object_set_new(out, "portsError", json_string(err.c_str()));
 		return toolPayload(out);
 	}
 	if (name == "rack_add_module") {
@@ -737,23 +756,23 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		copyArg(a, args, "nodalX");
 		copyArg(a, args, "nodalY");
 		copyArg(a, args, "subpatchId");
-		return simpleDocCall(doc, "modules.add", a);
+		return simpleDocCallOwned(doc, "modules.add", a);
 	}
 	if (name == "rack_remove_module") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
-		return simpleDocCall(doc, "modules.remove", a);
+		return simpleDocCallOwned(doc, "modules.remove", a);
 	}
 	if (name == "rack_get_param") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
 		copyArg(a, args, "param");
-		return simpleDocCall(doc, "modules.getParam", a);
+		return simpleDocCallOwned(doc, "modules.getParam", a);
 	}
 	if (name == "rack_list_params") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
-		return simpleDocCall(doc, "modules.params", a);
+		return simpleDocCallOwned(doc, "modules.params", a);
 	}
 	if (name == "rack_set_param") {
 		json_t* a = json_object();
@@ -761,13 +780,13 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		copyArg(a, args, "param");
 		copyArg(a, args, "value");
 		copyArg(a, args, "scaled");
-		return simpleDocCall(doc, "modules.setParam", a);
+		return simpleDocCallOwned(doc, "modules.setParam", a);
 	}
 	if (name == "rack_set_module_bypass") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
 		copyArg(a, args, "bypassed");
-		return simpleDocCall(doc, "modules.setBypass", a);
+		return simpleDocCallOwned(doc, "modules.setBypass", a);
 	}
 	if (name == "rack_move_module") {
 		int64_t id = jsonInt(args, "moduleId", -1);
@@ -835,12 +854,12 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_object_set_new(a, "inputId", json_integer(inPort));
 		copyArg(a, args, "color");
 		copyArg(a, args, "replace");
-		return simpleDocCall(doc, "cables.connect", a);
+		return simpleDocCallOwned(doc, "cables.connect", a);
 	}
 	if (name == "rack_disconnect_cable") {
 		json_t* a = json_object();
 		json_object_set_new(a, "cableId", json_integer(jsonInt(args, "cableId", -1)));
-		return simpleDocCall(doc, "cables.disconnect", a);
+		return simpleDocCallOwned(doc, "cables.disconnect", a);
 	}
 	if (name == "rack_disconnect_port") {
 		json_t* a = json_object();
@@ -850,7 +869,7 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			copyArg(a, args, "isInput");
 		else
 			json_object_set_new(a, "isInput", json_boolean(true));
-		return simpleDocCall(doc, "cables.disconnectPort", a);
+		return simpleDocCallOwned(doc, "cables.disconnectPort", a);
 	}
 	if (name == "rack_list_subpatches") {
 		json_t* a = json_object();
@@ -861,19 +880,19 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_get_subpatch") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
-		return simpleDocCall(doc, "subpatches.get", a);
+		return simpleDocCallOwned(doc, "subpatches.get", a);
 	}
 	if (name == "rack_group_modules") {
 		json_t* a = json_object();
 		copyArg(a, args, "moduleIds");
 		copyArg(a, args, "name");
 		copyArg(a, args, "parentId");
-		return simpleDocCall(doc, "subpatches.create", a);
+		return simpleDocCallOwned(doc, "subpatches.create", a);
 	}
 	if (name == "rack_ungroup_subpatch") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
-		return simpleDocCall(doc, "subpatches.ungroup", a);
+		return simpleDocCallOwned(doc, "subpatches.ungroup", a);
 	}
 	if (name == "rack_update_subpatch") {
 		int64_t id = jsonInt(args, "subpatchId", -1);
@@ -914,19 +933,19 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_decref(a);
 		json_t* getArgs = json_object();
 		json_object_set_new(getArgs, "id", json_integer(id));
-		return simpleDocCall(doc, "subpatches.get", getArgs);
+		return simpleDocCallOwned(doc, "subpatches.get", getArgs);
 	}
 	if (name == "rack_move_modules_to_subpatch") {
 		json_t* a = json_object();
 		copyArg(a, args, "moduleIds");
 		json_object_set_new(a, "subpatchId", json_integer(jsonInt(args, "subpatchId", 0)));
-		return simpleDocCall(doc, "subpatches.moveModules", a);
+		return simpleDocCallOwned(doc, "subpatches.moveModules", a);
 	}
 	if (name == "rack_list_virtual_ports") {
 		json_t* a = json_object();
 		if (args && json_object_get(args, "subpatchId"))
 			copyArg(a, args, "subpatchId");
-		return simpleDocCall(doc, "virtualPorts.list", a);
+		return simpleDocCallOwned(doc, "virtualPorts.list", a);
 	}
 	if (name == "rack_add_virtual_port") {
 		json_t* a = json_object();
@@ -938,25 +957,25 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		else
 			json_object_set_new(a, "isInput", json_boolean(true));
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "virtualPorts.add", a);
+		return simpleDocCallOwned(doc, "virtualPorts.add", a);
 	}
 	if (name == "rack_remove_virtual_port") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "virtualPortId", -1)));
-		return simpleDocCall(doc, "virtualPorts.remove", a);
+		return simpleDocCallOwned(doc, "virtualPorts.remove", a);
 	}
 	if (name == "rack_rename_virtual_port") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "virtualPortId", -1)));
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "virtualPorts.rename", a);
+		return simpleDocCallOwned(doc, "virtualPorts.rename", a);
 	}
 	if (name == "rack_add_virtual_port_target" || name == "rack_remove_virtual_port_target") {
 		json_t* a = json_object();
 		json_object_set_new(a, "virtualPortId", json_integer(jsonInt(args, "virtualPortId", -1)));
 		copyArg(a, args, "moduleId");
 		copyArg(a, args, "port");
-		return simpleDocCall(doc, name == "rack_add_virtual_port_target" ? "virtualPorts.addTarget" : "virtualPorts.removeTarget", a);
+		return simpleDocCallOwned(doc, name == "rack_add_virtual_port_target" ? "virtualPorts.addTarget" : "virtualPorts.removeTarget", a);
 	}
 	if (name == "rack_set_panel") {
 		json_t* a = json_object();
@@ -965,36 +984,36 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		copyArg(a, args, "source");
 		copyArg(a, args, "name");
 		copyArg(a, args, "hp");
-		return simpleDocCall(doc, "subpatches.setPanel", a);
+		return simpleDocCallOwned(doc, "subpatches.setPanel", a);
 	}
 	if (name == "rack_get_panel") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
-		return simpleDocCall(doc, "subpatches.getPanel", a);
+		return simpleDocCallOwned(doc, "subpatches.getPanel", a);
 	}
 	if (name == "rack_clear_panel") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
-		return simpleDocCall(doc, "subpatches.clearPanel", a);
+		return simpleDocCallOwned(doc, "subpatches.clearPanel", a);
 	}
 	if (name == "rack_set_panel_value") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
 		copyArg(a, args, "name");
 		copyArg(a, args, "value");
-		return simpleDocCall(doc, "subpatches.setPanelValue", a);
+		return simpleDocCallOwned(doc, "subpatches.setPanelValue", a);
 	}
 	if (name == "rack_get_panel_value") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "subpatches.getPanelValue", a);
+		return simpleDocCallOwned(doc, "subpatches.getPanelValue", a);
 	}
 	if (name == "rack_set_panel_hp") {
 		json_t* a = json_object();
 		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
 		copyArg(a, args, "hp");
-		return simpleDocCall(doc, "subpatches.setPanelHp", a);
+		return simpleDocCallOwned(doc, "subpatches.setPanelHp", a);
 	}
 	if (name == "rack_reload_panels") {
 		json_t* a = json_object();
@@ -1146,29 +1165,29 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
 		copyArg(a, args, "builtin");
-		return simpleDocCall(doc, "scripts.read", a);
+		return simpleDocCallOwned(doc, "scripts.read", a);
 	}
 	if (name == "rack_write_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
 		copyArg(a, args, "source");
-		return simpleDocCall(doc, "scripts.write", a);
+		return simpleDocCallOwned(doc, "scripts.write", a);
 	}
 	if (name == "rack_delete_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "scripts.remove", a);
+		return simpleDocCallOwned(doc, "scripts.remove", a);
 	}
 	if (name == "rack_rename_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "oldName", "old");
 		copyArg(a, args, "newName", "name");
-		return simpleDocCall(doc, "scripts.rename", a);
+		return simpleDocCallOwned(doc, "scripts.rename", a);
 	}
 	if (name == "rack_copy_example_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "scripts.copyExample", a);
+		return simpleDocCallOwned(doc, "scripts.copyExample", a);
 	}
 	if (name == "rack_list_attached_scripts") {
 		json_t* a = json_object();
@@ -1180,12 +1199,13 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
 		copyArg(a, args, "autorun");
-		return simpleDocCall(doc, "scripts.attach", a);
+		copyArg(a, args, "builtin");
+		return simpleDocCallOwned(doc, "scripts.attach", a);
 	}
 	if (name == "rack_detach_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
-		return simpleDocCall(doc, "scripts.detach", a);
+		return simpleDocCallOwned(doc, "scripts.detach", a);
 	}
 	if (name == "rack_list_script_api") {
 		if (!doc)
@@ -1319,6 +1339,14 @@ static json_t* rpcError(json_t* id, int code, const std::string& message, const 
 }
 
 
+static std::string dumpErrorCompact(json_t* id, int code, const std::string& message) {
+	json_t* err = rpcError(id, code, message);
+	std::string out = dumpJson(err, JSON_COMPACT);
+	json_decref(err);
+	return out;
+}
+
+
 static json_t* buildToolsList() {
 	json_t* arr = json_array();
 	for (const ToolSpec& spec : kTools) {
@@ -1399,12 +1427,18 @@ struct UiJob {
 };
 
 
+struct ConnectionThread {
+	std::thread thread;
+	std::shared_ptr<std::atomic<bool>> done;
+};
+
+
 struct McpServer::Internal {
 	Document* document = NULL;
 
 	// Listener / connection state (network thread side)
 	std::thread listenerThread;
-	std::vector<std::thread> connectionThreads;
+	std::vector<ConnectionThread> connectionThreads;
 	std::mutex connectionMutex;
 	std::vector<McpSocket> activeSockets;
 	std::atomic<bool> stop{false};
@@ -1413,6 +1447,7 @@ struct McpServer::Internal {
 	int port = 0;
 	int lastTriedPort = 0;
 	int lastWantedPort = -1;
+	double lastStartAttempt = 0.0;
 	std::string token;
 	std::string discoveryPath;
 	std::string lastPatchPath;
@@ -1459,7 +1494,7 @@ struct McpServer::Internal {
 		token = buf;
 	}
 
-	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag) {
+	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag, double deadline = 0.0) {
 		while (!stopFlag->load()) {
 			size_t nl = buffer->find('\n');
 			if (nl != std::string::npos) {
@@ -1481,10 +1516,18 @@ struct McpServer::Internal {
 				return "";
 #if defined ARCH_WIN
 			int err = WSAGetLastError();
-			if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK)
+			if (err == WSAEWOULDBLOCK || err == WSAETIMEDOUT) {
+				if (deadline > 0.0 && system::getTime() >= deadline)
+					return "";
 				continue;
+			}
 #else
-			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				if (deadline > 0.0 && system::getTime() >= deadline)
+					return "";
+				continue;
+			}
+			if (errno == EINTR)
 				continue;
 #endif
 			return "";
@@ -1530,13 +1573,14 @@ struct McpServer::Internal {
 #endif
 	}
 
-	void connectionLoop(McpSocket sock) {
+	void connectionLoop(McpSocket sock, std::shared_ptr<std::atomic<bool>> done) {
 		connectionCount.fetch_add(1);
 		setupClientSocket(sock);
 		std::string buffer;
 		bool authed = false;
+		double authDeadline = system::getTime() + 5.0;
 		while (!stop.load()) {
-			std::string line = readLineFromSocket(sock, &buffer, &stop);
+			std::string line = readLineFromSocket(sock, &buffer, &stop, authed ? 0.0 : authDeadline);
 			if (line.empty())
 				break;
 			if (!authed) {
@@ -1560,52 +1604,44 @@ struct McpServer::Internal {
 			requestCount.fetch_add(1, std::memory_order_relaxed);
 			json_t* req = parseJsonText(line.c_str());
 			if (!req) {
-				std::string err = dumpJson(rpcError(NULL, -32700, "Parse error"), JSON_COMPACT) + "\n";
+				std::string err = dumpErrorCompact(NULL, -32700, "Parse error") + "\n";
 				if (!sendAll(sock, err))
 					break;
 				continue;
 			}
-			bool expectResponse = false;
-			if (json_is_object(req))
-				expectResponse = json_object_get(req, "id") != NULL;
-			else if (json_is_array(req)) {
-				// JSON-RPC batch: respond if at least one item has an id.
-				size_t n = json_array_size(req);
-				for (size_t i = 0; i < n && !expectResponse; i++) {
-					json_t* item = json_array_get(req, i);
-					if (item && json_is_object(item) && json_object_get(item, "id"))
-						expectResponse = true;
-				}
-			}
 			std::shared_ptr<UiJob> job(new UiJob());
 			job->request = req;
-			job->hasResponse = expectResponse;
+			job->hasResponse = true;
 			{
 				std::lock_guard<std::mutex> lock(queueMutex);
 				jobs.push_back(job);
 			}
-			if (!expectResponse)
-				continue;
 			std::unique_lock<std::mutex> jl(job->mutex);
 			job->cv.wait(jl, [&]() { return job->done || stop.load(); });
 			if (!job->done)
 				break;
+			if (!job->hasResponse)
+				continue;
 			std::string out = job->response;
 			if (out.empty())
-				out = dumpJson(rpcError(NULL, -32603, "Internal error"), JSON_COMPACT);
+				out = dumpErrorCompact(NULL, -32603, "Internal error");
 			out += "\n";
 			if (!sendAll(sock, out))
 				break;
 		}
-		std::lock_guard<std::mutex> lock(connectionMutex);
-		for (auto it = activeSockets.begin(); it != activeSockets.end(); ++it) {
-			if (*it == sock) {
-				activeSockets.erase(it);
-				break;
+		{
+			std::lock_guard<std::mutex> lock(connectionMutex);
+			for (auto it = activeSockets.begin(); it != activeSockets.end(); ++it) {
+				if (*it == sock) {
+					activeSockets.erase(it);
+					break;
+				}
 			}
 		}
 		mcpCloseSocket(sock);
 		connectionCount.fetch_sub(1);
+		if (done)
+			done->store(true);
 	}
 
 	void listenerLoop() {
@@ -1636,11 +1672,35 @@ struct McpServer::Internal {
 			McpSocket client = accept(listenSocket, (struct sockaddr*) &clientAddr, &clientLen);
 			if (client == kInvalidMcpSocket)
 				continue;
+			std::vector<ConnectionThread> finished;
+			bool accepted = false;
 			{
 				std::lock_guard<std::mutex> lock(connectionMutex);
-				activeSockets.push_back(client);
-				connectionThreads.emplace_back([this, client]() { connectionLoop(client); });
+				for (auto it = connectionThreads.begin(); it != connectionThreads.end();) {
+					if (it->done && it->done->load()) {
+						finished.push_back(std::move(*it));
+						it = connectionThreads.erase(it);
+					}
+					else {
+						++it;
+					}
+				}
+				if (connectionCount.load() < 64 && connectionThreads.size() < 64) {
+					activeSockets.push_back(client);
+					std::shared_ptr<std::atomic<bool>> done(new std::atomic<bool>(false));
+					ConnectionThread ct;
+					ct.done = done;
+					ct.thread = std::thread([this, client, done]() { connectionLoop(client, done); });
+					connectionThreads.push_back(std::move(ct));
+					accepted = true;
+				}
 			}
+			for (auto& ct : finished) {
+				if (ct.thread.joinable())
+					ct.thread.join();
+			}
+			if (!accepted)
+				mcpCloseSocket(client);
 		}
 	}
 
@@ -1657,6 +1717,8 @@ struct McpServer::Internal {
 		int attempts = wantedPort > 0 ? 32 : 1;
 		for (int i = 0; i < attempts; i++) {
 			int p = first == 0 ? 0 : first + i;
+			if (p < 0 || p > 65535)
+				break;
 			McpSocket s = socket(AF_INET, SOCK_STREAM, 0);
 			if (s == kInvalidMcpSocket)
 				return kInvalidMcpSocket;
@@ -1719,23 +1781,10 @@ struct McpServer::Internal {
 					continue;
 				std::lock_guard<std::mutex> jl(job->mutex);
 				job->hasResponse = true;
-				job->response = dumpJson(rpcError(job->request ? json_object_get(job->request, "id") : NULL, -32000, "Server stopping"), JSON_COMPACT);
+				job->response = dumpErrorCompact(job->request ? json_object_get(job->request, "id") : NULL, -32000, "Server stopping");
 				job->done = true;
 				job->cv.notify_all();
 			}
-			jobs.clear();
-		}
-		std::vector<std::thread> threads;
-		{
-			std::lock_guard<std::mutex> lock(connectionMutex);
-			threads.swap(connectionThreads);
-		}
-		for (auto& t : threads) {
-			if (t.joinable())
-				t.join();
-		}
-		{
-			std::lock_guard<std::mutex> lock(queueMutex);
 			for (auto& job : jobs) {
 				if (job && job->request) {
 					json_decref(job->request);
@@ -1743,6 +1792,15 @@ struct McpServer::Internal {
 				}
 			}
 			jobs.clear();
+		}
+		std::vector<ConnectionThread> threads;
+		{
+			std::lock_guard<std::mutex> lock(connectionMutex);
+			threads.swap(connectionThreads);
+		}
+		for (auto& ct : threads) {
+			if (ct.thread.joinable())
+				ct.thread.join();
 		}
 		running.store(false);
 		port = 0;
@@ -1809,6 +1867,7 @@ struct McpServer::Internal {
 	bool startServer(int wantedPort) {
 		stopServer();
 		stop.store(false);
+		token.clear();
 		ensureToken();
 		int actual = 0;
 		McpSocket s = bindLoopback(wantedPort, &actual);
@@ -1868,8 +1927,6 @@ struct McpServer::Internal {
 		const char* method = jsonStr(req, "method", NULL);
 		json_t* params = json_object_get(req, "params");
 		if (!method) {
-			if (!id)
-				return false;
 			if (responseOut)
 				*responseOut = rpcError(id, -32600, "Invalid Request");
 			return true;
@@ -2001,9 +2058,11 @@ struct McpServer::Internal {
 			}
 			else if (uri == "rack://scripts") {
 				json_object_set_new(content, "mimeType", json_string("application/json"));
-				json_t* list = scriptrepo::list();
-				json_object_set_new(content, "text", json_string(dumpJson(list).c_str()));
-				json_decref(list);
+				json_t* out = json_object();
+				json_object_set_new(out, "scripts", scriptrepo::list());
+				json_object_set_new(out, "attached", document ? document->attachedScriptsJson() : json_array());
+				json_object_set_new(content, "text", json_string(dumpJson(out).c_str()));
+				json_decref(out);
 			}
 			else if (uri == "rack://guide") {
 				json_object_set_new(content, "mimeType", json_string("text/markdown"));
@@ -2126,10 +2185,15 @@ struct McpServer::Internal {
 	bool processRequestLine(json_t* parsed, std::string* responseOut) {
 		if (!parsed) {
 			if (responseOut)
-				*responseOut = dumpJson(rpcError(NULL, -32700, "Parse error"), JSON_COMPACT);
+				*responseOut = dumpErrorCompact(NULL, -32700, "Parse error");
 			return true;
 		}
 		if (json_is_array(parsed)) {
+			if (json_array_size(parsed) == 0) {
+				if (responseOut)
+					*responseOut = dumpErrorCompact(NULL, -32600, "Invalid Request");
+				return true;
+			}
 			json_t* responses = json_array();
 			size_t n = json_array_size(parsed);
 			for (size_t i = 0; i < n; i++) {
@@ -2257,14 +2321,20 @@ void McpServer::step() {
 	}
 	if (!in.running.load() || in.lastWantedPort != wantFixedPort) {
 		// Only restart when not running or the requested port changed since last start.
+		double now = system::getTime();
 		if (!in.running.load()) {
-			in.lastWantedPort = wantFixedPort;
-			if (!in.startServer(wantFixedPort))
-				WARN("Rack MCP: %s", in.getError().c_str());
+			bool due = in.lastWantedPort != wantFixedPort || now - in.lastStartAttempt >= 5.0;
+			if (due) {
+				in.lastWantedPort = wantFixedPort;
+				in.lastStartAttempt = now;
+				if (!in.startServer(wantFixedPort))
+					WARN("Rack MCP: %s", in.getError().c_str());
+			}
 		}
 		else if (in.lastWantedPort != wantFixedPort) {
 			in.stopServer();
 			in.lastWantedPort = wantFixedPort;
+			in.lastStartAttempt = now;
 			if (!in.startServer(wantFixedPort))
 				WARN("Rack MCP: %s", in.getError().c_str());
 		}
@@ -2293,24 +2363,9 @@ void McpServer::step() {
 		if (!job)
 			continue;
 		std::string response;
-		bool hasResponse = false;
-		bool isBatchWithIds = false;
-		if (job->request && json_is_array(job->request)) {
-			size_t n = json_array_size(job->request);
-			for (size_t i = 0; i < n && !isBatchWithIds; i++) {
-				json_t* item = json_array_get(job->request, i);
-				if (item && json_is_object(item) && json_object_get(item, "id"))
-					isBatchWithIds = true;
-			}
-			hasResponse = isBatchWithIds;
-		}
-		else if (job->request && json_is_object(job->request)) {
-			hasResponse = json_object_get(job->request, "id") != NULL;
-		}
-		// processRequestLine already builds responses for requests and skips notifications.
+		// processRequestLine builds responses for requests/errors and skips notifications.
 		bool produced = in.processRequestLine(job->request, &response);
-		if (!produced)
-			hasResponse = false;
+		bool hasResponse = produced;
 		if (job->request)
 			json_decref(job->request);
 		job->request = NULL;

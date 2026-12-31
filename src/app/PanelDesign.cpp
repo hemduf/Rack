@@ -59,6 +59,29 @@ static bool finiteNum(json_t* obj, const char* key, double* out, double fallback
 	return true;
 }
 
+struct JsonHolder {
+	json_t* p;
+	JsonHolder(json_t* value = NULL) : p(value) {}
+	~JsonHolder() {
+		if (p)
+			json_decref(p);
+	}
+	json_t* get() const { return p; }
+	json_t* release() {
+		json_t* result = p;
+		p = NULL;
+		return result;
+	}
+};
+
+static bool hasControlChar(const std::string& s) {
+	for (unsigned char c : s) {
+		if (c < 0x20 || c == 0x7F)
+			return true;
+	}
+	return false;
+}
+
 static std::string fmtNum(double v) {
 	if (!std::isfinite(v))
 		v = 0.0;
@@ -268,16 +291,23 @@ static bool validateBindings(json_t* array, const std::string& owner, std::strin
 				*error = owner + ": binding module/param too long";
 			return false;
 		}
-		double v;
-		if (finiteNum(b, "min", &v) && (v < -1000000.0 || v > 1000000.0)) {
-			if (error)
-				*error = owner + ": binding min out of range";
-			return false;
+		json_t* minJ = json_object_get(b, "min");
+		if (minJ) {
+			if (!json_is_number(minJ) || !std::isfinite(json_number_value(minJ)) ||
+			    json_number_value(minJ) < 0.0 || json_number_value(minJ) > 1.0) {
+				if (error)
+					*error = owner + ": binding min must be 0..1";
+				return false;
+			}
 		}
-		if (finiteNum(b, "max", &v) && (v < -1000000.0 || v > 1000000.0)) {
-			if (error)
-				*error = owner + ": binding max out of range";
-			return false;
+		json_t* maxJ = json_object_get(b, "max");
+		if (maxJ) {
+			if (!json_is_number(maxJ) || !std::isfinite(json_number_value(maxJ)) ||
+			    json_number_value(maxJ) < 0.0 || json_number_value(maxJ) > 1.0) {
+				if (error)
+					*error = owner + ": binding max must be 0..1";
+				return false;
+			}
 		}
 		json_t* midJ = json_object_get(b, "moduleId");
 		if (midJ && !json_is_integer(midJ)) {
@@ -328,7 +358,7 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 			if (!m || !json_is_object(m))
 				return fail("Macro must be an object");
 			std::string name = getStr(m, "name");
-			if (name.empty() || name.size() > 64)
+			if (name.empty() || name.size() > 64 || hasControlChar(name))
 				return fail("Macro name must be 1..64 characters");
 			if (macroNames.count(name))
 				return fail("Duplicate macro name: " + name);
@@ -341,31 +371,36 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 				return fail(err);
 		}
 	}
-	// Views/components
+	// Views: validate structure/names first so viewTarget references can be checked.
 	json_t* views = json_object_get(design, "views");
 	if (!views || !json_is_array(views) || json_array_size(views) == 0)
 		return fail("Design needs at least one view");
 	if (json_array_size(views) > (size_t) kMaxViews)
 		return fail("Too many views (max 16)");
 	std::set<std::string> viewNames;
-	std::set<std::string> componentNames;
-	int total = 0;
 	size_t vi;
 	json_t* v;
 	json_array_foreach(views, vi, v) {
 		if (!v || !json_is_object(v))
 			return fail("View must be an object");
 		std::string viewName = getStr(v, "name");
-		if (viewName.empty() || viewName.size() > 64)
+		if (viewName.empty() || viewName.size() > 64 || hasControlChar(viewName))
 			return fail("View name must be 1..64 characters");
 		if (viewNames.count(viewName))
 			return fail("Duplicate view name: " + viewName);
 		viewNames.insert(viewName);
 		json_t* comps = json_object_get(v, "components");
+		if (comps && !json_is_array(comps))
+			return fail("View " + viewName + ": components must be an array");
+	}
+	// Components
+	std::set<std::string> componentNames;
+	int total = 0;
+	json_array_foreach(views, vi, v) {
+		std::string viewName = getStr(v, "name");
+		json_t* comps = json_object_get(v, "components");
 		if (!comps)
 			continue;
-		if (!json_is_array(comps))
-			return fail("View " + viewName + ": components must be an array");
 		size_t ci;
 		json_t* c;
 		json_array_foreach(comps, ci, c) {
@@ -375,7 +410,7 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 			if (total > kMaxComponents)
 				return fail("Too many components (max 256)");
 			std::string name = getStr(c, "name");
-			if (name.empty() || name.size() > 64)
+			if (name.empty() || name.size() > 64 || hasControlChar(name))
 				return fail("Component name must be 1..64 characters");
 			if (componentNames.count(name))
 				return fail("Duplicate component name: " + name);
@@ -385,8 +420,16 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 				return fail("Component " + name + ": invalid kind '" + kind + "'");
 			if (getStr(c, "label").size() > 256 || getStr(c, "color").size() > 64 || getStr(c, "background").size() > 64)
 				return fail("Component " + name + ": text/color too long");
-			if (getStr(c, "macro").size() > 64 || getStr(c, "viewTarget").size() > 64)
-				return fail("Component " + name + ": macro/viewTarget too long");
+			std::string macroName = getStr(c, "macro");
+			if (macroName.size() > 64 || hasControlChar(macroName))
+				return fail("Component " + name + ": macro reference too long");
+			if (!macroName.empty() && !macroNames.count(macroName))
+				return fail("Component " + name + ": unknown macro '" + macroName + "'");
+			std::string viewTarget = getStr(c, "viewTarget");
+			if (viewTarget.size() > 64 || hasControlChar(viewTarget))
+				return fail("Component " + name + ": view target too long");
+			if (!viewTarget.empty() && !viewNames.count(viewTarget))
+				return fail("Component " + name + ": unknown view target '" + viewTarget + "'");
 			double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
 			if (!std::isfinite(getNum(c, "x", 0.0)) || !std::isfinite(getNum(c, "y", 0.0)) ||
 			    !std::isfinite(getNum(c, "w", 0.0)) || !std::isfinite(getNum(c, "h", 0.0)))
@@ -420,9 +463,8 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 			std::string err;
 			if (!validateBindings(json_object_get(c, "bindings"), "Component " + name, &err))
 				return fail(err);
-			if (!json_object_get(c, "visible") || json_is_boolean(json_object_get(c, "visible")) || json_is_number(json_object_get(c, "visible")))
-				;
-			else
+			json_t* visJ = json_object_get(c, "visible");
+			if (visJ && !json_is_boolean(visJ) && !json_is_number(visJ))
 				return fail("Component " + name + ": visible must be boolean");
 		}
 	}
@@ -495,6 +537,20 @@ std::string generateScript(json_t* design, bool presentation) {
 	if (presentation) {
 		double cw = getNum(design, "canvasWidth", 1024.0);
 		double ch = getNum(design, "canvasHeight", 720.0);
+		out = "// Generated by Rack panel designer. Edit visually in the Panel Designer;\n";
+		out += "// the design JSON is stored in the patch and regenerates this script.\n\n";
+		out += "double __rackPanelClamp(double v, double lo, double hi) {\n";
+		out += "    if (v < lo) return lo;\n";
+		out += "    if (v > hi) return hi;\n";
+		out += "    return v;\n";
+		out += "}\n\n";
+		out += "void buildPanel(Panel@ p) {\n";
+		if (!title.empty())
+			out += "    p.title = " + asQuote(title) + ";\n";
+		if (!bg.empty())
+			out += "    p.background = " + asQuote(bg) + ";\n";
+		if (!accent.empty())
+			out += "    p.accent = " + asQuote(accent) + ";\n";
 		out += "    // Uniform scale from the design canvas to the presentation surface.\n";
 		out += "    double designW = " + fmtNum(cw) + ";\n";
 		out += "    double designH = " + fmtNum(ch) + ";\n";
@@ -512,6 +568,11 @@ std::string generateScript(json_t* design, bool presentation) {
 	auto X = [&](double x) { return presentation ? ("ox + " + fmtNum(x) + " * scale") : fmtNum(x); };
 	auto Y = [&](double y) { return presentation ? ("oy + " + fmtNum(y) + " * scale") : fmtNum(y); };
 	auto L = [&](double v) { return presentation ? ("(" + fmtNum(v) + " * scale)") : fmtNum(v); };
+	auto LClamp = [&](double v, double lo, double hi) {
+		if (!presentation)
+			return fmtNum(v);
+		return std::string("__rackPanelClamp(") + fmtNum(v) + " * scale, " + fmtNum(lo) + ", " + fmtNum(hi) + ")";
+	};
 
 	out += "\n    // Macros\n";
 	std::map<std::string, std::string> macroVars;
@@ -556,7 +617,12 @@ std::string generateScript(json_t* design, bool presentation) {
 			std::string viewName = getStr(v, "name");
 			if (viewName.empty())
 				continue;
-			out += "\n    // View: " + viewName + "\n";
+			std::string commentName = viewName;
+			for (char& ch : commentName) {
+				if ((unsigned char) ch < 0x20 || ch == 0x7F)
+					ch = ' ';
+			}
+			out += "\n    // View: " + commentName + "\n";
 			out += "    p.setView(" + asQuote(viewName) + ");\n";
 			json_t* comps = json_object_get(v, "components");
 			if (!comps || !json_is_array(comps))
@@ -581,39 +647,40 @@ std::string generateScript(json_t* design, bool presentation) {
 				std::string var = "c" + std::to_string(ciCounter++);
 				if (kind == "knob") {
 					double r = std::max(3.0, std::min(200.0, std::min(w, h) * 0.5));
-					out += "    Component@ " + var + " = p.addKnob(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(r) + ");\n";
+					out += "    Component@ " + var + " = p.addKnob(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(r, 3.0, 200.0) + ");\n";
 				}
 				else if (kind == "led") {
 					double r = std::max(2.0, std::min(100.0, std::min(w, h) * 0.5));
-					out += "    Component@ " + var + " = p.addLed(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(r) + ");\n";
+					out += "    Component@ " + var + " = p.addLed(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(r, 2.0, 100.0) + ");\n";
 				}
 				else if (kind == "slider") {
-					out += "    Component@ " + var + " = p.addSlider(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ", " + (getBoolVal(c, "horizontal") ? "true" : "false") + ");\n";
+					out += "    Component@ " + var + " = p.addSlider(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + (getBoolVal(c, "horizontal") ? "true" : "false") + ");\n";
 				}
 				else if (kind == "button") {
-					out += "    Component@ " + var + " = p.addButton(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ");\n";
+					out += "    Component@ " + var + " = p.addButton(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				else if (kind == "toggle") {
-					out += "    Component@ " + var + " = p.addToggle(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ");\n";
+					out += "    Component@ " + var + " = p.addToggle(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				else if (kind == "label") {
-					out += "    Component@ " + var + " = p.addLabel(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(fontSize) + ", " + asQuote(getStr(c, "color")) + ");\n";
+					out += "    Component@ " + var + " = p.addLabel(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(fontSize, 4.0, 128.0) + ", " + asQuote(getStr(c, "color")) + ");\n";
 				}
 				else if (kind == "meter") {
-					out += "    Component@ " + var + " = p.addMeter(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ", " + asQuote(getStr(c, "color")) + ");\n";
+					out += "    Component@ " + var + " = p.addMeter(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + asQuote(getStr(c, "color")) + ");\n";
 				}
 				else if (kind == "display") {
-					out += "    Component@ " + var + " = p.addDisplay(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ");\n";
+					out += "    Component@ " + var + " = p.addDisplay(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				else {
-					out += "    Component@ " + var + " = p.addCustom(" + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + L(w) + ", " + L(h) + ");\n";
+					out += "    Component@ " + var + " = p.addCustom(" + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				out += "    if (" + var + " !is null) {\n";
+				out += "        " + var + ".name = " + asQuote(name) + ";\n";
 				if (kind != "label") {
 					out += "        " + var + ".value = " + fmtNum(value) + ";\n";
-					out += "        " + var + ".visible = " + (getBoolVal(c, "visible", true) ? "true" : "false") + ";\n";
-					out += "        " + var + ".enabled = " + (getBoolVal(c, "enabled", true) ? "true" : "false") + ";\n";
 				}
+				out += "        " + var + ".visible = " + (getBoolVal(c, "visible", true) ? "true" : "false") + ";\n";
+				out += "        " + var + ".enabled = " + (getBoolVal(c, "enabled", true) ? "true" : "false") + ";\n";
 				std::string color = getStr(c, "color");
 				std::string bgColor = getStr(c, "background");
 				if (!color.empty() && kind != "label" && kind != "meter")
@@ -808,14 +875,14 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 	};
 
 	// Save a copy for rollback if post-validation fails.
-	json_t* backup = cloneJson(design);
+	JsonHolder backup(cloneJson(design));
 	auto rollback = [&]() {
-		if (!backup)
+		if (!backup.get())
 			return;
 		json_object_clear(design);
 		const char* key;
 		json_t* value;
-		json_object_foreach(backup, key, value)
+		json_object_foreach(backup.get(), key, value)
 			json_object_set(design, key, value);
 	};
 	auto finish = [&](json_t* result, bool validateAfter = true) -> bool {
@@ -823,8 +890,8 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 			std::string verr;
 			if (!validate(design, presentation, hpFallback, &verr)) {
 				rollback();
-				if (backup)
-					json_decref(backup);
+				if (result)
+					json_decref(result);
 				return fail(verr.empty() ? "Invalid panel design" : verr);
 			}
 		}
@@ -834,8 +901,6 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 		else if (result) {
 			json_decref(result);
 		}
-		if (backup)
-			json_decref(backup);
 		return true;
 	};
 
@@ -1178,8 +1243,6 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 			json_object_set_new(design, "canvasHeight", json_real(val));
 		return finish(json_deep_copy(design));
 	}
-	if (backup)
-		json_decref(backup);
 	return fail("Unknown design operation: " + op);
 }
 

@@ -41,6 +41,7 @@
 	#include <arpa/inet.h>
 	#include <unistd.h>
 	#include <errno.h>
+	#include <poll.h>
 	typedef int Socket;
 	static const Socket kInvalidSocket = -1;
 	static void closeSocket(Socket s) { if (s >= 0) ::close(s); }
@@ -213,9 +214,13 @@ static bool readLine(Socket s, std::string* buffer, std::string* lineOut) {
 			return false;
 #if defined(_WIN32)
 		int err = WSAGetLastError();
-		if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) continue;
+		if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK)
+			return false;
 #else
-		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			return false;
+		if (errno == EINTR)
+			continue;
 #endif
 		return false;
 	}
@@ -438,9 +443,109 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 
+#if !defined(_WIN32)
+	// Single-threaded poll loop: stdin <-> socket with line forwarding and reconnect.
+	auto emitSocketLines = [&](std::string* buffer) {
+		while (true) {
+			size_t nl = buffer->find('\n');
+			if (nl == std::string::npos)
+				break;
+			std::string line = buffer->substr(0, nl);
+			buffer->erase(0, nl + 1);
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.empty())
+				continue;
+			std::fwrite(line.data(), 1, line.size(), stdout);
+			std::fputc('\n', stdout);
+			std::fflush(stdout);
+		}
+	};
+	std::string inBuffer;
+	bool stdinEof = false;
+	while (true) {
+		struct pollfd fds[2];
+		int nfds = 0;
+		if (!stdinEof)
+			fds[nfds++] = {0, POLLIN, 0};
+		int sockIdx = nfds;
+		fds[nfds++] = {sock, POLLIN, 0};
+		int pr = poll(fds, (nfds_t) nfds, -1);
+		if (pr < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		bool socketClosed = false;
+		if (!stdinEof && (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+			char buf[4096];
+			ssize_t n = read(0, buf, sizeof(buf));
+			if (n > 0) {
+				if (!sendAll(sock, std::string(buf, (size_t) n)))
+					socketClosed = true;
+			}
+			else if (n == 0) {
+				stdinEof = true;
+				break;
+			}
+			else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+				stdinEof = true;
+				break;
+			}
+		}
+		if (!socketClosed && (fds[sockIdx].revents & (POLLIN | POLLHUP | POLLERR))) {
+			char buf[4096];
+			ssize_t n = recv(sock, buf, sizeof(buf), 0);
+			if (n > 0) {
+				inBuffer.append(buf, (size_t) n);
+				if (inBuffer.size() > 32u * 1024u * 1024u)
+					break;
+				emitSocketLines(&inBuffer);
+			}
+			else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+				socketClosed = true;
+			}
+		}
+		if (!socketClosed)
+			continue;
+		if (stdinEof)
+			break;
+		// Rack went away (restart/crash): close and try to rediscover/reconnect.
+		closeSocket(sock);
+		sock = kInvalidSocket;
+		auto reconnectDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(waitMs, 15000));
+		std::string reconnectError = "Rack MCP connection closed";
+		bool reconnected = false;
+		while (std::chrono::steady_clock::now() < reconnectDeadline) {
+			Endpoint ep;
+			std::string err;
+			if (loadEndpoint(discoveryPath, &ep, &err)) {
+				sock = connectTo(ep, discoveryPath, &err);
+				if (sock != kInvalidSocket) {
+					reconnected = true;
+					break;
+				}
+				reconnectError = err;
+			}
+			else {
+				reconnectError = err;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		}
+		if (!reconnected) {
+			std::fprintf(stderr, "rack-mcp: %s\n", reconnectError.c_str());
+			return 1;
+		}
+		inBuffer.clear();
+	}
+	if (sock != kInvalidSocket) {
+		shutdownSocket(sock);
+		closeSocket(sock);
+	}
+	return 0;
+#else
 	std::atomic<bool> closed{false};
 	std::mutex sendMutex;
-
 	std::thread stdinThread([&]() {
 		std::string line;
 		while (!closed.load() && std::getline(std::cin, line)) {
@@ -473,4 +578,5 @@ int main(int argc, char** argv) {
 	shutdownSocket(sock);
 	closeSocket(sock);
 	return 0;
+#endif
 }

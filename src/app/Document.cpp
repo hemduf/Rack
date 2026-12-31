@@ -107,8 +107,11 @@ Document::Document() {
 Document::~Document() {
 	if (internal->mcp)
 		delete internal->mcp;
-	if (internal->panels)
-		delete internal->panels;
+	if (internal->panels) {
+		panel::Manager* panels = internal->panels;
+		internal->panels = NULL;
+		delete panels;
+	}
 	if (internal->runtime)
 		delete internal->runtime;
 	delete internal;
@@ -544,6 +547,7 @@ void Document::patchToJson(json_t* rootJ) {
 
 void Document::patchFromJson(json_t* rootJ) {
 	presentationSetActive(false);
+	panelDesignerClose();
 	clearAttachedScripts();
 	if (internal->panels)
 		internal->panels->clear();
@@ -1223,11 +1227,23 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!argString(args, "query", &query, true))
 			return fail("modules.find requires query");
 		std::string q = lower(query);
+		bool filterSub = args && json_object_get(args, "subpatchId") && json_is_integer(json_object_get(args, "subpatchId"));
+		int64_t filterId = filterSub ? json_integer_value(json_object_get(args, "subpatchId")) : 0;
+		bool deep = getBool(args, "deep", false);
 		json_t* arr = json_array();
 		for (ModuleWidget* mw : rack->getModules()) {
 			if (!mw || !mw->module)
 				continue;
 			engine::Module* m = mw->module;
+			if (filterSub) {
+				if (deep) {
+					if (!subpatch::isModuleInSubtree(sm, m->id, filterId))
+						continue;
+				}
+				else if (subpatch::moduleParent(sm, m->id) != filterId) {
+					continue;
+				}
+			}
 			std::string hay = lower(m->model ? m->model->getFullName() + " " + m->model->slug + " " + (m->model->plugin ? m->model->plugin->slug : "") : "");
 			if (hay.find(q) != std::string::npos)
 				json_array_append_new(arr, moduleJson(m));
@@ -1542,11 +1558,11 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return fail("cables.connect requires outputId");
 		if (!argInt(args, "inputId", &inId64, false) && !argInt(args, "inputPort", &inId64, false))
 			return fail("cables.connect requires inputId");
-		int outId = (int) outId64, inId = (int) inId64;
-		if (outId < 0 || outId >= (int) outMod->outputs.size())
+		if (outId64 < 0 || outId64 >= (int64_t) outMod->outputs.size())
 			return fail("Output port index out of range");
-		if (inId < 0 || inId >= (int) inMod->inputs.size())
+		if (inId64 < 0 || inId64 >= (int64_t) inMod->inputs.size())
 			return fail("Input port index out of range");
+		int outId = (int) outId64, inId = (int) inId64;
 		bool replace = getBool(args, "replace", true);
 		if (replace) {
 			for (CableWidget* cw : rack->getCompleteCables()) {
@@ -1814,6 +1830,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return fail(string::f("Subpatch %lld not found", (long long) id));
 		if (it->second.panelSource.empty() && it->second.panelValues.empty())
 			return succeed(subpatchJson(sm, it->second));
+		bool dPres = false;
+		int64_t dId = 0;
+		if (panelDesignerGetTarget(&dPres, &dId) && !dPres && dId == id)
+			panelDesignerClose();
 		json_t* beforeJ = subpatch::snapshot(sm);
 		it->second.panelSource.clear();
 		it->second.panelDesign.clear();
@@ -2228,6 +2248,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		return succeed(json_boolean(true));
 	}
 	if (method == "presentation.clear") {
+		bool dPres = false;
+		int64_t dId = 0;
+		if (panelDesignerGetTarget(&dPres, &dId) && dPres)
+			panelDesignerClose();
 		subpatch::Info before = internal->presentation;
 		if (!internal->presentation.panelSource.empty() || !internal->presentation.panelValues.empty()) {
 			internal->presentation = subpatch::Info();
@@ -2375,15 +2399,8 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		}
 		std::string designStr = paneldesign::serialize(design);
 		if (presentation) {
-			PresentationSnapshotAction* act = NULL;
 			subpatch::Info before = *info;
-			if (APP && APP->history) {
-				act = new PresentationSnapshotAction;
-				act->doc = this;
-				act->before = before;
-				act->before.panelDesign = info->panelDesign;
-				act->name = "update presentation design";
-			}
+			PresentationSnapshotAction* act = NULL;
 			if (name.size() > 256)
 				info->panelName = name.substr(0, 256);
 			else if (!name.empty())
@@ -2392,6 +2409,18 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 				info->panelName = "presentation.as";
 			info->panelSource = source;
 			info->panelDesign = designStr;
+			bool changed = before.panelName != info->panelName || before.panelSource != info->panelSource ||
+			               before.panelDesign != info->panelDesign || before.panelValues != info->panelValues ||
+			               before.panelHp != info->panelHp;
+			if (!changed)
+				return true;
+			if (APP && APP->history) {
+				act = new PresentationSnapshotAction;
+				act->doc = this;
+				act->before = before;
+				act->before.panelDesign = before.panelDesign;
+				act->name = "update presentation design";
+			}
 			if (internal->panels)
 				internal->panels->reloadPanel(0);
 			if (act) {
@@ -2501,6 +2530,11 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!argString(args, "op", &op, true) || op.empty())
 			return fail("design.op requires op");
 		json_t* opArgs = args ? json_object_get(args, "args") : NULL;
+		json_t* emptyOpArgs = NULL;
+		if (!opArgs || !json_is_object(opArgs)) {
+			emptyOpArgs = json_object();
+			opArgs = emptyOpArgs;
+		}
 		json_t* design = NULL;
 		if (!info->panelDesign.empty()) {
 			json_error_t jerr;
@@ -2518,7 +2552,9 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		}
 		json_t* opRes = NULL;
 		std::string oerr;
-		bool okOp = paneldesign::applyOperation(design, presentation, info->panelHp > 0 ? info->panelHp : 12, op, opArgs ? opArgs : json_object(), &opRes, &oerr);
+		bool okOp = paneldesign::applyOperation(design, presentation, info->panelHp > 0 ? info->panelHp : 12, op, opArgs, &opRes, &oerr);
+		if (emptyOpArgs)
+			json_decref(emptyOpArgs);
 		if (!okOp) {
 			json_decref(design);
 			if (opRes) json_decref(opRes);

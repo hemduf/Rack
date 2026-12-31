@@ -204,12 +204,14 @@ void RackInstance::prepare(double sampleRate, int maxBlockSize) {
 void RackInstance::setActive(bool active) {
 	active_ = active;
 	if (!active_) {
+		std::lock_guard<std::mutex> lock(midiOutMutex_);
 		blockFrames_ = 0;
 		midiOutCount_.store(0);
 	}
 }
 
 void RackInstance::prepareBlock(int frames) {
+	std::lock_guard<std::mutex> lock(midiOutMutex_);
 	blockStartFrame_ = context_ && context_->engine ? context_->engine->getFrame() : 0;
 	blockFrames_ = active_ ? std::max(0, frames) : 0;
 	midiOutCount_.store(0);
@@ -284,19 +286,23 @@ int RackInstance::midiOutputCount() const {
 }
 
 bool RackInstance::getMidiOutput(int index, MidiOutputEvent* event) const {
-	if (!event || index < 0 || index >= midiOutputCount())
+	if (!event || index < 0)
+		return false;
+	std::lock_guard<std::mutex> lock(midiOutMutex_);
+	int count = std::min(midiOutCount_.load(), kMaxMidiOutEvents);
+	if (index >= count)
 		return false;
 	*event = midiOutEvents_[index];
 	return true;
 }
 
 const MidiOutputEvent* RackInstance::midiOutputEvent(int index) const {
-	if (index < 0 || index >= midiOutputCount())
-		return nullptr;
-	return &midiOutEvents_[index];
+	return nullptr;
+	(void) index;
 }
 
 void RackInstance::onMidiOutput(const rack::midi::Message& message) {
+	std::lock_guard<std::mutex> lock(midiOutMutex_);
 	if (blockFrames_ <= 0)
 		return;
 	int index = midiOutCount_.fetch_add(1, std::memory_order_acq_rel);
