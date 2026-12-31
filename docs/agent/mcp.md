@@ -277,6 +277,11 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_attach_script` | `name autorun:bool? builtin:bool?` | Attach a repository script (or bundled example with `builtin:true`) to the current patch (disabled until enabled). |
 | `rack_detach_script` | `name` | Detach a script from the current patch. |
 | `rack_list_script_api` | `query? category? limit:num?` | Return the AngelScript API manifest (types, methods, functions) with optional filter. |
+| `rack_editor_state` | *(none)* | Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs, dirty/debug state). |
+| `rack_editor_diagnostics` | *(none)* | Return the last diagnostics shown by the Script Panel editor for the active buffer. |
+| `rack_editor_check` | `source? filename? mode?` | Compile the active buffer (or provided source) without executing it and return structured diagnostics (`script` or `panel` mode). |
+| `rack_editor_open` | `name` | Open a user script or bundled example in a Script Panel editor tab. |
+| `rack_editor_apply_edit` | `source? start? length? text?` | Replace the active editor buffer text, or replace a `[start, length)` byte range with `text`. The edit is undoable. |
 | `rack_run_script` | `source filename? mode? privileged:bool? timeoutMs:num?` | Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error. |
 
 ### Patch persistence and history

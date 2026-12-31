@@ -1,6 +1,8 @@
 #include <app/McpServer.hpp>
 #include <app/Document.hpp>
 #include <app/ScriptRepository.hpp>
+#include <app/ScriptPanel.hpp>
+#include <app/CodeEditorModel.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
@@ -438,6 +440,21 @@ static const ToolSpec kTools[] = {
 
 	{"rack_list_script_api", "List script API", "Return the AngelScript API manifest (types, methods, functions) with optional filter.",
 	 R"({"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"additionalProperties":false})", true, false},
+
+	{"rack_editor_state", "Read editor state", "Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs and dirty state).",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_editor_diagnostics", "Read editor diagnostics", "Return the last diagnostics shown by the Script Panel editor for the active buffer.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_editor_check", "Check script buffer", "Compile the active editor buffer (or provided source) without executing it and return structured diagnostics.",
+	 R"({"type":"object","properties":{"source":{"type":"string"},"filename":{"type":"string"},"mode":{"type":"string","enum":["script","panel"]}},"additionalProperties":false})", true, false},
+
+	{"rack_editor_open", "Open script in editor", "Open a user script or bundled example in a Script Panel editor tab.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_editor_apply_edit", "Edit active buffer", "Replace the active Script Panel editor buffer text, or replace a [start, length) byte range with text. The edit is undoable.",
+	 R"({"type":"object","properties":{"source":{"type":"string"},"start":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"text":{"type":"string"}},"additionalProperties":false})", false, false},
 
 	{"rack_run_script", "Run AngelScript", "Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error.",
 	 R"({"type":"object","properties":{"source":{"type":"string"},"filename":{"type":"string","default":"mcp"},"mode":{"type":"string","enum":["console","script"],"default":"console"},"privileged":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":50,"maximum":10000,"default":1500}},"required":["source"],"additionalProperties":false})", false, false},
@@ -1293,6 +1310,110 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		}
 		json_decref(manifest);
 		return toolPayload(out);
+	}
+	if (name == "rack_editor_state") {
+		json_t* state = scriptPanelEditorStateJson();
+		if (!state)
+			return toolError("Script panel editor unavailable");
+		return toolPayload(state);
+	}
+	if (name == "rack_editor_diagnostics") {
+		json_t* state = scriptPanelEditorStateJson();
+		if (!state)
+			return toolError("Script panel editor unavailable");
+		json_t* payload = json_object();
+		json_object_set_new(payload, "name", json_incref(json_object_get(state, "fileName")));
+		json_object_set_new(payload, "status", json_incref(json_object_get(state, "status")));
+		json_object_set_new(payload, "statusError", json_incref(json_object_get(state, "statusError")));
+		json_object_set_new(payload, "diagnostics", json_incref(json_object_get(state, "diagnostics")));
+		json_decref(state);
+		return toolPayload(payload);
+	}
+	if (name == "rack_editor_check") {
+		if (!doc)
+			return toolError("No active document");
+		std::string source, filename;
+		bool panel = false;
+		if (!scriptPanelEditorSource(&source, &filename, &panel))
+			return toolError("Script panel editor unavailable");
+		json_t* sourceJ = json_object_get(args, "source");
+		if (sourceJ && json_is_string(sourceJ))
+			source.assign(json_string_value(sourceJ), json_string_length(sourceJ));
+		std::string fname = jsonStr(args, "filename", filename.empty() ? "untitled.as" : filename.c_str());
+		std::string mode = jsonStr(args, "mode", panel ? "panel" : "script");
+		if (mode != "script" && mode != "panel")
+			return toolError("mode must be 'script' or 'panel'");
+		std::string diags, err;
+		bool ok = doc->checkScript(source, fname, mode, &diags, &err);
+		std::string text = ok ? diags : (err.empty() ? diags : err);
+		json_t* diagArr = json_array();
+		for (const editor::Diagnostic& d : editor::parseDiagnostics(text)) {
+			json_t* dj = json_object();
+			json_object_set_new(dj, "line", json_integer(d.line));
+			json_object_set_new(dj, "column", json_integer(d.column));
+			json_object_set_new(dj, "severity", json_string(d.severity == editor::DiagnosticSeverity::Warning ? "warning" : "error"));
+			json_object_set_new(dj, "message", json_string(d.message.c_str()));
+			json_array_append_new(diagArr, dj);
+		}
+		json_t* payload = json_object();
+		json_object_set_new(payload, "ok", json_boolean(ok));
+		json_object_set_new(payload, "raw", json_string(text.c_str()));
+		json_object_set_new(payload, "error", json_string(err.c_str()));
+		json_object_set_new(payload, "diagnostics", diagArr);
+		return toolPayload(payload, !ok);
+	}
+	if (name == "rack_editor_open") {
+		std::string scriptName = jsonStr(args, "name", "");
+		if (scriptName.empty())
+			return toolError("name is required");
+		std::string normalized = scriptrepo::normalizeName(scriptName);
+		bool exists = !normalized.empty() &&
+		              (scriptrepo::exists(normalized, false) || scriptrepo::exists(normalized, true) ||
+		               (doc && doc->findAttachedScript(normalized)));
+		if (!exists)
+			return toolError("Script not found: " + scriptName);
+		scriptPanelOpenScript(normalized);
+		json_t* state = scriptPanelEditorStateJson();
+		if (!state)
+			return toolError("Script panel editor unavailable");
+		return toolPayload(state);
+	}
+	if (name == "rack_editor_apply_edit") {
+		std::string source, filename;
+		bool panel = false;
+		if (!scriptPanelEditorSource(&source, &filename, &panel))
+			return toolError("Script panel editor unavailable");
+		std::string newText;
+		json_t* sourceJ = json_object_get(args, "source");
+		if (sourceJ && json_is_string(sourceJ)) {
+			newText.assign(json_string_value(sourceJ), json_string_length(sourceJ));
+		}
+		else {
+			json_t* startJ = json_object_get(args, "start");
+			json_t* lengthJ = json_object_get(args, "length");
+			json_t* textJ = json_object_get(args, "text");
+			if (!startJ || !json_is_integer(startJ) || !lengthJ || !json_is_integer(lengthJ) || !textJ || !json_is_string(textJ))
+				return toolError("Provide source, or start, length and text");
+			int64_t start = json_integer_value(startJ);
+			int64_t length = json_integer_value(lengthJ);
+			int64_t sourceSize = (int64_t) source.size();
+			if (start < 0 || length < 0 || start > sourceSize || length > sourceSize - start)
+				return toolError("Edit range is out of bounds");
+			int64_t end = start + length;
+			auto isContinuation = [&](int64_t offset) {
+				return offset > 0 && offset < sourceSize && ((unsigned char) source[(size_t) offset] & 0xC0) == 0x80;
+			};
+			if (isContinuation(start) || isContinuation(end))
+				return toolError("Edit range splits a UTF-8 character");
+			newText = source.substr(0, (size_t) start) + std::string(json_string_value(textJ), json_string_length(textJ)) +
+			          source.substr((size_t) end);
+		}
+		if (!scriptPanelEditorApplyText(newText))
+			return toolError("Could not apply edit");
+		json_t* state = scriptPanelEditorStateJson();
+		if (!state)
+			return toolError("Script panel editor unavailable");
+		return toolPayload(state);
 	}
 	if (name == "rack_run_script") {
 		if (!doc)

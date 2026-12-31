@@ -27,6 +27,7 @@
 #include <deque>
 #include <time.h>
 #include <new>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,9 @@
 namespace rack {
 namespace app {
 namespace doc {
+
+
+static void adjustWrappedDiagnostics(std::string& text);
 
 
 ////////////////////
@@ -165,6 +169,38 @@ struct ModuleCacheEntry {
 	std::string moduleName;
 	int64_t lastUsed = 0;
 };
+
+struct DebugState {
+	bool active = false;
+	bool paused = false;
+	bool privileged = false;
+	Document* document = NULL;
+	asIScriptContext* ctx = NULL;
+	std::string moduleName;
+	std::string filename;
+	std::set<int> breakpoints;
+	bool stepMode = false;
+	bool stepAny = false;
+	int stepDepth = 0;
+	int64_t deadlineMs = 0;
+	bool timedOut = false;
+	int currentLine = 0;
+	int skipBreakLine = 0;
+	int skipStepLine = 0;
+	std::string output;
+	std::string error;
+};
+
+
+static void debugReleaseContext(DebugState& dbg) {
+	if (dbg.ctx) {
+		dbg.ctx->Release();
+		dbg.ctx = NULL;
+	}
+	dbg.active = false;
+	dbg.paused = false;
+}
+
 
 struct RuntimeState {
 	asIScriptEngine* engine = NULL;
@@ -3465,6 +3501,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 			std::string src = wrapSource(source);
 			mod = buildModule(moduleName, filename, src, &buildErr);
 			if (!mod) {
+				adjustWrappedDiagnostics(buildErr);
 				if (error)
 					*error = buildErr;
 				return false;
@@ -3477,6 +3514,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 				std::string src = wrapSource(source);
 				mod = buildModule(moduleName, filename, src, &buildErr);
 				if (!mod) {
+					adjustWrappedDiagnostics(buildErr);
 					if (error)
 						*error = buildErr;
 					return false;
@@ -3531,6 +3569,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 			std::string buildErr;
 			mod = buildModule(moduleName, filename, src, &buildErr);
 			if (!mod) {
+				adjustWrappedDiagnostics(buildErr);
 				if (error)
 					*error = buildErr;
 				return false;
@@ -3561,6 +3600,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 struct ScriptRuntime::Internal {
 	RuntimeState state;
 	bool initialized = false;
+	DebugState debug;
 };
 
 
@@ -4193,6 +4233,7 @@ ScriptRuntime::ScriptRuntime() {
 ScriptRuntime::~ScriptRuntime() {
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	debugReleaseContext(internal->debug);
 	if (gApiManifestJ) {
 		json_decref(gApiManifestJ);
 		gApiManifestJ = NULL;
@@ -4257,6 +4298,7 @@ bool ScriptRuntime::ready() const {
 void ScriptRuntime::reset() {
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	debugReleaseContext(internal->debug);
 	if (gRt->apiManifestJ) {
 		json_decref(gRt->apiManifestJ);
 		gRt->apiManifestJ = NULL;
@@ -4294,6 +4336,491 @@ json_t* ScriptRuntime::apiManifest() {
 	gRt = &internal->state;
 	json_t* out = gApiManifestJ ? json_incref(gApiManifestJ) : NULL;
 	gRt = previous;
+	return out;
+}
+
+
+/** Builds a script module using the same declaration/wrapper heuristic as run(). */
+/** Adjusts first-line columns shifted by wrapSource()'s `void main() { ` prefix. */
+static void adjustWrappedDiagnostics(std::string& text) {
+	static const int kPrefixLen = 14;
+	size_t start = 0;
+	while (start < text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(start, end - start);
+		size_t pos = line.find(":1:");
+		if (pos != std::string::npos) {
+			size_t numStart = pos + 3;
+			size_t numEnd = numStart;
+			while (numEnd < line.size() && std::isdigit((unsigned char) line[numEnd]))
+				numEnd++;
+			if (numEnd > numStart && numEnd < line.size() && line[numEnd] == ':') {
+				long col = std::strtol(line.substr(numStart, numEnd - numStart).c_str(), NULL, 10);
+				long adjusted = std::max(1L, col - kPrefixLen);
+				line = line.substr(0, numStart) + std::to_string(adjusted) + line.substr(numEnd);
+				text = text.substr(0, start) + line + text.substr(end);
+				end = start + line.size();
+			}
+		}
+		if (end == text.size())
+			break;
+		start = end + 1;
+	}
+}
+
+
+static asIScriptModule* buildScriptModule(const std::string& moduleName, const std::string& filename,
+                                          const std::string& source, std::string* error,
+                                          bool* wrappedOut = NULL) {
+	bool wrap = !looksLikeDeclarations(source);
+	if (wrap) {
+		asIScriptModule* mod = buildModule(moduleName, filename, wrapSource(source), error);
+		if (!mod && error)
+			adjustWrappedDiagnostics(*error);
+		if (wrappedOut)
+			*wrappedOut = true;
+		return mod;
+	}
+	std::string buildErr;
+	asIScriptModule* mod = buildModule(moduleName, filename, source, &buildErr);
+	if (mod) {
+		if (wrappedOut)
+			*wrappedOut = false;
+		return mod;
+	}
+	std::string wrappedErr;
+	mod = buildModule(moduleName, filename, wrapSource(source), &wrappedErr);
+	if (wrappedOut)
+		*wrappedOut = true;
+	if (mod) {
+		if (error)
+			error->clear();
+		return mod;
+	}
+	adjustWrappedDiagnostics(wrappedErr);
+	if (error)
+		*error = wrappedErr;
+	return NULL;
+}
+
+
+bool ScriptRuntime::check(const std::string& source, const std::string& filename, const std::string& mode,
+                          std::string* diagnostics, std::string* error) {
+	if (diagnostics)
+		diagnostics->clear();
+	if (error)
+		error->clear();
+	std::string initErr;
+	if (!ensure(&initErr)) {
+		if (error)
+			*error = initErr;
+		return false;
+	}
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	RuntimeState& st = internal->state;
+	st.messages.clear();
+
+	static int checkCounter = 0;
+	std::string moduleName = "check_" + std::to_string(++checkCounter);
+	if (gEngine) {
+		if (asIScriptModule* old = gEngine->GetModule(moduleName.c_str()))
+			old->Discard();
+	}
+
+	bool ok = false;
+	std::string msgs;
+	std::string checkFilename = filename.empty() ? "check.as" : filename;
+	if (mode == "panel") {
+		if (source.size() > 256u * 1024u) {
+			msgs = "Panel script source is too large (limit 256 KB)";
+		}
+		else {
+			std::string buildErr;
+			asIScriptModule* mod = buildModule(moduleName, checkFilename, source, &buildErr);
+			if (mod) {
+				ok = true;
+				msgs = gMessages;
+			}
+			else {
+				msgs = buildErr;
+			}
+		}
+	}
+	else {
+		std::string buildErr;
+		asIScriptModule* mod = buildScriptModule(moduleName, checkFilename, source, &buildErr);
+		if (mod) {
+			ok = true;
+			msgs = gMessages;
+		}
+		else {
+			msgs = buildErr;
+		}
+	}
+	if (gEngine) {
+		if (asIScriptModule* mod = gEngine->GetModule(moduleName.c_str()))
+			mod->Discard();
+	}
+	if (diagnostics)
+		*diagnostics = msgs;
+	if (!ok && error)
+		*error = msgs.empty() ? "Script compilation failed" : msgs;
+	gRt = previous;
+	return ok;
+}
+
+
+static void debugLineCallback(asIScriptContext* ctx, void* param) {
+	DebugState* dbg = (DebugState*) param;
+	if (!dbg || !dbg->active)
+		return;
+	if (nowMs() >= dbg->deadlineMs) {
+		dbg->timedOut = true;
+		ctx->Suspend();
+		return;
+	}
+	int line = ctx->GetLineNumber();
+	dbg->currentLine = line;
+	bool hit = false;
+	bool skipped = (dbg->skipBreakLine != 0 && line == dbg->skipBreakLine);
+	if (dbg->skipBreakLine != 0 && line != dbg->skipBreakLine)
+		dbg->skipBreakLine = 0;
+	if (dbg->breakpoints.count(line) > 0 && !skipped)
+		hit = true;
+	bool skipStep = (dbg->skipStepLine != 0 && line == dbg->skipStepLine);
+	if (dbg->skipStepLine != 0)
+		dbg->skipStepLine = 0;
+	if (dbg->stepMode && !skipStep) {
+		int depth = (int) ctx->GetCallstackSize();
+		if (dbg->stepAny || depth <= dbg->stepDepth)
+			hit = true;
+	}
+	if (hit) {
+		dbg->stepMode = false;
+		dbg->paused = true;
+		ctx->Suspend();
+	}
+}
+
+
+static void debugCleanup(DebugState& dbg) {
+	if (dbg.active && !dbg.moduleName.empty() && gRt && gRt->engine) {
+		if (asIScriptModule* mod = gRt->engine->GetModule(dbg.moduleName.c_str()))
+			mod->Discard();
+	}
+	debugReleaseContext(dbg);
+	dbg.stepMode = false;
+	dbg.moduleName.clear();
+}
+
+
+static bool debugHandleResult(DebugState& dbg, int r, std::string* output, std::string* error,
+                              bool* pausedOut, bool* finishedOut) {
+	if (pausedOut)
+		*pausedOut = false;
+	if (finishedOut)
+		*finishedOut = false;
+	if (r == asEXECUTION_SUSPENDED) {
+		if (dbg.timedOut) {
+			dbg.error = "Script execution timed out";
+			debugCleanup(dbg);
+			if (error)
+				*error = dbg.error;
+			if (finishedOut)
+				*finishedOut = true;
+			return false;
+		}
+		if (dbg.paused) {
+			if (output)
+				*output = dbg.output;
+			if (pausedOut)
+				*pausedOut = true;
+			return true;
+		}
+		dbg.error = "Script execution suspended";
+		debugCleanup(dbg);
+		if (error)
+			*error = dbg.error;
+		if (finishedOut)
+			*finishedOut = true;
+		return false;
+	}
+	if (r == asEXECUTION_FINISHED) {
+		if (output)
+			*output = dbg.output;
+		if (finishedOut)
+			*finishedOut = true;
+		debugCleanup(dbg);
+		return true;
+	}
+	if (r == asEXECUTION_EXCEPTION) {
+		dbg.error = dbg.ctx ? formatException(dbg.ctx, dbg.filename) : "Script exception";
+		debugCleanup(dbg);
+		if (error)
+			*error = dbg.error;
+		if (finishedOut)
+			*finishedOut = true;
+		return false;
+	}
+	dbg.error = "Script execution failed";
+	debugCleanup(dbg);
+	if (error)
+		*error = dbg.error;
+	if (finishedOut)
+		*finishedOut = true;
+	return false;
+}
+
+
+bool ScriptRuntime::debugStart(Document* document, const std::string& source, const std::string& filename,
+                               const std::set<int>& breakpoints, bool privileged, std::string* output,
+                               std::string* error, bool* pausedOut) {
+	if (output)
+		output->clear();
+	if (error)
+		error->clear();
+	if (pausedOut)
+		*pausedOut = false;
+	if (internal->debug.active) {
+		if (error)
+			*error = "A debug session is already active";
+		return false;
+	}
+	std::string initErr;
+	if (!ensure(&initErr)) {
+		if (error)
+			*error = initErr;
+		return false;
+	}
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	RuntimeState& st = internal->state;
+	DebugState& dbg = internal->debug;
+	dbg = DebugState();
+	dbg.active = true;
+	dbg.privileged = privileged;
+	dbg.document = document;
+	dbg.filename = filename.empty() ? "debug.as" : filename;
+	dbg.breakpoints = breakpoints;
+
+	st.document = document;
+	st.privileged = privileged;
+	st.output = &dbg.output;
+	st.callCount = 0;
+	st.logBytes = 0;
+	st.logTruncated = false;
+	st.timedOut = false;
+	st.messages.clear();
+
+	static int debugCounter = 0;
+	dbg.moduleName = "debug_" + std::to_string(++debugCounter);
+	std::string buildErr;
+	asIScriptModule* mod = buildScriptModule(dbg.moduleName, dbg.filename, source, &buildErr);
+	if (!mod) {
+		dbg.error = buildErr.empty() ? "Script compilation failed" : buildErr;
+		debugCleanup(dbg);
+		st.document = NULL;
+		st.output = NULL;
+		gRt = previous;
+		if (error)
+			*error = dbg.error;
+		return false;
+	}
+	std::string entry;
+	if (mod->GetFunctionByName("main"))
+		entry = "main";
+	else if (mod->GetFunctionByName("onLoad"))
+		entry = "onLoad";
+	if (entry.empty()) {
+		dbg.error = "No main() or onLoad() function in script.";
+		debugCleanup(dbg);
+		st.document = NULL;
+		st.output = NULL;
+		gRt = previous;
+		if (error)
+			*error = dbg.error;
+		return false;
+	}
+	asIScriptFunction* fn = mod->GetFunctionByName(entry.c_str());
+	dbg.ctx = gEngine->CreateContext();
+	if (!dbg.ctx) {
+		dbg.error = "Could not create script context";
+		debugCleanup(dbg);
+		st.document = NULL;
+		st.output = NULL;
+		gRt = previous;
+		if (error)
+			*error = dbg.error;
+		return false;
+	}
+	int r = dbg.ctx->Prepare(fn);
+	if (r < 0) {
+		dbg.error = "Could not prepare script function";
+		debugCleanup(dbg);
+		st.document = NULL;
+		st.output = NULL;
+		gRt = previous;
+		if (error)
+			*error = dbg.error;
+		return false;
+	}
+	dbg.ctx->SetLineCallback(asFUNCTION(debugLineCallback), &dbg, asCALL_CDECL);
+	dbg.deadlineMs = nowMs() + 15000;
+	dbg.paused = false;
+	dbg.timedOut = false;
+	dbg.stepMode = false;
+	dbg.skipBreakLine = 0;
+	dbg.currentLine = 1;
+	r = dbg.ctx->Execute();
+	bool ok = debugHandleResult(dbg, r, output, error, pausedOut, NULL);
+	st.document = NULL;
+	st.output = NULL;
+	gRt = previous;
+	return ok;
+}
+
+
+bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
+	if (pausedOut)
+		*pausedOut = false;
+	if (finishedOut)
+		*finishedOut = false;
+	DebugState& dbg = internal->debug;
+	if (!dbg.active || !dbg.ctx) {
+		if (error)
+			*error = "No active debug session";
+		return false;
+	}
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	RuntimeState& st = internal->state;
+	st.document = dbg.document;
+	st.privileged = dbg.privileged;
+	st.output = &dbg.output;
+	st.callCount = 0;
+	st.logBytes = 0;
+	st.logTruncated = false;
+	st.timedOut = false;
+	dbg.skipStepLine = 0;
+	if (mode == DEBUG_CONTINUE) {
+		dbg.stepMode = false;
+		dbg.skipBreakLine = dbg.currentLine;
+	}
+	else if (mode == DEBUG_STEP_INTO) {
+		dbg.stepMode = true;
+		dbg.stepAny = true;
+		dbg.stepDepth = 0;
+		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
+	}
+	else if (mode == DEBUG_STEP_OVER) {
+		dbg.stepMode = true;
+		dbg.stepAny = false;
+		dbg.stepDepth = (int) dbg.ctx->GetCallstackSize();
+		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
+	}
+	else if (mode == DEBUG_STEP_OUT) {
+		dbg.stepMode = true;
+		dbg.stepAny = false;
+		dbg.stepDepth = std::max(0, (int) dbg.ctx->GetCallstackSize() - 1);
+		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
+	}
+	dbg.paused = false;
+	dbg.timedOut = false;
+	dbg.deadlineMs = nowMs() + 15000;
+	int r = dbg.ctx->Execute();
+	bool ok = debugHandleResult(dbg, r, output, error, pausedOut, finishedOut);
+	st.document = NULL;
+	st.output = NULL;
+	gRt = previous;
+	return ok;
+}
+
+
+void ScriptRuntime::debugStop() {
+	if (!internal || !internal->debug.active)
+		return;
+	RuntimeState* previous = gRt;
+	gRt = &internal->state;
+	debugCleanup(internal->debug);
+	gRt = previous;
+}
+
+
+bool ScriptRuntime::debugActive() const {
+	return internal && internal->debug.active;
+}
+
+
+int ScriptRuntime::debugLine() const {
+	return (internal && internal->debug.active) ? internal->debug.currentLine : 0;
+}
+
+
+std::string ScriptRuntime::debugStack() {
+	if (!internal || !internal->debug.active || !internal->debug.ctx)
+		return "";
+	asIScriptContext* ctx = internal->debug.ctx;
+	std::string out;
+	asUINT n = ctx->GetCallstackSize();
+	for (asUINT i = 0; i < n; i++) {
+		asIScriptFunction* fn = ctx->GetFunction(i);
+		int line = ctx->GetLineNumber(i);
+		if (!fn)
+			continue;
+		if (!out.empty())
+			out += "\n";
+		out += "at " + std::string(fn->GetDeclaration(true, true, false)) + " (line " + std::to_string(line) + ")";
+	}
+	return out;
+}
+
+
+std::string ScriptRuntime::debugVariables() {
+	if (!internal || !internal->debug.active || !internal->debug.ctx)
+		return "";
+	asIScriptContext* ctx = internal->debug.ctx;
+	std::string out;
+	asUINT count = (asUINT) ctx->GetVarCount(0);
+	for (asUINT i = 0; i < count; i++) {
+		const char* name = NULL;
+		int typeId = 0;
+		asETypeModifiers mods = asTM_NONE;
+		bool onHeap = false;
+		int stackOffset = 0;
+		if (ctx->GetVar(i, 0, &name, &typeId, &mods, &onHeap, &stackOffset) < 0)
+			continue;
+		const char* decl = ctx->GetVarDeclaration(i, 0, true);
+		std::string line = decl ? decl : (name ? name : "?");
+		void* addr = ctx->GetAddressOfVar(i, 0, false, false);
+		std::string value;
+		if (addr) {
+			if (typeId == asTYPEID_INT32)
+				value = std::to_string(*(int32_t*) addr);
+			else if (typeId == asTYPEID_UINT32)
+				value = std::to_string(*(uint32_t*) addr);
+			else if (typeId == asTYPEID_INT64)
+				value = std::to_string(*(int64_t*) addr);
+			else if (typeId == asTYPEID_UINT64)
+				value = std::to_string(*(uint64_t*) addr);
+			else if (typeId == asTYPEID_FLOAT)
+				value = std::to_string(*(float*) addr);
+			else if (typeId == asTYPEID_DOUBLE)
+				value = std::to_string(*(double*) addr);
+			else if (typeId == asTYPEID_BOOL)
+				value = (*(bool*) addr) ? "true" : "false";
+		}
+		if (!value.empty())
+			line += " = " + value;
+		if (!out.empty())
+			out += "\n";
+		out += line;
+	}
 	return out;
 }
 

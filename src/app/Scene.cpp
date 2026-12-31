@@ -408,7 +408,8 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 		}
 		if (e.isKeyCommand(GLFW_KEY_Q, RACK_MOD_CTRL)) {
-			APP->window->close();
+			if (scriptPanelConfirmQuit())
+				APP->window->close();
 			e.consume(this);
 		}
 		if (e.isKeyCommand(GLFW_KEY_O, RACK_MOD_CTRL)) {

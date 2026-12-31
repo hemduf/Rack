@@ -1,6 +1,7 @@
 #pragma once
 #include <app/common.hpp>
 #include <jansson.h>
+#include <set>
 #include <string>
 
 
@@ -20,6 +21,14 @@ namespace doc {
 
 
 struct Document;
+
+/** Commands accepted by the interactive debugger when paused. */
+enum DebugResumeMode {
+	DEBUG_CONTINUE = 0,
+	DEBUG_STEP_INTO = 1,
+	DEBUG_STEP_OVER = 2,
+	DEBUG_STEP_OUT = 3,
+};
 
 /** Lightweight value handle for a module (shared by scripting and panel bindings). */
 struct ScriptModule {
@@ -47,6 +56,24 @@ struct ScriptRuntime {
 	bool run(Document* document, const std::string& source, const std::string& filename,
 	         const std::string& mode, bool privileged, std::string* output,
 	         std::string* error, int timeoutMs);
+
+	/** Compiles a script or panel source without executing it.
+	On success, `diagnostics` receives compiler warnings (if any). On failure it
+	receives compiler errors and the function returns false.
+	*/
+	bool check(const std::string& source, const std::string& filename, const std::string& mode,
+	           std::string* diagnostics, std::string* error);
+
+	/** Interactive debugger (script mode). Breakpoints are 1-based line numbers. */
+	bool debugStart(Document* document, const std::string& source, const std::string& filename,
+	                const std::set<int>& breakpoints, bool privileged, std::string* output,
+	                std::string* error, bool* pausedOut);
+	bool debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
+	void debugStop();
+	bool debugActive() const;
+	int debugLine() const;
+	std::string debugStack();
+	std::string debugVariables();
 
 	/** Returns a new reference to the API manifest array, or NULL. */
 	json_t* apiManifest();
