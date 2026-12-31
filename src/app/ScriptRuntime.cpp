@@ -23,6 +23,9 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <unordered_map>
+#include <deque>
+#include <time.h>
 #include <new>
 #include <string>
 #include <vector>
@@ -188,6 +191,17 @@ struct RuntimeState {
 	Document* document = NULL;
 	panel::Panel* panelHandle = NULL;
 	panel::Canvas* canvasHandle = NULL;
+	int boolTypeId = -1;
+	int lineCounter = 0;
+	bool timeoutGraceUsed = false;
+	std::string panelModuleName;
+	asIScriptModule* panelModule = NULL;
+	struct CachedPanelFn {
+		asIScriptFunction* fn = NULL;
+		bool boolRet = false;
+	};
+	std::unordered_map<uint64_t, CachedPanelFn> panelFnCache;
+	std::deque<asIScriptContext*> freeContexts;
 };
 
 static thread_local RuntimeState* gRt = NULL;
@@ -3294,9 +3308,20 @@ static std::string wrapSource(const std::string& source) {
 
 
 static void LineCallback(asIScriptContext* ctx, void* param) {
+	// Check every 16 lines. If the wall deadline is crossed, grant a one-time
+	// grace window before suspending: this absorbs OS preemption/CPU contention
+	// while still stopping runaway scripts quickly.
+	if ((++gRt->lineCounter & 15) != 0)
+		return;
 	if (nowMs() >= gDeadlineMs) {
-		gTimedOut = true;
-		ctx->Suspend();
+		if (!gRt->timeoutGraceUsed) {
+			gRt->timeoutGraceUsed = true;
+			gDeadlineMs = nowMs() + 20;
+		}
+		else {
+			gTimedOut = true;
+			ctx->Suspend();
+		}
 	}
 }
 
@@ -3332,6 +3357,8 @@ static bool executeFunction(asIScriptModule* mod, const std::string& entry, cons
 	gLogBytes = 0;
 	gLogTruncated = false;
 	gTimedOut = false;
+	gRt->lineCounter = 0;
+	gRt->timeoutGraceUsed = false;
 	size_t failuresBefore = gMemoryFailures;
 	int64_t budget = timeoutMs > 150 ? timeoutMs - 100 : timeoutMs;
 	gDeadlineMs = nowMs() + std::max<int64_t>(5, budget);
@@ -3575,7 +3602,9 @@ static asIScriptFunction* findPanelFn(asIScriptModule* mod, const std::string& n
 		if (!ok)
 			continue;
 		int ret = fn->GetReturnTypeId();
-		bool isBool = (ret == gEngine->GetTypeIdByDecl("bool"));
+		if (gRt->boolTypeId < 0)
+			gRt->boolTypeId = gEngine->GetTypeIdByDecl("bool");
+		bool isBool = (ret == gRt->boolTypeId);
 		bool isVoid = (ret == asTYPEID_VOID);
 		if (!isBool && !isVoid)
 			continue;
@@ -3584,6 +3613,98 @@ static asIScriptFunction* findPanelFn(asIScriptModule* mod, const std::string& n
 		return fn;
 	}
 	return NULL;
+}
+
+
+static uint64_t panelFnKey(const std::string& moduleName, const std::string& name, const char* sig) {
+	uint64_t h = 1469598103934665603ull;
+	auto mix = [&](const char* str) {
+		while (*str) {
+			h ^= (uint8_t) *str++;
+			h *= 1099511628211ull;
+		}
+		h ^= 0x1f;
+		h *= 1099511628211ull;
+	};
+	mix(moduleName.c_str());
+	mix(name.c_str());
+	mix(sig);
+	return h;
+}
+
+
+static asIScriptFunction* findPanelFnCached(asIScriptModule* mod, const std::string& moduleName,
+                                            const std::string& name, const char* sig,
+                                            std::initializer_list<const char*> params, bool* boolRet) {
+	if (boolRet)
+		*boolRet = false;
+	if (!mod)
+		return NULL;
+	uint64_t key = panelFnKey(moduleName, name, sig);
+	auto it = gRt->panelFnCache.find(key);
+	if (it != gRt->panelFnCache.end()) {
+		if (boolRet)
+			*boolRet = it->second.boolRet;
+		return it->second.fn;
+	}
+	bool br = false;
+	asIScriptFunction* fn = findPanelFn(mod, name, params, &br);
+	RuntimeState::CachedPanelFn entry;
+	entry.fn = fn;
+	entry.boolRet = br;
+	gRt->panelFnCache.emplace(key, entry);
+	if (boolRet)
+		*boolRet = br;
+	return fn;
+}
+
+
+static asIScriptModule* getPanelModule(const std::string& moduleName) {
+	if (gRt->panelModule && gRt->panelModuleName == moduleName)
+		return gRt->panelModule;
+	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	gRt->panelModuleName = moduleName;
+	gRt->panelModule = mod;
+	return mod;
+}
+
+
+static asIScriptContext* acquirePanelContext() {
+	if (!gRt->freeContexts.empty()) {
+		asIScriptContext* ctx = gRt->freeContexts.front();
+		gRt->freeContexts.pop_front();
+		return ctx;
+	}
+	asIScriptContext* ctx = gEngine ? gEngine->CreateContext() : NULL;
+	if (ctx)
+		ctx->SetLineCallback(asFUNCTION(LineCallback), NULL, asCALL_CDECL);
+	return ctx;
+}
+
+
+static void releasePanelContext(asIScriptContext* ctx) {
+	if (ctx)
+		gRt->freeContexts.push_back(ctx);
+}
+
+
+static void clearPanelRuntimeCaches(RuntimeState* st) {
+	if (!st)
+		return;
+	st->panelFnCache.clear();
+	st->panelModuleName.clear();
+	st->panelModule = NULL;
+}
+
+
+static void releasePanelContexts(RuntimeState* st) {
+	if (!st)
+		return;
+	for (asIScriptContext* ctx : st->freeContexts) {
+		if (ctx)
+			ctx->Release();
+	}
+	st->freeContexts.clear();
 }
 
 
@@ -3605,17 +3726,18 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	bool prevLogTrunc = gLogTruncated;
 	bool prevTimedOut = gTimedOut;
 	int64_t prevDeadline = gDeadlineMs;
-	std::string sink;
 	gRt->document = document;
 	gRt->privileged = false;
-	gRt->output = &sink;
+	gRt->output = NULL;
 	gCallCount = 0;
 	gLogBytes = 0;
 	gLogTruncated = false;
 	gTimedOut = false;
+	gRt->lineCounter = 0;
+	gRt->timeoutGraceUsed = false;
 	int budget = timeoutMs > 0 ? timeoutMs : 30;
 	gDeadlineMs = nowMs() + std::max<int64_t>(5, budget);
-	asIScriptContext* ctx = gEngine->CreateContext();
+	asIScriptContext* ctx = acquirePanelContext();
 	if (!ctx) {
 		if (error)
 			*error = "Could not create script context";
@@ -3631,7 +3753,7 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	}
 	int r = ctx->Prepare(fn);
 	if (r < 0) {
-		ctx->Release();
+		releasePanelContext(ctx);
 		if (error)
 			*error = "Could not prepare panel callback";
 		gRt->document = prevDoc;
@@ -3653,34 +3775,39 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 			ctx->SetArgDouble(i, dval);
 		}
 	}
-	ctx->SetLineCallback(asFUNCTION(LineCallback), NULL, asCALL_CDECL);
 	r = ctx->Execute();
 	bool ok = false;
 	if (r == asEXECUTION_FINISHED) {
 		if (boolResultOut) {
 			int ret = fn->GetReturnTypeId();
-			if (ret == gEngine->GetTypeIdByDecl("bool"))
+			if (gRt->boolTypeId < 0)
+				gRt->boolTypeId = gEngine->GetTypeIdByDecl("bool");
+			if (ret == gRt->boolTypeId)
 				*boolResultOut = ctx->GetReturnByte() != 0;
 		}
 		ok = true;
-	}
-	else if (r == asEXECUTION_SUSPENDED || gTimedOut) {
-		if (error)
-			*error = "Script execution timed out";
-	}
-	else if (r == asEXECUTION_EXCEPTION) {
-		if (error)
-			*error = formatException(ctx, moduleName);
-	}
-	else if (r == asEXECUTION_ABORTED) {
-		if (error)
-			*error = "Script execution aborted";
+		releasePanelContext(ctx);
 	}
 	else {
-		if (error)
-			*error = "Panel callback failed";
+		if (r == asEXECUTION_SUSPENDED || gTimedOut) {
+			if (error)
+				*error = "Script execution timed out";
+		}
+		else if (r == asEXECUTION_EXCEPTION) {
+			if (error)
+				*error = formatException(ctx, moduleName);
+		}
+		else if (r == asEXECUTION_ABORTED) {
+			if (error)
+				*error = "Script execution aborted";
+		}
+		else {
+			if (error)
+				*error = "Panel callback failed";
+		}
+		// Do not pool a context that timed out or threw: release it cleanly.
+		ctx->Release();
 	}
-	ctx->Release();
 	gRt->document = prevDoc;
 	gRt->privileged = prevPriv;
 	gRt->output = prevOutput;
@@ -3709,6 +3836,7 @@ bool ScriptRuntime::compilePanel(const std::string& source, const std::string& f
 	}
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	clearPanelRuntimeCaches(gRt);
 	if (gEngine) {
 		if (asIScriptModule* old = gEngine->GetModule(moduleName.c_str()))
 			old->Discard();
@@ -3724,6 +3852,7 @@ void ScriptRuntime::unloadModule(const std::string& moduleName) {
 		return;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	clearPanelRuntimeCaches(gRt);
 	if (gEngine) {
 		if (asIScriptModule* mod = gEngine->GetModule(moduleName.c_str()))
 			mod->Discard();
@@ -3738,7 +3867,7 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error)
 			*error = "Panel module not found";
@@ -3746,7 +3875,7 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 		return false;
 	}
 	bool boolRet = false;
-	asIScriptFunction* fn = findPanelFn(mod, "buildPanel", {"Panel@"}, &boolRet);
+	asIScriptFunction* fn = findPanelFnCached(mod, moduleName, "buildPanel", "P", {"Panel@"}, &boolRet);
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool ok = false;
@@ -3755,7 +3884,7 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 		ok = executePanelFunction(document, moduleName, fn, args, 1, false, 0.0, NULL, error, timeoutMs);
 	}
 	else {
-		fn = findPanelFn(mod, "buildPanel", {}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, "buildPanel", "E", {}, &boolRet);
 		if (!fn) {
 			if (error)
 				*error = "Panel script must define void buildPanel(Panel@ p)";
@@ -3780,27 +3909,28 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error)
 			*error = "Panel module not found";
 		gRt = previous;
 		return false;
 	}
-	std::string name = callbackName.empty() ? "onPanelDraw" : callbackName;
+	static const std::string defaultDrawName = "onPanelDraw";
+	const std::string& name = callbackName.empty() ? defaultDrawName : callbackName;
 	bool boolRet = false;
 	asIScriptFunction* fn = NULL;
 	void* args[3] = {panel, canvas, component};
 	int argCount = 0;
 	if (component) {
-		fn = findPanelFn(mod, name, {"Panel@", "Canvas@", "Component@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PCC", {"Panel@", "Canvas@", "Component@"}, &boolRet);
 		if (fn) argCount = 3;
 		if (!fn) {
-			fn = findPanelFn(mod, name, {"Panel@", "Canvas@"}, &boolRet);
+			fn = findPanelFnCached(mod, moduleName, name, "PC", {"Panel@", "Canvas@"}, &boolRet);
 			if (fn) argCount = 2;
 		}
 		if (!fn) {
-			fn = findPanelFn(mod, name, {"Canvas@", "Component@"}, &boolRet);
+			fn = findPanelFnCached(mod, moduleName, name, "CC", {"Canvas@", "Component@"}, &boolRet);
 			if (fn) {
 				argCount = 2;
 				args[0] = canvas;
@@ -3809,10 +3939,10 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 		}
 	}
 	else {
-		fn = findPanelFn(mod, name, {"Panel@", "Canvas@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PC", {"Panel@", "Canvas@"}, &boolRet);
 		if (fn) argCount = 2;
 		if (!fn) {
-			fn = findPanelFn(mod, name, {"Canvas@"}, &boolRet);
+			fn = findPanelFnCached(mod, moduleName, name, "C", {"Canvas@"}, &boolRet);
 			if (fn) {
 				argCount = 1;
 				args[0] = canvas;
@@ -3845,23 +3975,24 @@ bool ScriptRuntime::callPanelMouse(Document* document, const std::string& module
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
 		gRt = previous;
 		return false;
 	}
-	std::string name = callbackName.empty() ? "onPanelMouse" : callbackName;
+	static const std::string defaultName = "onPanelMouse";
+	const std::string& name = callbackName.empty() ? defaultName : callbackName;
 	bool boolRet = false;
 	asIScriptFunction* fn = NULL;
 	void* args[3] = {panel, component, event};
 	int argCount = 0;
 	if (component) {
-		fn = findPanelFn(mod, name, {"Panel@", "Component@", "MouseEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PCM", {"Panel@", "Component@", "MouseEvent@"}, &boolRet);
 		if (fn) argCount = 3;
 	}
 	else {
-		fn = findPanelFn(mod, name, {"Panel@", "MouseEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PM", {"Panel@", "MouseEvent@"}, &boolRet);
 		if (fn) {
 			argCount = 2;
 			args[0] = panel;
@@ -3894,23 +4025,24 @@ bool ScriptRuntime::callPanelKey(Document* document, const std::string& moduleNa
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
 		gRt = previous;
 		return false;
 	}
-	std::string name = callbackName.empty() ? "onPanelKey" : callbackName;
+	static const std::string defaultName = "onPanelKey";
+	const std::string& name = callbackName.empty() ? defaultName : callbackName;
 	bool boolRet = false;
 	asIScriptFunction* fn = NULL;
 	void* args[3] = {panel, component, event};
 	int argCount = 0;
 	if (component) {
-		fn = findPanelFn(mod, name, {"Panel@", "Component@", "KeyEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PCK", {"Panel@", "Component@", "KeyEvent@"}, &boolRet);
 		if (fn) argCount = 3;
 	}
 	else {
-		fn = findPanelFn(mod, name, {"Panel@", "KeyEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PK", {"Panel@", "KeyEvent@"}, &boolRet);
 		if (fn) {
 			argCount = 2;
 			args[0] = panel;
@@ -3943,23 +4075,24 @@ bool ScriptRuntime::callPanelText(Document* document, const std::string& moduleN
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
 		gRt = previous;
 		return false;
 	}
-	std::string name = callbackName.empty() ? "onPanelText" : callbackName;
+	static const std::string defaultName = "onPanelText";
+	const std::string& name = callbackName.empty() ? defaultName : callbackName;
 	bool boolRet = false;
 	asIScriptFunction* fn = NULL;
 	void* args[3] = {panel, component, event};
 	int argCount = 0;
 	if (component) {
-		fn = findPanelFn(mod, name, {"Panel@", "Component@", "TextEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PCT", {"Panel@", "Component@", "TextEvent@"}, &boolRet);
 		if (fn) argCount = 3;
 	}
 	else {
-		fn = findPanelFn(mod, name, {"Panel@", "TextEvent@"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, name, "PT", {"Panel@", "TextEvent@"}, &boolRet);
 		if (fn) {
 			argCount = 2;
 			args[0] = panel;
@@ -3990,7 +4123,7 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 		return false;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	asIScriptModule* mod = gEngine ? gEngine->GetModule(moduleName.c_str()) : NULL;
+	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
 		gRt = previous;
@@ -4006,24 +4139,24 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 	int argCount = 0;
 	bool hasDouble = false;
 	if (component) {
-		fn = findPanelFn(mod, callbackName, {"Panel@", "Component@", "double"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, callbackName, "PCd", {"Panel@", "Component@", "double"}, &boolRet);
 		if (fn) {
 			argCount = 2;
 			hasDouble = true;
 		}
 		if (!fn) {
-			fn = findPanelFn(mod, callbackName, {"Panel@", "Component@"}, &boolRet);
+			fn = findPanelFnCached(mod, moduleName, callbackName, "PC", {"Panel@", "Component@"}, &boolRet);
 			if (fn) argCount = 2;
 		}
 	}
 	else {
-		fn = findPanelFn(mod, callbackName, {"Panel@", "double"}, &boolRet);
+		fn = findPanelFnCached(mod, moduleName, callbackName, "Pd", {"Panel@", "double"}, &boolRet);
 		if (fn) {
 			argCount = 1;
 			hasDouble = true;
 		}
 		if (!fn) {
-			fn = findPanelFn(mod, callbackName, {"Panel@"}, &boolRet);
+			fn = findPanelFnCached(mod, moduleName, callbackName, "P", {"Panel@"}, &boolRet);
 			if (fn) argCount = 1;
 		}
 	}
@@ -4053,6 +4186,8 @@ ScriptRuntime::~ScriptRuntime() {
 		json_decref(gApiManifestJ);
 		gApiManifestJ = NULL;
 	}
+	releasePanelContexts(gRt);
+	clearPanelRuntimeCaches(gRt);
 	if (gEngine) {
 		gEngine->ShutDownAndRelease();
 		gEngine = NULL;
@@ -4115,6 +4250,8 @@ void ScriptRuntime::reset() {
 		json_decref(gRt->apiManifestJ);
 		gRt->apiManifestJ = NULL;
 	}
+	releasePanelContexts(gRt);
+	clearPanelRuntimeCaches(gRt);
 	if (gRt->engine) {
 		gRt->engine->ShutDownAndRelease();
 		gRt->engine = NULL;

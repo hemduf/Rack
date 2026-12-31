@@ -153,6 +153,8 @@ struct Component : public std::enable_shared_from_this<Component> {
 	float dragStartX = 0.f;
 	float dragStartY = 0.f;
 	bool changedDuringDrag = false;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
 };
 
 
@@ -164,6 +166,8 @@ struct Macro : public std::enable_shared_from_this<Macro> {
 	std::vector<Binding> bindings;
 	std::string onChange;
 	bool pressed = false;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
 };
 
 
@@ -194,6 +198,8 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 	bool callbacksDisabled = false;
 	int callbackErrors = 0;
 	Manager* manager = nullptr;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
 
 	Component* addComponent(ComponentKind kind, const std::string& name, const std::string& label,
 	                         float x, float y, float w, float h);
@@ -224,6 +230,9 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 	int fontWeight = 0; // 0 regular, 1 semibold
 	float fontSize = 10.f;
 	int saveDepth = 0;
+	int lineCap = 0;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
 	bool valid() const { return vg != NULL; }
 	void resetPaint();
 };

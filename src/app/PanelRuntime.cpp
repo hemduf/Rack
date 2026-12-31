@@ -93,47 +93,66 @@ static std::string lowerStr(std::string s) {
 }
 
 
-static NVGcolor parseColor(const std::string& input, NVGcolor fallback) {
-	std::string s = input;
-	size_t a = s.find_first_not_of(" \t\r\n");
-	if (a == std::string::npos)
-		return fallback;
-	size_t b = s.find_last_not_of(" \t\r\n");
-	s = s.substr(a, b - a + 1);
-	std::string l = lowerStr(s);
-	if (l == "transparent" || l == "none")
-		return nvgRGBA(0, 0, 0, 0);
-	if (l == "white") return nvgRGB(0xff, 0xff, 0xff);
-	if (l == "black") return nvgRGB(0x00, 0x00, 0x00);
-	if (l == "red") return nvgRGB(0xff, 0x00, 0x00);
-	if (l == "green") return nvgRGB(0x00, 0xff, 0x00);
-	if (l == "blue") return nvgRGB(0x00, 0x00, 0xff);
-	if (l == "yellow") return nvgRGB(0xff, 0xff, 0x00);
-	if (l == "orange") return nvgRGB(0xff, 0xa5, 0x00);
-	if (l == "cyan") return nvgRGB(0x00, 0xff, 0xff);
-	if (l == "magenta") return nvgRGB(0xff, 0x00, 0xff);
-	if (l == "gray" || l == "grey") return nvgRGB(0x80, 0x80, 0x80);
-	if (!s.empty() && s[0] == '#') {
-		if (s.size() == 4) {
-			std::string expanded = "#";
-			for (int i = 1; i < 4; i++) {
-				expanded += s[i];
-				expanded += s[i];
-			}
-			s = expanded;
-		}
-		if (s.size() == 7 || s.size() == 9) {
-			bool ok = true;
-			for (size_t i = 1; i < s.size(); i++) {
-				if (!std::isxdigit((unsigned char) s[i])) {
-					ok = false;
-					break;
-				}
-			}
-			if (ok)
-				return color::fromHexString(s);
-		}
+static inline int hexNibble(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+
+static inline bool colorNameEq(const char* s, size_t len, const char* lit) {
+	size_t i = 0;
+	for (; i < len && lit[i]; i++) {
+		char c = s[i];
+		if (c >= 'A' && c <= 'Z') c = (char) (c - 'A' + 'a');
+		if (c != lit[i]) return false;
 	}
+	return i == len && lit[i] == '\0';
+}
+
+
+static NVGcolor parseColor(const std::string& input, NVGcolor fallback) {
+	const char* raw = input.c_str();
+	size_t len = input.size();
+	size_t start = 0;
+	while (start < len && std::isspace((unsigned char) raw[start])) start++;
+	while (len > start && std::isspace((unsigned char) raw[len - 1])) len--;
+	if (start >= len) return fallback;
+	const char* p = raw + start;
+	size_t n = len - start;
+	if (p[0] == '#') {
+		if (n == 4) {
+			int r = hexNibble(p[1]); int g = hexNibble(p[2]); int b = hexNibble(p[3]);
+			if (r < 0 || g < 0 || b < 0) return fallback;
+			return nvgRGBA((unsigned char) (r * 17), (unsigned char) (g * 17), (unsigned char) (b * 17), 255);
+		}
+		if (n == 7 || n == 9) {
+			int r1 = hexNibble(p[1]); int r0 = hexNibble(p[2]);
+			int g1 = hexNibble(p[3]); int g0 = hexNibble(p[4]);
+			int b1 = hexNibble(p[5]); int b0 = hexNibble(p[6]);
+			if (r1 < 0 || r0 < 0 || g1 < 0 || g0 < 0 || b1 < 0 || b0 < 0) return fallback;
+			int al = 255;
+			if (n == 9) {
+				int a1 = hexNibble(p[7]); int a0 = hexNibble(p[8]);
+				if (a1 < 0 || a0 < 0) return fallback;
+				al = a1 * 16 + a0;
+			}
+			return nvgRGBA((unsigned char) (r1 * 16 + r0), (unsigned char) (g1 * 16 + g0), (unsigned char) (b1 * 16 + b0), (unsigned char) al);
+		}
+		return fallback;
+	}
+	if (colorNameEq(p, n, "transparent") || colorNameEq(p, n, "none")) return nvgRGBA(0, 0, 0, 0);
+	if (colorNameEq(p, n, "white")) return nvgRGB(0xff, 0xff, 0xff);
+	if (colorNameEq(p, n, "black")) return nvgRGB(0x00, 0x00, 0x00);
+	if (colorNameEq(p, n, "red")) return nvgRGB(0xff, 0x00, 0x00);
+	if (colorNameEq(p, n, "green")) return nvgRGB(0x00, 0xff, 0x00);
+	if (colorNameEq(p, n, "blue")) return nvgRGB(0x00, 0x00, 0xff);
+	if (colorNameEq(p, n, "yellow")) return nvgRGB(0xff, 0xff, 0x00);
+	if (colorNameEq(p, n, "orange")) return nvgRGB(0xff, 0xa5, 0x00);
+	if (colorNameEq(p, n, "cyan")) return nvgRGB(0x00, 0xff, 0xff);
+	if (colorNameEq(p, n, "magenta")) return nvgRGB(0xff, 0x00, 0xff);
+	if (colorNameEq(p, n, "gray") || colorNameEq(p, n, "grey")) return nvgRGB(0x80, 0x80, 0x80);
 	return fallback;
 }
 
@@ -144,11 +163,18 @@ static std::string hexColor(NVGcolor c) {
 
 
 static std::string rgbaString(int r, int g, int b, int a) {
-	r = (int) math::clamp((float) r, 0.f, 255.f);
-	g = (int) math::clamp((float) g, 0.f, 255.f);
-	b = (int) math::clamp((float) b, 0.f, 255.f);
-	a = (int) math::clamp((float) a, 0.f, 255.f);
-	return string::f("#%02x%02x%02x%02x", r, g, b, a);
+	if (r < 0) r = 0; else if (r > 255) r = 255;
+	if (g < 0) g = 0; else if (g > 255) g = 255;
+	if (b < 0) b = 0; else if (b > 255) b = 255;
+	if (a < 0) a = 0; else if (a > 255) a = 255;
+	static const char hex[] = "0123456789abcdef";
+	char buf[9];
+	buf[0] = '#';
+	buf[1] = hex[(r >> 4) & 15]; buf[2] = hex[r & 15];
+	buf[3] = hex[(g >> 4) & 15]; buf[4] = hex[g & 15];
+	buf[5] = hex[(b >> 4) & 15]; buf[6] = hex[b & 15];
+	buf[7] = hex[(a >> 4) & 15]; buf[8] = hex[a & 15];
+	return std::string(buf, 9);
 }
 
 
@@ -243,19 +269,19 @@ static void applyStroke(Canvas* c, const std::string& color, double width) {
 
 
 void Canvas::resetPaint() {
-	const theme::Palette p = theme::palette();
-	fillColor = p.text;
-	strokeColor = p.text;
+	const BNDtheme* t = bndGetTheme();
+	NVGcolor fg = t ? t->regularTheme.textColor : nvgRGB(0xf0, 0xf0, 0xf0);
+	fillColor = fg;
+	strokeColor = fg;
 	fillSolid = true;
 	strokeSolid = true;
-	fillPaint = NVGpaint();
-	strokePaint = NVGpaint();
 	strokeWidth = 1.f;
 	textAlignH = 0;
 	textAlignV = 1;
 	fontWeight = 0;
 	fontSize = 10.f;
 	saveDepth = 0;
+	lineCap = 0;
 }
 
 
@@ -342,76 +368,39 @@ static const char* kindPrefix(ComponentKind kind) {
 }
 
 
-// Refcount bridge for long-lived AngelScript handles (Panel/Component/Macro/Canvas).
-// Objects are owned by shared_ptr (Manager -> Panel -> Component/Macro, Instance -> Canvas);
-// script AddRef/Release keeps an extra owning reference in this registry so handles stored
-// in script globals, `state` or across panel reloads cannot dangle.
-template <class T>
-struct ScriptRefRegistry {
-	struct Entry {
-		std::shared_ptr<T> ref;
-		int count = 0;
-	};
-	static std::mutex& mutex() {
-		static std::mutex m;
-		return m;
-	}
-	static std::unordered_map<T*, Entry>& map() {
-		static std::unordered_map<T*, Entry> m;
-		return m;
-	}
-	static void addRef(T* obj) {
-		if (!obj)
-			return;
-		std::lock_guard<std::mutex> lock(mutex());
-		auto it = map().find(obj);
-		if (it != map().end()) {
-			it->second.count++;
-			return;
-		}
-		try {
-			Entry e;
-			e.ref = obj->shared_from_this();
-			e.count = 1;
-			map().emplace(obj, std::move(e));
-		}
-		catch (const std::bad_weak_ptr&) {
-		}
-	}
-	static void release(T* obj) {
-		if (!obj)
-			return;
-		std::shared_ptr<T> released;
-		{
-			std::lock_guard<std::mutex> lock(mutex());
-			auto it = map().find(obj);
-			if (it == map().end())
-				return;
-			if (--it->second.count <= 0) {
-				released = std::move(it->second.ref);
-				map().erase(it);
-			}
-		}
-		// `released` is destroyed here, outside the registry lock.
-	}
-};
-
+// Script handle keep-alive stored directly on the object (UI thread only, no global map/mutex).
 template <class T>
 static T* retainScriptHandle(T* obj) {
-	ScriptRefRegistry<T>::addRef(obj);
+	if (!obj)
+		return NULL;
+	if (obj->scriptRefCount == 0) {
+		try {
+			obj->scriptKeepAlive = obj->shared_from_this();
+		}
+		catch (const std::bad_weak_ptr&) {
+			return NULL;
+		}
+	}
+	obj->scriptRefCount++;
 	return obj;
 }
 
-static void Panel_scriptAddRef(Panel* self) { ScriptRefRegistry<Panel>::addRef(self); }
-static void Panel_scriptRelease(Panel* self) { ScriptRefRegistry<Panel>::release(self); }
-static void Component_scriptAddRef(Component* self) { ScriptRefRegistry<Component>::addRef(self); }
-static void Component_scriptRelease(Component* self) { ScriptRefRegistry<Component>::release(self); }
-static void Macro_scriptAddRef(Macro* self) { ScriptRefRegistry<Macro>::addRef(self); }
-static void Macro_scriptRelease(Macro* self) { ScriptRefRegistry<Macro>::release(self); }
-static void Canvas_scriptAddRef(Canvas* self) { ScriptRefRegistry<Canvas>::addRef(self); }
-static void Canvas_scriptRelease(Canvas* self) { ScriptRefRegistry<Canvas>::release(self); }
+template <class T>
+static void releaseScriptHandle(T* obj) {
+	if (!obj || obj->scriptRefCount <= 0)
+		return;
+	if (--obj->scriptRefCount == 0)
+		obj->scriptKeepAlive.reset();
+}
 
-
+static void Panel_scriptAddRef(Panel* self) { retainScriptHandle(self); }
+static void Panel_scriptRelease(Panel* self) { releaseScriptHandle(self); }
+static void Component_scriptAddRef(Component* self) { retainScriptHandle(self); }
+static void Component_scriptRelease(Component* self) { releaseScriptHandle(self); }
+static void Macro_scriptAddRef(Macro* self) { retainScriptHandle(self); }
+static void Macro_scriptRelease(Macro* self) { releaseScriptHandle(self); }
+static void Canvas_scriptAddRef(Canvas* self) { retainScriptHandle(self); }
+static void Canvas_scriptRelease(Canvas* self) { releaseScriptHandle(self); }
 
 
 ////////////////////
@@ -1279,6 +1268,7 @@ static void Canvas_setStrokeWidth(Canvas* self, double w) {
 		self->strokeWidth = (float) std::max(0.0, w);
 }
 static void Canvas_setLineCap(Canvas* self, int cap) {
+	self->lineCap = cap;
 	if (self->valid())
 		nvgLineCap(self->vg, cap);
 }
@@ -1363,11 +1353,27 @@ static void Canvas_strokeRoundRect(Canvas* self, double x, double y, double w, d
 	applyStroke(self, color, width);
 	nvgStroke(self->vg);
 }
+static inline void panelCirclePath(NVGcontext* vg, float cx, float cy, float r) {
+	// A bounded polygon avoids NanoVG's recursive Bezier tessellation for the
+	// many small circles used by knobs, LEDs and plots.
+	int seg = (int) (r * 0.8f) + 8;
+	if (seg < 8) seg = 8;
+	if (seg > 28) seg = 28;
+	const float step = 6.28318530718f / (float) seg;
+	nvgMoveTo(vg, cx + r, cy);
+	for (int i = 1; i < seg; i++) {
+		float a = step * (float) i;
+		nvgLineTo(vg, cx + cosf(a) * r, cy + sinf(a) * r);
+	}
+	nvgClosePath(vg);
+}
+
+
 static void Canvas_fillCircle(Canvas* self, double cx, double cy, double r, const std::string& color) {
 	if (!self->valid())
 		return;
 	nvgBeginPath(self->vg);
-	nvgCircle(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
+	panelCirclePath(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
 	if (!color.empty()) {
 		nvgFillColor(self->vg, parseColor(color, self->fillColor));
 		nvgFill(self->vg);
@@ -1381,13 +1387,35 @@ static void Canvas_strokeCircle(Canvas* self, double cx, double cy, double r, co
 	if (!self->valid())
 		return;
 	nvgBeginPath(self->vg);
-	nvgCircle(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
+	panelCirclePath(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
 	applyStroke(self, color, width);
 	nvgStroke(self->vg);
 }
 static void Canvas_line(Canvas* self, double x1, double y1, double x2, double y2, const std::string& color, double width) {
 	if (!self->valid())
 		return;
+	// Axis-aligned butt-capped lines are exactly filled rectangles; skipping
+	// nvgStroke's path expansion makes grid/table lines much cheaper.
+	if (!color.empty() && self->lineCap == 0 && (x1 == x2 || y1 == y2)) {
+		float w = width > 0.0 ? (float) width : self->strokeWidth;
+		if (w <= 0.f)
+			return;
+		NVGcolor col = parseColor(color, self->strokeColor);
+		nvgBeginPath(self->vg);
+		if (x1 == x2) {
+			float x = (float) x1 - w * 0.5f;
+			float y = (float) std::min(y1, y2);
+			nvgRect(self->vg, x, y, w, (float) std::fabs(y2 - y1));
+		}
+		else {
+			float x = (float) std::min(x1, x2);
+			float y = (float) y1 - w * 0.5f;
+			nvgRect(self->vg, x, y, (float) std::fabs(x2 - x1), w);
+		}
+		nvgFillColor(self->vg, col);
+		nvgFill(self->vg);
+		return;
+	}
 	nvgBeginPath(self->vg);
 	nvgMoveTo(self->vg, (float) x1, (float) y1);
 	nvgLineTo(self->vg, (float) x2, (float) y2);
@@ -1464,11 +1492,46 @@ static void Canvas_text(Canvas* self, const std::string& text, double x, double 
 	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
 	panelText(self->vg, text, (float) x, (float) y, fs, self->fontWeight != 0, c, alignFlags);
 }
+struct TextWidthCacheEntry {
+	std::string text;
+	float size = 0.f;
+	bool bold = false;
+	int fontRegular = -1;
+	int fontSemi = -1;
+	float width = 0.f;
+};
+static thread_local TextWidthCacheEntry gTextWidthCache[64];
+static thread_local int gTextWidthCacheNext = 0;
+
 static double Canvas_textWidth(Canvas* self, const std::string& text, double size) {
 	if (!self->valid())
 		return 0.0;
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
-	return (double) panelMeasureText(self->vg, text, fs, self->fontWeight != 0);
+	bool bold = self->fontWeight != 0;
+	// Small direct-mapped cache: static labels are measured every frame otherwise.
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < text.size(); i++) {
+		h ^= (uint8_t) text[i];
+		h *= 16777619u;
+	}
+	uint32_t szbits = 0;
+	std::memcpy(&szbits, &fs, sizeof(szbits));
+	h ^= szbits; h *= 16777619u;
+	h ^= bold ? 0x9e3779b9u : 0u;
+	TextWidthCacheEntry& e = gTextWidthCache[h & 63u];
+	if (e.fontRegular == gPanelFontRegular && e.fontSemi == gPanelFontSemi &&
+	    e.size == fs && e.bold == bold && e.text == text) {
+		return (double) e.width;
+	}
+	float w = panelMeasureText(self->vg, text, fs, bold);
+	e.text = text;
+	e.size = fs;
+	e.bold = bold;
+	e.fontRegular = gPanelFontRegular;
+	e.fontSemi = gPanelFontSemi;
+	e.width = w;
+	gTextWidthCacheNext++;
+	return (double) w;
 }
 static double Canvas_textHeight(Canvas* self, double size) {
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
@@ -3572,6 +3635,7 @@ struct Manager::Impl {
 			}
 		}
 		nvgRestore(vg);
+
 	}
 
 };
