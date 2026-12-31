@@ -383,6 +383,8 @@ struct ConsoleInput : MonoTextField {
 	std::function<void(int)> onHistory;
 	std::function<void()> onComplete;
 	std::function<void(int)> onScroll;
+	std::function<bool()> onCopyOutputSelection;
+	std::function<void()> onCopyOutput;
 
 	ConsoleInput() {
 		fontSize = 12.5f;
@@ -426,6 +428,18 @@ struct ConsoleInput : MonoTextField {
 					onScroll(-1);
 				e.consume(this);
 				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+				if (onCopyOutput)
+					onCopyOutput();
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL) && cursor == selection) {
+				if (onCopyOutputSelection && onCopyOutputSelection()) {
+					e.consume(this);
+					return;
+				}
 			}
 		}
 		MonoTextField::onSelectKey(e);
@@ -826,10 +840,12 @@ static EditorToolbarLayout layoutEditorToolbar(NVGcontext* vg, float panelWidth,
 		{"Script.save", "save"},
 		{"Script.reload", "refresh-cw"},
 		{"Script.new", "file-plus"},
+		{"Script.copy", "copy"},
+		{"Script.paste", "clipboard-paste"},
 	};
 	float bottom = startY;
 	EditorToolbarLayout layout;
-	layout.buttons = layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 4, &bottom);
+	layout.buttons = layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 6, &bottom);
 	float firstRowRight = kToolbarMargin;
 	for (const math::Rect& r : layout.buttons) {
 		if (std::fabs(r.pos.y - startY) < 0.5f)
@@ -923,6 +939,21 @@ struct ScriptPanel::Internal {
 	bool apiLoaded = false;
 
 	int consolePageLines = 8;
+	std::vector<std::string> wrappedLog;
+	int consoleSelAnchorLine = -1;
+	int consoleSelAnchorCol = 0;
+	int consoleSelFocusLine = -1;
+	int consoleSelFocusCol = 0;
+	bool consoleSelecting = false;
+	bool consoleMetricsValid = false;
+	float consoleOutX = 0.f;
+	float consoleOutY = 0.f;
+	float consoleOutW = 0.f;
+	float consoleOutH = 0.f;
+	float consoleLineH = 15.5f;
+	float consoleCharW = 7.f;
+	int consoleFirstLine = 0;
+	int consoleTotalLines = 0;
 	math::Vec lastMousePos;
 
 	std::vector<Hit> hits;
@@ -992,6 +1023,8 @@ ScriptPanel::ScriptPanel() {
 			else if (cmd == "clear") {
 				internal->log.clear();
 				internal->logScroll = 0;
+				internal->consoleSelAnchorLine = -1;
+				internal->consoleSelFocusLine = -1;
 			}
 			else if (cmd == "models") {
 				if (doc) {
@@ -1414,6 +1447,12 @@ ScriptPanel::ScriptPanel() {
 	internal->consoleInput->onScroll = [this](int dir) {
 		internal->logScroll = std::max(0, internal->logScroll + dir * internal->consolePageLines);
 	};
+	internal->consoleInput->onCopyOutputSelection = [this]() {
+		return copyConsoleOutput(false, false);
+	};
+	internal->consoleInput->onCopyOutput = [this]() {
+		copyConsoleOutput(true, true);
+	};
 
 	internal->editor = new CodeEditor;
 	addChild(internal->editor);
@@ -1685,6 +1724,88 @@ void ScriptPanel::toggle() {
 }
 
 
+bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col) {
+	if (!internal->consoleMetricsValid || internal->wrappedLog.empty())
+		return false;
+	if (pos.x < internal->consoleOutX || pos.x > internal->consoleOutX + internal->consoleOutW)
+		return false;
+	if (pos.y < internal->consoleOutY || pos.y > internal->consoleOutY + internal->consoleOutH)
+		return false;
+	float relY = pos.y - (internal->consoleOutY + 6.f);
+	int row = (int) std::floor(relY / std::max(1.f, internal->consoleLineH));
+	int idx = internal->consoleFirstLine + row;
+	int total = (int) internal->wrappedLog.size();
+	if (idx < 0)
+		idx = 0;
+	if (idx >= total)
+		idx = total - 1;
+	if (idx < 0)
+		return false;
+	float relX = pos.x - (internal->consoleOutX + 8.f);
+	int c = (int) std::lround(relX / std::max(1.f, internal->consoleCharW));
+	if (c < 0)
+		c = 0;
+	int len = (int) internal->wrappedLog[idx].size();
+	if (c > len)
+		c = len;
+	while (c > 0 && c < len && ((unsigned char) internal->wrappedLog[idx][c] & 0xC0) == 0x80)
+		c--;
+	*line = idx;
+	*col = c;
+	return true;
+}
+
+
+bool ScriptPanel::copyConsoleOutput(bool all, bool fallbackToAll) {
+	std::string out;
+	if (all) {
+		for (size_t i = 0; i < internal->log.size(); i++) {
+			if (i)
+				out += "\n";
+			out += internal->log[i].text;
+		}
+	}
+	else {
+		int aL = internal->consoleSelAnchorLine;
+		int aC = internal->consoleSelAnchorCol;
+		int bL = internal->consoleSelFocusLine;
+		int bC = internal->consoleSelFocusCol;
+		int n = (int) internal->wrappedLog.size();
+		if (n == 0 || aL < 0 || bL < 0 || aL >= n || bL >= n)
+			return false;
+		auto clampCol = [&](int l, int c) {
+			int len = (int) internal->wrappedLog[l].size();
+			return math::clamp(c, 0, len);
+		};
+		aC = clampCol(aL, aC);
+		bC = clampCol(bL, bC);
+		if (aL > bL || (aL == bL && aC > bC)) {
+			std::swap(aL, bL);
+			std::swap(aC, bC);
+		}
+		if (aL == bL && aC == bC) {
+			if (!fallbackToAll)
+				return false;
+			return copyConsoleOutput(true, true);
+		}
+		for (int l = aL; l <= bL; l++) {
+			std::string line = internal->wrappedLog[l];
+			int start = (l == aL) ? aC : 0;
+			int end = (l == bL) ? bC : (int) line.size();
+			if (end > start)
+				out += line.substr(start, end - start);
+			if (l < bL)
+				out += "\n";
+		}
+	}
+	if (out.empty())
+		return false;
+	if (APP && APP->window)
+		APP->window->setClipboardString(out);
+	return true;
+}
+
+
 void ScriptPanel::insertApiSelection() {
 	if (internal->apiSel < 0 || internal->apiSel >= (int) internal->api.size())
 		return;
@@ -1831,6 +1952,30 @@ bool ScriptPanel::handleListKey(const SelectKeyEvent& e) {
 
 
 void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
+	if (internal->tab == 0 && (e.action == GLFW_PRESS || e.action == GLFW_REPEAT)) {
+		if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL)) {
+			if (copyConsoleOutput(false, false)) {
+				e.consume(this);
+				return;
+			}
+		}
+		if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			copyConsoleOutput(true, true);
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_A, RACK_MOD_CTRL)) {
+			int total = (int) internal->wrappedLog.size();
+			if (total > 0) {
+				internal->consoleSelAnchorLine = 0;
+				internal->consoleSelAnchorCol = 0;
+				internal->consoleSelFocusLine = total - 1;
+				internal->consoleSelFocusCol = (int) internal->wrappedLog[total - 1].size();
+			}
+			e.consume(this);
+			return;
+		}
+	}
 	if (handleListKey(e))
 		e.consume(this);
 }
@@ -1907,6 +2052,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	drawLine(vg, box.size.x * 0.5f - 24.f, 3.f, box.size.x * 0.5f + 24.f, 3.f, alpha(p.muted, 0.35f), 2.f);
 
 	internal->hits.clear();
+	internal->consoleMetricsValid = false;
 	math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 
 	auto addHit = [&](math::Rect r, std::function<void()> fn, std::function<void()> doubleFn = std::function<void()>()) {
@@ -1989,7 +2135,9 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		float outX = 8.f;
 		float outY = headerH + 6.f;
 		float outW = box.size.x - 16.f;
-		float outH = box.size.y - headerH - inputH - 22.f;
+		float inputY = box.size.y - inputH - 8.f;
+		const float footerH = 14.f;
+		float outH = std::max(20.f, inputY - footerH - 4.f - outY);
 		drawRoundRect(vg, outX, outY, outW, outH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
 		ensureFonts(vg);
 		float fs = 11.5f;
@@ -2028,11 +2176,65 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		int visible = std::max(1, (int) std::floor((outH - 10.f) / lineH));
 		internal->consolePageLines = visible;
 		int total = (int) wrapped.size();
+		internal->wrappedLog.resize(total);
+		for (int i = 0; i < total; i++)
+			internal->wrappedLog[i] = wrapped[i].text;
+		if (internal->consoleSelAnchorLine >= total || internal->consoleSelFocusLine >= total) {
+			internal->consoleSelAnchorLine = std::min(internal->consoleSelAnchorLine, total - 1);
+			internal->consoleSelFocusLine = std::min(internal->consoleSelFocusLine, total - 1);
+		}
+		auto clampSelCol = [&](int line, int col) {
+			if (line < 0 || line >= total)
+				return 0;
+			return math::clamp(col, 0, (int) wrapped[line].text.size());
+		};
+		int selALine = internal->consoleSelAnchorLine;
+		int selBLine = internal->consoleSelFocusLine;
+		int selACol = clampSelCol(selALine, internal->consoleSelAnchorCol);
+		int selBCol = clampSelCol(selBLine, internal->consoleSelFocusCol);
+		bool hasSelection = selALine >= 0 && selBLine >= 0 && selALine < total && selBLine < total;
+		if (hasSelection) {
+			if (selALine > selBLine || (selALine == selBLine && selACol > selBCol)) {
+				std::swap(selALine, selBLine);
+				std::swap(selACol, selBCol);
+			}
+			if (selALine == selBLine && selACol == selBCol)
+				hasSelection = false;
+		}
 		int maxScroll = std::max(0, total - visible);
 		internal->logScroll = math::clamp(internal->logScroll, 0, maxScroll);
 		int first = std::max(0, total - visible - internal->logScroll);
+		internal->consoleOutX = outX;
+		internal->consoleOutY = outY;
+		internal->consoleOutW = outW;
+		internal->consoleOutH = outH;
+		internal->consoleLineH = lineH;
+		internal->consoleCharW = charW;
+		internal->consoleFirstLine = first;
+		internal->consoleTotalLines = total;
+		internal->consoleMetricsValid = true;
 		nvgSave(vg);
 		nvgScissor(vg, outX, outY, outW, outH);
+		if (hasSelection) {
+			for (int i = 0; i < visible; i++) {
+				int idx = first + i;
+				if (idx >= total)
+					break;
+				if (idx < selALine || idx > selBLine)
+					continue;
+				int sc = (idx == selALine) ? selACol : 0;
+				int ec = (idx == selBLine) ? selBCol : (int) wrapped[idx].text.size();
+				if (ec <= sc)
+					continue;
+				float sx = outX + 8.f + sc * charW;
+				float sw = (ec - sc) * charW;
+				float sy = outY + 6.f + i * lineH + 1.f;
+				nvgBeginPath(vg);
+				nvgRect(vg, sx, sy, sw, lineH - 1.f);
+				nvgFillColor(vg, nvgRGBAf(0.35f, 0.55f, 0.95f, 0.28f));
+				nvgFill(vg);
+			}
+		}
 		for (int i = 0; i < visible; i++) {
 			int idx = first + i;
 			if (idx >= total)
@@ -2050,10 +2252,28 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			drawRoundRect(vg, outX + outW - 6.f, barY, 3.f, barH, 1.5f, alpha(p.muted, 0.35f));
 		}
 		// Prompt
-		drawText(vg, ">", 12.f, box.size.y - inputH * 0.5f - 8.f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
-		// Hint under console
+		drawText(vg, ">", 12.f, inputY + inputH * 0.5f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
+		// Footer actions and hint
+		float footerY = inputY - footerH * 0.5f - 1.f;
+		std::string copyLabel = tr("Script.copy");
+		std::string clearLabel = tr("Script.clear");
+		float copyW = measureText(vg, copyLabel, 8.5f, 1);
+		float clearW = measureText(vg, clearLabel, 8.5f, 1);
+		float fx = outX + 2.f;
+		drawText(vg, copyLabel, fx, footerY, 8.5f, alpha(p.accent, 0.9f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		addHit(math::Rect(fx - 4.f, footerY - 6.f, copyW + 8.f, 12.f), [this]() { copyConsoleOutput(false, true); });
+		fx += copyW + 12.f;
+		drawText(vg, clearLabel, fx, footerY, 8.5f, alpha(p.muted, 0.85f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		addHit(math::Rect(fx - 4.f, footerY - 6.f, clearW + 8.f, 12.f), [this]() {
+			internal->log.clear();
+			internal->logScroll = 0;
+			internal->consoleSelAnchorLine = -1;
+			internal->consoleSelFocusLine = -1;
+		});
+		float hintLeft = fx + clearW + 12.f;
+		float hintMaxW = std::max(30.f, box.size.x - 12.f - hintLeft);
 		std::string hint = tr("Script.consoleHint");
-		drawText(vg, ellipsizeText(vg, hint, 7.5f, std::max(40.f, box.size.x - 24.f)), box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		drawText(vg, ellipsizeText(vg, hint, 7.5f, hintMaxW), box.size.x - 12.f, footerY, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -2068,6 +2288,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			{"Script.save", "save"},
 			{"Script.reload", "refresh-cw"},
 			{"Script.new", "file-plus"},
+			{"Script.copy", "copy"},
+			{"Script.paste", "clipboard-paste"},
 		};
 		std::function<void()> actions[] = {
 			[this]() { runEditor(); },
@@ -2082,9 +2304,22 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				internal->nameField->setText(internal->editorName);
 				internal->status.clear();
 			},
+			[this]() {
+				if (internal->editor->cursor != internal->editor->selection)
+					internal->editor->copyClipboard();
+				else if (APP && APP->window)
+					APP->window->setClipboardString(internal->editor->getText());
+				if (APP && APP->event)
+					APP->event->setSelectedWidget(internal->editor);
+			},
+			[this]() {
+				internal->editor->pasteClipboard();
+				if (APP && APP->event)
+					APP->event->setSelectedWidget(internal->editor);
+			},
 		};
 		float firstRowRight = kToolbarMargin;
-		for (size_t i = 0; i < layout.buttons.size() && i < 4; i++) {
+		for (size_t i = 0; i < layout.buttons.size() && i < 6; i++) {
 			const math::Rect& r = layout.buttons[i];
 			drawButton(r, tr(specs[i].key), false, true, actions[i], specs[i].icon);
 			if (std::fabs(r.pos.y - toolbarY) < 0.5f)
@@ -2411,6 +2646,18 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 			e.consume(this);
 			return;
 		}
+		if (internal->tab == 0) {
+			int line = 0, col = 0;
+			if (consolePosFromMouse(e.pos, &line, &col)) {
+				internal->consoleSelAnchorLine = line;
+				internal->consoleSelFocusLine = line;
+				internal->consoleSelAnchorCol = col;
+				internal->consoleSelFocusCol = col;
+				internal->consoleSelecting = true;
+				e.consume(this);
+				return;
+			}
+		}
 		for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 			if (it->enabled && it->rect.contains(e.pos)) {
 				auto action = it->action;
@@ -2438,8 +2685,22 @@ void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
 
 
 void ScriptPanel::onDragStart(const DragStartEvent& e) {
-	if (resizing)
+	if (resizing || internal->consoleSelecting)
 		e.consume(this);
+}
+
+
+void ScriptPanel::onDragHover(const DragHoverEvent& e) {
+	if (internal->consoleSelecting && internal->tab == 0) {
+		int line = 0, col = 0;
+		if (consolePosFromMouse(e.pos, &line, &col)) {
+			internal->consoleSelFocusLine = line;
+			internal->consoleSelFocusCol = col;
+		}
+		e.consume(this);
+		return;
+	}
+	OpaqueWidget::onDragHover(e);
 }
 
 
@@ -2452,8 +2713,9 @@ void ScriptPanel::onDragMove(const DragMoveEvent& e) {
 
 
 void ScriptPanel::onDragEnd(const DragEndEvent& e) {
-	if (resizing) {
+	if (resizing || internal->consoleSelecting) {
 		resizing = false;
+		internal->consoleSelecting = false;
 		e.consume(this);
 	}
 }

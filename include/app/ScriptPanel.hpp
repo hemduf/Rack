@@ -19,6 +19,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void step() override;
 	void draw(const DrawArgs& args) override;
 	void onDragStart(const DragStartEvent& e) override;
+	void onDragHover(const DragHoverEvent& e) override;
 	void onDragMove(const DragMoveEvent& e) override;
 	void onDragEnd(const DragEndEvent& e) override;
 	void onHoverScroll(const HoverScrollEvent& e) override;
@@ -35,6 +36,8 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void refreshApi();
 	bool handleListKey(const SelectKeyEvent& e);
 	void insertApiSelection();
+	bool copyConsoleOutput(bool all, bool fallbackToAll);
+	bool consolePosFromMouse(const math::Vec& pos, int* line, int* col);
 };
 
 

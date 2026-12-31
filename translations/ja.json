@@ -480,7 +480,7 @@
 	"Script.placeholder": "AngelScript — コマンドまたは :help を入力",
 	"Script.ready": "スクリプトコンソールの準備ができました。コマンドは :help、AngelScript API は help() を入力してください。",
 	"Script.consoleHint": "Enter: 実行 · ↑/↓: 履歴 · PgUp/PgDn: スクロール · Tab: 補完 · :help",
-	"Script.helpText": "コンソールコマンド:\n  :help                 このヘルプを表示\n  :clear                コンソール出力をクリア\n  :models [query]       利用可能なモデルを検索 (例: :models tag:oscillator)\n  :modules [query]      パッチのモジュールを一覧表示\n  :inspect <id>         モジュールを検査\n  :scripts              スクリプトと添付スクリプトを一覧表示\n  :examples             サンプルスクリプトを一覧表示\n  :load <name>          スクリプトをエディターで開く\n  :save [name]          エディターをユーザースクリプトフォルダーに保存\n  :run [name]           スクリプト (またはエディターの内容) を実行\n  :reload               エディターをディスクから再読み込み\n  :attach <name>        スクリプトを現在のパッチに添付\n  :detach <name>        スクリプトを現在のパッチから切り離す\n  :api [query]          フィルター付きで API リファレンスを開く\n  :undo / :redo         ドキュメントの直前の操作を元に戻す / やり直す\n  :patch info|save|load\n  :mcp [on|off|restart] MCP サーバーの状態表示または制御\n  :limits               スクリプトの制限を表示\nタブ: Ctrl/Cmd+1..4 でコンソール / エディター / ライブラリ / API を切替。\n一覧: 矢印/PgUp/PgDn で選択、Enter で開くか挿入、ダブルクリックも同様。\n\nスクリプト API: AngelScript 内で help() または help(\"addModule\") を入力してください。\nショートカット: Ctrl/Cmd+Enter で実行、Ctrl/Cmd+S で保存。",
+	"Script.helpText": "コンソールコマンド:\n  :help                 このヘルプを表示\n  :clear                コンソール出力をクリア\n  :models [query]       利用可能なモデルを検索 (例: :models tag:oscillator)\n  :modules [query]      パッチのモジュールを一覧表示\n  :inspect <id>         モジュールを検査\n  :scripts              スクリプトと添付スクリプトを一覧表示\n  :examples             サンプルスクリプトを一覧表示\n  :load <name>          スクリプトをエディターで開く\n  :save [name]          エディターをユーザースクリプトフォルダーに保存\n  :run [name]           スクリプト (またはエディターの内容) を実行\n  :reload               エディターをディスクから再読み込み\n  :attach <name>        スクリプトを現在のパッチに添付\n  :detach <name>        スクリプトを現在のパッチから切り離す\n  :api [query]          フィルター付きで API リファレンスを開く\n  :undo / :redo         ドキュメントの直前の操作を元に戻す / やり直す\n  :patch info|save|load\n  :mcp [on|off|restart] MCP サーバーの状態表示または制御\n  :limits               スクリプトの制限を表示\nタブ: Ctrl/Cmd+1..4 でコンソール / エディター / ライブラリ / API を切替。\n一覧: 矢印/PgUp/PgDn で選択、Enter で開くか挿入、ダブルクリックも同様。\n\nスクリプト API: AngelScript 内で help() または help(\"addModule\") を入力してください。\nショートカット: Ctrl/Cmd+Enter で実行、Ctrl/Cmd+S で保存、Ctrl/Cmd+C/V でフィールドやコンソール選択をコピー/貼り付け。",
 	"Script.moreModels": "… 他 %d モデル",
 	"Script.noModel": "モデルが見つかりません。",
 	"Script.noModule": "モジュールがありません。",
@@ -558,5 +558,7 @@
 	"Script.error.exists": "同じ名前のスクリプトが既に存在します",
 	"Script.error.renameFailed": "スクリプトの名前を変更できません",
 	"Script.libHint": "↑/↓ 選択 · Enter 開く · ダブルクリックで開く",
-	"Script.apiHint": "↑/↓ 移動 · PgUp/PgDn ページ · Enter 挿入 · Esc クリア"
+	"Script.apiHint": "↑/↓ 移動 · PgUp/PgDn ページ · Enter 挿入 · Esc クリア",
+	"Script.paste": "貼り付け",
+	"Script.clear": "クリア"
 }
