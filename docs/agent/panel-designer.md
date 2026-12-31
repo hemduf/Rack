@@ -110,15 +110,30 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
   bounds; with 2+ components it aligns relative to the selection bounding box.
   All alignment/distribute/arrange operations are single undoable history
   actions. The multi-selection inspector also shows the combined `X/Y` steppers
-  (moves the whole selection) and read-only `W/H` bounds.
-- **Smart guides**: while dragging, component edges and centers snap to the
-  edges/centers of other components and to the artboard edges/center (within
-  ~6 screen px) and draw magenta alignment guides; axes without a guide fall
-  back to grid snapping. Hold **Alt/Option** to disable both guides and grid
-  snapping.
+  (moves the whole selection) and editable `W/H` steppers: changing `W` or `H`
+  scales the whole unlocked selection proportionally around its top-left
+  (one undoable action). Corner handles on the union box resize a multi-selection
+  directly: rectangular components scale position and size, knobs/LEDs keep
+  their square aspect (scaled by the smaller axis), labels scale position and
+  font size; hold **Shift** for uniform scaling anchored at the opposite corner.
+  Locked components are excluded from resize/move transforms.
+- **Smart guides**: while dragging or resizing, component edges and centers
+  snap to the edges/centers of other components and to the artboard
+  edges/center (within ~6 screen px) and draw magenta alignment guides; axes
+  without a guide fall back to grid snapping. Hold **Alt/Option** to disable
+  both guides and grid snapping.
+- **Multi-property inspector**: with 2+ components selected, the Component
+  inspector exposes batch controls in **Appearance** (Value, Color, Background,
+  Opacity — applied to the unlocked selected components whose kind supports
+  the field) and **Interaction** (Visible, Enabled, Locked, Horizontal for
+  sliders, Invert frames for images/filmstrips; Locked applies to all selected
+  components so a locked group can be unlocked). Mixed values display `—` and
+  mixed checkboxes show an indeterminate dash; clicking a checkbox sets every
+  target component to the opposite of "all checked". Color/background use the
+  swatch menu. Every batch edit is one atomic undoable history action.
 - **Multi-selection canvas overlay**: each selected component gets a blue
-  outline; the selection union box shows a blue `N selected` tag and `W × H`
-  dimensions tag.
+  outline; the selection union box shows a blue `N selected` tag, `W × H`
+  dimensions tag and white corner resize handles.
 
 ### Clipboard and edit commands
 
@@ -129,11 +144,18 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
   `Cmd/Ctrl+Shift+V` paste in place, `Cmd/Ctrl+D` duplicate, `Cmd/Ctrl+A`
   select all unlocked visible components, `Delete`/`Backspace` delete.
 - **Cross-page clipboard**: copy/cut components on one page, switch to another
-  page (Pages panel) and paste; the internal editor clipboard survives page
-  switches and designer close/reopen. Component fields are preserved (label,
-  geometry, value, colors, visibility/enabled/locked/horizontal, macro link,
-  view target, bindings, image/filmstrip asset/fit/opacity/behavior/frames/
-  columns/rows/invert), with fresh globally unique names.
+  page (Pages panel) and paste; the editor clipboard survives page switches,
+  designer close/reopen and Rack restarts. Component fields are preserved
+  (label, geometry, value, colors, visibility/enabled/locked/horizontal, macro
+  link, view target, bindings, image/filmstrip asset/fit/opacity/behavior/
+  frames/columns/rows/invert), with fresh globally unique names.
+- **System clipboard + persistence**: copying/cutting writes the same JSON
+  payload (`format:"rack-panel-designer-clipboard"`) to the OS clipboard and to
+  `designer-clipboard.json` in Rack's user directory. Pasting reads the OS
+  clipboard when it contains a valid Panel Designer payload (e.g. copied from
+  another Rack instance), otherwise falls back to the persisted editor
+  clipboard; unrelated OS text never clears the internal clipboard. This makes
+  the clipboard shareable across instances and durable across restarts.
 - **Paste placement**: first paste into another page lands in place; repeated
   pastes and same-page pastes offset by two grid steps. **Paste in place**
   always keeps original coordinates; **Duplicate** creates offset copies

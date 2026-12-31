@@ -571,6 +571,7 @@ struct UiButton {
 	bool enabled = true;
 	bool active = false;
 	bool checked = false;
+	bool mixed = false;
 	int style = 0; // 0 normal, 1 primary, 2 checkbox, 3 danger, 4 tab, 5 icon-only
 	bool inspector = false;
 	std::string swatchColor;
@@ -650,6 +651,112 @@ static int targetIdFor(bool presentation, int64_t subpatchId) {
 }
 
 
+static const char* kDesignClipboardFormat = "rack-panel-designer-clipboard";
+
+
+static std::string designClipboardPath() {
+	return asset::user("designer-clipboard.json");
+}
+
+
+// Returns a parsed clipboard root when the text is a Panel Designer clipboard
+// payload (including legacy payloads with sourceView/components and no format).
+static json_t* parseDesignClipboardRoot(const std::string& text) {
+	if (text.empty() || text.size() > 48u * 1024u * 1024u)
+		return NULL;
+	json_error_t jerr;
+	json_t* root = json_loads(text.c_str(), 0, &jerr);
+	if (!root)
+		return NULL;
+	if (!json_is_object(root)) {
+		json_decref(root);
+		return NULL;
+	}
+	json_t* comps = json_object_get(root, "components");
+	if (!comps || !json_is_array(comps) || json_array_size(comps) == 0) {
+		json_decref(root);
+		return NULL;
+	}
+	json_t* fmt = json_object_get(root, "format");
+	if (fmt) {
+		if (!json_is_string(fmt) || std::string(json_string_value(fmt)) != kDesignClipboardFormat) {
+			json_decref(root);
+			return NULL;
+		}
+	}
+	else if (!json_object_get(root, "sourceView")) {
+		json_decref(root);
+		return NULL;
+	}
+	return root;
+}
+
+
+static void persistDesignClipboard() {
+	if (gDesignClipboard.empty())
+		return;
+	try {
+		std::vector<uint8_t> data(gDesignClipboard.begin(), gDesignClipboard.end());
+		system::writeFile(designClipboardPath(), data);
+	}
+	catch (...) {
+	}
+}
+
+
+static void loadPersistedDesignClipboard() {
+	static bool tried = false;
+	if (tried)
+		return;
+	tried = true;
+	try {
+		std::vector<uint8_t> data = system::readFile(designClipboardPath());
+		if (data.empty())
+			return;
+		std::string text(data.begin(), data.end());
+		json_t* root = parseDesignClipboardRoot(text);
+		if (!root)
+			return;
+		gDesignClipboard = text;
+		gDesignClipboardView = getStr(root, "sourceView");
+		json_decref(root);
+		gDesignClipboardDoc = NULL;
+		gDesignClipboardPanel = false;
+		gDesignClipboardTarget = 0;
+		gDesignPasteSerial = 0;
+	}
+	catch (...) {
+	}
+}
+
+
+static void syncDesignClipboardWithSystem() {
+	if (!APP || !APP->window)
+		return;
+	std::string sys = APP->window->getClipboardString();
+	if (sys.empty() || sys == gDesignClipboard)
+		return;
+	json_t* root = parseDesignClipboardRoot(sys);
+	if (!root)
+		return;
+	gDesignClipboard = sys;
+	gDesignClipboardView = getStr(root, "sourceView");
+	json_decref(root);
+	// Unknown origin after a system clipboard import: no doc identity/view match.
+	gDesignClipboardDoc = NULL;
+	gDesignClipboardPanel = false;
+	gDesignClipboardTarget = 0;
+	gDesignPasteSerial = 0;
+	persistDesignClipboard();
+}
+
+
+static void publishDesignClipboardToSystem() {
+	if (APP && APP->window && !gDesignClipboard.empty())
+		APP->window->setClipboardString(gDesignClipboard);
+}
+
+
 struct DesignerWidget : widget::OpaqueWidget {
 	bool presentation = true;
 	int64_t subpatchId = 0;
@@ -702,13 +809,18 @@ struct DesignerWidget : widget::OpaqueWidget {
 	bool dragChanged = false;
 	bool suppressFieldCommits = false;
 	int dragMode = 0; // 0 move, 1 TL, 2 TR, 3 BL, 4 BR
+	bool dragGroup = false;
 	int pressedButton = -1;
 	math::Vec dragStartLogical;
 	double dragOrigX = 0.0, dragOrigY = 0.0, dragOrigW = 0.0, dragOrigH = 0.0;
 	std::string dragCompName;
 	struct DragItem {
 		std::string name;
+		std::string kind;
 		double origX = 0.0, origY = 0.0;
+		double origW = 0.0, origH = 0.0;
+		double origFontSize = 11.0;
+		double bx = 0.0, by = 0.0, bw = 0.0, bh = 0.0;
 	};
 	std::vector<DragItem> dragItems;
 	// Selection bounds snapshotted at drag start (smart guides use it + current delta)
@@ -1623,6 +1735,201 @@ struct DesignerWidget : widget::OpaqueWidget {
 		*oy = y - getNum(c, "y", 0.0);
 	}
 
+	void collectGuideLines(bool vertical, std::vector<double>& lines) {
+		lines.clear();
+		if (vertical)
+			lines = {0.0, designW * 0.5, designW};
+		else
+			lines = {0.0, designH * 0.5, designH};
+		json_t* comps = currentComponents();
+		if (!comps || !json_is_array(comps))
+			return;
+		size_t i;
+		json_t* c;
+		json_array_foreach(comps, i, c) {
+			if (!json_is_object(c) || !getBoolVal(c, "visible", true))
+				continue;
+			std::string nm = getStr(c, "name");
+			if (isSelected(nm))
+				continue;
+			double cx, cy, cw, ch;
+			componentBounds(c, &cx, &cy, &cw, &ch);
+			if (vertical) {
+				lines.push_back(cx);
+				lines.push_back(cx + cw * 0.5);
+				lines.push_back(cx + cw);
+			}
+			else {
+				lines.push_back(cy);
+				lines.push_back(cy + ch * 0.5);
+				lines.push_back(cy + ch);
+			}
+		}
+	}
+
+	// Snap one moving resize edge/coordinate to the nearest alignment guide.
+	bool snapEdgeToGuide(double* value, bool vertical, double* guideLineOut) {
+		double scale = std::max(0.05, ds * viewScale);
+		double threshold = 6.0 / scale;
+		std::vector<double> lines;
+		collectGuideLines(vertical, lines);
+		double bestAbs = threshold + 1.0, bestDelta = 0.0, bestLine = 0.0;
+		for (double line : lines) {
+			double d = line - *value;
+			if (std::fabs(d) <= threshold && std::fabs(d) < bestAbs) {
+				bestAbs = std::fabs(d);
+				bestDelta = d;
+				bestLine = line;
+			}
+		}
+		if (bestAbs <= threshold) {
+			*value += bestDelta;
+			if (guideLineOut)
+				*guideLineOut = bestLine;
+			return true;
+		}
+		return false;
+	}
+
+	// Snapshot the unlocked selection geometry for group move/resize transforms.
+	void snapshotSelectionForResize() {
+		dragItems.clear();
+		double sbx = 0.0, sby = 0.0, sbw = 0.0, sbh = 0.0;
+		if (!selectionBounds(&sbx, &sby, &sbw, &sbh))
+			return;
+		dragSelX = sbx;
+		dragSelY = sby;
+		dragSelW = sbw;
+		dragSelH = sbh;
+		for (const std::string& name : selectedComps) {
+			json_t* c = componentByName(name);
+			if (!c || getBoolVal(c, "locked", false))
+				continue;
+			DragItem it;
+			it.name = name;
+			it.kind = getStr(c, "kind");
+			it.origX = getNum(c, "x", 0.0);
+			it.origY = getNum(c, "y", 0.0);
+			it.origW = getNum(c, "w", 0.0);
+			it.origH = getNum(c, "h", 0.0);
+			it.origFontSize = getNum(c, "fontSize", 11.0);
+			componentBounds(c, &it.bx, &it.by, &it.bw, &it.bh);
+			dragItems.push_back(it);
+		}
+	}
+
+	struct GeometryValue {
+		std::string name;
+		std::string kind;
+		double x = 0.0, y = 0.0, w = 0.0, h = 0.0, fontSize = 0.0;
+		bool hasSize = false;
+		bool hasFont = false;
+	};
+
+	// Scale the snapshotted selection into the destination union rect
+	// (top-left destX/destY, scale factors sx/sy relative to the snapshot).
+	std::vector<GeometryValue> computeTransformGeometry(double destX, double destY, double sx, double sy) {
+		auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
+		std::vector<GeometryValue> out;
+		for (const DragItem& it : dragItems) {
+			GeometryValue g;
+			g.name = it.name;
+			g.kind = it.kind;
+			if (it.kind == "label") {
+				g.x = r3(destX + (it.bx - dragSelX) * sx);
+				g.y = r3(destY + (it.by - dragSelY) * sy);
+				double fs = it.origFontSize * std::sqrt(std::max(0.0001, sx * sy));
+				g.fontSize = r3(std::max(4.0, std::min(128.0, fs)));
+				g.hasFont = true;
+			}
+			else if (it.kind == "knob" || it.kind == "led") {
+				double minSide = it.kind == "knob" ? 6.0 : 4.0;
+				double maxSide = it.kind == "knob" ? 400.0 : 200.0;
+				double cx = it.bx + it.bw * 0.5;
+				double cy = it.by + it.bh * 0.5;
+				double ncx = destX + (cx - dragSelX) * sx;
+				double ncy = destY + (cy - dragSelY) * sy;
+				double side = it.bw * std::min(sx, sy);
+				side = std::max(minSide, std::min(maxSide, side));
+				g.x = r3(ncx - side * 0.5);
+				g.y = r3(ncy - side * 0.5);
+				g.w = r3(side);
+				g.h = r3(side);
+				g.hasSize = true;
+			}
+			else {
+				g.x = r3(destX + (it.origX - dragSelX) * sx);
+				g.y = r3(destY + (it.origY - dragSelY) * sy);
+				g.w = r3(std::max(1.0, std::min(4096.0, it.origW * sx)));
+				g.h = r3(std::max(1.0, std::min(4096.0, it.origH * sy)));
+				g.hasSize = true;
+			}
+			out.push_back(g);
+		}
+		return out;
+	}
+
+	bool applyGeometryToComponent(const GeometryValue& g) {
+		json_t* c = componentByName(g.name);
+		if (!c)
+			return false;
+		bool changed = false;
+		if (g.hasFont) {
+			if (getNum(c, "x", 0.0) != g.x || getNum(c, "y", 0.0) != g.y ||
+			    getNum(c, "fontSize", 11.0) != g.fontSize) {
+				json_object_set_new(c, "x", json_real(g.x));
+				json_object_set_new(c, "y", json_real(g.y));
+				json_object_set_new(c, "fontSize", json_real(g.fontSize));
+				changed = true;
+			}
+		}
+		else if (g.hasSize) {
+			if (getNum(c, "x", 0.0) != g.x || getNum(c, "y", 0.0) != g.y ||
+			    getNum(c, "w", 0.0) != g.w || getNum(c, "h", 0.0) != g.h) {
+				json_object_set_new(c, "x", json_real(g.x));
+				json_object_set_new(c, "y", json_real(g.y));
+				json_object_set_new(c, "w", json_real(g.w));
+				json_object_set_new(c, "h", json_real(g.h));
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	// Apply an exact target width/height to the multi-selection bounds (inspector W/H).
+	bool resizeSelectionTo(double targetW, double targetH) {
+		normalizeSelection();
+		snapshotSelectionForResize();
+		if (dragItems.empty() || dragSelW <= 0.0 || dragSelH <= 0.0)
+			return false;
+		targetW = std::max(1.0, std::min(100000.0, targetW));
+		targetH = std::max(1.0, std::min(100000.0, targetH));
+		if (std::fabs(targetW - dragSelW) < 1e-6 && std::fabs(targetH - dragSelH) < 1e-6)
+			return false;
+		double sx = targetW / dragSelW;
+		double sy = targetH / dragSelH;
+		std::vector<GeometryValue> geoms = computeTransformGeometry(dragSelX, dragSelY, sx, sy);
+		std::vector<std::pair<std::string, json_t*>> ops;
+		for (const GeometryValue& g : geoms) {
+			json_t* a = json_object();
+			json_object_set_new(a, "name", json_string(g.name.c_str()));
+			json_object_set_new(a, "x", json_real(g.x));
+			json_object_set_new(a, "y", json_real(g.y));
+			if (g.hasFont)
+				json_object_set_new(a, "fontSize", json_real(g.fontSize));
+			else if (g.hasSize) {
+				json_object_set_new(a, "w", json_real(g.w));
+				json_object_set_new(a, "h", json_real(g.h));
+			}
+			ops.push_back({"updateComponent", a});
+		}
+		if (ops.empty())
+			return false;
+		bool ok = runBatch(ops);
+		pendingRebuild = true;
+		return ok;
+	}
+
 	struct CompPos {
 		std::string name;
 		double x = 0.0, y = 0.0;
@@ -2054,6 +2361,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (!buildSelectionSnapshot(&comps, &assets))
 			return false;
 		json_t* root = json_object();
+		json_object_set_new(root, "format", json_string(kDesignClipboardFormat));
+		json_object_set_new(root, "version", json_integer(1));
 		json_object_set_new(root, "sourceView", json_string(currentViewName().c_str()));
 		json_object_set_new(root, "components", comps);
 		json_object_set_new(root, "assets", assets);
@@ -2067,6 +2376,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 		gDesignClipboardPanel = !presentation;
 		gDesignClipboardTarget = presentation ? 0 : (int) subpatchId;
 		gDesignPasteSerial = 0;
+		persistDesignClipboard();
+		publishDesignClipboardToSystem();
 		return !gDesignClipboard.empty();
 	}
 
@@ -2256,13 +2567,17 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	bool pasteClipboard(bool inPlace) {
-		if (!design || gDesignClipboard.empty())
+		loadPersistedDesignClipboard();
+		syncDesignClipboardWithSystem();
+		if (!design || gDesignClipboard.empty()) {
+			if (design) {
+				lastError = "Clipboard is empty";
+				pendingRebuild = true;
+			}
 			return false;
-		json_error_t jerr;
-		json_t* root = json_loads(gDesignClipboard.c_str(), 0, &jerr);
-		if (!root || !json_is_object(root)) {
-			if (root)
-				json_decref(root);
+		}
+		json_t* root = parseDesignClipboardRoot(gDesignClipboard);
+		if (!root) {
 			lastError = "Clipboard is empty";
 			pendingRebuild = true;
 			return false;
@@ -2333,6 +2648,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void openEditMenu() {
 		if (!design)
 			return;
+		loadPersistedDesignClipboard();
+		syncDesignClipboardWithSystem();
 		normalizeSelection();
 		int editable = editableSelectionCount();
 		bool noSel = selectedComps.empty();
@@ -2575,6 +2892,39 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 	}
 
+	void openMultiColorPicker(const std::string& key, const std::vector<std::string>& compNames) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.color")));
+		struct Swatch { const char* name; const char* hex; };
+		static const Swatch swatches[] = {
+			{"Accent", "#4f8cff"}, {"Blue", "#3b82f6"}, {"Cyan", "#22d3ee"}, {"Green", "#22c55e"},
+			{"Yellow", "#eab308"}, {"Orange", "#f97316"}, {"Red", "#ef4444"}, {"Pink", "#ec4899"},
+			{"Purple", "#a855f7"}, {"White", "#ffffff"}, {"Gray", "#9ca3af"}, {"Dark", "#1b1e26"},
+			{"Black", "#000000"},
+		};
+		auto applyColor = [this, key, compNames](const std::string& hex) {
+			std::vector<std::pair<std::string, json_t*>> ops;
+			for (const std::string& n : compNames) {
+				if (!componentByName(n))
+					continue;
+				json_t* a = json_object();
+				json_object_set_new(a, "name", json_string(n.c_str()));
+				json_object_set_new(a, key.c_str(), json_string(hex.c_str()));
+				ops.push_back({"updateComponent", a});
+			}
+			if (!ops.empty()) {
+				runBatch(ops);
+				pendingRebuild = true;
+			}
+		};
+		menu->addChild(createMenuItem(tr("Designer.default"), "", [applyColor]() { applyColor(""); }));
+		for (const Swatch& sw : swatches) {
+			std::string label = std::string(sw.name) + "  " + sw.hex;
+			std::string hex = sw.hex;
+			menu->addChild(createMenuItem(label, "", [applyColor, hex]() { applyColor(hex); }));
+		}
+	}
+
 	void openRangePicker(const std::string& target, const std::string& ownerName, int index, double minV, double maxV) {
 		ui::Menu* menu = createMenu();
 		menu->addChild(createMenuLabel(tr("Designer.range")));
@@ -2812,12 +3162,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	// Compact Figma-like value field with −/+ segments (no free typing of numbers).
 	void addStepField(float x, float y, float w, float h, const std::string& prefix, double value,
-	                  double step, double minV, double maxV, std::function<void(double)> onSet, bool stepper = true) {
+	                  double step, double minV, double maxV, std::function<void(double)> onSet, bool stepper = true,
+	                  const std::string& display = "") {
 		UiButton val;
 		val.rect = math::Rect(x, y, w, h);
 		val.style = stepper ? 10 : 11;
 		val.prefix = prefix;
-		val.text = fmtNum(value);
+		val.text = display.empty() ? fmtNum(value) : display;
 		addButton(std::move(val));
 		if (!stepper)
 			return;
@@ -2841,11 +3192,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void addStepperRow(float labelX, float y, float labelW, float fieldW, const char* labelKey, double value,
-	                   double step, double minV, double maxV, std::function<void(double)> onSet) {
+	                   double step, double minV, double maxV, std::function<void(double)> onSet,
+	                   const std::string& display = "") {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		std::string lbl = vg ? ellipsizeText(vg, tr(labelKey), 10.f, labelW - 6.f, 0) : tr(labelKey);
 		addLabel(lbl, labelX, y + 12.f, 10.f, 1, 0, 0);
-		addStepField(labelX + labelW, y, fieldW, 24.f, "", value, step, minV, maxV, onSet, true);
+		addStepField(labelX + labelW, y, fieldW, 24.f, "", value, step, minV, maxV, onSet, true, display);
 	}
 
 	void addStepperPair(float x, float y, float totalW, const std::string& prefixA, double valA, double stepA,
@@ -2876,13 +3228,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void addColorRow(float labelX, float y, float labelW, float fieldW, const char* labelKey, const std::string& value,
-	                 std::function<void()> onClick) {
+	                 std::function<void()> onClick, const std::string& display = "") {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		std::string lbl = vg ? ellipsizeText(vg, tr(labelKey), 10.f, labelW - 6.f, 0) : tr(labelKey);
 		addLabel(lbl, labelX, y + 12.f, 10.f, 1, 0, 0);
 		UiButton b;
 		b.rect = math::Rect(labelX + labelW, y, fieldW, 24.f);
-		b.text = value.empty() ? tr("Designer.default") : value;
+		b.text = !display.empty() ? display : (value.empty() ? tr("Designer.default") : value);
 		b.swatchColor = value;
 		b.onClick = onClick;
 		addButton(std::move(b));
@@ -3825,17 +4177,194 @@ struct DesignerWidget : widget::OpaqueWidget {
 				auto setSelY = [this, ux](double v) { moveSelectionTo(ux, v); };
 				addStepperPair(ix + labelInset, y, contentW, "X", ux, 1.0, -100000.0, 100000.0, setSelX, "Y", uy, 1.0, -100000.0, 100000.0, setSelY);
 				y += 28.f;
-				addDisplayPair(ix + labelInset, y, contentW, "W", fmtNum(uw), "H", fmtNum(uh));
+				auto setSelW = [this, uh](double v) { resizeSelectionTo(v, uh); };
+				auto setSelH = [this, uw](double v) { resizeSelectionTo(uw, v); };
+				addStepperPair(ix + labelInset, y, contentW, "W", uw, 1.0, 1.0, 100000.0, setSelW, "H", uh, 1.0, 1.0, 100000.0, setSelH);
 				y += 28.f;
 				addLabel(ellipsizeText(vg, tr("Designer.multiHint"), 9.5f, contentW, 0), ix + labelInset, y + 14.f, 9.5f, 1, 0, 0);
 				y += 24.f;
 
-				int editableCount = 0;
+				std::vector<std::string> allNames;
+				std::vector<std::string> editableNames;
 				for (const std::string& n : selectedComps) {
 					json_t* c = componentByName(n);
-					if (c && !getBoolVal(c, "locked", false))
-						editableCount++;
+					if (!c)
+						continue;
+					allNames.push_back(n);
+					if (!getBoolVal(c, "locked", false))
+						editableNames.push_back(n);
 				}
+				int editableCount = (int) editableNames.size();
+				auto namesFor = [&](std::function<bool(const std::string&)> pred) {
+					std::vector<std::string> out;
+					for (const std::string& n : editableNames) {
+						json_t* c = componentByName(n);
+						if (c && pred(getStr(c, "kind")))
+							out.push_back(n);
+					}
+					return out;
+				};
+				auto applyMultiNum = [this](const std::vector<std::string>& names, const char* key, double v) {
+					std::vector<std::pair<std::string, json_t*>> ops;
+					for (const std::string& n : names) {
+						if (!componentByName(n))
+							continue;
+						json_t* a = json_object();
+						json_object_set_new(a, "name", json_string(n.c_str()));
+						json_object_set_new(a, key, json_real(v));
+						ops.push_back({"updateComponent", a});
+					}
+					if (!ops.empty())
+						runBatch(ops);
+					pendingRebuild = true;
+				};
+				auto commonNum = [&](const std::vector<std::string>& names, const char* key, double fallback, double* valOut) {
+					bool any = false, mixed = false;
+					double first = fallback;
+					for (const std::string& n : names) {
+						json_t* c = componentByName(n);
+						if (!c)
+							continue;
+						double v = getNum(c, key, fallback);
+						if (!any) {
+							first = v;
+							any = true;
+						}
+						else if (std::fabs(v - first) > 1e-9)
+							mixed = true;
+					}
+					*valOut = first;
+					return any && !mixed;
+				};
+				auto commonStr = [&](const std::vector<std::string>& names, const char* key, std::string* out) {
+					bool any = false, mixed = false;
+					std::string first;
+					for (const std::string& n : names) {
+						json_t* c = componentByName(n);
+						if (!c)
+							continue;
+						std::string v = getStr(c, key);
+						if (!any) {
+							first = v;
+							any = true;
+						}
+						else if (v != first)
+							mixed = true;
+					}
+					*out = first;
+					return any && !mixed;
+				};
+				auto addMultiCheckAt = [&](float lx, float ly, float lw, const char* labelKey, const char* key,
+				                           const std::vector<std::string>& names, bool defVal) {
+					bool allTrue = true, allFalse = true;
+					bool any = false;
+					for (const std::string& n : names) {
+						json_t* c = componentByName(n);
+						if (!c)
+							continue;
+						any = true;
+						bool v = getBoolVal(c, key, defVal);
+						if (v) allFalse = false;
+						else allTrue = false;
+					}
+					UiButton b;
+					float tw = measureText(vg, tr(labelKey), 10.5f, 0);
+					b.rect = math::Rect(lx, ly, std::min(lw, tw + 23.f), 20.f);
+					b.text = tr(labelKey);
+					b.style = 2;
+					b.checked = any && allTrue;
+					b.mixed = any && !allTrue && !allFalse;
+					std::vector<std::string> namesCopy = names;
+					std::string keyCopy = key;
+					bool allTrueCopy = any && allTrue;
+					b.onClick = [this, namesCopy, keyCopy, allTrueCopy]() {
+						if (!design)
+							return;
+						bool target = !allTrueCopy;
+						std::vector<std::pair<std::string, json_t*>> ops;
+						for (const std::string& n : namesCopy) {
+							if (!componentByName(n))
+								continue;
+							json_t* a = json_object();
+							json_object_set_new(a, "name", json_string(n.c_str()));
+							json_object_set_new(a, keyCopy.c_str(), json_boolean(target));
+							ops.push_back({"updateComponent", a});
+						}
+						if (!ops.empty())
+							runBatch(ops);
+						pendingRebuild = true;
+					};
+					addButton(std::move(b));
+				};
+
+				std::vector<std::string> valueNames = namesFor([](const std::string& k) { return k != "label" && k != "image"; });
+				std::vector<std::string> colorNames = namesFor([](const std::string& k) { return k != "image" && k != "filmstrip"; });
+				std::vector<std::string> bgNames = colorNames;
+				std::vector<std::string> opacityNames = namesFor([](const std::string& k) { return k == "image" || k == "filmstrip"; });
+				if (!valueNames.empty() || !colorNames.empty() || !opacityNames.empty()) {
+					addSection(y, "Designer.secAppearance");
+					if (!valueNames.empty()) {
+						double base = 0.5;
+						bool same = commonNum(valueNames, "value", 0.5, &base);
+						addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.value", base, 0.05, 0.0, 1.0,
+							[applyMultiNum, valueNames](double v) { applyMultiNum(valueNames, "value", v); }, same ? "" : "—");
+						y += 28.f;
+					}
+					if (!colorNames.empty()) {
+						std::string base;
+						bool same = commonStr(colorNames, "color", &base);
+						addColorRow(ix + labelInset, y, labelW, fieldW, "Designer.color", same ? base : "",
+							[this, colorNames]() { openMultiColorPicker("color", colorNames); }, same ? "" : "—");
+						y += 28.f;
+					}
+					if (!bgNames.empty()) {
+						std::string base;
+						bool same = commonStr(bgNames, "background", &base);
+						addColorRow(ix + labelInset, y, labelW, fieldW, "Designer.background", same ? base : "",
+							[this, bgNames]() { openMultiColorPicker("background", bgNames); }, same ? "" : "—");
+						y += 28.f;
+					}
+					if (!opacityNames.empty()) {
+						double base = 1.0;
+						bool same = commonNum(opacityNames, "opacity", 1.0, &base);
+						addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.opacity", base, 0.1, 0.0, 1.0,
+							[applyMultiNum, opacityNames](double v) { applyMultiNum(opacityNames, "opacity", v); }, same ? "" : "—");
+						y += 28.f;
+					}
+				}
+
+				std::vector<std::string> sliderNames = namesFor([](const std::string& k) { return k == "slider"; });
+				std::vector<std::string> imageNames = opacityNames;
+				addSection(y, "Designer.secInteraction");
+				{
+					struct MFlag {
+						const char* labelKey;
+						const char* key;
+						std::vector<std::string> names;
+						bool defVal;
+					};
+					std::vector<MFlag> flags;
+					if (!editableNames.empty()) {
+						flags.push_back({"Designer.visible", "visible", editableNames, true});
+						flags.push_back({"Designer.enabled", "enabled", editableNames, true});
+					}
+					if (!allNames.empty())
+						flags.push_back({"Designer.locked", "locked", allNames, false});
+					if (!sliderNames.empty())
+						flags.push_back({"Designer.horizontal", "horizontal", sliderNames, false});
+					if (!imageNames.empty())
+						flags.push_back({"Designer.invert", "invert", imageNames, false});
+					float colW = contentW * 0.5f;
+					int drawn = 0;
+					for (const MFlag& f : flags) {
+						float fx = ix + labelInset + (float) (drawn % 2) * colW;
+						float fy = y + (float) (drawn / 2) * 23.f;
+						addMultiCheckAt(fx, fy, colW, f.labelKey, f.key, f.names, f.defVal);
+						drawn++;
+					}
+					y += (float) ((drawn + 1) / 2) * 23.f + 6.f;
+				}
+
 				bool prevCull = cullingInspector;
 				cullingInspector = false;
 				float delY = inspectorRect.pos.y + inspectorRect.size.y - 40.f;
@@ -4320,9 +4849,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 			fg = b.enabled ? figma::text : alpha(figma::muted, 0.5f);
 			drawRoundRect(vg, x + 1.f, y + h * 0.5f - 6.f, 12.f, 12.f, 3.f,
 				b.checked ? figma::accent : (hovered ? figma::fieldHover : figma::field),
-				b.checked ? figma::accent : figma::border, 1.f);
+				b.checked || b.mixed ? figma::accent : figma::border, 1.f);
 			if (b.checked)
 				ui::drawIcon(vg, "check", math::Vec(x + 2.5f, y + h * 0.5f - 4.5f), 9.f, figma::accentText);
+			else if (b.mixed)
+				drawRoundRect(vg, x + 4.f, y + h * 0.5f - 1.f, 6.f, 2.f, 1.f, figma::accent);
 			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 20.f, 0), x + 19.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
 			return;
 		}
@@ -4836,6 +5367,16 @@ struct DesignerWidget : widget::OpaqueWidget {
 					float dy = std::min(viewportRect.pos.y + viewportRect.size.y - 19.f, sel.pos.y + sel.size.y + 5.f);
 					drawRoundRect(vg, dx, dy, dw + 10.f, 16.f, 3.f, figma::accent);
 					drawText(vg, dimTxt, dx + 5.f, dy + 8.5f, 9.f, figma::accentText, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+					float hs = 3.5f;
+					math::Vec corners[4] = {
+						math::Vec(sel.pos.x, sel.pos.y),
+						math::Vec(sel.pos.x + sel.size.x, sel.pos.y),
+						math::Vec(sel.pos.x, sel.pos.y + sel.size.y),
+						math::Vec(sel.pos.x + sel.size.x, sel.pos.y + sel.size.y),
+					};
+					for (int i = 0; i < 4; i++) {
+						drawRoundRect(vg, corners[i].x - hs, corners[i].y - hs, hs * 2.f, hs * 2.f, 2.f, figma::text, figma::accent, 1.5f);
+					}
 				}
 			}
 			// Marquee rubber band
@@ -4845,8 +5386,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 					std::fabs(marqueeCurrent.x - marqueeStart.x), std::fabs(marqueeCurrent.y - marqueeStart.y));
 				drawRoundRect(vg, mr.pos.x, mr.pos.y, mr.size.x, mr.size.y, 0.f, alpha(figma::accent, 0.12f), figma::accent, 1.f);
 			}
-			// Smart alignment guides while moving
-			if (dragging && dragMode == 0 && (guideV || guideH)) {
+			// Smart alignment guides while moving or resizing
+			if (dragging && (guideV || guideH)) {
 				nvgSave(vg);
 				nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
 				NVGcolor gc = nvgRGB(0xff, 0x4d, 0x8d);
@@ -5049,28 +5590,20 @@ struct DesignerWidget : widget::OpaqueWidget {
 		dragStartLogical = logical;
 		dragCompName = getStr(comp, "name");
 		dragItems.clear();
+		dragGroup = false;
 		guideV = guideH = false;
 		if (mode == 0) {
 			normalizeSelection();
 			if (!isSelected(dragCompName))
 				selectOnly(dragCompName);
-			double sbx = 0.0, sby = 0.0, sbw = 0.0, sbh = 0.0;
-			if (selectionBounds(&sbx, &sby, &sbw, &sbh)) {
-				dragSelX = sbx;
-				dragSelY = sby;
-				dragSelW = sbw;
-				dragSelH = sbh;
-			}
-			for (const std::string& name : selectedComps) {
-				json_t* c = componentByName(name);
-				if (!c || getBoolVal(c, "locked", false))
-					continue;
-				DragItem it;
-				it.name = name;
-				it.origX = getNum(c, "x", 0.0);
-				it.origY = getNum(c, "y", 0.0);
-				dragItems.push_back(it);
-			}
+			snapshotSelectionForResize();
+			return;
+		}
+		if (selectedComps.size() > 1) {
+			// Multi-selection resize: transform all unlocked components around the union box.
+			dragGroup = true;
+			normalizeSelection();
+			snapshotSelectionForResize();
 			return;
 		}
 		double x, y, w, h;
@@ -5096,12 +5629,92 @@ struct DesignerWidget : widget::OpaqueWidget {
 		dragStartLogical = logical;
 	}
 
+	void updateGroupResize(double dx, double dy, int mods) {
+		if (dragItems.empty() || dragSelW <= 0.0 || dragSelH <= 0.0)
+			return;
+		double x1 = dragSelX, y1 = dragSelY;
+		double x2 = dragSelX + dragSelW, y2 = dragSelY + dragSelH;
+		bool left = (dragMode == 1 || dragMode == 3);
+		bool top = (dragMode == 1 || dragMode == 2);
+		if (left) x1 += dx;
+		else x2 += dx;
+		if (top) y1 += dy;
+		else y2 += dy;
+		bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+		bool freeResize = (mods & GLFW_MOD_ALT) != 0;
+		guideV = guideH = false;
+		if (shift) {
+			// Uniform scale anchored at the opposite corner.
+			double sx = (x2 - x1) / dragSelW;
+			double sy = (y2 - y1) / dragSelH;
+			double s = std::max(0.01, std::max(sx, sy));
+			if (left) x1 = x2 - dragSelW * s;
+			else x2 = x1 + dragSelW * s;
+			if (top) y1 = y2 - dragSelH * s;
+			else y2 = y1 + dragSelH * s;
+		}
+		else {
+			if (!freeResize) {
+				if (left) {
+					if (snapEdgeToGuide(&x1, true, &guideX)) guideV = true;
+				}
+				else {
+					if (snapEdgeToGuide(&x2, true, &guideX)) guideV = true;
+				}
+				if (top) {
+					if (snapEdgeToGuide(&y1, false, &guideY)) guideH = true;
+				}
+				else {
+					if (snapEdgeToGuide(&y2, false, &guideY)) guideH = true;
+				}
+			}
+			double minSize = 4.0;
+			if (x2 - x1 < minSize) {
+				if (left) x1 = x2 - minSize;
+				else x2 = x1 + minSize;
+			}
+			if (y2 - y1 < minSize) {
+				if (top) y1 = y2 - minSize;
+				else y2 = y1 + minSize;
+			}
+			if (!guideV) {
+				if (left) x1 = gridSnap(x1, mods);
+				else x2 = gridSnap(x2, mods);
+				if (x2 - x1 < minSize) {
+					if (left) x1 = x2 - minSize;
+					else x2 = x1 + minSize;
+				}
+			}
+			if (!guideH) {
+				if (top) y1 = gridSnap(y1, mods);
+				else y2 = gridSnap(y2, mods);
+				if (y2 - y1 < minSize) {
+					if (top) y1 = y2 - minSize;
+					else y2 = y1 + minSize;
+				}
+			}
+		}
+		double nw = std::max(1.0, x2 - x1);
+		double nh = std::max(1.0, y2 - y1);
+		double sx = nw / dragSelW;
+		double sy = nh / dragSelH;
+		std::vector<GeometryValue> geoms = computeTransformGeometry(x1, y1, sx, sy);
+		for (const GeometryValue& g : geoms) {
+			if (applyGeometryToComponent(g))
+				dragChanged = true;
+		}
+	}
+
 	void updateDrag(math::Vec logical) {
 		if (!dragging || !design)
 			return;
 		double dx = (double) logical.x - dragStartLogical.x;
 		double dy = (double) logical.y - dragStartLogical.y;
 		int mods = (APP && APP->window) ? APP->window->getMods() : 0;
+		if (dragMode != 0 && dragGroup) {
+			updateGroupResize(dx, dy, mods);
+			return;
+		}
 		if (dragMode == 0) {
 			if (dragItems.empty())
 				return;
@@ -5165,7 +5778,31 @@ struct DesignerWidget : widget::OpaqueWidget {
 		else if (dragMode == 2) { x2 = dragOrigX + dragOrigW + dx; y1 = dragOrigY + dy; }
 		else if (dragMode == 3) { x1 = dragOrigX + dx; y2 = dragOrigY + dragOrigH + dy; }
 		else if (dragMode == 4) { x2 = dragOrigX + dragOrigW + dx; y2 = dragOrigY + dragOrigH + dy; }
+		guideV = guideH = false;
+		bool freeResize = (mods & GLFW_MOD_ALT) != 0;
+		if (!freeResize) {
+			if (dragMode == 1 || dragMode == 3) {
+				if (snapEdgeToGuide(&x1, true, &guideX)) guideV = true;
+			}
+			else {
+				if (snapEdgeToGuide(&x2, true, &guideX)) guideV = true;
+			}
+			if (dragMode == 1 || dragMode == 2) {
+				if (snapEdgeToGuide(&y1, false, &guideY)) guideH = true;
+			}
+			else {
+				if (snapEdgeToGuide(&y2, false, &guideY)) guideH = true;
+			}
+		}
 		if (!square) {
+			if (!guideV) {
+				if (dragMode == 1 || dragMode == 3) x1 = snap(x1);
+				else x2 = snap(x2);
+			}
+			if (!guideH) {
+				if (dragMode == 1 || dragMode == 2) y1 = snap(y1);
+				else y2 = snap(y2);
+			}
 			if (x2 - x1 < minSize) {
 				if (dragMode == 1 || dragMode == 3) x1 = x2 - minSize;
 				else x2 = x1 + minSize;
@@ -5174,28 +5811,25 @@ struct DesignerWidget : widget::OpaqueWidget {
 				if (dragMode == 1 || dragMode == 2) y1 = y2 - minSize;
 				else y2 = y1 + minSize;
 			}
-			x1 = snap(x1);
-			y1 = snap(y1);
-			x2 = snap(x2);
-			y2 = snap(y2);
 		}
 		else {
 			double size = std::max(minSize, std::max(std::fabs(x2 - x1), std::fabs(y2 - y1)));
-			size = std::max(minSize, snap(size));
+			if (!guideV && !guideH)
+				size = std::max(minSize, snap(size));
 			if (dragMode == 1) {
-				x2 = snap(dragOrigX + dragOrigW); y2 = snap(dragOrigY + dragOrigH);
+				x2 = dragOrigX + dragOrigW; y2 = dragOrigY + dragOrigH;
 				x1 = x2 - size; y1 = y2 - size;
 			}
 			else if (dragMode == 2) {
-				x1 = snap(dragOrigX); y2 = snap(dragOrigY + dragOrigH);
+				x1 = dragOrigX; y2 = dragOrigY + dragOrigH;
 				x2 = x1 + size; y1 = y2 - size;
 			}
 			else if (dragMode == 3) {
-				x2 = snap(dragOrigX + dragOrigW); y1 = snap(dragOrigY);
+				x2 = dragOrigX + dragOrigW; y1 = dragOrigY;
 				x1 = x2 - size; y2 = y1 + size;
 			}
 			else {
-				x1 = snap(dragOrigX); y1 = snap(dragOrigY);
+				x1 = dragOrigX; y1 = dragOrigY;
 				x2 = x1 + size; y2 = y1 + size;
 			}
 		}
@@ -5350,17 +5984,31 @@ struct DesignerWidget : widget::OpaqueWidget {
 				int mods = (APP && APP->window) ? APP->window->getMods() : 0;
 				bool multiMod = (mods & (GLFW_MOD_SHIFT | RACK_MOD_CTRL)) != 0;
 				json_t* comp = selectedCompJson();
-				// Check resize handles first (single selection only)
-				if (comp && selectedComps.size() == 1 && !getBoolVal(comp, "locked", false)) {
-					double x, y, w, h;
-					componentBounds(comp, &x, &y, &w, &h);
-					std::string kind = getStr(comp, "kind");
-					if (kind != "label") {
-						math::Rect r = logicalRectToLocal(getNum(comp, "x", 0.0), getNum(comp, "y", 0.0), getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
-						if (kind == "knob" || kind == "led") {
-							double side = std::min(getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
-							r = logicalRectToLocal(x, y, side, side);
+				// Check resize handles first (single non-label or multi-selection union box)
+				{
+					math::Rect r;
+					bool hasHandles = false;
+					if (comp && selectedComps.size() == 1 && !getBoolVal(comp, "locked", false)) {
+						double x, y, w, h;
+						componentBounds(comp, &x, &y, &w, &h);
+						std::string kind = getStr(comp, "kind");
+						if (kind != "label") {
+							r = logicalRectToLocal(getNum(comp, "x", 0.0), getNum(comp, "y", 0.0), getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
+							if (kind == "knob" || kind == "led") {
+								double side = std::min(getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
+								r = logicalRectToLocal(x, y, side, side);
+							}
+							hasHandles = true;
 						}
+					}
+					else if (selectedComps.size() > 1) {
+						double ux, uy, uw, uh;
+						if (selectionBounds(&ux, &uy, &uw, &uh)) {
+							r = logicalRectToLocal(ux, uy, uw, uh);
+							hasHandles = true;
+						}
+					}
+					if (hasHandles && comp) {
 						math::Vec corners[4] = {
 							math::Vec(r.pos.x, r.pos.y),
 							math::Vec(r.pos.x + r.size.x, r.pos.y),

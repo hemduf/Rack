@@ -46,9 +46,13 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   param/macro/view bindings, embedded images and KnobMan-style filmstrips
   (`p.addImage`/`p.addFilmstrip`, design version 2 assets), blue selection
   tags, sectioned inspector, multi-selection (Shift/Cmd-click, marquee,
-  Cmd/Ctrl+A), align/distribute/z-order toolbar, smart alignment guides and
-  paired X/Y/W/H steppers, Edit menu/context menu with cut/copy/paste/paste
-  in place/duplicate/delete/select all and cross-page clipboard. `Panel@`/
+  Cmd/Ctrl+A) with union-box resize (Shift uniform) and resize guides,
+  multi-property batch editing (value/color/background/opacity/visibility/
+  flags with mixed states), editable multi W/H steppers, align/distribute/
+  z-order toolbar, smart alignment guides and paired X/Y/W/H steppers, Edit
+  menu/context menu with cut/copy/paste/paste in place/duplicate/delete/select
+  all and a cross-page clipboard shared with the system clipboard and persisted
+  across restarts (`designer-clipboard.json`). `Panel@`/
   `Component@`/`Macro@`/`Canvas@` handles are refcounted and stay valid across
   panel reloads.
 - MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
