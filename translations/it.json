@@ -709,5 +709,8 @@
 	"Designer.deleteSelection": "Elimina selezione",
 	"Script.panelEditing": "Script del pannello: %s",
 	"Script.panelApplied": "Script del pannello applicato",
-	"Script.panelEmpty": "Lo script del pannello è vuoto"
+	"Script.panelEmpty": "Lo script del pannello è vuoto",
+	"Script.confirmDiscard": "Scartare le modifiche non salvate di «%s»?",
+	"Script.untitled": "senza titolo",
+	"Script.draftRestored": "Bozza non salvata recuperata: %s"
 }

@@ -709,5 +709,8 @@
 	"Designer.deleteSelection": "删除所选",
 	"Script.panelEditing": "面板脚本：%s",
 	"Script.panelApplied": "面板脚本已应用",
-	"Script.panelEmpty": "面板脚本为空"
+	"Script.panelEmpty": "面板脚本为空",
+	"Script.confirmDiscard": "放弃对“%s”的未保存更改？",
+	"Script.untitled": "未命名",
+	"Script.draftRestored": "已恢复未保存的草稿：%s"
 }

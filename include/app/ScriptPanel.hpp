@@ -32,6 +32,12 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void openScript(const std::string& name, bool builtin = false);
 	/** Switch to the Editor tab editing a script-authored panel/presentation source in place. */
 	void openPanelSource(bool presentation, int64_t subpatchId);
+	bool confirmDiscardChanges();
+	void saveDraft();
+	void loadDraft();
+	void clearDraft();
+	void jumpToLocation(int line, int col);
+	void jumpToDiagnostic(int index);
 	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");

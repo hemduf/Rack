@@ -8,6 +8,8 @@
 #include <app/Subpatch.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/RackWidget.hpp>
+#include <app/CodeEditorModel.hpp>
+#include <osdialog.h>
 #include <ui/TextField.hpp>
 #include <ui/Icon.hpp>
 #include <helpers.hpp>
@@ -273,6 +275,27 @@ static std::string stripExt(const std::string& name) {
 	if (name.size() > 3 && name.substr(name.size() - 3) == ".as")
 		return name.substr(0, name.size() - 3);
 	return name;
+}
+
+
+static double nowSeconds() {
+	using clock = std::chrono::steady_clock;
+	static const clock::time_point start = clock::now();
+	return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+
+static std::string editorDraftPath() {
+	return asset::user("script-editor-draft.json");
+}
+
+
+static std::string diagnosticText(const editor::Diagnostic& d) {
+	if (d.line > 0) {
+		std::string loc = string::f(tr("Script.lineCol").c_str(), d.line, d.column);
+		return d.message.empty() ? loc : loc + ": " + d.message;
+	}
+	return d.message;
 }
 
 
@@ -556,6 +579,16 @@ struct CodeEditor : MonoTextField {
 	std::function<void()> onSave;
 	std::function<void()> onChangeCallback;
 
+	editor::UndoHistory history;
+	std::vector<editor::Diagnostic> diagnostics;
+	/** Only scroll to reveal the cursor after an edit/move, not every frame. */
+	bool cursorVisiblePending = true;
+	/** When a key event mutates text, TextField may move cursor before calling insertText.
+	Process the key from the state the user actually had before pressing the key. */
+	bool keyEditContext = false;
+	int keyCursorBefore = 0;
+	int keySelectionBefore = 0;
+
 	CodeEditor() {
 		multiline = true;
 		fontSize = 12.5f;
@@ -568,8 +601,134 @@ struct CodeEditor : MonoTextField {
 			onChangeCallback();
 	}
 
+	void resetHistory() {
+		history.clear();
+	}
+
+	void resetView() {
+		cursor = selection = 0;
+		scrollLine = 0;
+		scrollCol = 0;
+		cursorVisiblePending = true;
+	}
+
+	void setDiagnostics(const std::vector<editor::Diagnostic>& d) {
+		diagnostics = d;
+	}
+
+	bool canUndo() const {
+		return history.canUndo();
+	}
+
+	bool canRedo() const {
+		return history.canRedo();
+	}
+
+	void markChanged() {
+		cursorVisiblePending = true;
+		ChangeEvent eChange;
+		onChange(eChange);
+	}
+
+	void undo() {
+		editor::TextChange change;
+		if (!history.undo(&change))
+			return;
+		if (!editor::UndoHistory::apply(text, cursor, selection, change, false))
+			return;
+		markChanged();
+	}
+
+	void redo() {
+		editor::TextChange change;
+		if (!history.redo(&change))
+			return;
+		if (!editor::UndoHistory::apply(text, cursor, selection, change, true))
+			return;
+		markChanged();
+	}
+
+	void insertText(std::string newText) override {
+		// Rack uses UNIX newlines. Match ui::TextField::insertText.
+		newText.erase(std::remove(newText.begin(), newText.end(), '\r'), newText.end());
+
+		int beforeCursor = keyEditContext ? keyCursorBefore : cursor;
+		int beforeSelection = keyEditContext ? keySelectionBefore : selection;
+		int start = std::min(cursor, selection);
+		int end = std::max(cursor, selection);
+		bool hadSelection = end > start;
+		std::string erased = text.substr(start, end - start);
+
+		if (!hadSelection && newText.empty())
+			return;
+
+		MonoTextField::insertText(newText);
+
+		// If the insertion was a no-op, don't pollute the undo stack.
+		if (hadSelection || erased != newText) {
+			editor::TextChange change;
+			change.start = start;
+			change.erased = erased;
+			change.inserted = newText;
+			change.cursorBefore = beforeCursor;
+			change.selectionBefore = beforeSelection;
+			change.cursorAfter = cursor;
+			change.selectionAfter = selection;
+			change.timestamp = nowSeconds();
+			history.record(change);
+		}
+		cursorVisiblePending = true;
+	}
+
+	void goToLocation(int line, int column) {
+		int targetLine = std::max(0, line - 1);
+		int targetCol = std::max(0, column - 1);
+		int currentLine = 0;
+		int lineStart = 0;
+		while (lineStart < (int) text.size() && currentLine < targetLine) {
+			if (text[lineStart] == '\n')
+				currentLine++;
+			lineStart++;
+		}
+		if (currentLine < targetLine) {
+			cursor = selection = (int) text.size();
+		}
+		else {
+			int lineEnd = lineStart;
+			while (lineEnd < (int) text.size() && text[lineEnd] != '\n')
+				lineEnd++;
+			std::string lineText = text.substr(lineStart, lineEnd - lineStart);
+			int byteOffset = utf8ByteOfColumn(lineText, targetCol);
+			cursor = selection = std::min((int) text.size(), lineStart + byteOffset);
+		}
+		scrollLine = std::max(0, targetLine - 2);
+		scrollCol = std::max(0, targetCol - 8);
+		cursorVisiblePending = true;
+	}
+
+	void moveCursorByLines(int delta, bool select) {
+		int totalLines = 1;
+		for (char c : text) {
+			if (c == '\n')
+				totalLines++;
+		}
+		string::Location loc = string::positionToLocation(text, cursor);
+		int line = std::max(0, std::min(totalLines - 1, (int) loc.line + delta));
+		loc.line = (size_t) line;
+		cursor = (int) locationToPosition(text, loc);
+		if (!select)
+			selection = cursor;
+		cursorVisiblePending = true;
+	}
+
+	void movePage(int direction, bool select) {
+		int page = std::max(1, (int) std::floor((box.size.y - padding * 2.f - lineH) / lineH));
+		moveCursorByLines(direction * page, select);
+	}
+
 	void onSelectKey(const SelectKeyEvent& e) override {
-		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+		bool pressed = (e.action == GLFW_PRESS || e.action == GLFW_REPEAT);
+		if (pressed) {
 			if (e.isKeyCommand(GLFW_KEY_ENTER, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_ENTER, RACK_MOD_CTRL)) {
 				if (onRun)
 					onRun();
@@ -582,13 +741,93 @@ struct CodeEditor : MonoTextField {
 				e.consume(this);
 				return;
 			}
+			if (e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL)) {
+				undo();
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_Z, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+				redo();
+				e.consume(this);
+				return;
+			}
+#if !defined ARCH_MAC
+			if (e.isKeyCommand(GLFW_KEY_Y, RACK_MOD_CTRL)) {
+				redo();
+				e.consume(this);
+				return;
+			}
+#endif
 			if (e.isKeyCommand(GLFW_KEY_TAB)) {
 				insertText("  ");
 				e.consume(this);
 				return;
 			}
+			if (e.isKeyCommand(GLFW_KEY_TAB, GLFW_MOD_SHIFT)) {
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_UP, GLFW_MOD_SHIFT)) {
+				movePage(-1, true);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_UP)) {
+				movePage(-1, false);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN, GLFW_MOD_SHIFT)) {
+				movePage(1, true);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+				movePage(1, false);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_UP, GLFW_MOD_SHIFT)) {
+				moveCursorByLines(-1, true);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_DOWN, GLFW_MOD_SHIFT)) {
+				moveCursorByLines(1, true);
+				e.consume(this);
+				return;
+			}
 		}
+
+		// Let TextField handle ordinary editing keys, but remember the true
+		// pre-key cursor/selection so undo restores it (backspace/delete move
+		// the cursor before calling insertText).
+		keyEditContext = true;
+		keyCursorBefore = cursor;
+		keySelectionBefore = selection;
 		MonoTextField::onSelectKey(e);
+		keyEditContext = false;
+
+		if (e.isConsumed()) {
+			cursorVisiblePending = true;
+			return;
+		}
+
+		if (!pressed)
+			return;
+		// Swallow application shortcuts while editing (undo patch, open patch,
+		// new patch, quit, group...), except tab switching owned by the script panel.
+		bool allowTabShortcut = false;
+		for (int key = GLFW_KEY_1; key <= GLFW_KEY_4; key++) {
+			if (e.isKeyCommand(key, RACK_MOD_CTRL))
+				allowTabShortcut = true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT))
+			allowTabShortcut = true;
+		if (!allowTabShortcut && (e.mods & RACK_MOD_CTRL))
+			e.consume(this);
+		else if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_F6))
+			e.consume(this);
 	}
 
 	void onHoverScroll(const HoverScrollEvent& e) override {
@@ -628,7 +867,6 @@ struct CodeEditor : MonoTextField {
 		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
 		if (font < 0)
 			return;
-		ensureCursorVisible();
 		nvgSave(vg);
 		nvgScissor(vg, 0.f, 0.f, box.size.x, box.size.y);
 		nvgFontFaceId(vg, font);
@@ -656,6 +894,22 @@ struct CodeEditor : MonoTextField {
 				}
 			}
 		}
+
+		// Reveal the cursor only after edits/cursor moves, then clamp scrolling to
+		// the document so wheel scrolling is not snapped back every frame.
+		if (cursorVisiblePending) {
+			ensureCursorVisible();
+			cursorVisiblePending = false;
+		}
+		int totalLines = (int) lines.size();
+		int maxScrollLine = std::max(0, totalLines - std::max(1, (int) std::floor(contentH / lineH)));
+		scrollLine = math::clamp(scrollLine, 0, maxScrollLine);
+		int maxCols = 0;
+		for (const std::string& line : lines)
+			maxCols = std::max(maxCols, utf8ColumnOfByte(line, (int) line.size()));
+		int visibleCols = std::max(1, (int) std::floor((box.size.x - gutterW - padding) / charW));
+		scrollCol = math::clamp(scrollCol, 0, std::max(0, maxCols - visibleCols + 2));
+
 		int selBegin = std::min(cursor, selection);
 		int selEnd = std::max(cursor, selection);
 		bool hasSel = (this == APP->event->selectedWidget) && selEnd > selBegin;
@@ -667,16 +921,41 @@ struct CodeEditor : MonoTextField {
 		int firstLine = scrollLine;
 		int lastLine = std::min((int) lines.size() - 1, scrollLine + visibleLines);
 		for (int li = firstLine; li <= lastLine; li++) {
-			float y = topY + (li - scrollLine) * lineH + lineH * 0.5f;
+			float lineTop = topY + (li - scrollLine) * lineH;
+			float y = lineTop + lineH * 0.5f;
+			const std::string& line = lines[li];
+			int lineStart = lineStarts[li];
+
+			// Diagnostics on this line: tinted row, colored line number and underline.
+			bool lineHasDiag = false;
+			bool lineDiagWarning = false;
+			int lineDiagColumn = 0;
+			for (const editor::Diagnostic& d : diagnostics) {
+				if (d.line != li + 1)
+					continue;
+				if (!lineHasDiag || (lineDiagWarning && d.severity != editor::DiagnosticSeverity::Warning)) {
+					lineHasDiag = true;
+					lineDiagWarning = (d.severity == editor::DiagnosticSeverity::Warning);
+				}
+				int col = std::max(1, d.column);
+				if (lineDiagColumn == 0 || col < lineDiagColumn)
+					lineDiagColumn = col;
+			}
+			if (lineHasDiag) {
+				NVGcolor dc = lineDiagWarning ? p.warning : p.danger;
+				nvgBeginPath(vg);
+				nvgRect(vg, gutterW, lineTop + 1.f, box.size.x - gutterW, lineH - 1.f);
+				nvgFillColor(vg, alpha(dc, 0.10f));
+				nvgFill(vg);
+			}
+
 			// line number
-			nvgFillColor(vg, alpha(p.muted, li == 0 || true ? 0.55f : 0.8f));
+			NVGcolor numColor = lineHasDiag ? (lineDiagWarning ? p.warning : p.danger) : alpha(p.muted, 0.55f);
+			nvgFillColor(vg, numColor);
 			char numBuf[16];
 			std::snprintf(numBuf, sizeof(numBuf), "%d", li + 1);
 			nvgTextAlign(vg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 			nvgText(vg, gutterW - 7.f, y, numBuf, NULL);
-
-			const std::string& line = lines[li];
-			int lineStart = lineStarts[li];
 			// Selection background (columns are codepoints, not bytes)
 			if (hasSel) {
 				int a = std::max(selBegin, lineStart);
@@ -763,6 +1042,16 @@ struct CodeEditor : MonoTextField {
 				nvgFillColor(vg, color);
 				nvgText(vg, textX + startCol * charW, y, piece.c_str(), NULL);
 			}
+			if (lineHasDiag) {
+				int cols = utf8ColumnOfByte(line, (int) line.size());
+				int startCol = math::clamp(lineDiagColumn - 1, 0, cols);
+				float ux = textX + startCol * charW;
+				float uw = std::max(charW, (cols - startCol) * charW);
+				nvgBeginPath(vg);
+				nvgRect(vg, ux, lineTop + lineH - 2.5f, uw, 1.5f);
+				nvgFillColor(vg, alpha(lineDiagWarning ? p.warning : p.danger, 0.9f));
+				nvgFill(vg);
+			}
 		}
 		// caret
 		if (this == APP->event->selectedWidget) {
@@ -831,6 +1120,12 @@ struct CodeEditor : MonoTextField {
 struct LogLine {
 	std::string text;
 	NVGcolor color;
+	/** 1-based source location when this log line is clickable, 0 otherwise. */
+	int line;
+	int column;
+
+	LogLine() : line(0), column(0) {}
+	LogLine(const std::string& text, NVGcolor color) : text(text), color(color), line(0), column(0) {}
 };
 
 
@@ -1034,6 +1329,11 @@ struct ScriptPanel::Internal {
 
 	int consolePageLines = 8;
 	std::vector<std::string> wrappedLog;
+	std::vector<int> wrappedLogSource;
+	std::vector<editor::Diagnostic> diagnostics;
+	int diagnosticIndex = 0;
+	double dirtyAt = 0.0;
+	double draftSavedAt = -100.0;
 	int consoleSelAnchorLine = -1;
 	int consoleSelAnchorCol = 0;
 	int consoleSelFocusLine = -1;
@@ -1076,6 +1376,44 @@ struct ScriptPanel::Internal {
 		return rows;
 	}
 };
+
+
+static void pushLogWithLocations(ScriptPanel::Internal* internal, const std::string& text, NVGcolor color) {
+	std::vector<editor::Diagnostic> diags = editor::parseDiagnostics(text);
+	if (diags.empty()) {
+		LogLine l(trim(text), color);
+		if (!l.text.empty())
+			internal->log.push_back(l);
+		return;
+	}
+	for (const editor::Diagnostic& d : diags) {
+		LogLine l(d.raw.empty() ? d.message : d.raw, color);
+		l.line = d.line;
+		l.column = d.column;
+		internal->log.push_back(l);
+	}
+}
+
+
+static void setErrorDiagnostics(ScriptPanel::Internal* internal, const std::string& message) {
+	internal->diagnostics = editor::parseDiagnostics(message);
+	internal->diagnosticIndex = 0;
+	internal->editor->setDiagnostics(internal->diagnostics);
+	if (internal->diagnostics.empty()) {
+		internal->status = message;
+	}
+	else {
+		internal->status = diagnosticText(editor::firstDiagnostic(internal->diagnostics));
+	}
+	internal->statusError = true;
+}
+
+
+static void clearErrorDiagnostics(ScriptPanel::Internal* internal) {
+	internal->diagnostics.clear();
+	internal->diagnosticIndex = 0;
+	internal->editor->setDiagnostics(internal->diagnostics);
+}
 
 
 static ScriptPanel* gPanelForCurrentContext = NULL;
@@ -1720,8 +2058,10 @@ ScriptPanel::ScriptPanel() {
 	internal->editor->onRun = [this]() { runEditor(); };
 	internal->editor->onSave = [this]() { saveEditor(); };
 	internal->editor->onChangeCallback = [this]() {
-		if (!internal->loadingEditor)
+		if (!internal->loadingEditor) {
 			internal->editorDirty = true;
+			internal->dirtyAt = nowSeconds();
+		}
 	};
 
 	internal->apiSearch = new ApiSearchField;
@@ -1744,11 +2084,116 @@ ScriptPanel::ScriptPanel() {
 
 	internal->log.push_back(LogLine{tr("Script.ready"), theme::palette().muted});
 	refreshLibrary();
+	loadDraft();
 }
 
 
 ScriptPanel::~ScriptPanel() {
+	if (internal->editorDirty)
+		saveDraft();
 	delete internal;
+}
+
+
+bool ScriptPanel::confirmDiscardChanges() {
+	if (!internal->editorDirty)
+		return true;
+	std::string name = internal->panelEditKind != 0 ? internal->panelEditName : internal->editorName;
+	if (name.empty())
+		name = tr("Script.untitled");
+	std::string msg = string::f(tr("Script.confirmDiscard").c_str(), name.c_str());
+	if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+		return false;
+	internal->editorDirty = false;
+	clearDraft();
+	return true;
+}
+
+
+void ScriptPanel::saveDraft() {
+	if (!internal->editor || !internal->editorDirty)
+		return;
+	std::string source = internal->editor->getText();
+	json_t* root = json_object();
+	json_object_set_new(root, "version", json_integer(1));
+	json_object_set_new(root, "source", json_stringn(source.data(), source.size()));
+	json_object_set_new(root, "editorName", json_string(internal->editorName.c_str()));
+	json_object_set_new(root, "nameField", json_string(internal->nameField ? internal->nameField->getText().c_str() : internal->editorName.c_str()));
+	json_object_set_new(root, "panelEditKind", json_integer(internal->panelEditKind));
+	json_object_set_new(root, "panelEditSubpatchId", json_integer(internal->panelEditSubpatchId));
+	json_object_set_new(root, "panelEditName", json_string(internal->panelEditName.c_str()));
+	char* dumped = json_dumps(root, JSON_COMPACT);
+	json_decref(root);
+	if (dumped) {
+		try {
+			std::string text(dumped);
+			std::vector<uint8_t> data(text.begin(), text.end());
+			system::writeFile(editorDraftPath(), data);
+		}
+		catch (...) {
+		}
+		free(dumped);
+	}
+	internal->draftSavedAt = nowSeconds();
+}
+
+
+void ScriptPanel::clearDraft() {
+	system::remove(editorDraftPath());
+	internal->draftSavedAt = -100.0;
+}
+
+
+void ScriptPanel::loadDraft() {
+	if (!system::isFile(editorDraftPath()))
+		return;
+	std::vector<uint8_t> data;
+	try {
+		data = system::readFile(editorDraftPath());
+	}
+	catch (...) {
+		return;
+	}
+	if (data.empty())
+		return;
+	std::string text(data.begin(), data.end());
+	json_error_t jerr;
+	json_t* root = json_loads(text.c_str(), 0, &jerr);
+	if (!root || !json_is_object(root)) {
+		if (root)
+			json_decref(root);
+		return;
+	}
+	json_t* sourceJ = json_object_get(root, "source");
+	if (!sourceJ || !json_is_string(sourceJ)) {
+		json_decref(root);
+		return;
+	}
+	std::string source(json_string_value(sourceJ), json_string_length(sourceJ));
+	std::string editorName = getString(root, "editorName", "untitled.as");
+	std::string nameField = getString(root, "nameField", editorName.c_str());
+	int panelKind = (int) getInt(root, "panelEditKind", 0);
+	int64_t subpatchId = getInt(root, "panelEditSubpatchId", 0);
+	std::string panelName = getString(root, "panelEditName", "");
+	json_decref(root);
+
+	internal->loadingEditor = true;
+	internal->editor->setText(source);
+	internal->loadingEditor = false;
+	internal->editor->resetHistory();
+	internal->editor->resetView();
+	internal->panelEditKind = panelKind;
+	internal->panelEditSubpatchId = subpatchId;
+	internal->panelEditName = panelName;
+	internal->editorName = editorName.empty() ? "untitled.as" : editorName;
+	if (internal->nameField)
+		internal->nameField->setText(nameField);
+	internal->editorDirty = true;
+	internal->dirtyAt = nowSeconds();
+	internal->status = string::f(tr("Script.draftRestored").c_str(),
+		(internal->panelEditName.empty() ? internal->editorName : internal->panelEditName).c_str());
+	internal->statusError = false;
+	internal->tab = 1;
 }
 
 
@@ -1876,9 +2321,14 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
 		return;
 	}
+	if (!confirmDiscardChanges())
+		return;
 	internal->loadingEditor = true;
 	internal->editor->setText(source);
 	internal->loadingEditor = false;
+	internal->editor->resetHistory();
+	internal->editor->resetView();
+	clearErrorDiagnostics(internal);
 	internal->editorDirty = false;
 	internal->editorName = scriptrepo::normalizeName(name);
 	internal->panelEditKind = 0;
@@ -1887,6 +2337,7 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 	internal->nameField->setText(internal->editorName);
 	internal->status.clear();
 	internal->statusError = false;
+	clearDraft();
 	showTab(1);
 }
 
@@ -1911,17 +2362,23 @@ void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
 		source = it->second.panelSource;
 		name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
 	}
+	if (!confirmDiscardChanges())
+		return;
 	internal->panelEditKind = presentation ? 1 : 2;
 	internal->panelEditSubpatchId = presentation ? 0 : subpatchId;
 	internal->panelEditName = name;
 	internal->loadingEditor = true;
 	internal->editor->setText(source);
 	internal->loadingEditor = false;
+	internal->editor->resetHistory();
+	internal->editor->resetView();
+	clearErrorDiagnostics(internal);
 	internal->editorDirty = false;
 	internal->editorName = name;
 	internal->nameField->setText(name);
 	internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
 	internal->statusError = false;
+	clearDraft();
 	show();
 	showTab(1);
 }
@@ -1933,8 +2390,7 @@ bool ScriptPanel::applyPanelScript() {
 		return false;
 	std::string source = internal->editor->getText();
 	if (source.empty()) {
-		internal->status = tr("Script.panelEmpty");
-		internal->statusError = true;
+		setErrorDiagnostics(internal, tr("Script.panelEmpty"));
 		LogLine l; l.text = internal->status; l.color = theme::palette().danger; internal->log.push_back(l);
 		return false;
 	}
@@ -1961,18 +2417,19 @@ bool ScriptPanel::applyPanelScript() {
 	if (ok && doc->panels())
 		perr = doc->panels()->panelError(internal->panelEditKind == 1 ? 0 : internal->panelEditSubpatchId);
 	if (!ok) {
-		internal->status = err.empty() ? "Could not apply panel script" : err;
-		internal->statusError = true;
-		LogLine l; l.text = internal->status; l.color = theme::palette().danger; internal->log.push_back(l);
+		std::string message = err.empty() ? "Could not apply panel script" : err;
+		setErrorDiagnostics(internal, message);
+		pushLogWithLocations(internal, message, theme::palette().danger);
 		return false;
 	}
 	if (!perr.empty()) {
-		internal->status = perr;
-		internal->statusError = true;
-		LogLine l; l.text = perr; l.color = theme::palette().danger; internal->log.push_back(l);
+		setErrorDiagnostics(internal, perr);
+		pushLogWithLocations(internal, perr, theme::palette().danger);
 		return false;
 	}
+	clearErrorDiagnostics(internal);
 	internal->editorDirty = false;
+	clearDraft();
 	internal->status = tr("Script.panelApplied");
 	internal->statusError = false;
 	LogLine l; l.text = internal->status; l.color = scriptPalette().success; internal->log.push_back(l);
@@ -1995,11 +2452,11 @@ void ScriptPanel::runEditor() {
 		LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l);
 	}
 	if (!ok) {
-		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
-		internal->status = err;
-		internal->statusError = true;
+		setErrorDiagnostics(internal, err);
+		pushLogWithLocations(internal, err, theme::palette().danger);
 	}
 	else {
+		clearErrorDiagnostics(internal);
 		internal->status = string::f(tr("Script.executedIn").c_str(), (long long) ms);
 		internal->statusError = false;
 	}
@@ -2030,13 +2487,42 @@ void ScriptPanel::saveEditor(const std::string& name) {
 		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
 		return;
 	}
+	// Keep a patch-attached copy in sync with the saved user script.
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (doc) {
+		if (ScriptAttachment* attachment = doc->findAttachedScript(normalized)) {
+			attachment->source = internal->editor->getText();
+			attachment->builtin = false;
+		}
+	}
 	internal->editorName = normalized;
 	internal->editorDirty = false;
+	clearDraft();
 	if (internal->nameField)
 		internal->nameField->setText(normalized);
 	internal->status = string::f(tr("Script.savedStatus").c_str(), normalized.c_str());
 	internal->statusError = false;
 	refreshLibrary();
+}
+
+
+void ScriptPanel::jumpToLocation(int line, int col) {
+	showTab(1);
+	internal->editor->goToLocation(line, col);
+	if (APP && APP->event)
+		APP->event->setSelectedWidget(internal->editor);
+}
+
+
+void ScriptPanel::jumpToDiagnostic(int index) {
+	if (internal->diagnostics.empty())
+		return;
+	int n = (int) internal->diagnostics.size();
+	index = ((index % n) + n) % n;
+	internal->diagnosticIndex = index;
+	const editor::Diagnostic& d = internal->diagnostics[index];
+	if (d.line > 0)
+		jumpToLocation(d.line, d.column);
 }
 
 
@@ -2070,6 +2556,8 @@ void ScriptPanel::showTab(int tab) {
 
 void ScriptPanel::toggle() {
 	if (isVisible()) {
+		if (internal->editorDirty)
+			saveDraft();
 		hide();
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(NULL);
@@ -2367,6 +2855,11 @@ void ScriptPanel::step() {
 						LogLine l;
 						l.text = line;
 						l.color = scriptPalette().muted;
+						std::vector<editor::Diagnostic> evDiags = editor::parseDiagnostics(line);
+						if (!evDiags.empty()) {
+							l.line = evDiags[0].line;
+							l.column = evDiags[0].column;
+						}
 						internal->log.push_back(l);
 					}
 					start = end + 1;
@@ -2374,6 +2867,14 @@ void ScriptPanel::step() {
 				internal->logScroll = 0;
 			}
 		}
+	}
+	// Debounced draft autosave so unsaved editor content survives crashes/restarts.
+	if (internal->editorDirty) {
+		double now = nowSeconds();
+		double sinceEdit = now - internal->dirtyAt;
+		double sinceDraft = now - internal->draftSavedAt;
+		if ((sinceEdit >= 0.6 && sinceDraft >= 0.6) || sinceDraft >= 5.0)
+			saveDraft();
 	}
 	// Layout child widgets according to tab and the measured width of localized labels
 	const float headerH = kScriptTopH;
@@ -2394,8 +2895,9 @@ void ScriptPanel::step() {
 		internal->nameField->box.pos = math::Vec(layout.name.pos.x, layout.name.pos.y);
 		internal->nameField->box.size = math::Vec(layout.name.size.x, layout.name.size.y);
 		float editorY = layout.bottom + 7.f;
+		float diagH = internal->diagnostics.empty() ? 0.f : 20.f;
 		internal->editor->box.pos = math::Vec(x, editorY);
-		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - editorY - 24.f));
+		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - editorY - 24.f - diagH));
 	}
 	else if (internal->tab == 3) {
 		math::Rect search = apiSearchRect(box.size.x, headerH);
@@ -2537,10 +3039,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		float charW = measureText(vg, "M", fs, 0, true);
 		if (charW < 1.f) charW = fs * 0.55f;
 		int maxCols = std::max(10, (int) std::floor((outW - 16.f) / charW));
-		// Wrap all log entries
+		// Wrap all log entries, remembering which source entry each visual row belongs to.
 		std::vector<LogLine> wrapped;
+		std::vector<int> wrappedSource;
 		wrapped.reserve(internal->log.size() * 2);
-		for (const LogLine& entry : internal->log) {
+		wrappedSource.reserve(internal->log.size() * 2);
+		for (int entryIdx = 0; entryIdx < (int) internal->log.size(); entryIdx++) {
+			const LogLine& entry = internal->log[entryIdx];
 			// split on newlines first
 			size_t start = 0;
 			while (start <= entry.text.size()) {
@@ -2548,6 +3053,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				std::string raw = (nl == std::string::npos) ? entry.text.substr(start) : entry.text.substr(start, nl - start);
 				if (raw.empty()) {
 					wrapped.push_back(LogLine{"", entry.color});
+					wrappedSource.push_back(entryIdx);
 				}
 				else {
 					// Wrap by Unicode codepoints (columns), never splitting a UTF-8 sequence.
@@ -2566,6 +3072,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 						if (end <= pos)
 							end = pos + 1;
 						wrapped.push_back(LogLine{raw.substr(pos, end - pos), entry.color});
+						wrappedSource.push_back(entryIdx);
 						pos = end;
 					}
 				}
@@ -2578,8 +3085,11 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		internal->consolePageLines = visible;
 		int total = (int) wrapped.size();
 		internal->wrappedLog.resize(total);
-		for (int i = 0; i < total; i++)
+		internal->wrappedLogSource.resize(total);
+		for (int i = 0; i < total; i++) {
 			internal->wrappedLog[i] = wrapped[i].text;
+			internal->wrappedLogSource[i] = wrappedSource[i];
+		}
 		if (internal->consoleWrapCols != maxCols || internal->consoleWrapTotal != total) {
 			internal->consoleWrapCols = maxCols;
 			internal->consoleWrapTotal = total;
@@ -2714,9 +3224,15 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false));
 			},
 			[this]() {
+				if (!confirmDiscardChanges())
+					return;
 				internal->loadingEditor = true;
 				internal->editor->setText("");
 				internal->loadingEditor = false;
+				internal->editor->resetHistory();
+				internal->editor->resetView();
+				clearErrorDiagnostics(internal);
+				clearDraft();
 				internal->editorDirty = false;
 				internal->panelEditKind = 0;
 				internal->panelEditSubpatchId = 0;
@@ -2757,13 +3273,42 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				layout.name.pos.x + 7.f, layout.name.pos.y + layout.name.size.y * 0.5f + 0.5f, 9.5f, p.accent,
 				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
+		// Diagnostics strip between the editor and the status bar. Clicking it jumps
+		// to the first located problem; errors are also underlined in the editor.
+		float diagH = internal->diagnostics.empty() ? 0.f : 20.f;
+		if (!internal->diagnostics.empty()) {
+			int diagCount = (int) internal->diagnostics.size();
+			if (internal->diagnosticIndex < 0 || internal->diagnosticIndex >= diagCount)
+				internal->diagnosticIndex = 0;
+			const editor::Diagnostic& d = internal->diagnostics[internal->diagnosticIndex];
+			bool warn = (d.severity == editor::DiagnosticSeverity::Warning);
+			NVGcolor dc = warn ? p.warning : p.danger;
+			float barY = box.size.y - 24.f - diagH;
+			math::Rect bar(8.f, barY + 1.f, box.size.x - 16.f, diagH - 3.f);
+			drawRoundRect(vg, bar.pos.x, bar.pos.y, bar.size.x, bar.size.y, 3.f, alpha(dc, 0.12f), alpha(dc, 0.35f));
+			std::string label = diagnosticText(d);
+			if (diagCount > 1)
+				label = string::f("(%d/%d) ", internal->diagnosticIndex + 1, diagCount) + label;
+			drawText(vg, ellipsizeText(vg, label, 9.5f, std::max(20.f, bar.size.x - 12.f), 1),
+				bar.pos.x + 6.f, bar.pos.y + bar.size.y * 0.5f + 0.5f, 9.5f, dc,
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			addHit(bar, [this]() { jumpToDiagnostic(internal->diagnosticIndex); });
+		}
 		// status bar: reserve the measured width of the localized line/column label.
 		float statusY = box.size.y - 12.f;
 		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
 		int line = 1, col = 1;
-		for (int i = 0; i < internal->editor->cursor && i < (int) internal->editor->text.size(); i++) {
-			if (internal->editor->text[i] == '\n') { line++; col = 1; }
-			else col++;
+		for (int i = 0; i < internal->editor->cursor && i < (int) internal->editor->text.size();) {
+			if (internal->editor->text[i] == '\n') {
+				line++;
+				col = 1;
+				i++;
+			}
+			else {
+				int step = std::max(1, std::min(utf8SeqLen((unsigned char) internal->editor->text[i]), (int) internal->editor->text.size() - i));
+				i += step;
+				col++;
+			}
 		}
 		std::string lineColText = string::f(tr("Script.lineCol").c_str(), line, col);
 		float lineColW = measureText(vg, lineColText, 9.f, 0);
@@ -2771,6 +3316,11 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		std::string statusText = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
 		drawText(vg, ellipsizeText(vg, statusText, 9.f, statusMaxW), 10.f, statusY, 9.f,
 		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		if (!internal->diagnostics.empty()) {
+			float statusTextW = measureText(vg, ellipsizeText(vg, statusText, 9.f, statusMaxW), 9.f, 0);
+			addHit(math::Rect(8.f, statusY - 8.f, statusTextW + 4.f, 16.f),
+				[this]() { jumpToDiagnostic(internal->diagnosticIndex); });
+		}
 		drawText(vg, lineColText, box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
@@ -3081,6 +3631,13 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		if (internal->tab == 0) {
 			int line = 0, col = 0;
 			if (consolePosFromMouse(e.pos, &line, &col)) {
+				int sourceIdx = (line >= 0 && line < (int) internal->wrappedLogSource.size()) ? internal->wrappedLogSource[line] : -1;
+				if (sourceIdx >= 0 && sourceIdx < (int) internal->log.size() && internal->log[sourceIdx].line > 0) {
+					const LogLine& entry = internal->log[sourceIdx];
+					jumpToLocation(entry.line, entry.column);
+					e.consume(this);
+					return;
+				}
 				internal->consoleSelAnchorLine = line;
 				internal->consoleSelFocusLine = line;
 				internal->consoleSelAnchorCol = col;

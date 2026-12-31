@@ -133,6 +133,15 @@ $(MCP_BRIDGE): adapters/mcp/rack-mcp.cpp
 
 mcp: $(MCP_BRIDGE)
 
+# Editor unit tests (pure model, no Rack/GUI dependencies)
+EDITOR_TEST := build/tests/code_editor_model_test
+$(EDITOR_TEST): tests/code_editor_model_test.cpp src/app/CodeEditorModel.cpp include/app/CodeEditorModel.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -o $@ tests/code_editor_model_test.cpp src/app/CodeEditorModel.cpp
+
+test: $(EDITOR_TEST)
+	./$(EDITOR_TEST)
+
 # VST3 adapter
 
 VST3SDK_DIR ?= dep/vst3sdk

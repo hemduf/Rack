@@ -709,5 +709,8 @@
 	"Designer.deleteSelection": "選択を削除",
 	"Script.panelEditing": "パネルスクリプト: %s",
 	"Script.panelApplied": "パネルスクリプトを適用しました",
-	"Script.panelEmpty": "パネルスクリプトが空です"
+	"Script.panelEmpty": "パネルスクリプトが空です",
+	"Script.confirmDiscard": "%s への未保存の変更を破棄しますか？",
+	"Script.untitled": "無題",
+	"Script.draftRestored": "未保存の下書きを復元しました: %s"
 }

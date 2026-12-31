@@ -709,5 +709,8 @@
 	"Designer.deleteSelection": "Delete selection",
 	"Script.panelEditing": "Panel script: %s",
 	"Script.panelApplied": "Panel script applied",
-	"Script.panelEmpty": "Panel script source is empty"
+	"Script.panelEmpty": "Panel script source is empty",
+	"Script.confirmDiscard": "Discard unsaved changes to \"%s\"?",
+	"Script.untitled": "untitled",
+	"Script.draftRestored": "Recovered unsaved draft: %s"
 }

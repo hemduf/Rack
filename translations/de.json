@@ -709,5 +709,8 @@
 	"Designer.deleteSelection": "Auswahl löschen",
 	"Script.panelEditing": "Panel-Skript: %s",
 	"Script.panelApplied": "Panel-Skript übernommen",
-	"Script.panelEmpty": "Das Panel-Skript ist leer"
+	"Script.panelEmpty": "Das Panel-Skript ist leer",
+	"Script.confirmDiscard": "Nicht gespeicherte Änderungen an „%s“ verwerfen?",
+	"Script.untitled": "unbenannt",
+	"Script.draftRestored": "Nicht gespeicherter Entwurf wiederhergestellt: %s"
 }
