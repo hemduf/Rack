@@ -196,7 +196,16 @@ void Scene::step() {
 	}
 	bool fullscreen = APP->window->isFullScreen();
 	if (fullscreen) {
-		internal->toolbar->hide();
+		// Auto-reveal the menu bar and toolbar when the pointer is near the top edge.
+		float topRevealH = menuBar->box.size.y + internal->toolbar->box.size.y;
+		if (mousePos.y < topRevealH) {
+			menuBar->show();
+			internal->toolbar->show();
+		}
+		else {
+			menuBar->hide();
+			internal->toolbar->hide();
+		}
 	}
 	else {
 		// Always show MenuBar and toolbar if not fullscreen
@@ -209,7 +218,7 @@ void Scene::step() {
 	// Resize owned descendants
 	menuBar->box.size.x = box.size.x;
 	internal->toolbar->box.size.x = box.size.x;
-	internal->toolbar->box.pos = math::Vec(0.f, fullscreen ? -internal->toolbar->box.size.y : menuBar->box.size.y);
+	internal->toolbar->box.pos = math::Vec(0.f, menuBar->box.size.y);
 	internal->footer->box.size.x = box.size.x;
 	internal->footer->box.pos = math::Vec(0.f, box.size.y - internal->footer->box.size.y);
 
@@ -306,8 +315,12 @@ void Scene::draw(const DrawArgs& args) {
 
 void Scene::onHover(const HoverEvent& e) {
 	mousePos = e.pos;
-	if (mousePos.y < menuBar->box.size.y) {
-		menuBar->show();
+	if (APP->window->isFullScreen()) {
+		float topRevealH = menuBar->box.size.y + internal->toolbar->box.size.y;
+		if (mousePos.y < topRevealH) {
+			menuBar->show();
+			internal->toolbar->show();
+		}
 	}
 	OpaqueWidget::onHover(e);
 }
