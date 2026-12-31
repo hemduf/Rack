@@ -1,0 +1,556 @@
+# AngelScript API Reference (Rack 2.6.6)
+
+This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
+It contains **426 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+
+## Runtime model and limits
+
+- AngelScript 2.39 in-process runtime, one per `Document`/Rack context, UI thread only.
+- Console/editor/script runs: timeout **1500 ms**; `onTick` event runs: **80 ms**; MCP `rack_run_script`: configurable 50–10000 ms (default 1500 ms).
+- Memory budget: **64 MB** per runtime; script stack 128 KB; max API calls **20000** per run; nested calls 32.
+- Each console/script/MCP run executes in a history transaction: errors/timeouts roll back document mutations.
+- Attached patch scripts are unprivileged by default (no `rack.savePatch`, no script file writes). Use explicit MCP tools or console privileged runs for those.
+- Values are handles (`Module`, `Param`, `Port`, `Cable`, `Subpatch`, `VirtualPort`, `Panel`, `Component`, `Macro`); check `.exists()` where available.
+
+## Script structure and callbacks
+
+Console snippets may be bare statements or declare `void main()` / `void onLoad()`. Script files run `main()` if present, else `onLoad()`.
+
+Event scripts attached to a patch can define `void onTick()`; enable them with the Script panel Activer + Autorun toggles (or attach with autorun and enable).
+
+Custom group panel scripts define `void buildPanel(Panel@ p)` and set `p.hp` (required); optional callbacks:
+
+- `void onPanelDraw(Panel@ p, Canvas@ c)`
+- `bool onPanelMouse(Panel@ p, MouseEvent@ e)`
+- `bool onPanelKey(Panel@ p, KeyEvent@ e)`
+- `bool onPanelText(Panel@ p, TextEvent@ e)`
+- Component callbacks: `void drawName(Panel@ p, Canvas@ c, Component@ w)`, `bool mouseName(Panel@ p, Component@ w, MouseEvent@ e)`, `bool keyName(...)`, `bool textName(...)`, `bool wheelName(...)`, `void clickName(Panel@ p, Component@ w[, double v])`, `void changeName(Panel@ p, Component@ w, double v)`.
+
+Callback return `true` or setting `e.consumed = true` consumes input. Callback errors/timeouts roll back the event and disable callbacks after repeated errors; errors are reported in the Script panel console.
+
+## Complete manifest
+
+### Global
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| function | `scan` | `uint scan(const string&in str, ?&out...)` | Scan a string with format specifiers and write the parsed values to out references (AngelScript string add-on). |
+| function | `format` | `string format(const string&in fmt, const ?&in...)` | Format a string with printf-style placeholders (AngelScript string add-on). |
+| function | `formatInt` | `string formatInt(int64 val, const string&in options = "", uint width = 0)` | Format an integer with options (AngelScript string add-on). |
+| function | `formatUInt` | `string formatUInt(uint64 val, const string&in options = "", uint width = 0)` | Format an unsigned integer with options (AngelScript string add-on). |
+| function | `formatFloat` | `string formatFloat(double val, const string&in options = "", uint width = 0, uint precision = 0)` | Format a float/double with options and precision (AngelScript string add-on). |
+| function | `parseInt` | `int64 parseInt(const string&in, uint base = 10, uint&out byteCount = 0)` | Parse a signed integer from a string with base (AngelScript string add-on). |
+| function | `parseUInt` | `uint64 parseUInt(const string&in, uint base = 10, uint&out byteCount = 0)` | Parse an unsigned integer from a string with base (AngelScript string add-on). |
+| function | `parseFloat` | `double parseFloat(const string&in, uint&out byteCount = 0)` | Parse a floating point number from a string (AngelScript string add-on). |
+| function | `join` | `string join(const string[]&in, const string&in)` | Join an array of strings with a separator (AngelScript string add-on). |
+| function | `fpFromIEEE` | `float fpFromIEEE(uint)` | Reinterpret IEEE bit representation as a float or double. |
+| function | `fpToIEEE` | `uint fpToIEEE(float)` | Reinterpret a float or double as its IEEE bit representation. |
+| function | `fpFromIEEE` | `double fpFromIEEE(uint64)` | Reinterpret IEEE bit representation as a float or double. |
+| function | `fpToIEEE` | `uint64 fpToIEEE(double)` | Reinterpret a float or double as its IEEE bit representation. |
+| function | `closeTo` | `bool closeTo(float, float, float = 0.00001f)` | True when two floats or doubles are within epsilon of each other. |
+| function | `closeTo` | `bool closeTo(double, double, double = 0.0000000001)` | True when two floats or doubles are within epsilon of each other. |
+| function | `cos` | `float cos(float)` | Cosine of an angle in radians. |
+| function | `sin` | `float sin(float)` | Sine of an angle in radians. |
+| function | `tan` | `float tan(float)` | Tangent of an angle in radians. |
+| function | `acos` | `float acos(float)` | Arc cosine in radians. |
+| function | `asin` | `float asin(float)` | Arc sine in radians. |
+| function | `atan` | `float atan(float)` | Arc tangent in radians. |
+| function | `atan2` | `float atan2(float, float)` | Arc tangent of y/x using the signs to pick the quadrant. |
+| function | `cosh` | `float cosh(float)` | Hyperbolic cosine. |
+| function | `sinh` | `float sinh(float)` | Hyperbolic sine. |
+| function | `tanh` | `float tanh(float)` | Hyperbolic tangent. |
+| function | `log` | `float log(float)` | Natural logarithm. |
+| function | `log10` | `float log10(float)` | Base-10 logarithm. |
+| function | `pow` | `float pow(float, float)` | Raise a value to a power. |
+| function | `sqrt` | `float sqrt(float)` | Square root. |
+| function | `ceil` | `float ceil(float)` | Round up to the nearest integer. |
+| function | `abs` | `float abs(float)` | Absolute value. |
+| function | `floor` | `float floor(float)` | Round down to the nearest integer. |
+| function | `fraction` | `float fraction(float)` | Fractional part of a float. |
+| function | `print` | `void print(const string&in s)` | Print a value to the console output. |
+| function | `print` | `void print(int v)` | Print a value to the console output. |
+| function | `print` | `void print(int64 v)` | Print a value to the console output. |
+| function | `print` | `void print(uint v)` | Print a value to the console output. |
+| function | `print` | `void print(double v)` | Print a value to the console output. |
+| function | `print` | `void print(bool v)` | Print a value to the console output. |
+| function | `println` | `void println(const string&in s)` | Print a value followed by a newline. |
+| function | `println` | `void println(int v)` | Print a value followed by a newline. |
+| function | `println` | `void println(int64 v)` | Print a value followed by a newline. |
+| function | `println` | `void println(uint v)` | Print a value followed by a newline. |
+| function | `println` | `void println(double v)` | Print a value followed by a newline. |
+| function | `println` | `void println(bool v)` | Print a value followed by a newline. |
+| function | `warn` | `void warn(const string&in s)` | Print a warning to the console. |
+| function | `error` | `void error(const string&in s)` | Print an error to the console. |
+| function | `assert` | `void assert(bool cond)` | Abort the script with an error if the condition is false. |
+| function | `assert` | `void assert(bool cond, const string&in msg)` | Abort the script with an error if the condition is false. |
+| function | `help` | `void help()` | Show API help. Use help("query") to filter. |
+| function | `help` | `void help(const string&in query)` | Show API help. Use help("query") to filter. |
+| function | `rgba` | `string rgba(int r, int g, int b, int a = 255)` | Create a #RRGGBBAA color string from 0..255 channels. |
+| function | `rgba` | `string rgba(int r, int g, int b)` | Create a #RRGGBBAA color string from 0..255 channels. |
+| function | `themeColor` | `string themeColor(const string&in name)` | Return the current theme color as a hex string (text, muted, accent, panel, border, ...). |
+| function | `keyCode` | `int keyCode(const string&in name)` | Map a key name ("a", "space", "enter", "left", "f1", ...) to a GLFW key code. |
+| function | `hasShift` | `bool hasShift(int mods)` | True when the event modifiers include Shift. |
+| function | `hasCtrl` | `bool hasCtrl(int mods)` | True when the event modifiers include Ctrl/Cmd. |
+| function | `hasAlt` | `bool hasAlt(int mods)` | True when the event modifiers include Alt/Option. |
+| property | `rack` | `Rack@ rack` | Document facade: modules, cables, subpatches, view, patch. |
+| property | `scripts` | `Scripts@ scripts` | Script library repository. |
+| property | `state` | `dictionary@ state` | Persistent dictionary shared across console runs. |
+| property | `panel` | `Panel@ panel` | Currently building/drawing panel handle during panel callbacks (also passed explicitly). |
+| property | `canvas` | `Canvas@ canvas` | Currently drawing canvas during panel draw callbacks (also passed explicitly). |
+
+### Rack
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Rack` | `class Rack` | Document facade exposed as the global `rack`. |
+| method | `findModels` | `ModelInfo[]@ Rack::findModels(const string&in query) const` | Search available module models. Query supports words and filters plugin:, tag:, slug:, name:. |
+| method | `models` | `ModelInfo[]@ Rack::models() const` | List all available module models. |
+| method | `addModule` | `Module Rack::addModule(const string&in model) const` | Create a module from a model query (e.g. "Fundamental:VCO-1" or "VCO-1"). |
+| method | `addModuleAt` | `Module Rack::addModuleAt(const string&in model, double x, double y) const` | Create a module at a Rack pixel position. |
+| method | `addModuleIn` | `Module Rack::addModuleIn(const string&in model, int64 subpatchId) const` | Create a module inside a subpatch. |
+| method | `addModulePlugin` | `Module Rack::addModulePlugin(const string&in plugin, const string&in slug) const` | Create a module from explicit plugin and model slugs. |
+| method | `modules` | `Module[]@ Rack::modules() const` | List modules in the current patch. |
+| method | `findModules` | `Module[]@ Rack::findModules(const string&in query) const` | Search modules in the current patch by model/plugin/name. |
+| method | `module` | `Module Rack::module(int64 id) const` | Get a module by its numeric id. |
+| method | `cables` | `Cable[]@ Rack::cables() const` | List all cables in the current patch. |
+| method | `subpatches` | `Subpatch[]@ Rack::subpatches() const` | List all subpatches. |
+| method | `subpatch` | `Subpatch Rack::subpatch(int64 id) const` | Get a subpatch handle by numeric id (0 = root). |
+| method | `group` | `Subpatch Rack::group(int64[]@ ids, const string&in name) const` | Group modules (array of ids) into a new subpatch. |
+| method | `groupSelection` | `Subpatch Rack::groupSelection(const string&in name) const` | Group the current selection into a new subpatch. |
+| method | `select` | `void Rack::select(const Module&in m) const` | Select a module or array of module ids. |
+| method | `select` | `void Rack::select(int64[]@ ids) const` | Select a module or array of module ids. |
+| method | `selectAll` | `void Rack::selectAll() const` | Select a module or array of module ids. |
+| method | `deselectAll` | `void Rack::deselectAll() const` | Clear module and subpatch selection. |
+| method | `selected` | `int64[]@ Rack::selected() const` | Select a module or array of module ids. |
+| method | `get_viewMode` | `int Rack::get_viewMode() const` | Return the current view mode: 0 Eurorack, 1 Nodal, 2 Split. |
+| method | `set_viewMode` | `void Rack::set_viewMode(int mode)` | Set view mode: 0 Eurorack, 1 Nodal, 2 Split. |
+| method | `focusSubpatch` | `void Rack::focusSubpatch(int64 id) const` | Navigate into a subpatch (0 = root). |
+| method | `focusRoot` | `void Rack::focusRoot() const` | Return to the root subpatch. |
+| method | `fitView` | `void Rack::fitView() const` | Zoom/fit the current view to the patch. |
+| method | `get_patchPath` | `string Rack::get_patchPath() const` | Current patch file path (empty if unsaved). |
+| method | `get_dirty` | `bool Rack::get_dirty() const` | True if the patch has unsaved changes. |
+| method | `get_moduleCount` | `int Rack::get_moduleCount() const` | Number of modules in the patch. |
+| method | `get_cableCount` | `int Rack::get_cableCount() const` | Number of complete cables. |
+| method | `savePatch` | `void Rack::savePatch() const` | Save the current patch (to its path or the given path). |
+| method | `savePatch` | `void Rack::savePatch(const string&in path) const` | Save the current patch (to its path or the given path). |
+| method | `connect` | `Cable Rack::connect(const Port&in outPort, const Port&in inPort) const` | Connect an output port to an input port. |
+
+### ModelInfo
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `ModelInfo` | `class ModelInfo` | Value handle describing a module model. |
+| method | `opAssign` | `ModelInfo& ModelInfo::opAssign(const ModelInfo&in)` | Value assignment operator generated for this handle type. |
+| method | `get_plugin` | `string ModelInfo::get_plugin() const` | Plugin slug. |
+| method | `get_brand` | `string ModelInfo::get_brand() const` | Plugin brand name. |
+| method | `get_slug` | `string ModelInfo::get_slug() const` | Model slug. |
+| method | `get_name` | `string ModelInfo::get_name() const` | Model display name. |
+| method | `get_fullName` | `string ModelInfo::get_fullName() const` | Full model name (plugin/brand + name). |
+| method | `get_description` | `string ModelInfo::get_description() const` | Model description text. |
+| method | `get_tags` | `string ModelInfo::get_tags() const` | Comma-separated tag names. |
+| method | `get_hidden` | `bool ModelInfo::get_hidden() const` | True if the model is hidden. |
+| method | `create` | `Module ModelInfo::create()` | Create an instance of this model. |
+| method | `createAt` | `Module ModelInfo::createAt(double x, double y)` | Create an instance of this model. |
+
+### Module
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Module` | `class Module` | Value handle for a module instance (invalid handle has id -1). |
+| method | `opAssign` | `Module& Module::opAssign(const Module&in)` | Value assignment operator generated for this handle type. |
+| method | `get_id` | `int64 Module::get_id() const` | Unique numeric module id. |
+| method | `get_plugin` | `string Module::get_plugin() const` | Plugin slug of the module model. |
+| method | `get_brand` | `string Module::get_brand() const` | Brand of the module model. |
+| method | `get_slug` | `string Module::get_slug() const` | Model slug. |
+| method | `get_name` | `string Module::get_name() const` | Model name. |
+| method | `get_fullName` | `string Module::get_fullName() const` | Full model name. |
+| method | `get_subpatchId` | `int64 Module::get_subpatchId() const` | Containing subpatch id (0 = root). |
+| method | `get_subpatchName` | `string Module::get_subpatchName() const` | Containing subpatch name (empty at root). |
+| method | `get_bypassed` | `bool Module::get_bypassed() const` | True if the module is bypassed. |
+| method | `get_paramCount` | `int Module::get_paramCount() const` | Number of parameters. |
+| method | `get_inputCount` | `int Module::get_inputCount() const` | Number of input ports. |
+| method | `get_outputCount` | `int Module::get_outputCount() const` | Number of output ports. |
+| method | `get_x` | `double Module::get_x() const` | X position in the Eurorack view (Rack pixels). |
+| method | `get_y` | `double Module::get_y() const` | Y position in the Eurorack view (Rack pixels). |
+| method | `get_hasNodalPos` | `bool Module::get_hasNodalPos() const` | True if a custom Nodal position is stored. |
+| method | `get_nodalX` | `double Module::get_nodalX() const` | X position in the Nodal view (pixels). |
+| method | `get_nodalY` | `double Module::get_nodalY() const` | Y position in the Nodal view (pixels). |
+| method | `exists` | `bool Module::exists() const` | True if the module still exists. |
+| method | `param` | `Param Module::param(const string&in name) const` | Get a parameter by name or index. |
+| method | `param` | `Param Module::param(int index) const` | Get a parameter by name or index. |
+| method | `setParam` | `void Module::setParam(const string&in name, double value) const` | Set a parameter value by name or index. |
+| method | `setParam` | `void Module::setParam(int index, double value) const` | Set a parameter value by name or index. |
+| method | `getParam` | `double Module::getParam(const string&in name) const` | Get a parameter value by name or index. |
+| method | `getParam` | `double Module::getParam(int index) const` | Get a parameter value by name or index. |
+| method | `input` | `Port Module::input(const string&in name) const` | Get an input port by name or index. |
+| method | `input` | `Port Module::input(int id) const` | Get an input port by name or index. |
+| method | `output` | `Port Module::output(const string&in name) const` | Get an output port by name or index. |
+| method | `output` | `Port Module::output(int id) const` | Get an output port by name or index. |
+| method | `params` | `Param[]@ Module::params() const` | Get a parameter by name or index. |
+| method | `inputs` | `Port[]@ Module::inputs() const` | Get an input port by name or index. |
+| method | `outputs` | `Port[]@ Module::outputs() const` | Get an output port by name or index. |
+| method | `setBypassed` | `void Module::setBypassed(bool bypassed) const` | Bypass or unbypass the module. |
+| method | `setPos` | `void Module::setPos(double x, double y) const` | Move the module in the Rack view (pixels). |
+| method | `setNodalPos` | `void Module::setNodalPos(double x, double y) const` | Move the module in the Nodal view (pixels). |
+| method | `remove` | `void Module::remove() const` | Remove this module and its cables. |
+| method | `select` | `void Module::select() const` | Select this module. |
+
+### Param
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Param` | `class Param` | Value handle for one module parameter. |
+| method | `opAssign` | `Param& Param::opAssign(const Param&in)` | Value assignment operator generated for this handle type. |
+| method | `get_moduleId` | `int64 Param::get_moduleId() const` | Owning module id. |
+| method | `get_id` | `int Param::get_id() const` | Parameter index within the module. |
+| method | `get_name` | `string Param::get_name() const` | Parameter name. |
+| method | `get_label` | `string Param::get_label() const` | Parameter label (may include display formatting). |
+| method | `get_displayValue` | `string Param::get_displayValue() const` | Formatted display value including unit. |
+| method | `get_unit` | `string Param::get_unit() const` | Parameter unit string. |
+| method | `get_description` | `string Param::get_description() const` | Parameter description. |
+| method | `get_value` | `double Param::get_value() const` | Raw parameter value. |
+| method | `set_value` | `void Param::set_value(double value)` | Set the raw parameter value (clamped to range). |
+| method | `get_scaledValue` | `double Param::get_scaledValue() const` | Normalized value in 0..1. |
+| method | `set_scaledValue` | `void Param::set_scaledValue(double value)` | Set the parameter value from a 0..1 scaled value. |
+| method | `get_min` | `double Param::get_min() const` | Minimum raw value. |
+| method | `get_max` | `double Param::get_max() const` | Maximum raw value. |
+| method | `get_default` | `double Param::get_default() const` | Default raw value. |
+| method | `exists` | `bool Param::exists() const` | True if the parameter still exists. |
+| method | `reset` | `void Param::reset() const` | Reset parameter to its default value. |
+
+### Port
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Port` | `class Port` | Value handle for one module port. |
+| method | `opAssign` | `Port& Port::opAssign(const Port&in)` | Value assignment operator generated for this handle type. |
+| method | `get_moduleId` | `int64 Port::get_moduleId() const` | Owning module id. |
+| method | `get_id` | `int Port::get_id() const` | Port index on the module. |
+| method | `get_isInput` | `bool Port::get_isInput() const` | True for an input port. |
+| method | `get_isOutput` | `bool Port::get_isOutput() const` | True for an output port. |
+| method | `get_name` | `string Port::get_name() const` | Short port name. |
+| method | `get_fullName` | `string Port::get_fullName() const` | Full port name. |
+| method | `get_connected` | `bool Port::get_connected() const` | True if any cable is connected. |
+| method | `get_voltage` | `double Port::get_voltage() const` | Read the current voltage on this port. |
+| method | `get_channels` | `int Port::get_channels() const` | Channel count (0/1 = mono, >1 = poly). |
+| method | `connect` | `Cable Port::connect(const Port&in other) const` | Connect this output port to an input port (replaces existing input cable). |
+| method | `disconnect` | `void Port::disconnect() const` | Disconnect all cables from this port. |
+| method | `cables` | `Cable[]@ Port::cables() const` | Return cables attached to this port. |
+
+### Cable
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Cable` | `class Cable` | Value handle for a cable. |
+| method | `opAssign` | `Cable& Cable::opAssign(const Cable&in)` | Value assignment operator generated for this handle type. |
+| method | `get_id` | `int64 Cable::get_id() const` | Cable id. |
+| method | `get_outputModuleId` | `int64 Cable::get_outputModuleId() const` | Output module id. |
+| method | `get_inputModuleId` | `int64 Cable::get_inputModuleId() const` | Input module id. |
+| method | `get_outputId` | `int Cable::get_outputId() const` | Output port index. |
+| method | `get_inputId` | `int Cable::get_inputId() const` | Input port index. |
+| method | `get_color` | `string Cable::get_color() const` | Cable color as hex string. |
+| method | `get_outputModule` | `Module Cable::get_outputModule() const` | Output module handle. |
+| method | `get_inputModule` | `Module Cable::get_inputModule() const` | Input module handle. |
+| method | `get_outputPort` | `Port Cable::get_outputPort() const` | Output port handle. |
+| method | `get_inputPort` | `Port Cable::get_inputPort() const` | Input port handle. |
+| method | `remove` | `void Cable::remove() const` | Remove this cable. |
+
+### Subpatch
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Subpatch` | `class Subpatch` | Value handle for a subpatch/group. |
+| method | `opAssign` | `Subpatch& Subpatch::opAssign(const Subpatch&in)` | Value assignment operator generated for this handle type. |
+| method | `get_id` | `int64 Subpatch::get_id() const` | Subpatch id (0 = root). |
+| method | `get_name` | `string Subpatch::get_name() const` | Subpatch name. |
+| method | `get_parent` | `int64 Subpatch::get_parent() const` | Parent subpatch id (0 = root). |
+| method | `get_color` | `string Subpatch::get_color() const` | Subpatch color as #RRGGBB. |
+| method | `get_collapsed` | `bool Subpatch::get_collapsed() const` | True if collapsed to its proxy panel. |
+| method | `get_moduleCount` | `int Subpatch::get_moduleCount() const` | Direct child module count. |
+| method | `get_childCount` | `int Subpatch::get_childCount() const` | Direct child subpatch count. |
+| method | `get_hasPanel` | `bool Subpatch::get_hasPanel() const` | True when this group has a custom panel script. |
+| method | `get_panelHp` | `int Subpatch::get_panelHp() const` | Width of the custom panel in HP. |
+| method | `get_panelName` | `string Subpatch::get_panelName() const` | Display name of the custom panel script. |
+| method | `get_panelError` | `string Subpatch::get_panelError() const` | Last panel build/runtime error, if any. |
+| method | `setPanel` | `void Subpatch::setPanel(const string&in script) const` | Attach a custom AngelScript panel (user or example script) to this group. |
+| method | `setPanelSource` | `void Subpatch::setPanelSource(const string&in name, const string&in source) const` | Attach a custom panel from inline AngelScript source. |
+| method | `clearPanel` | `void Subpatch::clearPanel() const` | Remove the custom panel from this group. |
+| method | `setPanelHp` | `void Subpatch::setPanelHp(int hp) const` | Set the panel width in HP (the panel script also sets p.hp). |
+| method | `setMacro` | `void Subpatch::setMacro(const string&in name, double value) const` | Set a panel macro/component value by name (0..1). |
+| method | `getMacro` | `double Subpatch::getMacro(const string&in name) const` | Get a panel macro/component value by name. |
+| method | `rename` | `void Subpatch::rename(const string&in name) const` | Rename this subpatch. |
+| method | `setColor` | `void Subpatch::setColor(const string&in color) const` | Set subpatch color from a #RRGGBB string. |
+| method | `setCollapsed` | `void Subpatch::setCollapsed(bool collapsed) const` | Collapse or expand the subpatch. |
+| method | `focus` | `void Subpatch::focus() const` | Navigate into this subpatch. |
+| method | `ungroup` | `void Subpatch::ungroup() const` | Ungroup this subpatch. |
+| method | `modules` | `Module[]@ Subpatch::modules() const` | Direct child modules. |
+| method | `children` | `Subpatch[]@ Subpatch::children() const` | Direct child subpatches. |
+| method | `virtualPorts` | `VirtualPort[]@ Subpatch::virtualPorts() const` | Virtual boundary ports of this subpatch. |
+| method | `moveModule` | `void Subpatch::moveModule(const Module&in m) const` | Move a module into this subpatch. |
+
+### VirtualPort
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `VirtualPort` | `class VirtualPort` | Value handle for a virtual boundary port. |
+| method | `opAssign` | `VirtualPort& VirtualPort::opAssign(const VirtualPort&in)` | Value assignment operator generated for this handle type. |
+| method | `get_id` | `int64 VirtualPort::get_id() const` | Virtual port id. |
+| method | `get_subpatchId` | `int64 VirtualPort::get_subpatchId() const` | Owning subpatch id. |
+| method | `get_name` | `string VirtualPort::get_name() const` | Display name. |
+| method | `get_isInput` | `bool VirtualPort::get_isInput() const` | True for an input virtual port. |
+| method | `get_targetCount` | `int VirtualPort::get_targetCount() const` | Number of target physical ports. |
+| method | `rename` | `void VirtualPort::rename(const string&in name) const` | Rename the virtual port. |
+| method | `remove` | `void VirtualPort::remove() const` | Remove the virtual port. |
+| method | `addTarget` | `void VirtualPort::addTarget(const Port&in p) const` | Add a physical port as a target. |
+| method | `removeTarget` | `void VirtualPort::removeTarget(const Port&in p) const` | Remove a physical port target. |
+
+### ScriptInfo
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `ScriptInfo` | `class ScriptInfo` | Value handle describing a script entry. |
+| method | `opAssign` | `ScriptInfo& ScriptInfo::opAssign(const ScriptInfo&in)` | Value assignment operator generated for this handle type. |
+| method | `get_name` | `string ScriptInfo::get_name() const` | Script file name. |
+| method | `get_builtin` | `bool ScriptInfo::get_builtin() const` | True for a bundled example script. |
+| method | `get_autorun` | `bool ScriptInfo::get_autorun() const` | True if the attached script runs onTick automatically when enabled. |
+| method | `get_enabled` | `bool ScriptInfo::get_enabled() const` | True if attached script is enabled. |
+| method | `get_modified` | `double ScriptInfo::get_modified() const` | Modification timestamp (Unix seconds). |
+
+### Scripts
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Scripts` | `class Scripts` | Script repository handle exposed as global `scripts`. |
+| method | `list` | `ScriptInfo[]@ Scripts::list() const` | List user scripts. |
+| method | `examples` | `ScriptInfo[]@ Scripts::examples() const` | List bundled example scripts. |
+| method | `read` | `string Scripts::read(const string&in name) const` | Read a user script source. |
+| method | `readExample` | `string Scripts::readExample(const string&in name) const` | Read a user script source. |
+| method | `write` | `void Scripts::write(const string&in name, const string&in source) const` | Write a user script (privileged runs only). |
+| method | `remove` | `void Scripts::remove(const string&in name) const` | Delete a user script. |
+| method | `rename` | `void Scripts::rename(const string&in oldName, const string&in newName) const` | Rename a user script. |
+| method | `copyExample` | `void Scripts::copyExample(const string&in name) const` | Copy an example into the user library. |
+| method | `attached` | `ScriptInfo[]@ Scripts::attached() const` | Attach a script to the current patch. |
+| method | `attach` | `void Scripts::attach(const string&in name, bool autorun = false) const` | Attach a script to the current patch. |
+| method | `detach` | `void Scripts::detach(const string&in name) const` | Detach a script from the current patch. |
+
+### Panel
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Panel` | `class Panel` | Panel model passed to buildPanel(Panel@ p) and callbacks. |
+| method | `get_hp` | `int Panel::get_hp() const` | Panel width in HP (required in buildPanel: p.hp = N). |
+| method | `set_hp` | `void Panel::set_hp(int hp)` | Panel width in HP (required in buildPanel: p.hp = N). |
+| method | `get_subpatchId` | `int64 Panel::get_subpatchId() const` | Owning group id. |
+| method | `get_width` | `double Panel::get_width() const` | Panel width in Rack pixels (hp * 15). |
+| method | `get_height` | `double Panel::get_height() const` | Panel body height in Rack pixels (3U minus the group header). |
+| method | `get_title` | `string Panel::get_title() const` | Optional panel title metadata. |
+| method | `set_title` | `void Panel::set_title(const string&in title)` | Set panel title metadata. |
+| method | `get_background` | `string Panel::get_background() const` | Background color string (empty = theme panel). |
+| method | `set_background` | `void Panel::set_background(const string&in color)` | Set background color (#RRGGBB/#RRGGBBAA, named or transparent). |
+| method | `get_accent` | `string Panel::get_accent() const` | Accent color override. |
+| method | `set_accent` | `void Panel::set_accent(const string&in color)` | Set accent color. |
+| method | `get_onDraw` | `string Panel::get_onDraw() const` | Optional override callback name for onPanelDraw. |
+| method | `set_onDraw` | `void Panel::set_onDraw(const string&in name)` | Set panel draw callback name: void fn(Panel@ p, Canvas@ c). |
+| method | `get_onMouse` | `string Panel::get_onMouse() const` | Optional override callback name for onPanelMouse. |
+| method | `set_onMouse` | `void Panel::set_onMouse(const string&in name)` | Set panel mouse callback name: bool fn(Panel@ p, MouseEvent@ e). |
+| method | `get_onKey` | `string Panel::get_onKey() const` | Optional override callback name for onPanelKey. |
+| method | `set_onKey` | `void Panel::set_onKey(const string&in name)` | Set panel key callback name: bool fn(Panel@ p, KeyEvent@ e). |
+| method | `get_onText` | `string Panel::get_onText() const` | Optional override callback name for onPanelText. |
+| method | `set_onText` | `void Panel::set_onText(const string&in name)` | Set panel text callback name: bool fn(Panel@ p, TextEvent@ e). |
+| method | `addKnob` | `Component@ Panel::addKnob(const string&in label, double x, double y, double radius = 14.0)` | Add a knob component. value is normalized 0..1; bind it to a parameter or macro. |
+| method | `addSlider` | `Component@ Panel::addSlider(const string&in label, double x, double y, double w, double h, bool horizontal = false)` | Add a vertical or horizontal slider component. |
+| method | `addButton` | `Component@ Panel::addButton(const string&in label, double x, double y, double w, double h)` | Add a momentary button component (use onClick). |
+| method | `addToggle` | `Component@ Panel::addToggle(const string&in label, double x, double y, double w, double h)` | Add a toggle component (value 0 or 1). |
+| method | `addLabel` | `Component@ Panel::addLabel(const string&in text, double x, double y, double size = 10.0, const string&in color = "")` | Add a static text label. |
+| method | `addLed` | `Component@ Panel::addLed(const string&in label, double x, double y, double radius = 5.0, const string&in color = "")` | Add an indicator LED bound to a parameter or macro. |
+| method | `addMeter` | `Component@ Panel::addMeter(const string&in label, double x, double y, double w, double h, const string&in color = "")` | Add a level meter component. |
+| method | `addDisplay` | `Component@ Panel::addDisplay(const string&in label, double x, double y, double w, double h)` | Add a numeric/parameter value display. |
+| method | `addCustom` | `Component@ Panel::addCustom(const string&in name, double x, double y, double w, double h)` | Add a custom component drawn and handled by script callbacks. |
+| method | `component` | `Component@ Panel::component(const string&in name) const` | Get a component by name. |
+| method | `componentAt` | `Component@ Panel::componentAt(int index) const` | Get a component by name. |
+| method | `get_componentCount` | `int Panel::get_componentCount() const` | Number of active components. |
+| method | `removeComponent` | `bool Panel::removeComponent(const string&in name)` | Remove a component by name (callbacks/handles stay safe). |
+| method | `addMacro` | `Macro@ Panel::addMacro(const string&in name, double value = 0.5)` | Create a panel macro (virtual control) that can drive multiple parameters. |
+| method | `macro` | `Macro@ Panel::macro(const string&in name) const` | Get a macro by name. |
+| method | `macroAt` | `Macro@ Panel::macroAt(int index) const` | Get a macro by name. |
+| method | `get_macroCount` | `int Panel::get_macroCount() const` | Number of macros. |
+
+### Component
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Component` | `class Component` | High-level or custom component owned by a Panel. |
+| method | `get_id` | `int Component::get_id() const` | Unique component id. |
+| method | `get_name` | `string Component::get_name() const` | Unique component name used by Subpatch.getMacro/setMacro and persistence. |
+| method | `set_name` | `void Component::set_name(const string&in name)` | Unique component name used by Subpatch.getMacro/setMacro and persistence. |
+| method | `get_kind` | `string Component::get_kind() const` | Component kind: knob, slider, button, toggle, label, led, meter, display, custom. |
+| method | `get_label` | `string Component::get_label() const` | Visible label text. |
+| method | `set_label` | `void Component::set_label(const string&in label)` | Visible label text. |
+| method | `get_x` | `double Component::get_x() const` | X position in panel coordinates. |
+| method | `set_x` | `void Component::set_x(double x)` | Set X position. |
+| method | `get_y` | `double Component::get_y() const` | Y position in panel coordinates. |
+| method | `set_y` | `void Component::set_y(double y)` | Set Y position. |
+| method | `get_width` | `double Component::get_width() const` | Component width. |
+| method | `set_width` | `void Component::set_width(double w)` | Set component width. |
+| method | `get_height` | `double Component::get_height() const` | Component height. |
+| method | `set_height` | `void Component::set_height(double h)` | Set component height. |
+| method | `get_value` | `double Component::get_value() const` | Normalized 0..1 value of the component. Setting it updates bindings and macros. |
+| method | `set_value` | `void Component::set_value(double value)` | Normalized 0..1 value of the component. Setting it updates bindings and macros. |
+| method | `get_visible` | `bool Component::get_visible() const` | Visibility flag. |
+| method | `set_visible` | `void Component::set_visible(bool v)` | Show/hide component. |
+| method | `get_enabled` | `bool Component::get_enabled() const` | Interaction enabled flag. |
+| method | `set_enabled` | `void Component::set_enabled(bool v)` | Enable/disable interaction. |
+| method | `get_color` | `string Component::get_color() const` | Accent color override. |
+| method | `set_color` | `void Component::set_color(const string&in color)` | Set accent color override. |
+| method | `get_background` | `string Component::get_background() const` | Background color override. |
+| method | `set_background` | `void Component::set_background(const string&in color)` | Set background color override. |
+| method | `get_onDraw` | `string Component::get_onDraw() const` | Draw callback name: void fn(Panel@ p, Canvas@ c, Component@ w). |
+| method | `set_onDraw` | `void Component::set_onDraw(const string&in name)` | Draw callback name: void fn(Panel@ p, Canvas@ c, Component@ w). |
+| method | `get_onMouse` | `string Component::get_onMouse() const` | Mouse callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). Return true or set e.consumed. |
+| method | `set_onMouse` | `void Component::set_onMouse(const string&in name)` | Mouse callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). Return true or set e.consumed. |
+| method | `get_onKey` | `string Component::get_onKey() const` | Key callback name: bool fn(Panel@ p, Component@ w, KeyEvent@ e). |
+| method | `set_onKey` | `void Component::set_onKey(const string&in name)` | Key callback name: bool fn(Panel@ p, Component@ w, KeyEvent@ e). |
+| method | `get_onText` | `string Component::get_onText() const` | Text callback name: bool fn(Panel@ p, Component@ w, TextEvent@ e). |
+| method | `set_onText` | `void Component::set_onText(const string&in name)` | Text callback name: bool fn(Panel@ p, Component@ w, TextEvent@ e). |
+| method | `get_onWheel` | `string Component::get_onWheel() const` | Wheel callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). |
+| method | `set_onWheel` | `void Component::set_onWheel(const string&in name)` | Wheel callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). |
+| method | `get_onClick` | `string Component::get_onClick() const` | Click callback name: void fn(Panel@ p, Component@ w) or (Panel@ p, Component@ w, double value). |
+| method | `set_onClick` | `void Component::set_onClick(const string&in name)` | Click callback name: void fn(Panel@ p, Component@ w) or (Panel@ p, Component@ w, double value). |
+| method | `get_onChange` | `string Component::get_onChange() const` | Value change callback name: void fn(Panel@ p, Component@ w, double value). |
+| method | `set_onChange` | `void Component::set_onChange(const string&in name)` | Value change callback name: void fn(Panel@ p, Component@ w, double value). |
+| method | `get_hovered` | `bool Component::get_hovered() const` | True while mouse hovers the component. |
+| method | `get_pressed` | `bool Component::get_pressed() const` | True while the component is pressed. |
+| method | `get_dragging` | `bool Component::get_dragging() const` | True while dragging the component. |
+| method | `get_macro` | `string Component::get_macro() const` | Name of the macro bound to this component, or empty. |
+| method | `bind` | `void Component::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range. |
+| method | `bind` | `void Component::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range. |
+| method | `bindId` | `void Component::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module id parameter. |
+| method | `bindParam` | `void Component::bindParam(const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to the first module in the group exposing the parameter. |
+| method | `bindMacro` | `void Component::bindMacro(Macro@ m)` | Bind this component's value to a panel macro. |
+| method | `clearBindings` | `void Component::clearBindings()` | Remove direct bindings and macro binding. |
+| method | `get_bindingCount` | `int Component::get_bindingCount() const` | Number of direct parameter bindings. |
+
+### Macro
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Macro` | `class Macro` | Panel macro (virtual 0..1 control with bindings to multiple parameters). |
+| method | `get_name` | `string Macro::get_name() const` | Macro name. |
+| method | `get_value` | `double Macro::get_value() const` | Macro value 0..1; changing it drives all bound parameters. |
+| method | `set_value` | `void Macro::set_value(double value)` | Macro value 0..1; changing it drives all bound parameters. |
+| method | `get_pressed` | `bool Macro::get_pressed() const` | Pressed state flag. |
+| method | `get_onChange` | `string Macro::get_onChange() const` | onChange callback name. |
+| method | `set_onChange` | `void Macro::set_onChange(const string&in name)` | Set onChange callback: void fn(Panel@ p, double value). |
+| method | `bind` | `void Macro::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
+| method | `bind` | `void Macro::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
+| method | `bindId` | `void Macro::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)` | Bind this macro to a module parameter (multiple bindings allowed). |
+| method | `clearBindings` | `void Macro::clearBindings()` | Remove all parameter bindings. |
+| method | `get_bindingCount` | `int Macro::get_bindingCount() const` | Number of parameter bindings. |
+
+### Canvas
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Canvas` | `class Canvas` | Low-level NanoVG drawing context passed to draw callbacks. |
+| method | `get_width` | `double Canvas::get_width() const` | Canvas width in local coordinates. |
+| method | `get_height` | `double Canvas::get_height() const` | Canvas height in local coordinates. |
+| method | `save` | `void Canvas::save()` | Push NanoVG state (max 16 nested saves per callback). |
+| method | `restore` | `void Canvas::restore()` | Pop NanoVG state. |
+| method | `translate` | `void Canvas::translate(double x, double y)` | Translate subsequent drawing. |
+| method | `rotate` | `void Canvas::rotate(double radians)` | Rotate subsequent drawing (radians). |
+| method | `scale` | `void Canvas::scale(double sx, double sy)` | Scale subsequent drawing. |
+| method | `alpha` | `void Canvas::alpha(double a)` | Set global alpha 0..1. |
+| method | `clipRect` | `void Canvas::clipRect(double x, double y, double w, double h)` | Clip subsequent drawing to a rectangle (use save/restore). |
+| method | `setFill` | `void Canvas::setFill(const string&in color)` | Set solid fill color. |
+| method | `setStroke` | `void Canvas::setStroke(const string&in color)` | Set solid stroke color. |
+| method | `setStrokeWidth` | `void Canvas::setStrokeWidth(double width)` | Set stroke width. |
+| method | `setLineCap` | `void Canvas::setLineCap(int cap)` | Set line cap (NVG_BUTT/ROUND/SQUARE). |
+| method | `setLineJoin` | `void Canvas::setLineJoin(int join)` | Set line join (NVG_MITER/ROUND/BEVEL). |
+| method | `setFillLinear` | `void Canvas::setFillLinear(double x0, double y0, double x1, double y1, const string&in color0, const string&in color1)` | Set a linear gradient fill. |
+| method | `setStrokeLinear` | `void Canvas::setStrokeLinear(double x0, double y0, double x1, double y1, const string&in color0, const string&in color1)` | Set linear gradient stroke. |
+| method | `setFillRadial` | `void Canvas::setFillRadial(double cx, double cy, double r0, double r1, const string&in color0, const string&in color1)` | Set a radial gradient fill. |
+| method | `setStrokeRadial` | `void Canvas::setStrokeRadial(double cx, double cy, double r0, double r1, const string&in color0, const string&in color1)` | Set radial gradient stroke. |
+| method | `fillRect` | `void Canvas::fillRect(double x, double y, double w, double h, const string&in color = "")` | Fill a rectangle using the current fill paint or an optional color. |
+| method | `strokeRect` | `void Canvas::strokeRect(double x, double y, double w, double h, const string&in color = "", double width = 0.0)` | Stroke a rectangle. |
+| method | `fillRoundRect` | `void Canvas::fillRoundRect(double x, double y, double w, double h, double r, const string&in color = "")` | Fill a rounded rectangle. |
+| method | `strokeRoundRect` | `void Canvas::strokeRoundRect(double x, double y, double w, double h, double r, const string&in color = "", double width = 0.0)` | Stroke a rounded rectangle. |
+| method | `fillCircle` | `void Canvas::fillCircle(double cx, double cy, double r, const string&in color = "")` | Fill a circle. |
+| method | `strokeCircle` | `void Canvas::strokeCircle(double cx, double cy, double r, const string&in color = "", double width = 0.0)` | Stroke a circle. |
+| method | `line` | `void Canvas::line(double x1, double y1, double x2, double y2, const string&in color = "", double width = 0.0)` | Draw a line segment. |
+| method | `beginPath` | `void Canvas::beginPath()` | Begin a custom vector path (moveTo/lineTo/quadTo/cubicTo/arc/fill/stroke). |
+| method | `moveTo` | `void Canvas::moveTo(double x, double y)` | Start path subpath at x,y. |
+| method | `lineTo` | `void Canvas::lineTo(double x, double y)` | Draw a line segment. |
+| method | `quadTo` | `void Canvas::quadTo(double cx, double cy, double x, double y)` | Quadratic Bezier to x,y with control cx,cy. |
+| method | `cubicTo` | `void Canvas::cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)` | Cubic Bezier to x,y. |
+| method | `arc` | `void Canvas::arc(double cx, double cy, double r, double a0, double a1, int dir = 1)` | Arc around cx,cy from angle a0 to a1; dir >= 0 clockwise. |
+| method | `closePath` | `void Canvas::closePath()` | Close current path. |
+| method | `fill` | `void Canvas::fill(const string&in color = "")` | Fill current path with current/optional color. |
+| method | `stroke` | `void Canvas::stroke(const string&in color = "", double width = 0.0)` | Stroke current path with current/optional color and width. |
+| method | `setTextAlign` | `void Canvas::setTextAlign(int horizontal, int vertical)` | Set horizontal (0 left,1 center,2 right) and vertical (0 top,1 middle,2 bottom) alignment. |
+| method | `setFontWeight` | `void Canvas::setFontWeight(int weight)` | Set font weight (>=600 uses semibold). |
+| method | `text` | `void Canvas::text(const string&in text, double x, double y, double size = 10.0, const string&in color = "", int align = -1)` | Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign). |
+| method | `textWidth` | `double Canvas::textWidth(const string&in text, double size = 10.0)` | Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign). |
+| method | `textHeight` | `double Canvas::textHeight(double size = 10.0)` | Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign). |
+| method | `icon` | `void Canvas::icon(const string&in name, double x, double y, double size, const string&in color = "")` | Draw a bundled Lucide icon by name. |
+| method | `reset` | `void Canvas::reset()` | Restore outstanding saves and reset paint/state. |
+
+### MouseEvent
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `MouseEvent` | `class MouseEvent` | Mouse event passed to panel/component callbacks. |
+| method | `get_x` | `double MouseEvent::get_x() const` | Local X coordinate (component-local inside component callbacks). |
+| method | `get_y` | `double MouseEvent::get_y() const` | Local Y coordinate. |
+| method | `get_panelX` | `double MouseEvent::get_panelX() const` | Panel-local X coordinate. |
+| method | `get_panelY` | `double MouseEvent::get_panelY() const` | Panel-local Y coordinate. |
+| method | `get_dx` | `double MouseEvent::get_dx() const` | Drag/move delta X since previous event. |
+| method | `get_dy` | `double MouseEvent::get_dy() const` | Drag/move delta Y since previous event. |
+| method | `get_scrollX` | `double MouseEvent::get_scrollX() const` | Horizontal wheel delta. |
+| method | `get_scrollY` | `double MouseEvent::get_scrollY() const` | Vertical wheel delta. |
+| method | `get_button` | `int MouseEvent::get_button() const` | GLFW mouse button (0 left, 1 right, 2 middle). |
+| method | `get_action` | `int MouseEvent::get_action() const` | GLFW action (1 press, 0 release, 3 held/move). |
+| method | `get_mods` | `int MouseEvent::get_mods() const` | Modifier bitmask (use hasShift/hasCtrl/hasAlt). |
+| method | `get_press` | `bool MouseEvent::get_press() const` | True on press. |
+| method | `get_release` | `bool MouseEvent::get_release() const` | True on release. |
+| method | `get_move` | `bool MouseEvent::get_move() const` | True on move/hover. |
+| method | `get_dragging` | `bool MouseEvent::get_dragging() const` | True while a mouse button is held during a move. |
+| method | `get_wheel` | `bool MouseEvent::get_wheel() const` | True for wheel events. |
+| method | `get_doubleClick` | `bool MouseEvent::get_doubleClick() const` | True on double-click press. |
+| method | `get_consumed` | `bool MouseEvent::get_consumed() const` | True if event was consumed. |
+| method | `set_consumed` | `void MouseEvent::set_consumed(bool consumed)` | Set true to consume the event and stop fallback handling. |
+
+### KeyEvent
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `KeyEvent` | `class KeyEvent` | Keyboard event passed to panel/component key callbacks. |
+| method | `get_key` | `int KeyEvent::get_key() const` | GLFW key code (use keyCode("space") etc). |
+| method | `get_scancode` | `int KeyEvent::get_scancode() const` | Platform scancode. |
+| method | `get_action` | `int KeyEvent::get_action() const` | GLFW action (press/release/repeat/held). |
+| method | `get_mods` | `int KeyEvent::get_mods() const` | Modifier bitmask. |
+| method | `get_keyName` | `string KeyEvent::get_keyName() const` | Printable key name or empty. |
+| method | `get_press` | `bool KeyEvent::get_press() const` | True on key press. |
+| method | `get_release` | `bool KeyEvent::get_release() const` | True on key release. |
+| method | `get_repeat` | `bool KeyEvent::get_repeat() const` | True on key repeat. |
+| method | `get_held` | `bool KeyEvent::get_held() const` | True for RACK_HELD frames while key is held. |
+| method | `get_consumed` | `bool KeyEvent::get_consumed() const` | True if event was consumed. |
+| method | `set_consumed` | `void KeyEvent::set_consumed(bool consumed)` | Set true to consume the event. |
+
+### TextEvent
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `TextEvent` | `class TextEvent` | Unicode text input event passed to text callbacks. |
+| method | `get_codepoint` | `uint TextEvent::get_codepoint() const` | Unicode code point. |
+| method | `get_text` | `string TextEvent::get_text() const` | UTF-8 encoded text string. |
+| method | `get_consumed` | `bool TextEvent::get_consumed() const` | True if event was consumed. |
+| method | `set_consumed` | `void TextEvent::set_consumed(bool consumed)` | Set true to consume the event. |
+
+## Notes
+
+- `Port.connect()` replaces existing cables on the destination input; `Rack.connect()` is the explicit form.
+- Parameter bindings on custom panels use the parameter's **scaled 0..1** range; `min`/`max` restrict a sub-range.
+- `Subpatch.setPanel("name.as")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.
+- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build.
+- Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
+

@@ -1,6 +1,7 @@
 #include <app/ScriptPanel.hpp>
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
+#include <app/McpServer.hpp>
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/Theme.hpp>
@@ -786,6 +787,7 @@ ScriptPanel::ScriptPanel() {
 					"  :api [query]          open the API reference with an optional filter\n"
 					"  :undo / :redo         undo / redo the last document action\n"
 					"  :patch info|save|load\n"
+					"  :mcp [on|off|restart] show MCP server status or control it\n"
 					"  :limits               show script limits\n"
 					"\n"
 					"Script API: type help() or help(\"addModule\") inside AngelScript.\n"
@@ -1046,6 +1048,38 @@ ScriptPanel::ScriptPanel() {
 				}
 				else {
 					LogLine l; l.text = "Usage: :patch info|save [path]|load <path>"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "mcp") {
+				if (arg == "on" || arg == "off") {
+					settings::mcpEnabled = (arg == "on");
+					settings::save();
+					if (doc && doc->mcpServer())
+						doc->mcpServer()->requestRestart();
+					LogLine l; l.text = std::string("MCP server ") + (settings::mcpEnabled ? "enabled" : "disabled"); l.color = scriptPalette().success; internal->log.push_back(l);
+				}
+				else if (arg == "restart") {
+					if (doc && doc->mcpServer())
+						doc->mcpServer()->requestRestart();
+					LogLine l; l.text = "MCP server restart requested"; l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+				else if (doc && doc->mcpServer()) {
+					json_t* st = doc->mcpServer()->statusJson();
+					bool running = getBool(st, "running", false);
+					LogLine l1;
+					l1.text = string::f("MCP server: %s  endpoint=%s:%lld", running ? "running" : "stopped", "127.0.0.1", (long long) getInt(st, "port", 0));
+					l1.color = running ? scriptPalette().success : theme::palette().muted;
+					internal->log.push_back(l1);
+					LogLine l2; l2.text = "  discovery: " + std::string(getString(st, "discoveryPath", "")); l2.color = theme::palette().text; internal->log.push_back(l2);
+					if (running) {
+						LogLine l3; l3.text = "  token: " + std::string(getString(st, "token", "")); l3.color = theme::palette().muted; internal->log.push_back(l3);
+					}
+					if (getString(st, "error", "")[0])
+						{ LogLine le; le.text = std::string("  error: ") + getString(st, "error", ""); le.color = theme::palette().danger; internal->log.push_back(le); }
+					json_decref(st);
+				}
+				else {
+					LogLine l; l.text = "MCP server unavailable"; l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "limits") {

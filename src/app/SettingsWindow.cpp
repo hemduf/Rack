@@ -1080,8 +1080,9 @@ static void buildModulesPage(SettingsPage* page) {
 	page->title = string::translate("MenuBar.view.modules");
 	page->subtitle = string::translate("Settings.modules.desc");
 
-	page->addRow(row("MenuBar.view.lockModules", "Settings.lockModules.desc", makeToggle(&settings::lockModules), 42.f, 22.f, 42.f));
-	page->addRow(row("MenuBar.view.squeezeModules", "Settings.squeezeModules.desc", makeToggle(&settings::squeezeModules), 42.f, 22.f, 42.f));
+	page->addRow(row("MenuBar.view.lockModules", "Settings.lockModules.desc", makeToggle(&settings::lockModules), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.squeezeModules", "Settings.squeezeModules.desc", makeToggle(&settings::squeezeModules), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.mcpServer", "Settings.mcpServer.desc", makeToggle(&settings::mcpEnabled), 42.f, 22.f, 34.f));
 }
 
 

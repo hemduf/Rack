@@ -120,6 +120,19 @@ STANDALONE_OBJECTS += $(TARGET)
 $(STANDALONE_TARGET): $(STANDALONE_SOURCES) $(STANDALONE_OBJECTS)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(STANDALONE_LDFLAGS)
 
+# MCP stdio bridge
+MCP_BRIDGE := rack-mcp
+ifdef ARCH_WIN
+MCP_LDFLAGS := -lws2_32
+else
+MCP_LDFLAGS := -lpthread
+endif
+
+$(MCP_BRIDGE): adapters/mcp/rack-mcp.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $< $(MCP_LDFLAGS)
+
+mcp: $(MCP_BRIDGE)
+
 # VST3 adapter
 
 VST3SDK_DIR ?= dep/vst3sdk
@@ -145,7 +158,7 @@ vst3-clean:
 
 # Convenience targets
 
-all: $(TARGET) $(STANDALONE_TARGET)
+all: $(TARGET) $(STANDALONE_TARGET) $(MCP_BRIDGE)
 
 dep:
 	$(MAKE) -C dep
@@ -186,7 +199,7 @@ valgrind: $(STANDALONE_TARGET)
 	valgrind $(VALGRIND_FLAGS) ./$< -d
 
 clean:
-	rm -rfv build dist $(TARGET) $(STANDALONE_TARGET) *.a
+	rm -rfv build dist $(TARGET) $(STANDALONE_TARGET) $(MCP_BRIDGE) *.a
 	rm -rfv "$(VST3_BUILD_DIR)"
 
 # Windows resources
@@ -360,4 +373,4 @@ cleandist:
 
 
 .DEFAULT_GOAL := all
-.PHONY: all dep run debug clean plugins dist sdk package lipo notarize vst3 vst3-install vst3-clean
+.PHONY: all dep run debug clean plugins dist sdk package lipo notarize vst3 vst3-install vst3-clean mcp

@@ -14,6 +14,7 @@ namespace doc {
 
 
 struct ScriptRuntime;
+class McpServer;
 
 
 struct ScriptAttachment {
@@ -78,6 +79,9 @@ struct Document {
 	// Scripted custom group panels
 	panel::Manager* panels();
 	void pushEventMessage(const std::string& message);
+
+	// In-process MCP (Model Context Protocol) server
+	McpServer* mcpServer();
 };
 
 

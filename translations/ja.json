@@ -469,5 +469,7 @@
 	"Subpatch.newVirtualPort": "新しい仮想ポート",
 	"Subpatch.removeFromPort": "仮想ポート「%s」から削除",
 	"Subpatch.history.addPortTarget": "仮想ポートにターゲットを追加",
-	"Subpatch.history.removePortTarget": "仮想ポートからターゲットを削除"
+	"Subpatch.history.removePortTarget": "仮想ポートからターゲットを削除",
+	"Settings.mcpServer": "MCP server",
+	"Settings.mcpServer.desc": "Expose the live document to external agents through the local MCP bridge (rack-mcp)"
 }

@@ -1,0 +1,2984 @@
+[
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "scan",
+    "signature": "uint scan(const string&in str, ?&out...)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "format",
+    "signature": "string format(const string&in fmt, const ?&in...)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "formatInt",
+    "signature": "string formatInt(int64 val, const string&in options = \"\", uint width = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "formatUInt",
+    "signature": "string formatUInt(uint64 val, const string&in options = \"\", uint width = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "formatFloat",
+    "signature": "string formatFloat(double val, const string&in options = \"\", uint width = 0, uint precision = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "parseInt",
+    "signature": "int64 parseInt(const string&in, uint base = 10, uint&out byteCount = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "parseUInt",
+    "signature": "uint64 parseUInt(const string&in, uint base = 10, uint&out byteCount = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "parseFloat",
+    "signature": "double parseFloat(const string&in, uint&out byteCount = 0)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "join",
+    "signature": "string join(const string[]&in, const string&in)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "fpFromIEEE",
+    "signature": "float fpFromIEEE(uint)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "fpToIEEE",
+    "signature": "uint fpToIEEE(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "fpFromIEEE",
+    "signature": "double fpFromIEEE(uint64)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "fpToIEEE",
+    "signature": "uint64 fpToIEEE(double)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "closeTo",
+    "signature": "bool closeTo(float, float, float = 0.00001f)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "closeTo",
+    "signature": "bool closeTo(double, double, double = 0.0000000001)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "cos",
+    "signature": "float cos(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "sin",
+    "signature": "float sin(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "tan",
+    "signature": "float tan(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "acos",
+    "signature": "float acos(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "asin",
+    "signature": "float asin(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "atan",
+    "signature": "float atan(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "atan2",
+    "signature": "float atan2(float, float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "cosh",
+    "signature": "float cosh(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "sinh",
+    "signature": "float sinh(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "tanh",
+    "signature": "float tanh(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "log",
+    "signature": "float log(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "log10",
+    "signature": "float log10(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "pow",
+    "signature": "float pow(float, float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "sqrt",
+    "signature": "float sqrt(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "ceil",
+    "signature": "float ceil(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "abs",
+    "signature": "float abs(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "floor",
+    "signature": "float floor(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "fraction",
+    "signature": "float fraction(float)",
+    "description": ""
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(const string&in s)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(int v)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(int64 v)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(uint v)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(double v)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "print",
+    "signature": "void print(bool v)",
+    "description": "Print a value to the console output."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(const string&in s)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(int v)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(int64 v)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(uint v)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(double v)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "println",
+    "signature": "void println(bool v)",
+    "description": "Print a value followed by a newline."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "warn",
+    "signature": "void warn(const string&in s)",
+    "description": "Print a warning to the console."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "error",
+    "signature": "void error(const string&in s)",
+    "description": "Print an error to the console."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "assert",
+    "signature": "void assert(bool cond)",
+    "description": "Abort the script with an error if the condition is false."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "assert",
+    "signature": "void assert(bool cond, const string&in msg)",
+    "description": "Abort the script with an error if the condition is false."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "help",
+    "signature": "void help()",
+    "description": "Show API help. Use help(\"query\") to filter."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "help",
+    "signature": "void help(const string&in query)",
+    "description": "Show API help. Use help(\"query\") to filter."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "rgba",
+    "signature": "string rgba(int r, int g, int b, int a = 255)",
+    "description": "Create a #RRGGBBAA color string from 0..255 channels."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "rgba",
+    "signature": "string rgba(int r, int g, int b)",
+    "description": "Create a #RRGGBBAA color string from 0..255 channels."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "themeColor",
+    "signature": "string themeColor(const string&in name)",
+    "description": "Return the current theme color as a hex string (text, muted, accent, panel, border, ...)."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "keyCode",
+    "signature": "int keyCode(const string&in name)",
+    "description": "Map a key name (\"a\", \"space\", \"enter\", \"left\", \"f1\", ...) to a GLFW key code."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "hasShift",
+    "signature": "bool hasShift(int mods)",
+    "description": "True when the event modifiers include Shift."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "hasCtrl",
+    "signature": "bool hasCtrl(int mods)",
+    "description": "True when the event modifiers include Ctrl/Cmd."
+  },
+  {
+    "kind": "function",
+    "category": "Global",
+    "name": "hasAlt",
+    "signature": "bool hasAlt(int mods)",
+    "description": "True when the event modifiers include Alt/Option."
+  },
+  {
+    "kind": "property",
+    "category": "Global",
+    "name": "rack",
+    "signature": "Rack@ rack",
+    "description": "Document facade: modules, cables, subpatches, view, patch."
+  },
+  {
+    "kind": "property",
+    "category": "Global",
+    "name": "scripts",
+    "signature": "Scripts@ scripts",
+    "description": "Script library repository."
+  },
+  {
+    "kind": "property",
+    "category": "Global",
+    "name": "state",
+    "signature": "dictionary@ state",
+    "description": "Persistent dictionary shared across console runs."
+  },
+  {
+    "kind": "property",
+    "category": "Global",
+    "name": "panel",
+    "signature": "Panel@ panel",
+    "description": ""
+  },
+  {
+    "kind": "property",
+    "category": "Global",
+    "name": "canvas",
+    "signature": "Canvas@ canvas",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "ModelInfo",
+    "name": "ModelInfo",
+    "signature": "class ModelInfo",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "opAssign",
+    "signature": "ModelInfo& ModelInfo::opAssign(const ModelInfo&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_plugin",
+    "signature": "string ModelInfo::get_plugin() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_brand",
+    "signature": "string ModelInfo::get_brand() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_slug",
+    "signature": "string ModelInfo::get_slug() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_name",
+    "signature": "string ModelInfo::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_fullName",
+    "signature": "string ModelInfo::get_fullName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_description",
+    "signature": "string ModelInfo::get_description() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_tags",
+    "signature": "string ModelInfo::get_tags() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "get_hidden",
+    "signature": "bool ModelInfo::get_hidden() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "create",
+    "signature": "Module ModelInfo::create()",
+    "description": "Create an instance of this model."
+  },
+  {
+    "kind": "method",
+    "category": "ModelInfo",
+    "name": "createAt",
+    "signature": "Module ModelInfo::createAt(double x, double y)",
+    "description": "Create an instance of this model."
+  },
+  {
+    "kind": "type",
+    "category": "Module",
+    "name": "Module",
+    "signature": "class Module",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "opAssign",
+    "signature": "Module& Module::opAssign(const Module&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_id",
+    "signature": "int64 Module::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_plugin",
+    "signature": "string Module::get_plugin() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_brand",
+    "signature": "string Module::get_brand() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_slug",
+    "signature": "string Module::get_slug() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_name",
+    "signature": "string Module::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_fullName",
+    "signature": "string Module::get_fullName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_subpatchId",
+    "signature": "int64 Module::get_subpatchId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_subpatchName",
+    "signature": "string Module::get_subpatchName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_bypassed",
+    "signature": "bool Module::get_bypassed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_paramCount",
+    "signature": "int Module::get_paramCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_inputCount",
+    "signature": "int Module::get_inputCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_outputCount",
+    "signature": "int Module::get_outputCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_x",
+    "signature": "double Module::get_x() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_y",
+    "signature": "double Module::get_y() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_hasNodalPos",
+    "signature": "bool Module::get_hasNodalPos() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_nodalX",
+    "signature": "double Module::get_nodalX() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "get_nodalY",
+    "signature": "double Module::get_nodalY() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "exists",
+    "signature": "bool Module::exists() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "param",
+    "signature": "Param Module::param(const string&in name) const",
+    "description": "Get a parameter by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "param",
+    "signature": "Param Module::param(int index) const",
+    "description": "Get a parameter by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "setParam",
+    "signature": "void Module::setParam(const string&in name, double value) const",
+    "description": "Set a parameter value by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "setParam",
+    "signature": "void Module::setParam(int index, double value) const",
+    "description": "Set a parameter value by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "getParam",
+    "signature": "double Module::getParam(const string&in name) const",
+    "description": "Get a parameter value by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "getParam",
+    "signature": "double Module::getParam(int index) const",
+    "description": "Get a parameter value by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "input",
+    "signature": "Port Module::input(const string&in name) const",
+    "description": "Get an input port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "input",
+    "signature": "Port Module::input(int id) const",
+    "description": "Get an input port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "output",
+    "signature": "Port Module::output(const string&in name) const",
+    "description": "Get an output port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "output",
+    "signature": "Port Module::output(int id) const",
+    "description": "Get an output port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "params",
+    "signature": "Param[]@ Module::params() const",
+    "description": "Get a parameter by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "inputs",
+    "signature": "Port[]@ Module::inputs() const",
+    "description": "Get an input port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "outputs",
+    "signature": "Port[]@ Module::outputs() const",
+    "description": "Get an output port by name or index."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "setBypassed",
+    "signature": "void Module::setBypassed(bool bypassed) const",
+    "description": "Bypass or unbypass the module."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "setPos",
+    "signature": "void Module::setPos(double x, double y) const",
+    "description": "Move the module in the Rack view (pixels)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "setNodalPos",
+    "signature": "void Module::setNodalPos(double x, double y) const",
+    "description": "Move the module in the Nodal view (pixels)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "remove",
+    "signature": "void Module::remove() const",
+    "description": "Remove this module and its cables."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "select",
+    "signature": "void Module::select() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Param",
+    "name": "Param",
+    "signature": "class Param",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "opAssign",
+    "signature": "Param& Param::opAssign(const Param&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_moduleId",
+    "signature": "int64 Param::get_moduleId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_id",
+    "signature": "int Param::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_name",
+    "signature": "string Param::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_label",
+    "signature": "string Param::get_label() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_displayValue",
+    "signature": "string Param::get_displayValue() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_unit",
+    "signature": "string Param::get_unit() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_description",
+    "signature": "string Param::get_description() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_value",
+    "signature": "double Param::get_value() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "set_value",
+    "signature": "void Param::set_value(double value)",
+    "description": "Set the raw parameter value (clamped to range)."
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_scaledValue",
+    "signature": "double Param::get_scaledValue() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "set_scaledValue",
+    "signature": "void Param::set_scaledValue(double value)",
+    "description": "Set the parameter value from a 0..1 scaled value."
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_min",
+    "signature": "double Param::get_min() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_max",
+    "signature": "double Param::get_max() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "get_default",
+    "signature": "double Param::get_default() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "exists",
+    "signature": "bool Param::exists() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Param",
+    "name": "reset",
+    "signature": "void Param::reset() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Port",
+    "name": "Port",
+    "signature": "class Port",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "opAssign",
+    "signature": "Port& Port::opAssign(const Port&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_moduleId",
+    "signature": "int64 Port::get_moduleId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_id",
+    "signature": "int Port::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_isInput",
+    "signature": "bool Port::get_isInput() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_isOutput",
+    "signature": "bool Port::get_isOutput() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_name",
+    "signature": "string Port::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_fullName",
+    "signature": "string Port::get_fullName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_connected",
+    "signature": "bool Port::get_connected() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_voltage",
+    "signature": "double Port::get_voltage() const",
+    "description": "Read the current voltage on this port."
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "get_channels",
+    "signature": "int Port::get_channels() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "connect",
+    "signature": "Cable Port::connect(const Port&in other) const",
+    "description": "Connect this output port to an input port (replaces existing input cable)."
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "disconnect",
+    "signature": "void Port::disconnect() const",
+    "description": "Disconnect all cables from this port."
+  },
+  {
+    "kind": "method",
+    "category": "Port",
+    "name": "cables",
+    "signature": "Cable[]@ Port::cables() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Cable",
+    "name": "Cable",
+    "signature": "class Cable",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "opAssign",
+    "signature": "Cable& Cable::opAssign(const Cable&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_id",
+    "signature": "int64 Cable::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_outputModuleId",
+    "signature": "int64 Cable::get_outputModuleId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_inputModuleId",
+    "signature": "int64 Cable::get_inputModuleId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_outputId",
+    "signature": "int Cable::get_outputId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_inputId",
+    "signature": "int Cable::get_inputId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_color",
+    "signature": "string Cable::get_color() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_outputModule",
+    "signature": "Module Cable::get_outputModule() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_inputModule",
+    "signature": "Module Cable::get_inputModule() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_outputPort",
+    "signature": "Port Cable::get_outputPort() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "get_inputPort",
+    "signature": "Port Cable::get_inputPort() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Cable",
+    "name": "remove",
+    "signature": "void Cable::remove() const",
+    "description": "Remove this cable."
+  },
+  {
+    "kind": "type",
+    "category": "Subpatch",
+    "name": "Subpatch",
+    "signature": "class Subpatch",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "opAssign",
+    "signature": "Subpatch& Subpatch::opAssign(const Subpatch&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_id",
+    "signature": "int64 Subpatch::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_name",
+    "signature": "string Subpatch::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_parent",
+    "signature": "int64 Subpatch::get_parent() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_color",
+    "signature": "string Subpatch::get_color() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_collapsed",
+    "signature": "bool Subpatch::get_collapsed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_moduleCount",
+    "signature": "int Subpatch::get_moduleCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_childCount",
+    "signature": "int Subpatch::get_childCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_hasPanel",
+    "signature": "bool Subpatch::get_hasPanel() const",
+    "description": "True when this group has a custom panel script."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_panelHp",
+    "signature": "int Subpatch::get_panelHp() const",
+    "description": "Width of the custom panel in HP."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_panelName",
+    "signature": "string Subpatch::get_panelName() const",
+    "description": "Display name of the custom panel script."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "get_panelError",
+    "signature": "string Subpatch::get_panelError() const",
+    "description": "Last panel build/runtime error, if any."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setPanel",
+    "signature": "void Subpatch::setPanel(const string&in script) const",
+    "description": "Attach a custom AngelScript panel (user or example script) to this group."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setPanelSource",
+    "signature": "void Subpatch::setPanelSource(const string&in name, const string&in source) const",
+    "description": "Attach a custom panel from inline AngelScript source."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "clearPanel",
+    "signature": "void Subpatch::clearPanel() const",
+    "description": "Remove the custom panel from this group."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setPanelHp",
+    "signature": "void Subpatch::setPanelHp(int hp) const",
+    "description": "Set the panel width in HP (the panel script also sets p.hp)."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setMacro",
+    "signature": "void Subpatch::setMacro(const string&in name, double value) const",
+    "description": "Set a panel macro/component value by name (0..1)."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "getMacro",
+    "signature": "double Subpatch::getMacro(const string&in name) const",
+    "description": "Get a panel macro/component value by name."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "rename",
+    "signature": "void Subpatch::rename(const string&in name) const",
+    "description": "Rename this subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setColor",
+    "signature": "void Subpatch::setColor(const string&in color) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setCollapsed",
+    "signature": "void Subpatch::setCollapsed(bool collapsed) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "focus",
+    "signature": "void Subpatch::focus() const",
+    "description": "Navigate into this subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "ungroup",
+    "signature": "void Subpatch::ungroup() const",
+    "description": "Ungroup this subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "modules",
+    "signature": "Module[]@ Subpatch::modules() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "children",
+    "signature": "Subpatch[]@ Subpatch::children() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "virtualPorts",
+    "signature": "VirtualPort[]@ Subpatch::virtualPorts() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "moveModule",
+    "signature": "void Subpatch::moveModule(const Module&in m) const",
+    "description": "Move a module into this subpatch."
+  },
+  {
+    "kind": "type",
+    "category": "VirtualPort",
+    "name": "VirtualPort",
+    "signature": "class VirtualPort",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "opAssign",
+    "signature": "VirtualPort& VirtualPort::opAssign(const VirtualPort&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "get_id",
+    "signature": "int64 VirtualPort::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "get_subpatchId",
+    "signature": "int64 VirtualPort::get_subpatchId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "get_name",
+    "signature": "string VirtualPort::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "get_isInput",
+    "signature": "bool VirtualPort::get_isInput() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "get_targetCount",
+    "signature": "int VirtualPort::get_targetCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "rename",
+    "signature": "void VirtualPort::rename(const string&in name) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "remove",
+    "signature": "void VirtualPort::remove() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "addTarget",
+    "signature": "void VirtualPort::addTarget(const Port&in p) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "VirtualPort",
+    "name": "removeTarget",
+    "signature": "void VirtualPort::removeTarget(const Port&in p) const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "ScriptInfo",
+    "name": "ScriptInfo",
+    "signature": "class ScriptInfo",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "opAssign",
+    "signature": "ScriptInfo& ScriptInfo::opAssign(const ScriptInfo&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_name",
+    "signature": "string ScriptInfo::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_builtin",
+    "signature": "bool ScriptInfo::get_builtin() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_autorun",
+    "signature": "bool ScriptInfo::get_autorun() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_enabled",
+    "signature": "bool ScriptInfo::get_enabled() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_modified",
+    "signature": "double ScriptInfo::get_modified() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Rack",
+    "name": "Rack",
+    "signature": "class Rack",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "findModels",
+    "signature": "ModelInfo[]@ Rack::findModels(const string&in query) const",
+    "description": "Search available module models. Query supports words and filters plugin:, tag:, slug:, name:."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "models",
+    "signature": "ModelInfo[]@ Rack::models() const",
+    "description": "List all available module models."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "addModule",
+    "signature": "Module Rack::addModule(const string&in model) const",
+    "description": "Create a module from a model query (e.g. \"Fundamental:VCO-1\" or \"VCO-1\")."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "addModuleAt",
+    "signature": "Module Rack::addModuleAt(const string&in model, double x, double y) const",
+    "description": "Create a module at a Rack pixel position."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "addModuleIn",
+    "signature": "Module Rack::addModuleIn(const string&in model, int64 subpatchId) const",
+    "description": "Create a module inside a subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "addModulePlugin",
+    "signature": "Module Rack::addModulePlugin(const string&in plugin, const string&in slug) const",
+    "description": "Create a module from explicit plugin and model slugs."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "modules",
+    "signature": "Module[]@ Rack::modules() const",
+    "description": "List modules in the current patch."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "findModules",
+    "signature": "Module[]@ Rack::findModules(const string&in query) const",
+    "description": "Search modules in the current patch by model/plugin/name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "module",
+    "signature": "Module Rack::module(int64 id) const",
+    "description": "Get a module by its numeric id."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "cables",
+    "signature": "Cable[]@ Rack::cables() const",
+    "description": "List all cables in the current patch."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "subpatches",
+    "signature": "Subpatch[]@ Rack::subpatches() const",
+    "description": "List all subpatches."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "subpatch",
+    "signature": "Subpatch Rack::subpatch(int64 id) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "group",
+    "signature": "Subpatch Rack::group(int64[]@ ids, const string&in name) const",
+    "description": "Group modules (array of ids) into a new subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "groupSelection",
+    "signature": "Subpatch Rack::groupSelection(const string&in name) const",
+    "description": "Group the current selection into a new subpatch."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "select",
+    "signature": "void Rack::select(const Module&in m) const",
+    "description": "Select a module or array of module ids."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "select",
+    "signature": "void Rack::select(int64[]@ ids) const",
+    "description": "Select a module or array of module ids."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selectAll",
+    "signature": "void Rack::selectAll() const",
+    "description": "Select a module or array of module ids."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "deselectAll",
+    "signature": "void Rack::deselectAll() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selected",
+    "signature": "int64[]@ Rack::selected() const",
+    "description": "Select a module or array of module ids."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_viewMode",
+    "signature": "int Rack::get_viewMode() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "set_viewMode",
+    "signature": "void Rack::set_viewMode(int mode)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "focusSubpatch",
+    "signature": "void Rack::focusSubpatch(int64 id) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "focusRoot",
+    "signature": "void Rack::focusRoot() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "fitView",
+    "signature": "void Rack::fitView() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_patchPath",
+    "signature": "string Rack::get_patchPath() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_dirty",
+    "signature": "bool Rack::get_dirty() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_moduleCount",
+    "signature": "int Rack::get_moduleCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_cableCount",
+    "signature": "int Rack::get_cableCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "savePatch",
+    "signature": "void Rack::savePatch() const",
+    "description": "Save the current patch (to its path or the given path)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "savePatch",
+    "signature": "void Rack::savePatch(const string&in path) const",
+    "description": "Save the current patch (to its path or the given path)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "connect",
+    "signature": "Cable Rack::connect(const Port&in outPort, const Port&in inPort) const",
+    "description": "Connect an output port to an input port."
+  },
+  {
+    "kind": "type",
+    "category": "Scripts",
+    "name": "Scripts",
+    "signature": "class Scripts",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "list",
+    "signature": "ScriptInfo[]@ Scripts::list() const",
+    "description": "List user scripts."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "examples",
+    "signature": "ScriptInfo[]@ Scripts::examples() const",
+    "description": "List bundled example scripts."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "read",
+    "signature": "string Scripts::read(const string&in name) const",
+    "description": "Read a user script source."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "readExample",
+    "signature": "string Scripts::readExample(const string&in name) const",
+    "description": "Read a user script source."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "write",
+    "signature": "void Scripts::write(const string&in name, const string&in source) const",
+    "description": "Write a user script (privileged runs only)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "remove",
+    "signature": "void Scripts::remove(const string&in name) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "rename",
+    "signature": "void Scripts::rename(const string&in oldName, const string&in newName) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "copyExample",
+    "signature": "void Scripts::copyExample(const string&in name) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "attached",
+    "signature": "ScriptInfo[]@ Scripts::attached() const",
+    "description": "Attach a script to the current patch."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "attach",
+    "signature": "void Scripts::attach(const string&in name, bool autorun = false) const",
+    "description": "Attach a script to the current patch."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "detach",
+    "signature": "void Scripts::detach(const string&in name) const",
+    "description": "Detach a script from the current patch."
+  },
+  {
+    "kind": "type",
+    "category": "Panel",
+    "name": "Panel",
+    "signature": "class Panel",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_hp",
+    "signature": "int Panel::get_hp() const",
+    "description": "Panel width in HP (required in buildPanel: p.hp = N)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_hp",
+    "signature": "void Panel::set_hp(int hp)",
+    "description": "Panel width in HP (required in buildPanel: p.hp = N)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_subpatchId",
+    "signature": "int64 Panel::get_subpatchId() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_width",
+    "signature": "double Panel::get_width() const",
+    "description": "Panel width in Rack pixels (hp * 15)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_height",
+    "signature": "double Panel::get_height() const",
+    "description": "Panel body height in Rack pixels (3U minus the group header)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_title",
+    "signature": "string Panel::get_title() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_title",
+    "signature": "void Panel::set_title(const string&in title)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_background",
+    "signature": "string Panel::get_background() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_background",
+    "signature": "void Panel::set_background(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_accent",
+    "signature": "string Panel::get_accent() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_accent",
+    "signature": "void Panel::set_accent(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_onDraw",
+    "signature": "string Panel::get_onDraw() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_onDraw",
+    "signature": "void Panel::set_onDraw(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_onMouse",
+    "signature": "string Panel::get_onMouse() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_onMouse",
+    "signature": "void Panel::set_onMouse(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_onKey",
+    "signature": "string Panel::get_onKey() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_onKey",
+    "signature": "void Panel::set_onKey(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_onText",
+    "signature": "string Panel::get_onText() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "set_onText",
+    "signature": "void Panel::set_onText(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addKnob",
+    "signature": "Component@ Panel::addKnob(const string&in label, double x, double y, double radius = 14.0)",
+    "description": "Add a knob component. value is normalized 0..1; bind it to a parameter or macro."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addSlider",
+    "signature": "Component@ Panel::addSlider(const string&in label, double x, double y, double w, double h, bool horizontal = false)",
+    "description": "Add a vertical or horizontal slider component."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addButton",
+    "signature": "Component@ Panel::addButton(const string&in label, double x, double y, double w, double h)",
+    "description": "Add a momentary button component (use onClick)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addToggle",
+    "signature": "Component@ Panel::addToggle(const string&in label, double x, double y, double w, double h)",
+    "description": "Add a toggle component (value 0 or 1)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addLabel",
+    "signature": "Component@ Panel::addLabel(const string&in text, double x, double y, double size = 10.0, const string&in color = \"\")",
+    "description": "Add a static text label."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addLed",
+    "signature": "Component@ Panel::addLed(const string&in label, double x, double y, double radius = 5.0, const string&in color = \"\")",
+    "description": "Add an indicator LED bound to a parameter or macro."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addMeter",
+    "signature": "Component@ Panel::addMeter(const string&in label, double x, double y, double w, double h, const string&in color = \"\")",
+    "description": "Add a level meter component."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addDisplay",
+    "signature": "Component@ Panel::addDisplay(const string&in label, double x, double y, double w, double h)",
+    "description": "Add a numeric/parameter value display."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addCustom",
+    "signature": "Component@ Panel::addCustom(const string&in name, double x, double y, double w, double h)",
+    "description": "Add a custom component drawn and handled by script callbacks."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "component",
+    "signature": "Component@ Panel::component(const string&in name) const",
+    "description": "Get a component by name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "componentAt",
+    "signature": "Component@ Panel::componentAt(int index) const",
+    "description": "Get a component by name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_componentCount",
+    "signature": "int Panel::get_componentCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "removeComponent",
+    "signature": "bool Panel::removeComponent(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addMacro",
+    "signature": "Macro@ Panel::addMacro(const string&in name, double value = 0.5)",
+    "description": "Create a panel macro (virtual control) that can drive multiple parameters."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "macro",
+    "signature": "Macro@ Panel::macro(const string&in name) const",
+    "description": "Get a macro by name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "macroAt",
+    "signature": "Macro@ Panel::macroAt(int index) const",
+    "description": "Get a macro by name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_macroCount",
+    "signature": "int Panel::get_macroCount() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Component",
+    "name": "Component",
+    "signature": "class Component",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_id",
+    "signature": "int Component::get_id() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_name",
+    "signature": "string Component::get_name() const",
+    "description": "Unique component name used by Subpatch.getMacro/setMacro and persistence."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_name",
+    "signature": "void Component::set_name(const string&in name)",
+    "description": "Unique component name used by Subpatch.getMacro/setMacro and persistence."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_kind",
+    "signature": "string Component::get_kind() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_label",
+    "signature": "string Component::get_label() const",
+    "description": "Visible label text."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_label",
+    "signature": "void Component::set_label(const string&in label)",
+    "description": "Visible label text."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_x",
+    "signature": "double Component::get_x() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_x",
+    "signature": "void Component::set_x(double x)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_y",
+    "signature": "double Component::get_y() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_y",
+    "signature": "void Component::set_y(double y)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_width",
+    "signature": "double Component::get_width() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_width",
+    "signature": "void Component::set_width(double w)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_height",
+    "signature": "double Component::get_height() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_height",
+    "signature": "void Component::set_height(double h)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_value",
+    "signature": "double Component::get_value() const",
+    "description": "Normalized 0..1 value of the component. Setting it updates bindings and macros."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_value",
+    "signature": "void Component::set_value(double value)",
+    "description": "Normalized 0..1 value of the component. Setting it updates bindings and macros."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_visible",
+    "signature": "bool Component::get_visible() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_visible",
+    "signature": "void Component::set_visible(bool v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_enabled",
+    "signature": "bool Component::get_enabled() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_enabled",
+    "signature": "void Component::set_enabled(bool v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_color",
+    "signature": "string Component::get_color() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_color",
+    "signature": "void Component::set_color(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_background",
+    "signature": "string Component::get_background() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_background",
+    "signature": "void Component::set_background(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onDraw",
+    "signature": "string Component::get_onDraw() const",
+    "description": "Draw callback name: void fn(Panel@ p, Canvas@ c, Component@ w)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onDraw",
+    "signature": "void Component::set_onDraw(const string&in name)",
+    "description": "Draw callback name: void fn(Panel@ p, Canvas@ c, Component@ w)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onMouse",
+    "signature": "string Component::get_onMouse() const",
+    "description": "Mouse callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). Return true or set e.consumed."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onMouse",
+    "signature": "void Component::set_onMouse(const string&in name)",
+    "description": "Mouse callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e). Return true or set e.consumed."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onKey",
+    "signature": "string Component::get_onKey() const",
+    "description": "Key callback name: bool fn(Panel@ p, Component@ w, KeyEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onKey",
+    "signature": "void Component::set_onKey(const string&in name)",
+    "description": "Key callback name: bool fn(Panel@ p, Component@ w, KeyEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onText",
+    "signature": "string Component::get_onText() const",
+    "description": "Text callback name: bool fn(Panel@ p, Component@ w, TextEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onText",
+    "signature": "void Component::set_onText(const string&in name)",
+    "description": "Text callback name: bool fn(Panel@ p, Component@ w, TextEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onWheel",
+    "signature": "string Component::get_onWheel() const",
+    "description": "Wheel callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onWheel",
+    "signature": "void Component::set_onWheel(const string&in name)",
+    "description": "Wheel callback name: bool fn(Panel@ p, Component@ w, MouseEvent@ e)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onClick",
+    "signature": "string Component::get_onClick() const",
+    "description": "Click callback name: void fn(Panel@ p, Component@ w) or (Panel@ p, Component@ w, double value)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onClick",
+    "signature": "void Component::set_onClick(const string&in name)",
+    "description": "Click callback name: void fn(Panel@ p, Component@ w) or (Panel@ p, Component@ w, double value)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_onChange",
+    "signature": "string Component::get_onChange() const",
+    "description": "Value change callback name: void fn(Panel@ p, Component@ w, double value)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_onChange",
+    "signature": "void Component::set_onChange(const string&in name)",
+    "description": "Value change callback name: void fn(Panel@ p, Component@ w, double value)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_hovered",
+    "signature": "bool Component::get_hovered() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_pressed",
+    "signature": "bool Component::get_pressed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_dragging",
+    "signature": "bool Component::get_dragging() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_macro",
+    "signature": "string Component::get_macro() const",
+    "description": "Name of the macro bound to this component, or empty."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "bind",
+    "signature": "void Component::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "bind",
+    "signature": "void Component::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "bindId",
+    "signature": "void Component::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this component to a module id parameter."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "bindParam",
+    "signature": "void Component::bindParam(const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this component to the first module in the group exposing the parameter."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "bindMacro",
+    "signature": "void Component::bindMacro(Macro@ m)",
+    "description": "Bind this component's value to a panel macro."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "clearBindings",
+    "signature": "void Component::clearBindings()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_bindingCount",
+    "signature": "int Component::get_bindingCount() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Macro",
+    "name": "Macro",
+    "signature": "class Macro",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "get_name",
+    "signature": "string Macro::get_name() const",
+    "description": "Macro name."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "get_value",
+    "signature": "double Macro::get_value() const",
+    "description": "Macro value 0..1; changing it drives all bound parameters."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "set_value",
+    "signature": "void Macro::set_value(double value)",
+    "description": "Macro value 0..1; changing it drives all bound parameters."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "get_pressed",
+    "signature": "bool Macro::get_pressed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "get_onChange",
+    "signature": "string Macro::get_onChange() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "set_onChange",
+    "signature": "void Macro::set_onChange(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "bind",
+    "signature": "void Macro::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this macro to a module parameter (multiple bindings allowed)."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "bind",
+    "signature": "void Macro::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this macro to a module parameter (multiple bindings allowed)."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "bindId",
+    "signature": "void Macro::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)",
+    "description": "Bind this macro to a module parameter (multiple bindings allowed)."
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "clearBindings",
+    "signature": "void Macro::clearBindings()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Macro",
+    "name": "get_bindingCount",
+    "signature": "int Macro::get_bindingCount() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "Canvas",
+    "name": "Canvas",
+    "signature": "class Canvas",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "get_width",
+    "signature": "double Canvas::get_width() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "get_height",
+    "signature": "double Canvas::get_height() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "save",
+    "signature": "void Canvas::save()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "restore",
+    "signature": "void Canvas::restore()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "translate",
+    "signature": "void Canvas::translate(double x, double y)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "rotate",
+    "signature": "void Canvas::rotate(double radians)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "scale",
+    "signature": "void Canvas::scale(double sx, double sy)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "alpha",
+    "signature": "void Canvas::alpha(double a)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "clipRect",
+    "signature": "void Canvas::clipRect(double x, double y, double w, double h)",
+    "description": "Clip subsequent drawing to a rectangle (use save/restore)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setFill",
+    "signature": "void Canvas::setFill(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setStroke",
+    "signature": "void Canvas::setStroke(const string&in color)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setStrokeWidth",
+    "signature": "void Canvas::setStrokeWidth(double width)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setLineCap",
+    "signature": "void Canvas::setLineCap(int cap)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setLineJoin",
+    "signature": "void Canvas::setLineJoin(int join)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setFillLinear",
+    "signature": "void Canvas::setFillLinear(double x0, double y0, double x1, double y1, const string&in color0, const string&in color1)",
+    "description": "Set a linear gradient fill."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setStrokeLinear",
+    "signature": "void Canvas::setStrokeLinear(double x0, double y0, double x1, double y1, const string&in color0, const string&in color1)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setFillRadial",
+    "signature": "void Canvas::setFillRadial(double cx, double cy, double r0, double r1, const string&in color0, const string&in color1)",
+    "description": "Set a radial gradient fill."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setStrokeRadial",
+    "signature": "void Canvas::setStrokeRadial(double cx, double cy, double r0, double r1, const string&in color0, const string&in color1)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "fillRect",
+    "signature": "void Canvas::fillRect(double x, double y, double w, double h, const string&in color = \"\")",
+    "description": "Fill a rectangle using the current fill paint or an optional color."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "strokeRect",
+    "signature": "void Canvas::strokeRect(double x, double y, double w, double h, const string&in color = \"\", double width = 0.0)",
+    "description": "Stroke a rectangle."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "fillRoundRect",
+    "signature": "void Canvas::fillRoundRect(double x, double y, double w, double h, double r, const string&in color = \"\")",
+    "description": "Fill a rounded rectangle."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "strokeRoundRect",
+    "signature": "void Canvas::strokeRoundRect(double x, double y, double w, double h, double r, const string&in color = \"\", double width = 0.0)",
+    "description": "Stroke a rounded rectangle."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "fillCircle",
+    "signature": "void Canvas::fillCircle(double cx, double cy, double r, const string&in color = \"\")",
+    "description": "Fill a circle."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "strokeCircle",
+    "signature": "void Canvas::strokeCircle(double cx, double cy, double r, const string&in color = \"\", double width = 0.0)",
+    "description": "Stroke a circle."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "line",
+    "signature": "void Canvas::line(double x1, double y1, double x2, double y2, const string&in color = \"\", double width = 0.0)",
+    "description": "Draw a line segment."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "beginPath",
+    "signature": "void Canvas::beginPath()",
+    "description": "Begin a custom vector path (moveTo/lineTo/quadTo/cubicTo/arc/fill/stroke)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "moveTo",
+    "signature": "void Canvas::moveTo(double x, double y)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "lineTo",
+    "signature": "void Canvas::lineTo(double x, double y)",
+    "description": "Draw a line segment."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "quadTo",
+    "signature": "void Canvas::quadTo(double cx, double cy, double x, double y)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "cubicTo",
+    "signature": "void Canvas::cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "arc",
+    "signature": "void Canvas::arc(double cx, double cy, double r, double a0, double a1, int dir = 1)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "closePath",
+    "signature": "void Canvas::closePath()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "fill",
+    "signature": "void Canvas::fill(const string&in color = \"\")",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "stroke",
+    "signature": "void Canvas::stroke(const string&in color = \"\", double width = 0.0)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setTextAlign",
+    "signature": "void Canvas::setTextAlign(int horizontal, int vertical)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "setFontWeight",
+    "signature": "void Canvas::setFontWeight(int weight)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "text",
+    "signature": "void Canvas::text(const string&in text, double x, double y, double size = 10.0, const string&in color = \"\", int align = -1)",
+    "description": "Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "textWidth",
+    "signature": "double Canvas::textWidth(const string&in text, double size = 10.0)",
+    "description": "Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "textHeight",
+    "signature": "double Canvas::textHeight(double size = 10.0)",
+    "description": "Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "icon",
+    "signature": "void Canvas::icon(const string&in name, double x, double y, double size, const string&in color = \"\")",
+    "description": "Draw a bundled Lucide icon by name."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "reset",
+    "signature": "void Canvas::reset()",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "MouseEvent",
+    "name": "MouseEvent",
+    "signature": "class MouseEvent",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_x",
+    "signature": "double MouseEvent::get_x() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_y",
+    "signature": "double MouseEvent::get_y() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_panelX",
+    "signature": "double MouseEvent::get_panelX() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_panelY",
+    "signature": "double MouseEvent::get_panelY() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_dx",
+    "signature": "double MouseEvent::get_dx() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_dy",
+    "signature": "double MouseEvent::get_dy() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_scrollX",
+    "signature": "double MouseEvent::get_scrollX() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_scrollY",
+    "signature": "double MouseEvent::get_scrollY() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_button",
+    "signature": "int MouseEvent::get_button() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_action",
+    "signature": "int MouseEvent::get_action() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_mods",
+    "signature": "int MouseEvent::get_mods() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_press",
+    "signature": "bool MouseEvent::get_press() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_release",
+    "signature": "bool MouseEvent::get_release() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_move",
+    "signature": "bool MouseEvent::get_move() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_dragging",
+    "signature": "bool MouseEvent::get_dragging() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_wheel",
+    "signature": "bool MouseEvent::get_wheel() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_doubleClick",
+    "signature": "bool MouseEvent::get_doubleClick() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "get_consumed",
+    "signature": "bool MouseEvent::get_consumed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "MouseEvent",
+    "name": "set_consumed",
+    "signature": "void MouseEvent::set_consumed(bool consumed)",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "KeyEvent",
+    "name": "KeyEvent",
+    "signature": "class KeyEvent",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_key",
+    "signature": "int KeyEvent::get_key() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_scancode",
+    "signature": "int KeyEvent::get_scancode() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_action",
+    "signature": "int KeyEvent::get_action() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_mods",
+    "signature": "int KeyEvent::get_mods() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_keyName",
+    "signature": "string KeyEvent::get_keyName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_press",
+    "signature": "bool KeyEvent::get_press() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_release",
+    "signature": "bool KeyEvent::get_release() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_repeat",
+    "signature": "bool KeyEvent::get_repeat() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_held",
+    "signature": "bool KeyEvent::get_held() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "get_consumed",
+    "signature": "bool KeyEvent::get_consumed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "KeyEvent",
+    "name": "set_consumed",
+    "signature": "void KeyEvent::set_consumed(bool consumed)",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "TextEvent",
+    "name": "TextEvent",
+    "signature": "class TextEvent",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "TextEvent",
+    "name": "get_codepoint",
+    "signature": "uint TextEvent::get_codepoint() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "TextEvent",
+    "name": "get_text",
+    "signature": "string TextEvent::get_text() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "TextEvent",
+    "name": "get_consumed",
+    "signature": "bool TextEvent::get_consumed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "TextEvent",
+    "name": "set_consumed",
+    "signature": "void TextEvent::set_consumed(bool consumed)",
+    "description": ""
+  }
+]

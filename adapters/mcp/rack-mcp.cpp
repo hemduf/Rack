@@ -1,0 +1,476 @@
+// rack-mcp: stdio <-> TCP bridge for the in-process Rack MCP server.
+//
+// MCP clients launch this program as a stdio MCP server. It discovers the
+// running Rack standalone instance via <Rack user dir>/mcp.json (or
+// RACK_MCP_DISCOVERY / RACK_MCP_PORT + RACK_MCP_TOKEN), authenticates, then
+// forwards newline-delimited JSON-RPC 2.0 messages between stdin/stdout and
+// the Rack process.
+//
+// Usage:
+//   rack-mcp [--discovery PATH] [--port PORT] [--token TOKEN]
+// Env:
+//   RACK_MCP_DISCOVERY, RACK_MCP_PORT, RACK_MCP_TOKEN, RACK_MCP_WAIT_MS
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+	#define WIN32_LEAN_AND_MEAN
+	#include <winsock2.h>
+	#include <ws2tcpip.h>
+	#include <windows.h>
+	typedef SOCKET Socket;
+	static const Socket kInvalidSocket = INVALID_SOCKET;
+	static void closeSocket(Socket s) { if (s != INVALID_SOCKET) closesocket(s); }
+	static void shutdownSocket(Socket s) { if (s != INVALID_SOCKET) shutdown(s, SD_BOTH); }
+#else
+	#include <sys/types.h>
+	#include <sys/socket.h>
+	#include <netinet/in.h>
+	#include <arpa/inet.h>
+	#include <unistd.h>
+	#include <errno.h>
+	typedef int Socket;
+	static const Socket kInvalidSocket = -1;
+	static void closeSocket(Socket s) { if (s >= 0) ::close(s); }
+	static void shutdownSocket(Socket s) { if (s >= 0) shutdown(s, SHUT_RDWR); }
+#endif
+
+namespace {
+
+
+static std::string readFile(const std::string& path) {
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		return "";
+	std::stringstream ss;
+	ss << in.rdbuf();
+	return ss.str();
+}
+
+
+static std::string defaultDiscoveryPath() {
+	const char* envDiscovery = std::getenv("RACK_MCP_DISCOVERY");
+	if (envDiscovery && *envDiscovery)
+		return envDiscovery;
+	const char* envUser = std::getenv("RACK_USER_DIR");
+	if (envUser && *envUser) {
+		std::string dir = envUser;
+		if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+			dir += "/";
+		return dir + "mcp.json";
+	}
+#if defined(_WIN32)
+	const char* localAppData = std::getenv("LOCALAPPDATA");
+	if (localAppData && *localAppData) {
+		std::string dir = localAppData;
+		dir += "\\Rack2\\";
+		return dir + "mcp.json";
+	}
+	return "mcp.json";
+#elif defined(__APPLE__)
+	const char* home = std::getenv("HOME");
+	if (home && *home) {
+		std::string dir = home;
+		dir += "/Library/Application Support/Rack2/";
+		return dir + "mcp.json";
+	}
+	return "mcp.json";
+#else
+	const char* xdg = std::getenv("XDG_DATA_HOME");
+	const char* home = std::getenv("HOME");
+	std::string base;
+	if (xdg && *xdg)
+		base = xdg;
+	else if (home && *home)
+		base = std::string(home) + "/.local/share";
+	else
+		base = ".";
+	return base + "/Rack2/mcp.json";
+#endif
+}
+
+
+/** Finds `"key" : "..."` in a small JSON object and unescapes basic escapes. */
+static bool extractJsonString(const std::string& json, const std::string& key, std::string* out) {
+	std::string needle = "\"" + key + "\"";
+	size_t pos = json.find(needle);
+	if (pos == std::string::npos)
+		return false;
+	pos = json.find(':', pos + needle.size());
+	if (pos == std::string::npos)
+		return false;
+	pos++;
+	while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r'))
+		pos++;
+	if (pos >= json.size() || json[pos] != '"')
+		return false;
+	pos++;
+	std::string value;
+	while (pos < json.size()) {
+		char c = json[pos++];
+		if (c == '"')
+			break;
+		if (c == '\\' && pos < json.size()) {
+			char e = json[pos++];
+			switch (e) {
+				case 'n': value += '\n'; break;
+				case 'r': value += '\r'; break;
+				case 't': value += '\t'; break;
+				case 'b': value += '\b'; break;
+				case 'f': value += '\f'; break;
+				case '"': value += '"'; break;
+				case '\\': value += '\\'; break;
+				case '/': value += '/'; break;
+				default: value += e; break;
+			}
+		}
+		else {
+			value += c;
+		}
+	}
+	if (out)
+		*out = value;
+	return true;
+}
+
+
+static bool extractJsonInt(const std::string& json, const std::string& key, int* out) {
+	std::string needle = "\"" + key + "\"";
+	size_t pos = json.find(needle);
+	if (pos == std::string::npos)
+		return false;
+	pos = json.find(':', pos + needle.size());
+	if (pos == std::string::npos)
+		return false;
+	pos++;
+	while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r'))
+		pos++;
+	char* end = nullptr;
+	long v = std::strtol(json.c_str() + pos, &end, 10);
+	if (end == json.c_str() + pos)
+		return false;
+	if (out)
+		*out = (int) v;
+	return true;
+}
+
+
+static bool sendAll(Socket s, const std::string& data) {
+	size_t offset = 0;
+	while (offset < data.size()) {
+#if defined(__linux__)
+		int flags = MSG_NOSIGNAL;
+#else
+		int flags = 0;
+#endif
+		int n = (int) send(s, data.data() + offset, (int) std::min<size_t>(data.size() - offset, 1 << 20), flags);
+		if (n <= 0) {
+#if defined(_WIN32)
+			if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+#else
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+#endif
+			return false;
+		}
+		offset += (size_t) n;
+	}
+	return true;
+}
+
+
+static bool readLine(Socket s, std::string* buffer, std::string* lineOut) {
+	while (true) {
+		size_t nl = buffer->find('\n');
+		if (nl != std::string::npos) {
+			std::string line = buffer->substr(0, nl);
+			buffer->erase(0, nl + 1);
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			*lineOut = line;
+			return true;
+		}
+		char tmp[4096];
+		int n = (int) recv(s, tmp, sizeof(tmp), 0);
+		if (n > 0) {
+			buffer->append(tmp, n);
+			if (buffer->size() > 32u * 1024u * 1024u)
+				return false;
+			continue;
+		}
+		if (n == 0)
+			return false;
+#if defined(_WIN32)
+		int err = WSAGetLastError();
+		if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) continue;
+#else
+		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+#endif
+		return false;
+	}
+}
+
+
+struct Endpoint {
+	int port = 0;
+	std::string token;
+};
+
+
+static bool loadEndpoint(const std::string& discoveryPath, Endpoint* out, std::string* error) {
+	int envPort = 0;
+	const char* envPortStr = std::getenv("RACK_MCP_PORT");
+	if (envPortStr && *envPortStr) {
+		int p = std::atoi(envPortStr);
+		if (p > 0 && p <= 65535)
+			envPort = p;
+	}
+	const char* envToken = std::getenv("RACK_MCP_TOKEN");
+	if (envPort > 0 && envToken && *envToken) {
+		out->port = envPort;
+		out->token = envToken;
+		return true;
+	}
+	std::string json = readFile(discoveryPath);
+	if (json.empty()) {
+		if (envPort > 0) {
+			out->port = envPort;
+			out->token = envToken ? envToken : "";
+			return true;
+		}
+		if (error)
+			*error = "Rack MCP discovery file not found: " + discoveryPath + " (start Rack with MCP enabled)";
+		return false;
+	}
+	int port = 0;
+	std::string token;
+	if (!extractJsonInt(json, "port", &port) || port <= 0 || port > 65535) {
+		if (error)
+			*error = "Invalid port in Rack MCP discovery file: " + discoveryPath;
+		return false;
+	}
+	if (!extractJsonString(json, "token", &token)) {
+		if (error)
+			*error = "Missing token in Rack MCP discovery file: " + discoveryPath;
+		return false;
+	}
+	out->port = envPort > 0 ? envPort : port;
+	out->token = (envPort > 0 && envToken && *envToken) ? envToken : token;
+	return true;
+}
+
+
+static Socket connectTo(const Endpoint& ep, const std::string& discoveryPath, std::string* error) {
+#if defined(_WIN32)
+	static bool wsaInitialized = false;
+	if (!wsaInitialized) {
+		WSADATA data;
+		WSAStartup(MAKEWORD(2, 2), &data);
+		wsaInitialized = true;
+	}
+#endif
+	Socket s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s == kInvalidSocket) {
+		if (error)
+			*error = "Could not create socket";
+		return kInvalidSocket;
+	}
+#if defined(__APPLE__)
+	int one = 1;
+	setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+	struct sockaddr_in addr;
+	std::memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	addr.sin_port = htons((uint16_t) ep.port);
+	if (connect(s, (struct sockaddr*) &addr, sizeof(addr)) != 0) {
+		closeSocket(s);
+		if (error)
+			*error = "Could not connect to Rack MCP server on 127.0.0.1:" + std::to_string(ep.port);
+		return kInvalidSocket;
+	}
+	// Authenticate with the per-process token.
+	std::string auth = "{\"rackAuth\":\"" + ep.token + "\"}\n";
+	if (!sendAll(s, auth)) {
+		closeSocket(s);
+		if (error)
+			*error = "Could not send Rack MCP authentication";
+		return kInvalidSocket;
+	}
+#if defined(__APPLE__)
+	struct timeval tv;
+	tv.tv_sec = 3;
+	tv.tv_usec = 0;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#elif defined(_WIN32)
+	DWORD timeout = 3000;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*) &timeout, sizeof(timeout));
+#else
+	struct timeval tv;
+	tv.tv_sec = 3;
+	tv.tv_usec = 0;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+	std::string buffer;
+	std::string line;
+	if (!readLine(s, &buffer, &line) || line.find("\"ok\"") == std::string::npos) {
+		closeSocket(s);
+		if (error)
+			*error = "Rack MCP authentication failed (stale discovery file? restart Rack)";
+		return kInvalidSocket;
+	}
+	// Clear the auth timeout for normal streaming.
+#if defined(_WIN32)
+	DWORD timeout = 0;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*) &timeout, sizeof(timeout));
+#else
+	struct timeval tvClear;
+	tvClear.tv_sec = 0;
+	tvClear.tv_usec = 0;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tvClear, sizeof(tvClear));
+#endif
+	(void) discoveryPath;
+	return s;
+}
+
+
+static void printHelp() {
+	std::fprintf(stderr,
+		"rack-mcp 2.6.6\n"
+		"MCP stdio <-> in-process Rack MCP server bridge.\n"
+		"\n"
+		"Usage: rack-mcp [--discovery PATH] [--port PORT] [--token TOKEN]\n"
+		"Environment: RACK_MCP_DISCOVERY, RACK_MCP_PORT, RACK_MCP_TOKEN, RACK_MCP_WAIT_MS\n");
+}
+
+
+} // namespace
+
+
+int main(int argc, char** argv) {
+	std::string discoveryPath = defaultDiscoveryPath();
+	int overridePort = 0;
+	std::string overrideToken;
+	for (int i = 1; i < argc; i++) {
+		std::string arg = argv[i];
+		if (arg == "--help" || arg == "-h") {
+			printHelp();
+			return 0;
+		}
+		if (arg == "--version") {
+			std::printf("rack-mcp 2.6.6\n");
+			return 0;
+		}
+		if (arg == "--discovery" && i + 1 < argc) {
+			discoveryPath = argv[++i];
+		}
+		else if (arg == "--port" && i + 1 < argc) {
+			overridePort = std::atoi(argv[++i]);
+		}
+		else if (arg == "--token" && i + 1 < argc) {
+			overrideToken = argv[++i];
+		}
+		else {
+			std::fprintf(stderr, "rack-mcp: unknown argument: %s\n", arg.c_str());
+			printHelp();
+			return 2;
+		}
+	}
+	if (overridePort > 0) {
+		std::string p = std::to_string(overridePort);
+		// Command-line values take priority without mutating the environment;
+		// simple local override via environment-like fields below.
+		static std::string portArg = p;
+		// loadEndpoint reads RACK_MCP_PORT; set it once (POSIX/Windows).
+#if defined(_WIN32)
+		_putenv_s("RACK_MCP_PORT", portArg.c_str());
+#else
+		setenv("RACK_MCP_PORT", portArg.c_str(), 1);
+#endif
+	}
+	if (!overrideToken.empty()) {
+#if defined(_WIN32)
+		_putenv_s("RACK_MCP_TOKEN", overrideToken.c_str());
+#else
+		setenv("RACK_MCP_TOKEN", overrideToken.c_str(), 1);
+#endif
+	}
+
+	int waitMs = 4000;
+	if (const char* envWait = std::getenv("RACK_MCP_WAIT_MS")) {
+		int v = std::atoi(envWait);
+		if (v >= 0 && v <= 60000)
+			waitMs = v;
+	}
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+	Socket sock = kInvalidSocket;
+	std::string lastError;
+	while (true) {
+		Endpoint ep;
+		std::string err;
+		if (loadEndpoint(discoveryPath, &ep, &err)) {
+			sock = connectTo(ep, discoveryPath, &err);
+			if (sock != kInvalidSocket)
+				break;
+			lastError = err;
+		}
+		else {
+			lastError = err;
+		}
+		if (std::chrono::steady_clock::now() >= deadline)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+	if (sock == kInvalidSocket) {
+		std::fprintf(stderr, "rack-mcp: %s\n", lastError.c_str());
+		return 1;
+	}
+
+	std::atomic<bool> closed{false};
+	std::mutex sendMutex;
+
+	std::thread stdinThread([&]() {
+		std::string line;
+		while (!closed.load() && std::getline(std::cin, line)) {
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.empty())
+				continue;
+			line += "\n";
+			std::lock_guard<std::mutex> lock(sendMutex);
+			if (!sendAll(sock, line)) {
+				closed.store(true);
+				break;
+			}
+		}
+		closed.store(true);
+		shutdownSocket(sock);
+	});
+	stdinThread.detach();
+
+	std::string buffer;
+	std::string line;
+	while (!closed.load() && readLine(sock, &buffer, &line)) {
+		if (line.empty())
+			continue;
+		std::fwrite(line.data(), 1, line.size(), stdout);
+		std::fputc('\n', stdout);
+		std::fflush(stdout);
+	}
+	closed.store(true);
+	shutdownSocket(sock);
+	closeSocket(sock);
+	return 0;
+}

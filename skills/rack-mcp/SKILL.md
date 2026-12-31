@@ -1,0 +1,118 @@
+---
+name: rack-mcp
+description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, scripts), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
+---
+
+# Rack MCP
+
+Use the running Rack instance through its in-process MCP server (loopback TCP
++ per-process token) via the `rack-mcp` stdio bridge. Every mutation is
+validated against the `Document` model, runs on the UI thread, and is undoable
+through Rack history.
+
+## When to use
+
+- The user wants to create, inspect, debug or edit a live VCV Rack patch, its
+  subpatches/groups, virtual ports, scripts, or custom panels.
+- An MCP client exposes `rack_*` tools (e.g. `rack_get_patch`,
+  `rack_run_script`, `rack_set_panel`).
+- The user needs to configure `rack-mcp`, discovery (`mcp.json`), ports,
+  tokens, or troubleshoot an MCP connection.
+
+For full documentation read `docs/agent/mcp.md` (repository root
+`/Users/fabrizioduhem/Code/Rack`), the API reference
+`docs/agent/scripting-api.md` and panel guide `docs/agent/custom-panels.md`.
+Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
+`rack://status`.
+
+## Connection workflow
+
+1. Ensure Rack (standalone or VST3 in a DAW) is running. MCP is enabled by
+   default on `127.0.0.1:37492` (auto-increments if busy); discovery is
+   `<Rack user dir>/mcp.json` (mode 0600, macOS:
+   `~/Library/Application Support/Rack2/mcp.json`).
+2. MCP client config points at the bridge:
+
+   ```json
+   {
+     "mcpServers": {
+       "rack": {
+         "command": "/Volumes/T7/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp"
+       }
+     }
+   }
+   ```
+
+   Source tree: `make rack-mcp` then `./rack-mcp`. Custom user dir: pass
+   `--discovery /path/to/mcp.json` or set `RACK_MCP_DISCOVERY` /
+   `RACK_USER_DIR`. `RACK_MCP_WAIT_MS` (default 4000) controls how long the
+   bridge waits for Rack.
+3. Verify with `rack_get_patch`, `resources/read rack://guide`,
+   `resources/read rack://status`, or `python3 adapters/mcp/smoke_test.py`.
+4. To control the server: Settings → Modules → **MCP server** toggle or
+   console `:mcp`, `:mcp on`, `:mcp off`, `:mcp restart`; env `RACK_MCP=on|off`,
+   `RACK_MCP_PORT=<port>`.
+
+## Tool workflow
+
+1. **Inspect first**: `rack_get_patch` (info, view, modules, cables,
+   subpatches, virtual ports, attached scripts). Use `rack_get_module` for
+   parameters/ports, `rack_get_view` for selection/focus.
+2. **Find models**: `rack_list_models` (queries support words plus `plugin:`,
+   `tag:`, `slug:`, `name:`) or `rack_resolve_model` (e.g. `Core:Notes`).
+3. **Edit in small steps**: `rack_add_module` (`model` or `plugin`+`slug`,
+   optional `x/y/nodalX/nodalY/subpatchId`) → `rack_connect` (output port to
+   input port; `replace:true` default) → `rack_set_param` (`value` raw or
+   `scaled` 0..1). Verify with `rack_get_module`/`rack_get_patch`.
+4. **Organize**: `rack_group_modules`, `rack_ungroup_subpatch`,
+   `rack_update_subpatch` (rename/color/collapse),
+   `rack_move_modules_to_subpatch`; virtual ports via
+   `rack_add_virtual_port`, `rack_add_virtual_port_target`,
+   `rack_rename_virtual_port`, `rack_remove_virtual_port`.
+5. **Procedural/batch work**: `rack_run_script` with AngelScript. Read the API
+   via `rack://api` / `rack_list_script_api` or use the `rack-scripting` skill.
+   `privileged:false` by default (no patch save/script writes); `timeoutMs`
+   50..10000 (default 1500). Errors/timeouts roll back script mutations.
+6. **Custom panels**: `rack_set_panel` (`script` or inline `source`, optional
+   `name`/`hp`; script must set `p.hp`), then `rack_get_panel` to check
+   `built`/`hp`/`error`; adjust values with `rack_set_panel_value` /
+   `rack_get_panel_value`; `rack_reload_panels` after edits; see
+   `rack-custom-panels` skill.
+7. **Persistence/history**: `rack_save_patch` (current or given path),
+   `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
+8. **Script library**: `rack_list_scripts`, `rack_read_script` (with
+   `builtin:true` for examples), `rack_write_script`, `rack_copy_example_script`,
+   `rack_rename_script`, `rack_delete_script`, `rack_attach_script` (`autorun`),
+   `rack_detach_script`.
+
+Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
+(`problem`).
+
+## Safety rules
+
+- Work incrementally and verify results after mutations; report what changed.
+- Destructive tools: `rack_remove_module`, `rack_disconnect_cable`,
+  `rack_disconnect_port`, `rack_ungroup_subpatch`,
+  `rack_remove_virtual_port`, `rack_clear_panel`, `rack_delete_script`,
+  `rack_detach_script`, `rack_load_patch`. Prefer undoable steps and confirm
+  with the user before loading/replacing a patch.
+- Never expose the token or port beyond the local machine; the server is
+  loopback-only and token-authenticated. Do not try to bypass
+  `privileged:false` with shell tricks; use explicit tools instead.
+- Scripts are time-limited and memory-limited (64 MB, 128 KB stack, 20000 API
+  calls); avoid heavy loops in `onTick`/panel draw callbacks.
+- If Rack shows a modal dialog (e.g. safe-mode missing modules), the UI thread
+  is blocked and MCP calls stall; dismiss it or relaunch with clean settings.
+
+## Troubleshooting quick reference
+
+| Symptom | Check |
+| --- | --- |
+| no discovery / bridge timeout | Rack running? MCP enabled? correct user dir? `RACK_USER_DIR`/`--discovery`; `rack://status` |
+| auth denied | stale `mcp.json` or wrong token — `:mcp restart` (new token per start) |
+| port busy | auto-increments; fixed ports use `RACK_MCP_PORT`; check `:mcp`/`rack://status` |
+| `rack_get_panel.built:false` | read `error`: missing `p.hp`, compile error, duplicate names, timeout |
+| script `ok:false` | inspect `error`/`output`; transactional rollback occurred; check API in `rack://api` |
+
+Full tool table, resources, prompts, protocol and troubleshooting:
+`docs/agent/mcp.md`.

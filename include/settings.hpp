@@ -93,6 +93,10 @@ extern bool autoCheckUpdates;
 extern bool verifyHttpsCerts;
 extern bool showTipsOnLaunch;
 extern int tipIndex;
+/** Enable the in-process MCP server (localhost, token-authenticated). */
+extern bool mcpEnabled;
+/** Preferred MCP TCP port (0 = ephemeral, otherwise auto-increments if busy). */
+extern int mcpPort;
 enum BrowserSort {
 	BROWSER_SORT_UPDATED,
 	BROWSER_SORT_LAST_USED,

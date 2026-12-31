@@ -67,6 +67,8 @@ bool autoCheckUpdates = true;
 bool verifyHttpsCerts = true;
 bool showTipsOnLaunch = true;
 int tipIndex = -1;
+bool mcpEnabled = true;
+int mcpPort = 37492;
 BrowserSort browserSort = BROWSER_SORT_UPDATED;
 float browserZoom = -1.f;
 json_t* pluginSettingsJ = NULL;
@@ -230,6 +232,10 @@ json_t* toJson() {
 	json_object_set_new(rootJ, "showTipsOnLaunch", json_boolean(showTipsOnLaunch));
 
 	json_object_set_new(rootJ, "tipIndex", json_integer(tipIndex));
+
+	json_object_set_new(rootJ, "mcpEnabled", json_boolean(mcpEnabled));
+
+	json_object_set_new(rootJ, "mcpPort", json_integer(mcpPort));
 
 	json_object_set_new(rootJ, "browserSort", json_integer((int) browserSort));
 
@@ -508,6 +514,14 @@ void fromJson(json_t* rootJ) {
 	json_t* tipIndexJ = json_object_get(rootJ, "tipIndex");
 	if (tipIndexJ)
 		tipIndex = json_integer_value(tipIndexJ);
+
+	json_t* mcpEnabledJ = json_object_get(rootJ, "mcpEnabled");
+	if (mcpEnabledJ)
+		mcpEnabled = json_is_true(mcpEnabledJ);
+
+	json_t* mcpPortJ = json_object_get(rootJ, "mcpPort");
+	if (mcpPortJ && json_is_integer(mcpPortJ))
+		mcpPort = (int) math::clamp((float) json_integer_value(mcpPortJ), 0.f, 65535.f);
 
 	json_t* browserSortJ = json_object_get(rootJ, "browserSort");
 	if (browserSortJ)

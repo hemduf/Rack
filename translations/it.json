@@ -469,5 +469,7 @@
 	"Subpatch.newVirtualPort": "Nuova porta virtuale",
 	"Subpatch.removeFromPort": "Rimuovi dalla porta virtuale «%s»",
 	"Subpatch.history.addPortTarget": "aggiungi destinazione alla porta virtuale",
-	"Subpatch.history.removePortTarget": "rimuovi destinazione dalla porta virtuale"
+	"Subpatch.history.removePortTarget": "rimuovi destinazione dalla porta virtuale",
+	"Settings.mcpServer": "MCP server",
+	"Settings.mcpServer.desc": "Expose the live document to external agents through the local MCP bridge (rack-mcp)"
 }

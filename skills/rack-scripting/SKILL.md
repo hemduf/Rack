@@ -1,0 +1,208 @@
+---
+name: rack-scripting
+description: "Write, run and debug in-process AngelScript against a live VCV Rack 2.6.6 Document: modules/models/params/ports/cables, subpatches, virtual ports, script library and custom panels, using the complete API reference. Use when the user asks what a Rack script API can do, wants AngelScript examples, needs to automate a patch, attach an onTick script, inspect the API manifest, or debug script errors/timeouts/rollback."
+---
+
+# Rack AngelScript scripting
+
+Rack embeds **AngelScript 2.39 in-process** (UI thread only, one runtime per
+`Document`). Scripts act on the live `Document` through a validated handle
+API and run inside Rack history transactions — errors and timeouts roll back
+mutations.
+
+## References to load first
+
+- **Complete API reference (426 entries, 18 categories)**:
+  [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
+  function, method, signature and description from the live manifest.
+  Repository root: `/Users/fabrizioduhem/Code/Rack`.
+- Machine-readable manifest (if a tool/agent needs to query it):
+  [`docs/agent/scripting-api.json`](../../docs/agent/scripting-api.json).
+- From a running Rack over MCP: resource `rack://api`, tool
+  `rack_list_script_api` (`query`, `category`, `limit`), resource
+  `rack://scripts` for the library/examples, and `rack_run_script`.
+- Console built-in help: `help()` or `help("query")`.
+- Examples: [`res/scripts/examples/`](../../res/scripts/examples/) —
+  `hello.as`, `inspect_patch.as`, `build_voice.as`, `on_tick.as`,
+  `custom_panel.as`.
+- Custom UI scripts: see the `rack-custom-panels` skill and
+  [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md).
+
+## Runtime model and limits
+
+- Timeouts: console/editor/script runs **1500 ms**; `onTick` event runs
+  **80 ms**; MCP `rack_run_script` configurable **50–10000 ms** (default 1500).
+- Memory **64 MB** per runtime, stack **128 KB**, max **20000 API calls** per
+  run, nested API calls **32**.
+- Console snippets can be bare statements or define `void main()` /
+  `void onLoad()`. Script files run `main()` if present, else `onLoad()`.
+- Attached patch scripts may define `void onTick()` (enable the script and
+  Autorun in the Script panel; `onTick` runs per UI frame with the 80 ms
+  budget).
+- **Privileges**: console runs are privileged; attached scripts, custom panel
+  scripts and MCP `rack_run_script` are unprivileged by default. Unprivileged
+  runs cannot call `rack.savePatch` or script-library write/remove/rename/
+  copyExample/attach/detach; use explicit MCP tools/console or
+  `privileged:true` on `rack_run_script` for those.
+- Each run is transactional: if compilation/runtime fails or times out, the
+  transaction is aborted and document mutations from that run are rolled
+  back. Panel callbacks are transactional per interaction (see
+  `rack-custom-panels`).
+- Values are handle types (`Module`, `Param`, `Port`, `Cable`, `Subpatch`,
+  `VirtualPort`, `ModelInfo`, `ScriptInfo`, `Panel`, `Component`, `Macro`,
+  `Canvas`, events). Handles with an `exists()` method can detect removed
+  objects; invalid handles raise a script error when used.
+- AngelScript property syntax maps to `get_`/`set_` methods: e.g.
+  `m.fullName`, `p.name`, `w.value`, `e.press`, `w.pressed`.
+
+## Core API map
+
+**Global facade**: `rack` (`Rack`), `scripts` (`Scripts`), `state`
+(persistent dictionary shared across runs in the session), `help`, `print`/
+`println`/`warn`/`error`, `assert`, `rgba(r,g,b,a)`, `themeColor(name)`,
+`keyCode("name")`, `hasShift`/`hasCtrl`/`hasAlt`, plus AngelScript string/
+math add-ons (`format`, `formatInt`, `parseInt`, `parseFloat`, `join`,
+`sin`, `cos`, `clamp`-less math functions listed in the reference).
+
+**Rack** (`rack.`): `models()`, `findModels(query)`,
+`addModule(query)`, `addModuleAt(query,x,y)`, `addModuleIn(query,subpatchId)`,
+`addModulePlugin(plugin,slug)`, `modules()`, `findModules(query)`,
+`module(id)`, `cables()`, `subpatches()`, `subpatch(id)`, `group(ids,name)`,
+`groupSelection(name)`, `select(m|ids)`, `selectAll()`, `deselectAll()`,
+`selected()`, `viewMode`/`set_viewMode(mode)`, `focusSubpatch(id)`,
+`focusRoot()`, `fitView()`, `patchPath`, `dirty`, `moduleCount`,
+`cableCount`, `savePatch([path])` (privileged), `connect(outPort,inPort)`.
+
+**Module**: ids/names (`id`, `plugin`, `brand`, `slug`, `name`, `fullName`,
+`subpatchId`, `subpatchName`, `bypassed`, `x`, `y`, `hasNodalPos`, `nodalX`,
+`nodalY`), counts, `param(name|index)`, `setParam`, `getParam`, `params()`,
+`input`, `output`, `inputs()`, `outputs()`, `setBypassed`, `setPos`,
+`setNodalPos`, `remove()`, `select()`, `exists()`.
+
+**Param**: `moduleId`, `id`, `name`, `label`, `displayValue`, `unit`,
+`description`, `value` (raw), `scaledValue` (0..1), `min`, `max`, `default`,
+`exists()`, `reset()`.
+
+**Port**: `moduleId`, `id`, `isInput`, `isOutput`, `name`, `fullName`,
+`connected`, `voltage`, `channels`, `connect(other)`, `disconnect()`,
+`cables()`. **Cable**: `id`, `outputModuleId`, `inputModuleId`, `outputId`,
+`inputId`, `color`, `outputModule`, `inputModule`, `outputPort`, `inputPort`,
+`remove()`.
+
+**Subpatch**: `id`, `name`, `parent`, `color`, `collapsed`, `moduleCount`,
+`childCount`, `hasPanel`, `panelHp`, `panelName`, `panelError`, `setPanel`,
+`setPanelSource`, `clearPanel`, `setPanelHp`, `setMacro`, `getMacro`,
+`rename`, `setColor`, `setCollapsed`, `focus`, `ungroup`, `modules()`,
+`children()`, `virtualPorts()`, `moveModule(m)`.
+
+**VirtualPort**: `id`, `subpatchId`, `name`, `isInput`, `targetCount`,
+`rename`, `remove`, `addTarget(port)`, `removeTarget(port)`.
+
+**Scripts** (`scripts.`): `list()`, `examples()`, `read(name)`,
+`readExample(name)`, `write`/`remove`/`rename`/`copyExample` (privileged),
+`attached()`, `attach(name, autorun=false)` (privileged), `detach(name)`.
+`ScriptInfo`: `name`, `builtin`, `autorun`, `enabled`, `modified`.
+
+**ModelInfo**: `plugin`, `brand`, `slug`, `name`, `fullName`, `description`,
+`tags`, `hidden`, `create()`, `createAt(x,y)`.
+
+## Common patterns
+
+Inspect the patch:
+
+```angelscript
+void main() {
+    println("Patch: " + rack.moduleCount + " modules, " + rack.cableCount + " cables");
+    for (uint i = 0; i < rack.modules().length(); i++) {
+        auto m = rack.modules()[i];
+        println("  #" + m.id + " " + m.fullName + " [" + m.subpatchName + "]");
+        for (uint p = 0; p < m.paramCount; p++) {
+            auto param = m.param(p);
+            println("      " + param.name + " = " + param.displayValue);
+        }
+    }
+}
+```
+
+Find and build (note: array handles returned by APIs should be stored in a
+local variable before indexing, as in the examples):
+
+```angelscript
+void main() {
+    auto models = rack.findModels("tag:oscillator");
+    for (uint i = 0; i < models.length() && i < 5; i++)
+        println(models[i].plugin + ":" + models[i].slug + " — " + models[i].fullName);
+
+    auto vco = rack.addModule("Fundamental:VCO-1");
+    auto out = rack.addModule("Core:AudioInterface2");
+    auto outs = vco.outputs();
+    auto ins = out.inputs();
+    rack.connect(outs[0], ins[0]);
+    vco.param("Frequency").scaledValue = 0.5;   // or vco.setParam("Frequency", 0.5)
+}
+```
+
+Subpatch with virtual port and panel:
+
+```angelscript
+void main() {
+    auto ids = rack.selected();
+    auto group = rack.group(ids, "Voice");
+    group.setColor("#4f8cff");
+    auto ports = group.virtualPorts();
+    // create via UI/MCP or attach panel source:
+    group.setPanel("custom_panel.as");
+    group.setCollapsed(true);
+}
+```
+
+State persistence and events:
+
+```angelscript
+// Session state survives runs in the same Rack session
+void main() {
+    int64 count = 0;
+    state.get("counter", count);
+    count++;
+    state.set("counter", count);
+    println("run #" + count);
+}
+```
+
+```angelscript
+// Attached patch script with onTick (enable + Autorun)
+int ticks = 0;
+void onTick() {
+    ticks++;
+    if (ticks % 120 == 0)
+        println("onTick: " + ticks);
+}
+```
+
+Always verify exact signatures against `scripting-api.md` / `rack://api`;
+the manifest is the source of truth. Do not invent methods: every entry in
+the manifest has a signature and a description (426 entries, including
+operators).
+
+## Running and debugging
+
+- **Console (Script panel)**: type snippets or `:run <script>`; `:limits`
+  shows limits; `:mcp` controls the MCP server; `:patch info|save|load`; use
+  the Library tab for user/example scripts and attached-script toggles.
+- **MCP**: `rack_run_script({source, filename?, mode:"console"|"script",
+  privileged?, timeoutMs?})` returns `{ok, output, error, timedOut}`;
+  `rack_list_script_api` searches the manifest; `rack_write_script` /
+  `rack_read_script` manage library scripts.
+- Error output includes compilation/runtime messages; on failure the run
+  rolled back — re-read the patch before retrying. Common causes: wrong
+  handle type, calling a mutating method on an already-removed module, using
+  a method with the wrong name, exceeding time/API-call limits, or calling a
+  privileged method (`rack.savePatch`, `scripts.write`) from an unprivileged
+  run.
+- Keep loops/onTick work small: 80 ms budget, 20000 API calls, 64 MB memory.
+  Cache arrays and handles in locals; avoid calling RPC-heavy getters in
+  tight loops where possible.
+- For batch changes that must succeed atomically, do them in one script run:
+  either all mutations commit, or on any error/timeout the transaction
+  aborts and everything rolls back. For multi-step agent workflows where the
+  user wants partial progress, split into small calls and verify each step.

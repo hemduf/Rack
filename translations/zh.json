@@ -469,5 +469,7 @@
 	"Subpatch.newVirtualPort": "新建虚拟端口",
 	"Subpatch.removeFromPort": "从虚拟端口“%s”移除",
 	"Subpatch.history.addPortTarget": "向虚拟端口添加目标",
-	"Subpatch.history.removePortTarget": "从虚拟端口移除目标"
+	"Subpatch.history.removePortTarget": "从虚拟端口移除目标",
+	"Settings.mcpServer": "MCP server",
+	"Settings.mcpServer.desc": "Expose the live document to external agents through the local MCP bridge (rack-mcp)"
 }

@@ -1,0 +1,371 @@
+# Rack MCP server and `rack-mcp` bridge
+
+Rack embeds a local **Model Context Protocol (MCP)** server directly inside the
+live `Document` model. External agents (Claude Code, Codex, Orca, any MCP
+client) talk to the running Rack standalone/VST3 instance and can inspect and
+edit the patch, manage subpatches/virtual ports, attach scripts and custom
+panels, run AngelScript, and undo/redo through Rack history.
+
+- Transport: TCP on `127.0.0.1` only, newline-delimited JSON-RPC 2.0.
+- Bridge: `rack-mcp` is a small stdio MCP server that discovers the running
+  Rack process, authenticates, and relays stdin/stdout to the TCP endpoint.
+- Everything executes on Rack's UI thread inside the `Document` transaction
+  model: mutations are validated and undoable, and script runs roll back on
+  error or timeout.
+
+## Quick start
+
+1. Build the bridge (once) and start Rack:
+
+   ```sh
+   make rack-mcp
+   # launch Rack (standalone app or the installed VST3 in your DAW)
+   ```
+
+   The installed standalone app includes `/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp`
+   (in this workspace: `/Volumes/T7/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp`).
+
+2. Verify discovery: Rack writes `<Rack user dir>/mcp.json` (mode `0600`):
+
+   ```json
+   {
+     "version": 1,
+     "server": "Rack MCP",
+     "transport": "tcp",
+     "host": "127.0.0.1",
+     "port": 37492,
+     "token": "…32 hex chars…",
+     "pid": 12345,
+     "patchPath": "",
+     "startedAt": "2026-12-31 10:55:07 +0100"
+   }
+   ```
+
+   Default user dir on macOS: `~/Library/Application Support/Rack2/`.
+   Override with `RACK_USER_DIR` (Rack and `rack-mcp` both honor it).
+
+3. Register the bridge with your MCP client. Claude Code example:
+
+   ```sh
+   claude mcp add rack -- /Volumes/T7/Applications/"VCV Rack 2 Free.app"/Contents/MacOS/rack-mcp
+   ```
+
+   Generic `mcpServers` JSON:
+
+   ```json
+   {
+     "mcpServers": {
+       "rack": {
+         "command": "/Volumes/T7/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp",
+         "env": { "RACK_MCP_WAIT_MS": "8000" }
+       }
+     }
+   }
+   ```
+
+   Codex `~/.codex/config.toml`:
+
+   ```toml
+   [mcp_servers.rack]
+   command = "/Volumes/T7/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp"
+   ```
+
+   If Rack runs with a custom `RACK_USER_DIR`, pass the discovery path to the
+   bridge in the client config:
+
+   ```json
+   {
+     "command": "…/rack-mcp",
+     "args": ["--discovery", "/path/to/userdir/mcp.json"]
+   }
+   ```
+
+## Enabling, ports and discovery
+
+- Enabled by default (`settings::mcpEnabled = true`) on port `37492`
+  (`settings::mcpPort`). If the port is busy the server increments until it
+  binds (`37493`, `37494`, …); the actual port is written to `mcp.json`.
+- Environment overrides, read at server start/restart:
+  - `RACK_MCP=on|off|1|0|true|false` — force enabled/disabled.
+  - `RACK_MCP_PORT=37555` — force a port and enable the server (`0` = any free
+    port; still written to discovery).
+- UI: **Settings → Modules → MCP server** toggle.
+- Console (Script panel): `:mcp` prints status, discovery path and token;
+  `:mcp on`, `:mcp off`, `:mcp restart`.
+- Discovery path: `<user dir>/mcp.json`, written atomically (`.tmp` +
+  rename) and removed on clean shutdown. A killed process can leave a stale
+  file; the bridge retries until `RACK_MCP_WAIT_MS` (default `4000` ms) and
+  reports a clear error if no live endpoint answers.
+- Only one server owns the discovery file per Rack user dir. Multiple
+  instances should use distinct `RACK_USER_DIR`/`RACK_MCP_PORT` and bridge
+  `--discovery` arguments.
+
+## Bridge CLI
+
+```
+rack-mcp [--discovery PATH] [--port PORT] [--token TOKEN] [--help] [--version]
+```
+
+- `--discovery PATH`: discovery JSON path (default: `RACK_MCP_DISCOVERY`,
+  then `RACK_USER_DIR/mcp.json`, then the platform Rack2 user dir).
+- `--port` / `--token`: skip discovery for the endpoint; still read from
+  discovery when not provided (`RACK_MCP_PORT`, `RACK_MCP_TOKEN`).
+- `RACK_MCP_WAIT_MS`: how long to wait for the Rack server to appear and
+  accept authentication before failing (default 4000 ms).
+- The bridge forwards each newline-delimited JSON-RPC message verbatim,
+  reconnects once if the socket closes, and exits cleanly when stdin closes.
+- Authentication is the first line on the TCP socket every time:
+  client sends `{"rackAuth":"<token>"}`, server replies `{"rackAuth":"ok"}`
+  or `{"rackAuth":"denied"}` and closes. Bad tokens are rejected; connections
+  that do not authenticate within the timeout are dropped.
+
+## Protocol surface
+
+Supported MCP methods (protocol version `2025-06-18`, echoing the client's
+requested version):
+
+- `initialize` → server info `Rack MCP`/`2.6.6`, capabilities `tools`,
+  `resources` (no subscribe), `prompts`.
+- `notifications/initialized`, `notifications/cancelled`.
+- `ping` → `{}`.
+- `tools/list`, `tools/call`.
+- `resources/list`, `resources/templates/list`, `resources/read`.
+- `prompts/list`, `prompts/get`.
+
+`tools/call` returns standard MCP content: `content: [{type:"text", text}]`
+plus `structuredContent` when the result is a JSON object, and `isError`.
+Most tools return a JSON text payload (parse it). Tool execution errors are
+returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
+params return a JSON-RPC `error` object.
+
+## Tools (56)
+
+Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
+`virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
+`rack_get_subpatch`. Port/parameter arguments accept a name, label or integer
+index.
+
+### Patch and view
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_get_patch` | *(none)* | Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts and custom panel values. |
+| `rack_get_view` | *(none)* | Return current view mode, focus subpatch, selected modules and selected subpatch count. |
+| `rack_set_view_mode` | `mode:num` | Switch between Eurorack (0), Nodal (1) and Split (2). |
+| `rack_focus_subpatch` | `subpatchId:num` | Navigate into a subpatch (0 returns to root). |
+| `rack_fit_view` | *(none)* | Zoom/fit the current view to the modules. |
+| `rack_select_modules` | `moduleIds:ids[]` | Replace selection with the given module ids. |
+| `rack_deselect_all` | *(none)* | Clear module and subpatch selection. |
+
+### Models and modules
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_list_models` | `query? limit:num?` | Search installed module models. Query supports words and filters plugin:, tag:, slug:, name:. |
+| `rack_resolve_model` | `query` | Resolve one model query (e.g. 'Core:Notes' or 'VCO-1') and return its metadata. |
+| `rack_list_modules` | `query? subpatchId:num? deep:bool?` | List modules in the patch, optionally filtered by query, subpatch and deep subtree. |
+| `rack_get_module` | `moduleId:num` | Return one module with its full parameter and port details. |
+| `rack_add_module` | `model? plugin? slug? x:num? y:num? nodalX:num? nodalY:num? subpatchId:num?` | Create a module from a model query (plugin:slug or model name) or explicit plugin+slug, optionally positioned and placed in a subpatch. |
+| `rack_remove_module` | `moduleId:num` | Remove a module and disconnect its cables (undoable). |
+| `rack_get_param` | `moduleId:num param:name|idx` | Get a module parameter by name, label or integer index. |
+| `rack_set_param` | `moduleId:num param:name|idx value:num? scaled:num?` | Set a module parameter by name/label/index. Provide either raw value or scaled 0..1 value. |
+| `rack_list_params` | `moduleId:num` | List all parameters of a module. |
+| `rack_set_module_bypass` | `moduleId:num bypassed:bool` | Bypass or unbypass a module. |
+| `rack_move_module` | `moduleId:num x:num? y:num? nodalX:num? nodalY:num?` | Move a module in the Eurorack view (x,y) and/or Nodal view (nodalX,nodalY). |
+
+### Cables and ports
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_list_cables` | *(none)* | List all complete cables with endpoints and color. |
+| `rack_connect` | `outputModuleId:num outputPort:name|idx inputModuleId:num inputPort:name|idx color? replace:bool?` | Connect an output port to an input port. Ports can be names/labels or integer indices. By default replaces cables on the input. |
+| `rack_disconnect_cable` | `cableId:num` | Remove a cable by cable id. |
+| `rack_disconnect_port` | `moduleId:num port:name|idx isInput:bool?` | Disconnect all cables from one module port. |
+
+### Subpatches
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_list_subpatches` | *(none)* | List all groups/subpatches with counts, collapsed state, panel metadata and errors. |
+| `rack_get_subpatch` | `subpatchId:num` | Return one subpatch by id. |
+| `rack_group_modules` | `moduleIds:ids[] name? parentId:num?` | Group module ids into a new subpatch/group. |
+| `rack_ungroup_subpatch` | `subpatchId:num` | Ungroup a subpatch, returning its modules to its parent. |
+| `rack_update_subpatch` | `subpatchId:num name? color? collapsed:bool?` | Rename, recolor or collapse/expand a subpatch. |
+| `rack_move_modules_to_subpatch` | `moduleIds:ids[] subpatchId:num` | Move module ids into a subpatch (0 for root). |
+
+### Virtual ports
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_list_virtual_ports` | `subpatchId:num?` | List virtual boundary ports, optionally for one subpatch. |
+| `rack_add_virtual_port` | `subpatchId:num moduleId:num port:name|idx isInput:bool? name?` | Expose a module port as a virtual port on a subpatch. |
+| `rack_remove_virtual_port` | `virtualPortId:num` | Remove a virtual port and its targets. |
+| `rack_rename_virtual_port` | `virtualPortId:num name` | Rename a virtual port. |
+| `rack_add_virtual_port_target` | `virtualPortId:num moduleId:num port:name|idx` | Add a target module port to a virtual port. |
+| `rack_remove_virtual_port_target` | `virtualPortId:num moduleId:num port:name|idx` | Remove a target module port from a virtual port. |
+
+### Custom panels
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_set_panel` | `subpatchId:num script? source? name? hp:num?` | Attach an AngelScript custom panel to a group by repository script name or inline source. The script must set p.hp. |
+| `rack_get_panel` | `subpatchId:num` | Return a group's custom panel metadata, source, values and build error. |
+| `rack_clear_panel` | `subpatchId:num` | Remove the custom panel from a group. |
+| `rack_set_panel_value` | `subpatchId:num name value:num` | Set a panel macro/component value (0..1) by name. |
+| `rack_get_panel_value` | `subpatchId:num name` | Get a panel macro/component value by name. |
+| `rack_set_panel_hp` | `subpatchId:num hp:num` | Set a group panel width in HP (the panel script also sets p.hp). |
+| `rack_reload_panels` | *(none)* | Rebuild all custom panel instances. |
+| `rack_list_scripts` | *(none)* | List user scripts, examples, and patch-attached scripts. |
+
+### Scripts and scripting API
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_read_script` | `name builtin:bool?` | Read a user script or bundled example. |
+| `rack_write_script` | `name source` | Create or overwrite a user script in the script library. |
+| `rack_delete_script` | `name` | Delete a user script. |
+| `rack_rename_script` | `oldName newName` | Rename a user script. |
+| `rack_copy_example_script` | `name` | Copy a bundled example script into the user script library. |
+| `rack_list_attached_scripts` | *(none)* | List scripts attached to the current patch. |
+| `rack_attach_script` | `name autorun:bool?` | Attach a repository script to the current patch (disabled until enabled). |
+| `rack_detach_script` | `name` | Detach a script from the current patch. |
+| `rack_list_script_api` | `query? category? limit:num?` | Return the AngelScript API manifest (types, methods, functions) with optional filter. |
+| `rack_run_script` | `source filename? mode? privileged:bool? timeoutMs:num?` | Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error. |
+
+### Patch persistence and history
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_save_patch` | `path?` | Save the current patch to its path or the given path. |
+| `rack_load_patch` | `path` | Load a patch file from disk (destructive: replaces the current patch). |
+| `rack_undo` | *(none)* | Undo the last document action. |
+| `rack_redo` | *(none)* | Redo the last undone document action. |
+
+
+### Tool behavior notes
+
+- `rack_get_patch` returns `info`, `view`, `modules`, `cables`, `subpatches`,
+  `virtualPorts`, `attachedScripts`.
+- `rack_list_models` queries support words plus `plugin:`, `tag:`, `slug:`,
+  `name:` filters. `rack_resolve_model` resolves one query; use
+  `plugin:slug` (e.g. `Core:Notes`) for exact matches.
+- `rack_add_module` accepts `model` (query) or explicit `plugin`+`slug`, plus
+  optional `x`,`y`,`nodalX`,`nodalY`,`subpatchId`.
+- `rack_set_param` needs either `value` (raw parameter value) or `scaled`
+  (`0..1`). `rack_connect` replaces existing cables on the input by default;
+  pass `replace:false` to add a second cable.
+- Custom panels: `rack_set_panel` takes `script` (repository/example name) or
+  `source` (inline AngelScript), optional `name` and `hp`. The script itself
+  must set `p.hp` in `buildPanel(Panel@ p)`. Builds happen on the next UI
+  step; check `rack_get_panel` (`built`, `hp`, `error`) afterwards.
+- `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
+  statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
+  and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
+  `rack.savePatch` and script-file writes; `timeoutMs` is clamped to
+  `50..10000` (default `1500`). Returns `{ok, output, error, timedOut}`.
+- `rack_load_patch` and `rack_clear_panel`/`rack_remove_module`/script
+  deletes are destructive; mutation tools are undoable with `rack_undo`
+  except loading a different patch (which resets history).
+- `rack_attach_script` attaches a repository script disabled until enabled;
+  `rack_run_script` does not need attachment.
+
+## Resources
+
+| URI | MIME | Content |
+| --- | --- | --- |
+| `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (426 entries) |
+| `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
+| `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
+| `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
+| `rack://script/{name}` | `text/plain` | Source of a user script or bundled example |
+
+## Prompts
+
+- `rack_build_patch` — argument `goal` (required). Builds a prompt describing
+  the current patch and instructing the agent to inspect, plan, use the live
+  tools, and verify results.
+- `rack_debug_patch` — argument `problem` (required). Inspects the patch and
+  proposes/applies minimal fixes.
+
+## Example session (direct TCP)
+
+```python
+import json, socket
+disc = json.load(open("/Users/me/Library/Application Support/Rack2/mcp.json"))
+s = socket.create_connection(("127.0.0.1", disc["port"]), timeout=5)
+f = s.makefile("rwb", buffering=0)
+f.write((json.dumps({"rackAuth": disc["token"]}) + "\n").encode())
+assert f.readline().decode().strip() == '{"rackAuth":"ok"}'
+
+def rpc(method, params=None, id=1):
+    req = {"jsonrpc": "2.0", "id": id, "method": method}
+    if params is not None:
+        req["params"] = params
+    f.write((json.dumps(req) + "\n").encode())
+    return json.loads(f.readline())
+
+print(rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": "demo", "version": "1"}}))
+tools = rpc("tools/list", id=2)["result"]["tools"]
+patch = json.loads(rpc("tools/call", {"name": "rack_get_patch", "arguments": {}}, id=3)
+                   ["result"]["content"][0]["text"])
+```
+
+With the bridge, the same session is just newline-delimited MCP JSON on
+stdin/stdout (no auth line; the bridge authenticates). A reproducible smoke
+test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
+(requires a running Rack instance and `./rack-mcp`).
+
+## Agent workflow guidance
+
+1. `rack_get_patch` first; list modules/params/ports before editing.
+2. Resolve modules with `rack_list_models`/`rack_resolve_model`; prefer
+   `plugin:slug` exact queries when scripting.
+3. Make small, verifiable steps (`rack_add_module` → `rack_connect` →
+   `rack_set_param`) and inspect with `rack_get_module`/`rack_get_patch`.
+4. Group related modules with `rack_group_modules`, expose ports with
+   virtual-port tools, and attach custom panels with `rack_set_panel`.
+5. For batch/procedural edits use `rack_run_script`; consult
+   [`scripting-api.md`](scripting-api.md) or `rack://api` for the full API.
+6. Use `rack_undo`/`rack_redo` on mistakes; verify panel builds with
+   `rack_get_panel` and script output in the tool result.
+
+## Security model
+
+- The server binds **loopback only** (`127.0.0.1`) and requires a random
+  128-bit per-process token from the first line of each connection.
+- The token is stored in the user-dir `mcp.json` written with mode `0600`;
+  keep it private. Rotate by restarting Rack (`:mcp restart`) — a new token is
+  generated per server start.
+- No network exposure, no shell execution, no filesystem access beyond the
+  Rack script library and user-scoped patch save/load paths explicitly invoked
+  by tools. Script runs are sandboxed in AngelScript (memory/stack/time/API
+  call limits, no host process access) and unprivileged by default.
+- `rack_load_patch` can read a patch file path requested by the client; only
+  expose the server to trusted local agents.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| `rack-mcp: no Rack MCP discovery file` | Rack not running, MCP disabled, or wrong user dir. Start Rack, check Settings → Modules, or pass `--discovery` / `RACK_USER_DIR`. |
+| Bridge times out waiting for Rack | Rack is showing a modal dialog (e.g. safe-mode missing-module alert) and not stepping the UI thread; dismiss it or relaunch with a clean settings file. Increase `RACK_MCP_WAIT_MS`. |
+| `rackAuth: denied` | Stale `mcp.json` from another process or token mismatch; restart Rack (`:mcp restart`) and retry. |
+| Port already in use | Default auto-increments; if a fixed port fails check `rack://status` or `:mcp` and `lastError`. |
+| Tool errors about transaction | Script mutations only run between frames; retry after the current edit completes, or let the previous call finish. |
+| Panel `built: false` | Read `error` from `rack_get_panel`: usually missing `p.hp = N` (1..128), syntax error, or runtime error during `buildPanel`. Fix source and call `rack_reload_panels`. |
+| Script `ok: false` | Inspect `error`/`output`; attached scripts and `rack_run_script` are unprivileged by default (`rack.savePatch`/`scripts.write` require `privileged:true` or explicit tools). |
+| Stale discovery after crash | Delete `mcp.json` or restart Rack; the bridge checks the live endpoint and reports failure after `RACK_MCP_WAIT_MS`. |
+
+## Testing checklist
+
+- `rack-mcp --help` / `--version`.
+- Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
+  `-rw-------`.
+- Direct TCP: auth, `initialize`, `tools/list` (56), `resources/read`
+  `rack://api` (426), `rack_run_script`, panel build, `rack_undo`/`rack_redo`.
+- Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,
+  `resources/read rack://guide`, clean exit on stdin EOF.
+- UI: Settings toggle and `:mcp` console output; server stops/restarts and
+  discovery is removed on clean shutdown.

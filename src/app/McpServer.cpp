@@ -1,0 +1,2113 @@
+#include <app/McpServer.hpp>
+#include <app/Document.hpp>
+#include <app/ScriptRepository.hpp>
+#include <app/Subpatch.hpp>
+#include <app/Scene.hpp>
+#include <app/RackWidget.hpp>
+#include <context.hpp>
+#include <settings.hpp>
+#include <asset.hpp>
+#include <system.hpp>
+#include <string.hpp>
+#include <history.hpp>
+#include <patch.hpp>
+#include <engine/Engine.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined ARCH_WIN
+	#define WIN32_LEAN_AND_MEAN
+	#include <winsock2.h>
+	#include <ws2tcpip.h>
+	#include <process.h>
+	typedef SOCKET McpSocket;
+	static const McpSocket kInvalidMcpSocket = INVALID_SOCKET;
+	static void mcpCloseSocket(McpSocket s) { if (s != INVALID_SOCKET) closesocket(s); }
+	static int mcpGetPid() { return _getpid(); }
+#else
+	#include <sys/types.h>
+	#include <sys/socket.h>
+	#include <netinet/in.h>
+	#include <arpa/inet.h>
+	#include <sys/time.h>
+	#include <sys/stat.h>
+	#include <unistd.h>
+	#include <errno.h>
+	typedef int McpSocket;
+	static const McpSocket kInvalidMcpSocket = -1;
+	static void mcpCloseSocket(McpSocket s) { if (s >= 0) ::close(s); }
+	static int mcpGetPid() { return (int) getpid(); }
+#endif
+
+
+namespace rack {
+namespace app {
+namespace doc {
+
+
+static const char* kMcpProtocolVersion = "2025-06-18";
+static const char* kMcpServerName = "Rack MCP";
+
+
+////////////////////
+// JSON helpers
+////////////////////
+
+
+static const char* jsonStr(json_t* obj, const char* key, const char* fallback = "") {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return (v && json_is_string(v)) ? json_string_value(v) : fallback;
+}
+
+
+static int64_t jsonInt(json_t* obj, const char* key, int64_t fallback = 0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v)
+		return fallback;
+	if (json_is_integer(v))
+		return json_integer_value(v);
+	if (json_is_real(v))
+		return (int64_t) json_number_value(v);
+	if (json_is_boolean(v))
+		return json_is_true(v) ? 1 : 0;
+	return fallback;
+}
+
+
+static double jsonNum(json_t* obj, const char* key, double fallback = 0.0) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	return v && json_is_number(v) ? json_number_value(v) : fallback;
+}
+
+
+static bool jsonBool(json_t* obj, const char* key, bool fallback = false) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v)
+		return fallback;
+	if (json_is_boolean(v))
+		return json_is_true(v);
+	if (json_is_number(v))
+		return json_number_value(v) != 0.0;
+	return fallback;
+}
+
+
+static json_t* parseJsonText(const char* text) {
+	if (!text)
+		return NULL;
+	json_error_t error;
+	return json_loads(text, 0, &error);
+}
+
+
+static std::string dumpJson(json_t* value, int flags = JSON_INDENT(2) | JSON_REAL_PRECISION(9)) {
+	if (!value)
+		return "null";
+	char* s = json_dumps(value, flags);
+	if (!s)
+		return "null";
+	std::string out(s);
+	std::free(s);
+	return out;
+}
+
+
+static void copyArg(json_t* dst, json_t* src, const char* key, const char* dstKey = NULL) {
+	json_t* v = src ? json_object_get(src, key) : NULL;
+	if (!v)
+		return;
+	json_object_set_new(dst, dstKey ? dstKey : key, json_incref(v));
+}
+
+
+////////////////////
+// Tool / resource schemas
+////////////////////
+
+
+static const char* kGuideText =
+	"# Rack MCP\n"
+	"\n"
+	"You are connected to a live VCV Rack 2 patch through its Document model.\n"
+	"All mutation tools are validated and undoable through Rack history.\n"
+	"\n"
+	"## Recommended workflow\n"
+	"1. Call `rack_get_patch` to inspect the current patch (modules, cables, subpatches, panels, scripts).\n"
+	"2. Use `rack_list_models` or `rack_resolve_model` to find modules (queries support words, `tag:`, `plugin:`, `slug:`, `name:`).\n"
+	"3. `rack_add_module` -> `rack_connect` -> `rack_set_param` to build and tune a patch.\n"
+	"4. `rack_get_module` returns the module plus its parameters and ports.\n"
+	"5. Use subpatch tools (`rack_group_modules`, `rack_add_virtual_port`, custom panels via `rack_set_panel`).\n"
+	"6. For batch/procedural work use `rack_run_script` with AngelScript. Read the scripting API with\n"
+	"   `rack_list_script_api` or resource `rack://api`; examples live in resource `rack://scripts`.\n"
+	"7. `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
+	"\n"
+	"## Safety\n"
+	"- Prefer small, verifiable steps and inspect results with `rack_get_patch`/`rack_get_module`.\n"
+	"- `rack_remove_module`, `rack_delete_script`, `rack_load_patch` and `rack_clear_panel` are destructive.\n"
+	"- Panel scripts and patch-attached scripts are validated; errors are returned in tool results.\n"
+	"- `rack_run_script` defaults to unprivileged mode; explicit script-file and save tools exist.\n"
+	"\n"
+	"## Other resources\n"
+	"- `rack://patch`  current document snapshot JSON\n"
+	"- `rack://api`    AngelScript API manifest JSON\n"
+	"- `rack://scripts` user and example scripts\n"
+	"- `rack://guide`  this document\n"
+	"- `rack://script/{name}` source of a user/example script\n"
+	"- `rack://status` MCP server status\n";
+
+
+struct ToolSpec {
+	const char* name;
+	const char* title;
+	const char* description;
+	const char* schema;
+	bool readOnly;
+	bool destructive;
+};
+
+
+static const ToolSpec kTools[] = {
+	{"rack_get_patch", "Get patch snapshot",
+	 "Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts and custom panel values.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_get_view", "Get view state", "Return current view mode, focus subpatch, selected modules and selected subpatch count.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_set_view_mode", "Set view mode", "Switch between Eurorack (0), Nodal (1) and Split (2).",
+	 R"({"type":"object","properties":{"mode":{"type":"integer","enum":[0,1,2],"description":"0 Eurorack, 1 Nodal, 2 Split"}},"required":["mode"],"additionalProperties":false})", false, false},
+
+	{"rack_focus_subpatch", "Focus subpatch", "Navigate into a subpatch (0 returns to root).",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer","minimum":0}},"required":["subpatchId"],"additionalProperties":false})", false, false},
+
+	{"rack_fit_view", "Fit view", "Zoom/fit the current view to the modules.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_select_modules", "Select modules", "Replace selection with the given module ids.",
+	 R"({"type":"object","properties":{"moduleIds":{"type":"array","items":{"type":"integer"}}},"required":["moduleIds"],"additionalProperties":false})", false, false},
+
+	{"rack_deselect_all", "Deselect all", "Clear module and subpatch selection.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_list_models", "Search models", "Search installed module models. Query supports words and filters plugin:, tag:, slug:, name:.",
+	 R"({"type":"object","properties":{"query":{"type":"string","description":"Search query, e.g. 'VCO' or 'tag:oscillator'"},"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}},"additionalProperties":false})", true, false},
+
+	{"rack_resolve_model", "Resolve model", "Resolve one model query (e.g. 'Core:Notes' or 'VCO-1') and return its metadata.",
+	 R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})", true, false},
+
+	{"rack_list_modules", "List modules", "List modules in the patch, optionally filtered by query, subpatch and deep subtree.",
+	 R"({"type":"object","properties":{"query":{"type":"string"},"subpatchId":{"type":"integer"},"deep":{"type":"boolean","default":false}},"additionalProperties":false})", true, false},
+
+	{"rack_get_module", "Get module", "Return one module with its full parameter and port details.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", true, false},
+
+	{"rack_add_module", "Add module", "Create a module from a model query (plugin:slug or model name) or explicit plugin+slug, optionally positioned and placed in a subpatch.",
+	 R"({"type":"object","properties":{"model":{"type":"string","description":"Model query, e.g. 'Fundamental:VCO-1' or 'VCO-1'"},"plugin":{"type":"string"},"slug":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"nodalX":{"type":"number"},"nodalY":{"type":"number"},"subpatchId":{"type":"integer"}},"additionalProperties":false})", false, false},
+
+	{"rack_remove_module", "Remove module", "Remove a module and disconnect its cables (undoable).",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", false, true},
+
+	{"rack_get_param", "Get parameter", "Get a module parameter by name, label or integer index.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"param":{"oneOf":[{"type":"string"},{"type":"integer"}]}},"required":["moduleId","param"],"additionalProperties":false})", true, false},
+
+	{"rack_set_param", "Set parameter", "Set a module parameter by name/label/index. Provide either raw value or scaled 0..1 value.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"param":{"oneOf":[{"type":"string"},{"type":"integer"}]},"value":{"type":"number","description":"Raw parameter value"},"scaled":{"type":"number","minimum":0,"maximum":1,"description":"Normalized 0..1 value"}},"required":["moduleId","param"],"additionalProperties":false})", false, false},
+
+	{"rack_list_params", "List parameters", "List all parameters of a module.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", true, false},
+
+	{"rack_set_module_bypass", "Bypass module", "Bypass or unbypass a module.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"bypassed":{"type":"boolean"}},"required":["moduleId","bypassed"],"additionalProperties":false})", false, false},
+
+	{"rack_move_module", "Move module", "Move a module in the Eurorack view (x,y) and/or Nodal view (nodalX,nodalY).",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"nodalX":{"type":"number"},"nodalY":{"type":"number"}},"required":["moduleId"],"additionalProperties":false})", false, false},
+
+	{"rack_list_cables", "List cables", "List all complete cables with endpoints and color.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_connect", "Connect cable", "Connect an output port to an input port. Ports can be names/labels or integer indices. By default replaces cables on the input.",
+	 R"({"type":"object","properties":{"outputModuleId":{"type":"integer"},"outputPort":{"oneOf":[{"type":"string"},{"type":"integer"}]},"inputModuleId":{"type":"integer"},"inputPort":{"oneOf":[{"type":"string"},{"type":"integer"}]},"color":{"type":"string","description":"#RRGGBB or #RRGGBBAA"},"replace":{"type":"boolean","default":true}},"required":["outputModuleId","outputPort","inputModuleId","inputPort"],"additionalProperties":false})", false, false},
+
+	{"rack_disconnect_cable", "Disconnect cable", "Remove a cable by cable id.",
+	 R"({"type":"object","properties":{"cableId":{"type":"integer"}},"required":["cableId"],"additionalProperties":false})", false, true},
+
+	{"rack_disconnect_port", "Disconnect port", "Disconnect all cables from one module port.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"port":{"oneOf":[{"type":"string"},{"type":"integer"}]},"isInput":{"type":"boolean","default":true}},"required":["moduleId","port"],"additionalProperties":false})", false, true},
+
+	{"rack_list_subpatches", "List subpatches", "List all groups/subpatches with counts, collapsed state, panel metadata and errors.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_get_subpatch", "Get subpatch", "Return one subpatch by id.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"}},"required":["subpatchId"],"additionalProperties":false})", true, false},
+
+	{"rack_group_modules", "Group modules", "Group module ids into a new subpatch/group.",
+	 R"({"type":"object","properties":{"moduleIds":{"type":"array","items":{"type":"integer"}},"name":{"type":"string"},"parentId":{"type":"integer"}},"required":["moduleIds"],"additionalProperties":false})", false, false},
+
+	{"rack_ungroup_subpatch", "Ungroup subpatch", "Ungroup a subpatch, returning its modules to its parent.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"}},"required":["subpatchId"],"additionalProperties":false})", false, true},
+
+	{"rack_update_subpatch", "Update subpatch", "Rename, recolor or collapse/expand a subpatch.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"name":{"type":"string"},"color":{"type":"string","description":"#RRGGBB"},"collapsed":{"type":"boolean"}},"required":["subpatchId"],"additionalProperties":false})", false, false},
+
+	{"rack_move_modules_to_subpatch", "Move modules to subpatch", "Move module ids into a subpatch (0 for root).",
+	 R"({"type":"object","properties":{"moduleIds":{"type":"array","items":{"type":"integer"}},"subpatchId":{"type":"integer"}},"required":["moduleIds","subpatchId"],"additionalProperties":false})", false, false},
+
+	{"rack_list_virtual_ports", "List virtual ports", "List virtual boundary ports, optionally for one subpatch.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"}},"additionalProperties":false})", true, false},
+
+	{"rack_add_virtual_port", "Add virtual port", "Expose a module port as a virtual port on a subpatch.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"moduleId":{"type":"integer"},"port":{"oneOf":[{"type":"string"},{"type":"integer"}]},"isInput":{"type":"boolean","default":true},"name":{"type":"string"}},"required":["subpatchId","moduleId","port"],"additionalProperties":false})", false, false},
+
+	{"rack_remove_virtual_port", "Remove virtual port", "Remove a virtual port and its targets.",
+	 R"({"type":"object","properties":{"virtualPortId":{"type":"integer"}},"required":["virtualPortId"],"additionalProperties":false})", false, true},
+
+	{"rack_rename_virtual_port", "Rename virtual port", "Rename a virtual port.",
+	 R"({"type":"object","properties":{"virtualPortId":{"type":"integer"},"name":{"type":"string"}},"required":["virtualPortId","name"],"additionalProperties":false})", false, false},
+
+	{"rack_add_virtual_port_target", "Add virtual port target", "Add a target module port to a virtual port.",
+	 R"({"type":"object","properties":{"virtualPortId":{"type":"integer"},"moduleId":{"type":"integer"},"port":{"oneOf":[{"type":"string"},{"type":"integer"}]}},"required":["virtualPortId","moduleId","port"],"additionalProperties":false})", false, false},
+
+	{"rack_remove_virtual_port_target", "Remove virtual port target", "Remove a target module port from a virtual port.",
+	 R"({"type":"object","properties":{"virtualPortId":{"type":"integer"},"moduleId":{"type":"integer"},"port":{"oneOf":[{"type":"string"},{"type":"integer"}]}},"required":["virtualPortId","moduleId","port"],"additionalProperties":false})", false, false},
+
+	{"rack_set_panel", "Set custom panel", "Attach an AngelScript custom panel to a group by repository script name or inline source. The script must set p.hp.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"script":{"type":"string","description":"User or example script name, e.g. custom_panel.as"},"source":{"type":"string","description":"Inline AngelScript panel source"},"name":{"type":"string"},"hp":{"type":"integer","minimum":1,"maximum":128}},"required":["subpatchId"],"additionalProperties":false})", false, false},
+
+	{"rack_get_panel", "Get custom panel", "Return a group's custom panel metadata, source, values and build error.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"}},"required":["subpatchId"],"additionalProperties":false})", true, false},
+
+	{"rack_clear_panel", "Clear custom panel", "Remove the custom panel from a group.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"}},"required":["subpatchId"],"additionalProperties":false})", false, true},
+
+	{"rack_set_panel_value", "Set panel value", "Set a panel macro/component value (0..1) by name.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"name":{"type":"string"},"value":{"type":"number","minimum":0,"maximum":1}},"required":["subpatchId","name","value"],"additionalProperties":false})", false, false},
+
+	{"rack_get_panel_value", "Get panel value", "Get a panel macro/component value by name.",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["subpatchId","name"],"additionalProperties":false})", true, false},
+
+	{"rack_set_panel_hp", "Set panel HP", "Set a group panel width in HP (the panel script also sets p.hp).",
+	 R"({"type":"object","properties":{"subpatchId":{"type":"integer"},"hp":{"type":"integer","minimum":1,"maximum":128}},"required":["subpatchId","hp"],"additionalProperties":false})", false, false},
+
+	{"rack_reload_panels", "Reload panels", "Rebuild all custom panel instances.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_list_scripts", "List scripts", "List user scripts, examples, and patch-attached scripts.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_read_script", "Read script", "Read a user script or bundled example.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", true, false},
+
+	{"rack_write_script", "Write script", "Create or overwrite a user script in the script library.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"source":{"type":"string"}},"required":["name","source"],"additionalProperties":false})", false, false},
+
+	{"rack_delete_script", "Delete script", "Delete a user script.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
+	{"rack_rename_script", "Rename script", "Rename a user script.",
+	 R"({"type":"object","properties":{"oldName":{"type":"string"},"newName":{"type":"string"}},"required":["oldName","newName"],"additionalProperties":false})", false, false},
+
+	{"rack_copy_example_script", "Copy example script", "Copy a bundled example script into the user script library.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_list_attached_scripts", "List attached scripts", "List scripts attached to the current patch.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_attach_script", "Attach script", "Attach a repository script to the current patch (disabled until enabled).",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"autorun":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_detach_script", "Detach script", "Detach a script from the current patch.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
+	{"rack_list_script_api", "List script API", "Return the AngelScript API manifest (types, methods, functions) with optional filter.",
+	 R"({"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"additionalProperties":false})", true, false},
+
+	{"rack_run_script", "Run AngelScript", "Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error.",
+	 R"({"type":"object","properties":{"source":{"type":"string"},"filename":{"type":"string","default":"mcp"},"mode":{"type":"string","enum":["console","script"],"default":"console"},"privileged":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":50,"maximum":10000,"default":1500}},"required":["source"],"additionalProperties":false})", false, false},
+
+	{"rack_save_patch", "Save patch", "Save the current patch to its path or the given path.",
+	 R"({"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false})", false, false},
+
+	{"rack_load_patch", "Load patch", "Load a patch file from disk (destructive: replaces the current patch).",
+	 R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})", false, true},
+
+	{"rack_undo", "Undo", "Undo the last document action.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_redo", "Redo", "Redo the last undone document action.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+};
+
+
+////////////////////
+// Tool execution helpers
+////////////////////
+
+
+static json_t* makeToolResult(const std::string& text, json_t* structured, bool isError) {
+	json_t* result = json_object();
+	json_t* content = json_array();
+	json_t* item = json_object();
+	json_object_set_new(item, "type", json_string("text"));
+	json_object_set_new(item, "text", json_stringn(text.data(), text.size()));
+	json_array_append_new(content, item);
+	json_object_set_new(result, "content", content);
+	if (structured && json_is_object(structured))
+		json_object_set_new(result, "structuredContent", json_incref(structured));
+	if (isError)
+		json_object_set_new(result, "isError", json_boolean(true));
+	else
+		json_object_set_new(result, "isError", json_boolean(false));
+	return result;
+}
+
+
+static json_t* toolError(const std::string& message) {
+	json_t* structured = json_object();
+	json_object_set_new(structured, "error", json_string(message.c_str()));
+	json_t* result = makeToolResult(message, structured, true);
+	json_decref(structured);
+	return result;
+}
+
+
+/** Consumes `payload` reference. */
+static json_t* toolPayload(json_t* payload, bool isError = false) {
+	if (!payload)
+		payload = json_null();
+	std::string text = dumpJson(payload);
+	json_t* result = makeToolResult(text, payload, isError);
+	json_decref(payload);
+	return result;
+}
+
+
+static json_t* callDocument(Document* doc, const std::string& method, json_t* args, std::string* error) {
+	if (!doc) {
+		if (error)
+			*error = "No active document";
+		return NULL;
+	}
+	json_t* result = NULL;
+	std::string err;
+	if (!doc->dispatchCall(method, args, true, &result, &err)) {
+		if (error)
+			*error = err.empty() ? ("Document call failed: " + method) : err;
+		if (result)
+			json_decref(result);
+		return NULL;
+	}
+	return result ? result : json_null();
+}
+
+
+static json_t* simpleDocCall(Document* doc, const std::string& method, json_t* args) {
+	std::string err;
+	json_t* res = callDocument(doc, method, args, &err);
+	if (!res)
+		return toolError(err);
+	return toolPayload(res);
+}
+
+
+static json_t* buildPanelValuesForSubpatch(Document* doc, int64_t subpatchId) {
+	json_t* args = json_object();
+	json_object_set_new(args, "id", json_integer(subpatchId));
+	std::string err;
+	json_t* panel = callDocument(doc, "subpatches.getPanel", args, &err);
+	json_decref(args);
+	if (!panel)
+		return NULL;
+	json_t* out = json_object();
+	json_object_set_new(out, "name", json_incref(json_object_get(panel, "name")));
+	json_object_set_new(out, "hp", json_incref(json_object_get(panel, "hp")));
+	json_object_set_new(out, "built", json_incref(json_object_get(panel, "built")));
+	if (json_object_get(panel, "error"))
+		json_object_set_new(out, "error", json_incref(json_object_get(panel, "error")));
+	if (json_object_get(panel, "values"))
+		json_object_set_new(out, "values", json_incref(json_object_get(panel, "values")));
+	json_decref(panel);
+	return out;
+}
+
+
+static json_t* buildDocumentSnapshot(Document* doc) {
+	json_t* snapshot = json_object();
+	if (!doc)
+		return snapshot;
+	std::string err;
+	struct Part { const char* key; const char* method; };
+	static const Part parts[] = {
+		{"info", "patch.info"},
+		{"view", "view.get"},
+		{"modules", "modules.list"},
+		{"cables", "cables.list"},
+		{"subpatches", "subpatches.list"},
+		{"virtualPorts", "virtualPorts.list"},
+	};
+	for (const Part& part : parts) {
+		json_t* args = json_object();
+		json_t* res = callDocument(doc, part.method, args, &err);
+		json_decref(args);
+		if (res)
+			json_object_set_new(snapshot, part.key, res);
+		else {
+			json_t* e = json_object();
+			json_object_set_new(e, "error", json_string(err.c_str()));
+			json_object_set_new(snapshot, part.key, e);
+		}
+	}
+	json_object_set_new(snapshot, "attachedScripts", doc->attachedScriptsJson());
+	// Enrich subpatches with persisted panel values/errors (without huge sources).
+	json_t* subs = json_object_get(snapshot, "subpatches");
+	if (subs && json_is_array(subs)) {
+		size_t n = json_array_size(subs);
+		for (size_t i = 0; i < n; i++) {
+			json_t* sub = json_array_get(subs, i);
+			if (!sub || !json_is_object(sub))
+				continue;
+			json_t* hasPanelJ = json_object_get(sub, "hasPanel");
+			if (!hasPanelJ || !json_is_true(hasPanelJ))
+				continue;
+			int64_t id = jsonInt(sub, "id", -1);
+			json_t* panel = buildPanelValuesForSubpatch(doc, id);
+			if (panel)
+				json_object_set_new(sub, "panel", panel);
+		}
+	}
+	return snapshot;
+}
+
+
+static json_t* resolvePortForTool(Document* doc, int64_t moduleId, json_t* portArg, bool isInput, int* portIdOut, std::string* errOut) {
+	if (!portArg) {
+		if (errOut)
+			*errOut = "Missing port argument";
+		return NULL;
+	}
+	if (json_is_integer(portArg)) {
+		*portIdOut = (int) json_integer_value(portArg);
+		return json_boolean(true);
+	}
+	if (!json_is_string(portArg)) {
+		if (errOut)
+			*errOut = "Port must be a string name or integer index";
+		return NULL;
+	}
+	json_t* args = json_object();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_object_set_new(args, "port", json_incref(portArg));
+	json_object_set_new(args, "isInput", json_boolean(isInput));
+	json_t* res = callDocument(doc, "ports.get", args, errOut);
+	json_decref(args);
+	if (!res)
+		return NULL;
+	*portIdOut = (int) jsonInt(res, "portId", -1);
+	json_decref(res);
+	if (*portIdOut < 0) {
+		if (errOut)
+			*errOut = "Port not found";
+		return NULL;
+	}
+	return json_boolean(true);
+}
+
+
+
+
+/** Runs a tool on the UI thread. Returns a new reference to the MCP tool result,
+ * or NULL when the tool name is unknown. */
+static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
+	if (!args || !json_is_object(args))
+		args = NULL;
+
+	if (name == "rack_get_patch") {
+		return toolPayload(buildDocumentSnapshot(doc));
+	}
+	if (name == "rack_get_view") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "view.get", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_set_view_mode") {
+		json_t* a = json_object();
+		copyArg(a, args, "mode");
+		return simpleDocCall(doc, "view.setMode", a);
+	}
+	if (name == "rack_focus_subpatch") {
+		json_t* a = json_object();
+		copyArg(a, args, "id", "id");
+		json_t* v = args ? json_object_get(args, "subpatchId") : NULL;
+		if (v)
+			json_object_set_new(a, "id", json_incref(v));
+		return simpleDocCall(doc, "subpatches.focus", a);
+	}
+	if (name == "rack_fit_view") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "view.fit", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_select_modules") {
+		json_t* a = json_object();
+		copyArg(a, args, "moduleIds");
+		return simpleDocCall(doc, "view.select", a);
+	}
+	if (name == "rack_deselect_all") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "view.deselectAll", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_list_models") {
+		json_t* a = json_object();
+		copyArg(a, args, "query");
+		std::string err;
+		json_t* res = callDocument(doc, "models.list", a, &err);
+		json_decref(a);
+		if (!res)
+			return toolError(err);
+		int64_t limit = jsonInt(args, "limit", 100);
+		if (limit < 1)
+			limit = 1;
+		if (limit > 500)
+			limit = 500;
+		json_t* out = json_array();
+		if (json_is_array(res)) {
+			size_t n = json_array_size(res);
+			for (size_t i = 0; i < n && (int64_t) i < limit; i++)
+				json_array_append_new(out, json_incref(json_array_get(res, i)));
+		}
+		json_decref(res);
+		return toolPayload(out);
+	}
+	if (name == "rack_resolve_model") {
+		json_t* a = json_object();
+		copyArg(a, args, "query");
+		return simpleDocCall(doc, "models.resolve", a);
+	}
+	if (name == "rack_list_modules") {
+		bool hasQuery = args && json_object_get(args, "query") && json_is_string(json_object_get(args, "query")) && *json_string_value(json_object_get(args, "query"));
+		json_t* a = json_object();
+		if (hasQuery) {
+			copyArg(a, args, "query");
+			return simpleDocCall(doc, "modules.find", a);
+		}
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "deep");
+		return simpleDocCall(doc, "modules.list", a);
+	}
+	if (name == "rack_get_module") {
+		int64_t moduleId = jsonInt(args, "moduleId", -1);
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(moduleId));
+		std::string err;
+		json_t* mod = callDocument(doc, "modules.get", a, &err);
+		if (!mod) {
+			json_decref(a);
+			return toolError(err);
+		}
+		json_t* params = callDocument(doc, "modules.params", a, &err);
+		json_decref(a);
+		json_t* out = json_object();
+		json_object_set_new(out, "module", mod);
+		if (params)
+			json_object_set_new(out, "params", params);
+		else
+			json_object_set_new(out, "paramsError", json_string(err.c_str()));
+		return toolPayload(out);
+	}
+	if (name == "rack_add_module") {
+		json_t* a = json_object();
+		copyArg(a, args, "model");
+		copyArg(a, args, "plugin");
+		copyArg(a, args, "slug");
+		copyArg(a, args, "x");
+		copyArg(a, args, "y");
+		copyArg(a, args, "nodalX");
+		copyArg(a, args, "nodalY");
+		copyArg(a, args, "subpatchId");
+		return simpleDocCall(doc, "modules.add", a);
+	}
+	if (name == "rack_remove_module") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		return simpleDocCall(doc, "modules.remove", a);
+	}
+	if (name == "rack_get_param") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "param");
+		return simpleDocCall(doc, "modules.getParam", a);
+	}
+	if (name == "rack_list_params") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		return simpleDocCall(doc, "modules.params", a);
+	}
+	if (name == "rack_set_param") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "param");
+		copyArg(a, args, "value");
+		copyArg(a, args, "scaled");
+		return simpleDocCall(doc, "modules.setParam", a);
+	}
+	if (name == "rack_set_module_bypass") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "bypassed");
+		return simpleDocCall(doc, "modules.setBypass", a);
+	}
+	if (name == "rack_move_module") {
+		int64_t id = jsonInt(args, "moduleId", -1);
+		json_t* out = json_object();
+		bool moved = false;
+		bool hasX = args && json_object_get(args, "x") && json_is_number(json_object_get(args, "x"));
+		bool hasY = args && json_object_get(args, "y") && json_is_number(json_object_get(args, "y"));
+		bool hasNX = args && json_object_get(args, "nodalX") && json_is_number(json_object_get(args, "nodalX"));
+		bool hasNY = args && json_object_get(args, "nodalY") && json_is_number(json_object_get(args, "nodalY"));
+		if (hasX && hasY) {
+			json_t* a = json_object();
+			json_object_set_new(a, "id", json_integer(id));
+			copyArg(a, args, "x");
+			copyArg(a, args, "y");
+			std::string err;
+			json_t* r = callDocument(doc, "modules.setPos", a, &err);
+			json_decref(a);
+			if (!r) {
+				json_decref(out);
+				return toolError(err);
+			}
+			json_object_set_new(out, "pos", r);
+			moved = true;
+		}
+		if (hasNX && hasNY) {
+			json_t* a = json_object();
+			json_object_set_new(a, "id", json_integer(id));
+			copyArg(a, args, "nodalX", "x");
+			copyArg(a, args, "nodalY", "y");
+			std::string err;
+			json_t* r = callDocument(doc, "modules.setNodalPos", a, &err);
+			json_decref(a);
+			if (!r) {
+				json_decref(out);
+				return toolError(err);
+			}
+			json_object_set_new(out, "nodalPos", r);
+			moved = true;
+		}
+		if (!moved) {
+			json_decref(out);
+			return toolError("Provide x+y and/or nodalX+nodalY");
+		}
+		return toolPayload(out);
+	}
+	if (name == "rack_list_cables") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "cables.list", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_connect") {
+		int64_t outModId = jsonInt(args, "outputModuleId", -1);
+		int64_t inModId = jsonInt(args, "inputModuleId", -1);
+		int outPort = -1, inPort = -1;
+		std::string err;
+		if (!resolvePortForTool(doc, outModId, args ? json_object_get(args, "outputPort") : NULL, false, &outPort, &err))
+			return toolError(err);
+		if (!resolvePortForTool(doc, inModId, args ? json_object_get(args, "inputPort") : NULL, true, &inPort, &err))
+			return toolError(err);
+		json_t* a = json_object();
+		json_object_set_new(a, "outputModuleId", json_integer(outModId));
+		json_object_set_new(a, "outputId", json_integer(outPort));
+		json_object_set_new(a, "inputModuleId", json_integer(inModId));
+		json_object_set_new(a, "inputId", json_integer(inPort));
+		copyArg(a, args, "color");
+		copyArg(a, args, "replace");
+		return simpleDocCall(doc, "cables.connect", a);
+	}
+	if (name == "rack_disconnect_cable") {
+		json_t* a = json_object();
+		json_object_set_new(a, "cableId", json_integer(jsonInt(args, "cableId", -1)));
+		return simpleDocCall(doc, "cables.disconnect", a);
+	}
+	if (name == "rack_disconnect_port") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "port");
+		if (args && json_object_get(args, "isInput"))
+			copyArg(a, args, "isInput");
+		else
+			json_object_set_new(a, "isInput", json_boolean(true));
+		return simpleDocCall(doc, "cables.disconnectPort", a);
+	}
+	if (name == "rack_list_subpatches") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "subpatches.list", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_get_subpatch") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		return simpleDocCall(doc, "subpatches.get", a);
+	}
+	if (name == "rack_group_modules") {
+		json_t* a = json_object();
+		copyArg(a, args, "moduleIds");
+		copyArg(a, args, "name");
+		copyArg(a, args, "parentId");
+		return simpleDocCall(doc, "subpatches.create", a);
+	}
+	if (name == "rack_ungroup_subpatch") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		return simpleDocCall(doc, "subpatches.ungroup", a);
+	}
+	if (name == "rack_update_subpatch") {
+		int64_t id = jsonInt(args, "subpatchId", -1);
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(id));
+		if (args && json_object_get(args, "name")) {
+			copyArg(a, args, "name");
+			std::string err;
+			json_t* r = callDocument(doc, "subpatches.rename", a, &err);
+			json_decref(a);
+			if (!r)
+				return toolError(err);
+			json_decref(r);
+			a = json_object();
+			json_object_set_new(a, "id", json_integer(id));
+		}
+		if (args && json_object_get(args, "color")) {
+			copyArg(a, args, "color");
+			std::string err;
+			json_t* r = callDocument(doc, "subpatches.setColor", a, &err);
+			json_decref(a);
+			if (!r)
+				return toolError(err);
+			json_decref(r);
+			a = json_object();
+			json_object_set_new(a, "id", json_integer(id));
+		}
+		if (args && json_object_get(args, "collapsed")) {
+			copyArg(a, args, "collapsed");
+			std::string err;
+			json_t* r = callDocument(doc, "subpatches.setCollapsed", a, &err);
+			json_decref(a);
+			if (!r)
+				return toolError(err);
+			json_decref(r);
+			a = json_object();
+		}
+		json_decref(a);
+		json_t* getArgs = json_object();
+		json_object_set_new(getArgs, "id", json_integer(id));
+		return simpleDocCall(doc, "subpatches.get", getArgs);
+	}
+	if (name == "rack_move_modules_to_subpatch") {
+		json_t* a = json_object();
+		copyArg(a, args, "moduleIds");
+		json_object_set_new(a, "subpatchId", json_integer(jsonInt(args, "subpatchId", 0)));
+		return simpleDocCall(doc, "subpatches.moveModules", a);
+	}
+	if (name == "rack_list_virtual_ports") {
+		json_t* a = json_object();
+		if (args && json_object_get(args, "subpatchId"))
+			copyArg(a, args, "subpatchId");
+		return simpleDocCall(doc, "virtualPorts.list", a);
+	}
+	if (name == "rack_add_virtual_port") {
+		json_t* a = json_object();
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "moduleId");
+		copyArg(a, args, "port");
+		if (args && json_object_get(args, "isInput"))
+			copyArg(a, args, "isInput");
+		else
+			json_object_set_new(a, "isInput", json_boolean(true));
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "virtualPorts.add", a);
+	}
+	if (name == "rack_remove_virtual_port") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "virtualPortId", -1)));
+		return simpleDocCall(doc, "virtualPorts.remove", a);
+	}
+	if (name == "rack_rename_virtual_port") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "virtualPortId", -1)));
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "virtualPorts.rename", a);
+	}
+	if (name == "rack_add_virtual_port_target" || name == "rack_remove_virtual_port_target") {
+		json_t* a = json_object();
+		json_object_set_new(a, "virtualPortId", json_integer(jsonInt(args, "virtualPortId", -1)));
+		copyArg(a, args, "moduleId");
+		copyArg(a, args, "port");
+		return simpleDocCall(doc, name == "rack_add_virtual_port_target" ? "virtualPorts.addTarget" : "virtualPorts.removeTarget", a);
+	}
+	if (name == "rack_set_panel") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		copyArg(a, args, "script");
+		copyArg(a, args, "source");
+		copyArg(a, args, "name");
+		copyArg(a, args, "hp");
+		return simpleDocCall(doc, "subpatches.setPanel", a);
+	}
+	if (name == "rack_get_panel") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		return simpleDocCall(doc, "subpatches.getPanel", a);
+	}
+	if (name == "rack_clear_panel") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		return simpleDocCall(doc, "subpatches.clearPanel", a);
+	}
+	if (name == "rack_set_panel_value") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		copyArg(a, args, "name");
+		copyArg(a, args, "value");
+		return simpleDocCall(doc, "subpatches.setPanelValue", a);
+	}
+	if (name == "rack_get_panel_value") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "subpatches.getPanelValue", a);
+	}
+	if (name == "rack_set_panel_hp") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "subpatchId", -1)));
+		copyArg(a, args, "hp");
+		return simpleDocCall(doc, "subpatches.setPanelHp", a);
+	}
+	if (name == "rack_reload_panels") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "subpatches.reloadPanels", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_list_scripts") {
+		json_t* out = json_object();
+		json_t* a = json_object();
+		std::string err;
+		json_t* list = callDocument(doc, "scripts.list", a, &err);
+		if (list)
+			json_object_set_new(out, "scripts", list);
+		else
+			json_object_set_new(out, "scriptsError", json_string(err.c_str()));
+		json_t* attached = callDocument(doc, "scripts.listAttached", a, &err);
+		json_decref(a);
+		if (attached)
+			json_object_set_new(out, "attached", attached);
+		else
+			json_object_set_new(out, "attachedError", json_string(err.c_str()));
+		return toolPayload(out);
+	}
+	if (name == "rack_read_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "builtin");
+		return simpleDocCall(doc, "scripts.read", a);
+	}
+	if (name == "rack_write_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "source");
+		return simpleDocCall(doc, "scripts.write", a);
+	}
+	if (name == "rack_delete_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "scripts.remove", a);
+	}
+	if (name == "rack_rename_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "oldName", "old");
+		copyArg(a, args, "newName", "name");
+		return simpleDocCall(doc, "scripts.rename", a);
+	}
+	if (name == "rack_copy_example_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "scripts.copyExample", a);
+	}
+	if (name == "rack_list_attached_scripts") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "scripts.listAttached", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_attach_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "autorun");
+		return simpleDocCall(doc, "scripts.attach", a);
+	}
+	if (name == "rack_detach_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		return simpleDocCall(doc, "scripts.detach", a);
+	}
+	if (name == "rack_list_script_api") {
+		if (!doc)
+			return toolError("No active document");
+		json_t* manifest = doc->apiManifest();
+		if (!manifest)
+			return toolError("Script runtime unavailable");
+		std::string query = jsonStr(args, "query", "");
+		std::string category = jsonStr(args, "category", "");
+		std::string q = string::lowercase(query);
+		std::string cat = string::lowercase(category);
+		int64_t limit = jsonInt(args, "limit", 200);
+		if (limit < 1)
+			limit = 1;
+		if (limit > 1000)
+			limit = 1000;
+		json_t* out = json_array();
+		if (json_is_array(manifest)) {
+			size_t n = json_array_size(manifest);
+			for (size_t i = 0; i < n && (int64_t) json_array_size(out) < limit; i++) {
+				json_t* e = json_array_get(manifest, i);
+				if (!e || !json_is_object(e))
+					continue;
+				if (!cat.empty() && string::lowercase(jsonStr(e, "category", "")) != cat)
+					continue;
+				if (!q.empty()) {
+					std::string hay = string::lowercase(std::string(jsonStr(e, "name", "")) + " " +
+					                                    jsonStr(e, "signature", "") + " " + jsonStr(e, "description", "") + " " +
+					                                    jsonStr(e, "category", ""));
+					if (hay.find(q) == std::string::npos)
+						continue;
+				}
+				json_array_append_new(out, json_incref(e));
+			}
+		}
+		json_decref(manifest);
+		return toolPayload(out);
+	}
+	if (name == "rack_run_script") {
+		if (!doc)
+			return toolError("No active document");
+		std::string source = jsonStr(args, "source", "");
+		if (source.empty())
+			return toolError("source is required");
+		std::string filename = jsonStr(args, "filename", "mcp");
+		std::string mode = jsonStr(args, "mode", "console");
+		if (mode != "console" && mode != "script")
+			return toolError("mode must be 'console' or 'script'");
+		bool privileged = jsonBool(args, "privileged", false);
+		int timeoutMs = (int) jsonInt(args, "timeoutMs", 1500);
+		timeoutMs = (int) math::clamp((float) timeoutMs, 50.f, 10000.f);
+		std::string out, err;
+		bool ok = doc->runScript(source, filename, mode, privileged, &out, &err, timeoutMs);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "ok", json_boolean(ok));
+		json_object_set_new(payload, "output", json_stringn(out.data(), out.size()));
+		json_object_set_new(payload, "error", json_string(err.c_str()));
+		return toolPayload(payload, !ok);
+	}
+	if (name == "rack_save_patch") {
+		if (!doc)
+			return toolError("No active document");
+		std::string path = jsonStr(args, "path", "");
+		std::string err;
+		if (!doc->savePatch(path, &err))
+			return toolError(err);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "saved", json_boolean(true));
+		json_object_set_new(payload, "path", json_string(path.c_str()));
+		return toolPayload(payload);
+	}
+	if (name == "rack_load_patch") {
+		if (!doc)
+			return toolError("No active document");
+		std::string path = jsonStr(args, "path", "");
+		std::string err;
+		if (!doc->loadPatch(path, &err))
+			return toolError(err);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "loaded", json_boolean(true));
+		json_object_set_new(payload, "path", json_string(path.c_str()));
+		return toolPayload(payload);
+	}
+	if (name == "rack_undo" || name == "rack_redo") {
+		if (!APP || !APP->history)
+			return toolError("No history state");
+		if (name == "rack_undo")
+			APP->history->undo();
+		else
+			APP->history->redo();
+		json_t* payload = json_object();
+		json_object_set_new(payload, "undoName", json_string(APP->history->getUndoName().c_str()));
+		json_object_set_new(payload, "redoName", json_string(APP->history->getRedoName().c_str()));
+		return toolPayload(payload);
+	}
+	return NULL;
+}
+
+
+////////////////////
+// MCP JSON-RPC protocol
+////////////////////
+
+
+static json_t* rpcResult(json_t* id, json_t* resultJ) {
+	json_t* resp = json_object();
+	json_object_set_new(resp, "jsonrpc", json_string("2.0"));
+	if (id)
+		json_object_set_new(resp, "id", json_incref(id));
+	else
+		json_object_set_new(resp, "id", json_null());
+	json_object_set_new(resp, "result", resultJ ? resultJ : json_null());
+	return resp;
+}
+
+
+static json_t* rpcError(json_t* id, int code, const std::string& message, const std::string& data = "") {
+	json_t* resp = json_object();
+	json_object_set_new(resp, "jsonrpc", json_string("2.0"));
+	if (id)
+		json_object_set_new(resp, "id", json_incref(id));
+	else
+		json_object_set_new(resp, "id", json_null());
+	json_t* err = json_object();
+	json_object_set_new(err, "code", json_integer(code));
+	json_object_set_new(err, "message", json_string(message.c_str()));
+	if (!data.empty())
+		json_object_set_new(err, "data", json_string(data.c_str()));
+	json_object_set_new(resp, "error", err);
+	return resp;
+}
+
+
+static json_t* buildToolsList() {
+	json_t* arr = json_array();
+	for (const ToolSpec& spec : kTools) {
+		json_t* tool = json_object();
+		json_object_set_new(tool, "name", json_string(spec.name));
+		json_object_set_new(tool, "title", json_string(spec.title));
+		json_object_set_new(tool, "description", json_string(spec.description));
+		json_t* schema = parseJsonText(spec.schema);
+		if (!schema) {
+			schema = json_object();
+			json_object_set_new(schema, "type", json_string("object"));
+		}
+		json_object_set_new(tool, "inputSchema", schema);
+		json_t* annotations = json_object();
+		json_object_set_new(annotations, "readOnlyHint", json_boolean(spec.readOnly));
+		json_object_set_new(annotations, "destructiveHint", json_boolean(spec.destructive));
+		json_object_set_new(annotations, "idempotentHint", json_boolean(spec.readOnly));
+		json_object_set_new(tool, "annotations", annotations);
+		json_array_append_new(arr, tool);
+	}
+	return arr;
+}
+
+
+static json_t* buildResourcesList() {
+	json_t* arr = json_array();
+	auto add = [&](const char* uri, const char* name, const char* desc, const char* mime) {
+		json_t* r = json_object();
+		json_object_set_new(r, "uri", json_string(uri));
+		json_object_set_new(r, "name", json_string(name));
+		json_object_set_new(r, "description", json_string(desc));
+		json_object_set_new(r, "mimeType", json_string(mime));
+		json_array_append_new(arr, r);
+	};
+	add("rack://patch", "Current patch", "Complete document snapshot as JSON", "application/json");
+	add("rack://api", "AngelScript API", "Scripting API manifest as JSON", "application/json");
+	add("rack://scripts", "Scripts", "User scripts, examples and attached scripts", "application/json");
+	add("rack://guide", "Rack MCP guide", "Workflow and safety guide for agents", "text/markdown");
+	add("rack://status", "MCP status", "Server endpoint and discovery information", "application/json");
+	return arr;
+}
+
+
+static json_t* buildPromptsList() {
+	json_t* arr = json_array();
+	auto add = [&](const char* name, const char* desc, const char* argName, const char* argDesc) {
+		json_t* p = json_object();
+		json_object_set_new(p, "name", json_string(name));
+		json_object_set_new(p, "description", json_string(desc));
+		json_t* args = json_array();
+		json_t* a = json_object();
+		json_object_set_new(a, "name", json_string(argName));
+		json_object_set_new(a, "description", json_string(argDesc));
+		json_object_set_new(a, "required", json_boolean(true));
+		json_array_append_new(args, a);
+		json_object_set_new(p, "arguments", args);
+		json_array_append_new(arr, p);
+	};
+	add("rack_build_patch", "Plan and build a Rack patch from a musical/technical goal using the live document tools.", "goal", "What patch, sound or behavior to build");
+	add("rack_debug_patch", "Inspect a live patch, diagnose problems and propose/apply fixes.", "problem", "Symptom or question to investigate");
+	return arr;
+}
+
+
+////////////////////
+// Server internals
+////////////////////
+
+
+struct UiJob {
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool done = false;
+	bool hasResponse = true;
+	std::string response;
+	json_t* request = NULL;
+	std::string rawLine;
+};
+
+
+struct McpServer::Internal {
+	Document* document = NULL;
+
+	// Listener / connection state (network thread side)
+	std::thread listenerThread;
+	std::vector<std::thread> connectionThreads;
+	std::mutex connectionMutex;
+	std::vector<McpSocket> activeSockets;
+	std::atomic<bool> stop{false};
+	std::atomic<bool> running{false};
+	McpSocket listenSocket = kInvalidMcpSocket;
+	int port = 0;
+	int lastTriedPort = 0;
+	int lastWantedPort = -1;
+	std::string token;
+	std::string discoveryPath;
+	std::string lastPatchPath;
+	std::string lastError;
+	std::mutex errorMutex;
+	std::atomic<int> connectionCount{0};
+	std::atomic<uint64_t> requestCount{0};
+
+	// UI job queue
+	std::mutex queueMutex;
+	std::vector<std::shared_ptr<UiJob>> jobs;
+
+	// Server-side config cache
+	bool configInitialized = false;
+	bool desiredEnabled = false;
+	int desiredPort = 0;
+	bool restartRequested = false;
+
+	~Internal() {
+		stopServer();
+	}
+
+	void setError(const std::string& err) {
+		std::lock_guard<std::mutex> lock(errorMutex);
+		lastError = err;
+	}
+
+	std::string getError() {
+		std::lock_guard<std::mutex> lock(errorMutex);
+		return lastError;
+	}
+
+	void ensureToken() {
+		if (!token.empty())
+			return;
+		std::random_device rd;
+		std::mt19937_64 gen(((uint64_t) rd() << 32) ^ (uint64_t) rd() ^ (uint64_t) system::getTime());
+		char buf[33];
+		for (int i = 0; i < 4; i++) {
+			uint64_t v = gen();
+			std::snprintf(buf + i * 8, 9, "%08x", (unsigned int) (v & 0xffffffffULL));
+		}
+		buf[32] = 0;
+		token = buf;
+	}
+
+	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag) {
+		while (!stopFlag->load()) {
+			size_t nl = buffer->find('\n');
+			if (nl != std::string::npos) {
+				std::string line = buffer->substr(0, nl);
+				buffer->erase(0, nl + 1);
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				return line;
+			}
+			char tmp[4096];
+			int n = (int) recv(s, tmp, sizeof(tmp), 0);
+			if (n > 0) {
+				buffer->append(tmp, n);
+				if (buffer->size() > 32u * 1024u * 1024u)
+					return "";
+				continue;
+			}
+			if (n == 0)
+				return "";
+#if defined ARCH_WIN
+			int err = WSAGetLastError();
+			if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK)
+				continue;
+#else
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+				continue;
+#endif
+			return "";
+		}
+		return "";
+	}
+
+	static bool sendAll(McpSocket s, const std::string& data) {
+		size_t offset = 0;
+		while (offset < data.size()) {
+#if defined ARCH_LIN
+			int flags = MSG_NOSIGNAL;
+#else
+			int flags = 0;
+#endif
+			int n = (int) send(s, data.data() + offset, (int) std::min<size_t>(data.size() - offset, 1 << 20), flags);
+			if (n <= 0) {
+#if defined ARCH_WIN
+				if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+#else
+				if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+#endif
+				return false;
+			}
+			offset += (size_t) n;
+		}
+		return true;
+	}
+
+	static void setupClientSocket(McpSocket s) {
+#if defined ARCH_MAC
+		int one = 1;
+		setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+#if defined ARCH_WIN
+		DWORD timeout = 200;
+		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*) &timeout, sizeof(timeout));
+#else
+		struct timeval tv;
+		tv.tv_sec = 0;
+		tv.tv_usec = 200000;
+		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+	}
+
+	void connectionLoop(McpSocket sock) {
+		connectionCount.fetch_add(1);
+		setupClientSocket(sock);
+		std::string buffer;
+		bool authed = false;
+		while (!stop.load()) {
+			std::string line = readLineFromSocket(sock, &buffer, &stop);
+			if (line.empty())
+				break;
+			if (!authed) {
+				json_t* auth = parseJsonText(line.c_str());
+				bool ok = false;
+				if (auth && json_is_object(auth)) {
+					std::string t = jsonStr(auth, "rackAuth", "");
+					ok = !token.empty() && t == token;
+				}
+				if (auth)
+					json_decref(auth);
+				if (!ok) {
+					sendAll(sock, "{\"rackAuth\":\"denied\"}\n");
+					break;
+				}
+				authed = true;
+				if (!sendAll(sock, "{\"rackAuth\":\"ok\"}\n"))
+					break;
+				continue;
+			}
+			requestCount.fetch_add(1, std::memory_order_relaxed);
+			json_t* req = parseJsonText(line.c_str());
+			if (!req) {
+				std::string err = dumpJson(rpcError(NULL, -32700, "Parse error"), JSON_COMPACT) + "\n";
+				if (!sendAll(sock, err))
+					break;
+				continue;
+			}
+			bool expectResponse = false;
+			if (json_is_object(req))
+				expectResponse = json_object_get(req, "id") != NULL;
+			else if (json_is_array(req)) {
+				// JSON-RPC batch: respond if at least one item has an id.
+				size_t n = json_array_size(req);
+				for (size_t i = 0; i < n && !expectResponse; i++) {
+					json_t* item = json_array_get(req, i);
+					if (item && json_is_object(item) && json_object_get(item, "id"))
+						expectResponse = true;
+				}
+			}
+			std::shared_ptr<UiJob> job(new UiJob());
+			job->request = req;
+			job->hasResponse = expectResponse;
+			{
+				std::lock_guard<std::mutex> lock(queueMutex);
+				jobs.push_back(job);
+			}
+			if (!expectResponse)
+				continue;
+			std::unique_lock<std::mutex> jl(job->mutex);
+			job->cv.wait(jl, [&]() { return job->done || stop.load(); });
+			if (!job->done)
+				break;
+			std::string out = job->response;
+			if (out.empty())
+				out = dumpJson(rpcError(NULL, -32603, "Internal error"), JSON_COMPACT);
+			out += "\n";
+			if (!sendAll(sock, out))
+				break;
+		}
+		std::lock_guard<std::mutex> lock(connectionMutex);
+		for (auto it = activeSockets.begin(); it != activeSockets.end(); ++it) {
+			if (*it == sock) {
+				activeSockets.erase(it);
+				break;
+			}
+		}
+		mcpCloseSocket(sock);
+		connectionCount.fetch_sub(1);
+	}
+
+	void listenerLoop() {
+		while (!stop.load()) {
+#if defined ARCH_WIN
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(listenSocket, &rfds);
+			struct timeval tv;
+			tv.tv_sec = 0;
+			tv.tv_usec = 200000;
+			int sel = select(0, &rfds, NULL, NULL, &tv);
+#else
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(listenSocket, &rfds);
+			struct timeval tv;
+			tv.tv_sec = 0;
+			tv.tv_usec = 200000;
+			int sel = select(listenSocket + 1, &rfds, NULL, NULL, &tv);
+#endif
+			if (stop.load())
+				break;
+			if (sel <= 0)
+				continue;
+			struct sockaddr_in clientAddr;
+			socklen_t clientLen = sizeof(clientAddr);
+			McpSocket client = accept(listenSocket, (struct sockaddr*) &clientAddr, &clientLen);
+			if (client == kInvalidMcpSocket)
+				continue;
+			{
+				std::lock_guard<std::mutex> lock(connectionMutex);
+				activeSockets.push_back(client);
+				connectionThreads.emplace_back([this, client]() { connectionLoop(client); });
+			}
+		}
+	}
+
+	static McpSocket bindLoopback(int wantedPort, int* actualPortOut) {
+#if defined ARCH_WIN
+		static bool wsaInitialized = false;
+		if (!wsaInitialized) {
+			WSADATA data;
+			WSAStartup(MAKEWORD(2, 2), &data);
+			wsaInitialized = true;
+		}
+#endif
+		int first = wantedPort > 0 ? wantedPort : 0;
+		int attempts = wantedPort > 0 ? 32 : 1;
+		for (int i = 0; i < attempts; i++) {
+			int p = first == 0 ? 0 : first + i;
+			McpSocket s = socket(AF_INET, SOCK_STREAM, 0);
+			if (s == kInvalidMcpSocket)
+				return kInvalidMcpSocket;
+			int one = 1;
+			setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*) &one, sizeof(one));
+			struct sockaddr_in addr;
+			std::memset(&addr, 0, sizeof(addr));
+			addr.sin_family = AF_INET;
+			addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			addr.sin_port = htons((uint16_t) p);
+			if (bind(s, (struct sockaddr*) &addr, sizeof(addr)) != 0) {
+				mcpCloseSocket(s);
+				continue;
+			}
+			if (listen(s, 8) != 0) {
+				mcpCloseSocket(s);
+				continue;
+			}
+			struct sockaddr_in bound;
+			socklen_t boundLen = sizeof(bound);
+			if (getsockname(s, (struct sockaddr*) &bound, &boundLen) != 0) {
+				mcpCloseSocket(s);
+				continue;
+			}
+			*actualPortOut = (int) ntohs(bound.sin_port);
+			return s;
+		}
+		return kInvalidMcpSocket;
+	}
+
+	void stopServer() {
+		if (!running.load() && !listenerThread.joinable())
+			return;
+		stop.store(true);
+		{
+			std::lock_guard<std::mutex> lock(connectionMutex);
+			for (McpSocket s : activeSockets) {
+#if defined ARCH_WIN
+				shutdown(s, SD_BOTH);
+#else
+				shutdown(s, SHUT_RDWR);
+#endif
+			}
+		}
+		if (listenSocket != kInvalidMcpSocket) {
+#if defined ARCH_WIN
+			closesocket(listenSocket);
+#else
+			::close(listenSocket);
+#endif
+			listenSocket = kInvalidMcpSocket;
+		}
+		if (listenerThread.joinable())
+			listenerThread.join();
+		// Wake any connection threads waiting on UI jobs.
+		{
+			std::lock_guard<std::mutex> lock(queueMutex);
+			for (auto& job : jobs) {
+				if (!job || job->done)
+					continue;
+				std::lock_guard<std::mutex> jl(job->mutex);
+				job->hasResponse = true;
+				job->response = dumpJson(rpcError(job->request ? json_object_get(job->request, "id") : NULL, -32000, "Server stopping"), JSON_COMPACT);
+				job->done = true;
+				job->cv.notify_all();
+			}
+			jobs.clear();
+		}
+		std::vector<std::thread> threads;
+		{
+			std::lock_guard<std::mutex> lock(connectionMutex);
+			threads.swap(connectionThreads);
+		}
+		for (auto& t : threads) {
+			if (t.joinable())
+				t.join();
+		}
+		{
+			std::lock_guard<std::mutex> lock(queueMutex);
+			for (auto& job : jobs) {
+				if (job && job->request) {
+					json_decref(job->request);
+					job->request = NULL;
+				}
+			}
+			jobs.clear();
+		}
+		running.store(false);
+		port = 0;
+		removeDiscovery();
+	}
+
+	void writeDiscovery() {
+		if (!port)
+			return;
+		discoveryPath = asset::user("mcp.json");
+		json_t* root = json_object();
+		json_object_set_new(root, "version", json_integer(1));
+		json_object_set_new(root, "server", json_string(kMcpServerName));
+		json_object_set_new(root, "transport", json_string("tcp"));
+		json_object_set_new(root, "host", json_string("127.0.0.1"));
+		json_object_set_new(root, "port", json_integer(port));
+		json_object_set_new(root, "token", json_string(token.c_str()));
+		json_object_set_new(root, "pid", json_integer(mcpGetPid()));
+		if (APP && APP->patch)
+			json_object_set_new(root, "patchPath", json_string(APP->patch->path.c_str()));
+		json_object_set_new(root, "startedAt", json_string(string::formatTimeISO(system::getUnixTime()).c_str()));
+		std::string text = dumpJson(root);
+		json_decref(root);
+		std::string tmp = discoveryPath + ".tmp";
+		{
+			std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+			if (!out) {
+				setError("Could not write MCP discovery file: " + discoveryPath);
+				return;
+			}
+			out.write(text.data(), (std::streamsize) text.size());
+			if (!out.good()) {
+				setError("Could not write MCP discovery file: " + discoveryPath);
+				return;
+			}
+		}
+#if !defined ARCH_WIN
+		chmod(tmp.c_str(), S_IRUSR | S_IWUSR);
+#endif
+		std::remove(discoveryPath.c_str());
+		if (std::rename(tmp.c_str(), discoveryPath.c_str()) != 0)
+			setError("Could not publish MCP discovery file: " + discoveryPath);
+	}
+
+	void removeDiscovery() {
+		if (discoveryPath.empty())
+			return;
+		bool mine = false;
+		std::ifstream in(discoveryPath, std::ios::binary);
+		if (in) {
+			std::stringstream ss;
+			ss << in.rdbuf();
+			json_error_t error;
+			json_t* root = json_loads(ss.str().c_str(), 0, &error);
+			if (root && json_is_object(root))
+				mine = jsonInt(root, "pid", -1) == mcpGetPid();
+			if (root)
+				json_decref(root);
+		}
+		if (mine)
+			std::remove(discoveryPath.c_str());
+	}
+
+	bool startServer(int wantedPort) {
+		stopServer();
+		stop.store(false);
+		ensureToken();
+		int actual = 0;
+		McpSocket s = bindLoopback(wantedPort, &actual);
+		if (s == kInvalidMcpSocket) {
+			setError(string::f("Could not bind MCP server on 127.0.0.1:%d", wantedPort));
+			return false;
+		}
+		listenSocket = s;
+		port = actual;
+		lastTriedPort = wantedPort;
+		setError("");
+		running.store(true);
+		listenerThread = std::thread([this]() { listenerLoop(); });
+		writeDiscovery();
+		INFO("Rack MCP server listening on 127.0.0.1:%d (discovery: %s)", port, discoveryPath.c_str());
+		return true;
+	}
+
+	bool computeDesired(bool* enabledOut, int* portOut) {
+		const char* envEnabled = std::getenv("RACK_MCP");
+		const char* envPort = std::getenv("RACK_MCP_PORT");
+		bool enabled = settings::mcpEnabled;
+		int wantedPort = settings::mcpPort;
+		if (envEnabled && *envEnabled) {
+			std::string v = string::lowercase(envEnabled);
+			if (v == "0" || v == "false" || v == "off" || v == "no")
+				enabled = false;
+			else if (v == "1" || v == "true" || v == "on" || v == "yes")
+				enabled = true;
+		}
+		if (envPort && *envPort) {
+			int p = std::atoi(envPort);
+			if (p >= 0 && p <= 65535) {
+				wantedPort = p;
+				enabled = true;
+				if (envEnabled && (std::string(envEnabled) == "0" || string::lowercase(envEnabled) == "false" || string::lowercase(envEnabled) == "off"))
+					enabled = false;
+			}
+		}
+		if (wantedPort < 0 || wantedPort > 65535)
+			wantedPort = 0;
+		*enabledOut = enabled;
+		*portOut = wantedPort;
+		return true;
+	}
+
+	// MCP method dispatch on UI thread. Returns true if a response object was produced.
+	bool processSingle(json_t* req, json_t** responseOut) {
+		if (responseOut)
+			*responseOut = NULL;
+		if (!req || !json_is_object(req)) {
+			if (responseOut)
+				*responseOut = rpcError(NULL, -32600, "Invalid Request");
+			return true;
+		}
+		json_t* id = json_object_get(req, "id");
+		const char* method = jsonStr(req, "method", NULL);
+		json_t* params = json_object_get(req, "params");
+		if (!method) {
+			if (!id)
+				return false;
+			if (responseOut)
+				*responseOut = rpcError(id, -32600, "Invalid Request");
+			return true;
+		}
+		auto requireParams = [&]() -> bool {
+			return params && json_is_object(params);
+		};
+		if (std::strcmp(method, "notifications/initialized") == 0 ||
+		    std::strcmp(method, "notifications/cancelled") == 0 ||
+		    std::strcmp(method, "initialized") == 0) {
+			return false;
+		}
+		if (std::strcmp(method, "initialize") == 0) {
+			std::string version = kMcpProtocolVersion;
+			if (requireParams()) {
+				const char* requested = jsonStr(params, "protocolVersion", "");
+				if (requested && *requested)
+					version = requested;
+			}
+			json_t* result = json_object();
+			json_object_set_new(result, "protocolVersion", json_string(version.c_str()));
+			json_t* caps = json_object();
+			json_t* toolsCap = json_object();
+			json_object_set_new(toolsCap, "listChanged", json_boolean(false));
+			json_object_set_new(caps, "tools", toolsCap);
+			json_t* resourcesCap = json_object();
+			json_object_set_new(resourcesCap, "subscribe", json_boolean(false));
+			json_object_set_new(resourcesCap, "listChanged", json_boolean(false));
+			json_object_set_new(caps, "resources", resourcesCap);
+			json_t* promptsCap = json_object();
+			json_object_set_new(promptsCap, "listChanged", json_boolean(false));
+			json_object_set_new(caps, "prompts", promptsCap);
+			json_t* loggingCap = json_object();
+			json_object_set_new(caps, "logging", loggingCap);
+			json_object_set_new(result, "capabilities", caps);
+			json_t* info = json_object();
+			json_object_set_new(info, "name", json_string(kMcpServerName));
+			json_object_set_new(info, "version", json_string(APP_VERSION.c_str()));
+			json_object_set_new(result, "serverInfo", info);
+			json_object_set_new(result, "instructions", json_string(kGuideText));
+			if (responseOut && id)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "ping") == 0) {
+			if (responseOut && id)
+				*responseOut = rpcResult(id, json_object());
+			return id != NULL;
+		}
+		if (std::strcmp(method, "tools/list") == 0) {
+			json_t* result = json_object();
+			json_object_set_new(result, "tools", buildToolsList());
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "tools/call") == 0) {
+			if (!requireParams() || !json_object_get(params, "name")) {
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32602, "Invalid params: name required");
+				return id != NULL;
+			}
+			std::string toolName = jsonStr(params, "name", "");
+			json_t* args = json_object_get(params, "arguments");
+			json_t* result = callTool(document, toolName, args);
+			if (!result) {
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32602, "Unknown tool: " + toolName);
+				return id != NULL;
+			}
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "resources/list") == 0) {
+			json_t* result = json_object();
+			json_object_set_new(result, "resources", buildResourcesList());
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "resources/templates/list") == 0) {
+			json_t* result = json_object();
+			json_t* arr = json_array();
+			json_t* t = json_object();
+			json_object_set_new(t, "uriTemplate", json_string("rack://script/{name}"));
+			json_object_set_new(t, "name", json_string("Script source"));
+			json_object_set_new(t, "description", json_string("Read a user or example AngelScript file"));
+			json_object_set_new(t, "mimeType", json_string("text/plain"));
+			json_array_append_new(arr, t);
+			json_object_set_new(result, "resourceTemplates", arr);
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "resources/read") == 0) {
+			if (!requireParams() || !json_object_get(params, "uri")) {
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32602, "Invalid params: uri required");
+				return id != NULL;
+			}
+			std::string uri = jsonStr(params, "uri", "");
+			json_t* contents = json_array();
+			json_t* content = json_object();
+			json_object_set_new(content, "uri", json_string(uri.c_str()));
+			bool found = true;
+			if (uri == "rack://patch") {
+				json_object_set_new(content, "mimeType", json_string("application/json"));
+				json_t* snap = buildDocumentSnapshot(document);
+				json_object_set_new(content, "text", json_string(dumpJson(snap).c_str()));
+				json_decref(snap);
+			}
+			else if (uri == "rack://api") {
+				json_object_set_new(content, "mimeType", json_string("application/json"));
+				json_t* manifest = document ? document->apiManifest() : NULL;
+				json_object_set_new(content, "text", json_string(dumpJson(manifest).c_str()));
+				if (manifest)
+					json_decref(manifest);
+			}
+			else if (uri == "rack://scripts") {
+				json_object_set_new(content, "mimeType", json_string("application/json"));
+				json_t* list = scriptrepo::list();
+				json_object_set_new(content, "text", json_string(dumpJson(list).c_str()));
+				json_decref(list);
+			}
+			else if (uri == "rack://guide") {
+				json_object_set_new(content, "mimeType", json_string("text/markdown"));
+				json_object_set_new(content, "text", json_string(kGuideText));
+			}
+			else if (uri == "rack://status") {
+				json_object_set_new(content, "mimeType", json_string("application/json"));
+				json_t* st = json_object();
+				json_object_set_new(st, "running", json_boolean(running.load()));
+				json_object_set_new(st, "port", json_integer(port));
+				json_object_set_new(st, "host", json_string("127.0.0.1"));
+				json_object_set_new(st, "pid", json_integer(mcpGetPid()));
+				json_object_set_new(st, "discoveryPath", json_string(discoveryPath.c_str()));
+				json_object_set_new(st, "patchPath", json_string((APP && APP->patch) ? APP->patch->path.c_str() : ""));
+				json_object_set_new(content, "text", json_string(dumpJson(st).c_str()));
+				json_decref(st);
+			}
+			else if (string::startsWith(uri, "rack://script/")) {
+				std::string name = uri.substr(std::strlen("rack://script/"));
+				std::string source, err;
+				bool ok = scriptrepo::read(name, &source, false, &err);
+				if (!ok)
+					ok = scriptrepo::read(name, &source, true, &err);
+				if (ok) {
+					json_object_set_new(content, "mimeType", json_string("text/plain"));
+					json_object_set_new(content, "text", json_stringn(source.data(), source.size()));
+				}
+				else {
+					found = false;
+				}
+			}
+			else {
+				found = false;
+			}
+			if (!found) {
+				json_decref(content);
+				json_decref(contents);
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32002, "Resource not found: " + uri);
+				return id != NULL;
+			}
+			json_array_append_new(contents, content);
+			json_t* result = json_object();
+			json_object_set_new(result, "contents", contents);
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "prompts/list") == 0) {
+			json_t* result = json_object();
+			json_object_set_new(result, "prompts", buildPromptsList());
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "prompts/get") == 0) {
+			if (!requireParams() || !json_object_get(params, "name")) {
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32602, "Invalid params: name required");
+				return id != NULL;
+			}
+			std::string prompt = jsonStr(params, "name", "");
+			json_t* promptArgs = json_object_get(params, "arguments");
+			json_t* result = json_object();
+			json_t* messages = json_array();
+			if (prompt == "rack_build_patch" || prompt == "rack_debug_patch") {
+				std::string goal = jsonStr(promptArgs, prompt == "rack_build_patch" ? "goal" : "problem", "");
+				std::string text;
+				if (prompt == "rack_build_patch") {
+					text = "Build this Rack patch in the live document: " + goal + "\n\n"
+					       "Use the Rack MCP tools. Start with rack_get_patch, then search models with rack_list_models/rack_resolve_model, "
+					       "add modules with rack_add_module, route with rack_connect, set controls with rack_set_param, and verify with rack_get_patch. "
+					       "For procedural tasks use rack_run_script and read resource rack://api for AngelScript types/methods. "
+					       "Prefer small undoable steps and save with rack_save_patch if requested.";
+				}
+				else {
+					text = "Diagnose this Rack patch problem: " + goal + "\n\n"
+					       "Inspect the live document with rack_get_patch and rack_get_module, check parameters/cables/subpatches/panels/scripts, "
+					       "then propose and apply minimal fixes using the Rack MCP tools. Verify results with rack_get_patch and report what changed.";
+				}
+				json_object_set_new(result, "description", json_string(prompt == "rack_build_patch" ? "Build a Rack patch from a goal" : "Diagnose and fix a Rack patch"));
+				json_t* msg = json_object();
+				json_object_set_new(msg, "role", json_string("user"));
+				json_t* content = json_object();
+				json_object_set_new(content, "type", json_string("text"));
+				json_object_set_new(content, "text", json_string(text.c_str()));
+				json_object_set_new(msg, "content", content);
+				json_array_append_new(messages, msg);
+			}
+			else {
+				json_decref(messages);
+				json_decref(result);
+				if (id && responseOut)
+					*responseOut = rpcError(id, -32602, "Unknown prompt: " + prompt);
+				return id != NULL;
+			}
+			json_object_set_new(result, "messages", messages);
+			if (id && responseOut)
+				*responseOut = rpcResult(id, result);
+			else
+				json_decref(result);
+			return id != NULL;
+		}
+		if (std::strcmp(method, "logging/setLevel") == 0) {
+			if (id && responseOut)
+				*responseOut = rpcResult(id, json_object());
+			return id != NULL;
+		}
+		if (!id)
+			return false;
+		if (responseOut)
+			*responseOut = rpcError(id, -32601, "Method not found: " + std::string(method));
+		return true;
+	}
+
+	bool processRequestLine(json_t* parsed, std::string* responseOut) {
+		if (!parsed) {
+			if (responseOut)
+				*responseOut = dumpJson(rpcError(NULL, -32700, "Parse error"), JSON_COMPACT);
+			return true;
+		}
+		if (json_is_array(parsed)) {
+			json_t* responses = json_array();
+			size_t n = json_array_size(parsed);
+			for (size_t i = 0; i < n; i++) {
+				json_t* req = json_array_get(parsed, i);
+				json_t* resp = NULL;
+				processSingle(req, &resp);
+				if (resp)
+					json_array_append_new(responses, resp);
+			}
+			if (json_array_size(responses) == 0) {
+				json_decref(responses);
+				return false;
+			}
+			if (responseOut)
+				*responseOut = dumpJson(responses, JSON_COMPACT);
+			json_decref(responses);
+			return true;
+		}
+		json_t* resp = NULL;
+		bool ok = processSingle(parsed, &resp);
+		if (!ok || !resp) {
+			if (resp)
+				json_decref(resp);
+			return false;
+		}
+		if (responseOut)
+			*responseOut = dumpJson(resp, JSON_COMPACT);
+		json_decref(resp);
+		return true;
+	}
+};
+
+
+McpServer::McpServer(Document* doc) {
+	internal = new Internal();
+	internal->document = doc;
+}
+
+
+McpServer::~McpServer() {
+	delete internal;
+}
+
+
+void McpServer::requestRestart() {
+	if (internal)
+		internal->restartRequested = true;
+}
+
+
+bool McpServer::running() const {
+	return internal && internal->running.load();
+}
+
+
+int McpServer::port() const {
+	return internal ? internal->port : 0;
+}
+
+
+std::string McpServer::discoveryPath() const {
+	return internal ? internal->discoveryPath : "";
+}
+
+
+json_t* McpServer::statusJson() const {
+	json_t* st = json_object();
+	if (!internal)
+		return st;
+	json_object_set_new(st, "enabled", json_boolean(internal->desiredEnabled));
+	json_object_set_new(st, "running", json_boolean(internal->running.load()));
+	json_object_set_new(st, "host", json_string("127.0.0.1"));
+	json_object_set_new(st, "port", json_integer(internal->port));
+	json_object_set_new(st, "token", json_string(internal->token.c_str()));
+	std::string dp = internal->discoveryPath;
+	if (dp.empty() && APP)
+		dp = asset::user("mcp.json");
+	json_object_set_new(st, "discoveryPath", json_string(dp.c_str()));
+	json_object_set_new(st, "pid", json_integer(mcpGetPid()));
+	json_object_set_new(st, "connections", json_integer(internal->connectionCount.load()));
+	json_object_set_new(st, "requests", json_integer((json_int_t) internal->requestCount.load()));
+	std::string err = internal->getError();
+	if (!err.empty())
+		json_object_set_new(st, "error", json_string(err.c_str()));
+	json_object_set_new(st, "patchPath", json_string((APP && APP->patch) ? APP->patch->path.c_str() : ""));
+	return st;
+}
+
+
+bool McpServer::handleRequestLine(const std::string& line, std::string* responseOut) {
+	if (!internal)
+		return false;
+	if (responseOut)
+		responseOut->clear();
+	json_t* parsed = parseJsonText(line.c_str());
+	bool ok = internal->processRequestLine(parsed, responseOut);
+	if (parsed)
+		json_decref(parsed);
+	return ok;
+}
+
+
+void McpServer::step() {
+	if (!internal)
+		return;
+	Internal& in = *internal;
+
+	// Sync desired config (settings + env).
+	bool enabled = false;
+	int wantedPort = 0;
+	in.computeDesired(&enabled, &wantedPort);
+	in.desiredEnabled = enabled;
+	in.desiredPort = wantedPort;
+	int wantFixedPort = wantedPort;
+	// Changing settings/env while running restarts only when needed.
+	if (in.restartRequested) {
+		in.restartRequested = false;
+		in.stopServer();
+		in.lastWantedPort = -1;
+	}
+	if (!enabled) {
+		if (in.running.load() || in.listenerThread.joinable())
+			in.stopServer();
+		return;
+	}
+	if (!in.running.load() || in.lastWantedPort != wantFixedPort) {
+		// Only restart when not running or the requested port changed since last start.
+		if (!in.running.load()) {
+			in.lastWantedPort = wantFixedPort;
+			if (!in.startServer(wantFixedPort))
+				WARN("Rack MCP: %s", in.getError().c_str());
+		}
+		else if (in.lastWantedPort != wantFixedPort) {
+			in.stopServer();
+			in.lastWantedPort = wantFixedPort;
+			if (!in.startServer(wantFixedPort))
+				WARN("Rack MCP: %s", in.getError().c_str());
+		}
+	}
+	if (!in.running.load())
+		return;
+
+	// Keep discovery file fresh if patch path changed.
+	std::string patchPath = (APP && APP->patch) ? APP->patch->path : "";
+	if (patchPath != in.lastPatchPath && !in.discoveryPath.empty()) {
+		in.lastPatchPath = patchPath;
+		in.writeDiscovery();
+	}
+
+	// Never execute document mutations while Rack owns a history transaction
+	// (e.g. user dragging a cable/knob); queue jobs for the next UI frame.
+	if (APP && APP->history && APP->history->isTransactionActive())
+		return;
+
+	std::vector<std::shared_ptr<UiJob>> pending;
+	{
+		std::lock_guard<std::mutex> lock(in.queueMutex);
+		pending.swap(in.jobs);
+	}
+	for (auto& job : pending) {
+		if (!job)
+			continue;
+		std::string response;
+		bool hasResponse = false;
+		bool isBatchWithIds = false;
+		if (job->request && json_is_array(job->request)) {
+			size_t n = json_array_size(job->request);
+			for (size_t i = 0; i < n && !isBatchWithIds; i++) {
+				json_t* item = json_array_get(job->request, i);
+				if (item && json_is_object(item) && json_object_get(item, "id"))
+					isBatchWithIds = true;
+			}
+			hasResponse = isBatchWithIds;
+		}
+		else if (job->request && json_is_object(job->request)) {
+			hasResponse = json_object_get(job->request, "id") != NULL;
+		}
+		// processRequestLine already builds responses for requests and skips notifications.
+		bool produced = in.processRequestLine(job->request, &response);
+		if (!produced)
+			hasResponse = false;
+		if (job->request)
+			json_decref(job->request);
+		job->request = NULL;
+		{
+			std::lock_guard<std::mutex> jl(job->mutex);
+			job->hasResponse = hasResponse;
+			job->response = response;
+			job->done = true;
+		}
+		job->cv.notify_all();
+	}
+}
+
+
+} // namespace doc
+} // namespace app
+} // namespace rack

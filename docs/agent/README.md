@@ -1,0 +1,98 @@
+# Rack agent documentation
+
+Agent-facing documentation for driving a live Rack 2.6.6 document through
+MCP, the in-process AngelScript API, and custom group panels.
+
+| Document | What it covers |
+| --- | --- |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 56 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (426 entries, 18 categories), runtime limits, callbacks |
+| [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
+| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, Canvas drawing, events, persistence, debug |
+| [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
+
+Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
+
+- `hello.as` — model search and printing.
+- `inspect_patch.as` — list modules/parameters.
+- `build_voice.as` — add Core modules and place them in the Nodal view.
+- `on_tick.as` — attached patch event script (`onTick`, enable Autorun).
+- `custom_panel.as` — complete custom panel with macros, bindings, Canvas,
+  mouse/wheel/key/text callbacks.
+
+## Quick start for agents
+
+1. **Start Rack** (standalone or VST3 in a DAW). The MCP server is enabled by
+   default on `127.0.0.1:37492` (auto-increments if busy); discovery is
+   `<Rack user dir>/mcp.json` (macOS default
+   `~/Library/Application Support/Rack2/mcp.json`), mode `0600`.
+2. **Connect** with an MCP client using the stdio bridge:
+
+   ```json
+   {
+     "mcpServers": {
+       "rack": {
+         "command": "/Volumes/T7/Applications/VCV Rack 2 Free.app/Contents/MacOS/rack-mcp"
+       }
+     }
+   }
+   ```
+
+   From a source build use `/path/to/Rack/rack-mcp` after `make rack-mcp`.
+   If Rack uses a custom `RACK_USER_DIR`, pass
+   `["--discovery", "/path/to/userdir/mcp.json"]`.
+
+3. **First calls**: `rack_get_patch`, then `rack_list_models` /
+   `rack_resolve_model`, `rack_add_module`, `rack_connect`,
+   `rack_set_param`, `rack_get_module`, `rack_save_patch`.
+4. **Procedural work**: `rack_run_script` with AngelScript; read
+   `rack://api` or [`scripting-api.md`](scripting-api.md) first. Errors and
+   timeouts roll back the script's mutations.
+5. **Custom panels**: `rack_set_panel` then `rack_get_panel` to verify
+   `built:true`; see [`custom-panels.md`](custom-panels.md).
+
+## Enabling / controlling the MCP server
+
+- UI: **Settings → Modules → MCP server** toggle.
+- Console (Script panel): `:mcp`, `:mcp on`, `:mcp off`, `:mcp restart`.
+- Environment: `RACK_MCP=on|off`, `RACK_MCP_PORT=<port>` (forces a port and
+  enables the server).
+- MCP resource `rack://status` / tool `rack_get_patch` show live state.
+
+## Skills
+
+Installable skills live in [`skills/`](../../skills/):
+
+- `skills/rack-mcp/SKILL.md` — connect an MCP client, inspect and edit
+  patches, build/debug workflows, safety rules.
+- `skills/rack-scripting/SKILL.md` — write/run AngelScript against the
+  document model, API discovery, limits/rollback, examples.
+- `skills/rack-custom-panels/SKILL.md` — design and debug custom group
+  panels (components, bindings/macros, Canvas, events, persistence).
+
+They reference the full docs above and the `rack://api` / `rack_call` tools.
+Install them by symlinking into your agent skills directory:
+
+```sh
+ln -sfn "$PWD/skills/rack-mcp" ~/.agents/skills/rack-mcp
+ln -sfn "$PWD/skills/rack-scripting" ~/.agents/skills/rack-scripting
+ln -sfn "$PWD/skills/rack-custom-panels" ~/.agents/skills/rack-custom-panels
+# Claude Code (if it uses ~/.claude/skills on this machine)
+mkdir -p ~/.claude/skills
+ln -sfn "$PWD/skills/rack-mcp" ~/.claude/skills/rack-mcp
+ln -sfn "$PWD/skills/rack-scripting" ~/.claude/skills/rack-scripting
+ln -sfn "$PWD/skills/rack-custom-panels" ~/.claude/skills/rack-custom-panels
+```
+
+(Here the repository is `/Users/fabrizioduhem/Code/Rack`.)
+
+## Testing
+
+- `python3 adapters/mcp/smoke_test.py` — reproducible direct-TCP and bridge
+  smoke test against a running Rack instance (discovery auto-detected or
+  `--discovery PATH`; bridge binary `./rack-mcp` or `--bridge PATH`).
+- `python3 docs/agent/generate_script_api_reference.py` — regenerates and
+  validates the API reference (must report zero undescribed entries).
+- `make rack-mcp` — builds the stdio bridge.
+- Rack VST3 validation/smokes live in `adapters/vst3/` (`validator`,
+  `RackVST3Smoke`, `RackVST3EditorSmoke`).

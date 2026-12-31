@@ -2,6 +2,7 @@
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/PanelRuntime.hpp>
+#include <app/McpServer.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
@@ -80,6 +81,7 @@ static bool getBool(json_t* obj, const char* key, bool fallback = false) {
 struct Document::Internal {
 	ScriptRuntime* runtime = NULL;
 	panel::Manager* panels = NULL;
+	McpServer* mcp = NULL;
 	std::vector<ScriptAttachment> attached;
 	std::vector<std::string> eventMessages;
 	std::vector<std::string> pendingSaves;
@@ -93,10 +95,13 @@ Document::Document() {
 	internal = new Internal;
 	internal->runtime = new ScriptRuntime();
 	internal->panels = new panel::Manager(this);
+	internal->mcp = new McpServer(this);
 }
 
 
 Document::~Document() {
+	if (internal->mcp)
+		delete internal->mcp;
 	if (internal->panels)
 		delete internal->panels;
 	if (internal->runtime)
@@ -113,6 +118,8 @@ Document* get() {
 
 
 void Document::step() {
+	if (internal->mcp)
+		internal->mcp->step();
 	if (internal->panels)
 		internal->panels->step();
 	if (!internal->runtime)
@@ -208,6 +215,11 @@ ScriptRuntime* Document::scriptRuntime() {
 
 panel::Manager* Document::panels() {
 	return internal->panels;
+}
+
+
+McpServer* Document::mcpServer() {
+	return internal->mcp;
 }
 
 
