@@ -26,7 +26,8 @@ namespace app {
 
 
 static const int kMaxSourcesActive = 16;
-static const int kMaxSourcesAllocated = 64;
+static const int kMaxSourcesAllocated = 32;
+static const double kRetiredGraceSeconds = 0.25;
 static const size_t kRingFrames = 65536;
 static const size_t kRingMask = kRingFrames - 1;
 static const double kPi = 3.14159265358979323846;
@@ -248,6 +249,9 @@ struct AudioAnalysis::Impl {
 		int portId = 0;
 		AudioChannelMode mode = AudioChannelMode::Mono;
 		bool active = true;
+		double retiredAt = 0.0;
+		uint64_t retiredBlock = 0;
+		std::atomic<bool> workerBusy {false};
 
 		// Raw SPSC ring: interleaved L,R frames, preallocated.
 		std::vector<float> ring;
@@ -331,6 +335,7 @@ struct AudioAnalysis::Impl {
 	std::map<std::string, Source*> byName;
 
 	engine::Engine* engine = nullptr;
+	std::atomic<uint64_t> blockCounter {0};
 	std::thread workerThread;
 	std::atomic<bool> stop {false};
 	bool started = false;
@@ -343,6 +348,24 @@ struct AudioAnalysis::Impl {
 	}
 	~Impl() {
 		stopWorker();
+	}
+
+	void reapRetiredLocked() {
+		double now = system::getTime();
+		allSources.erase(std::remove_if(allSources.begin(), allSources.end(), [&](const std::unique_ptr<Source>& src) {
+			if (!src || src->active || src->workerBusy.load(std::memory_order_acquire))
+				return false;
+			if (src->retiredAt <= 0.0)
+				src->retiredAt = now;
+			// Two-stage safety: slots are cleared, worker is excluded by
+			// listMutex/workerBusy, and either an audio block completed after
+			// retirement or a 1 s fallback elapsed (engine stopped).
+			double elapsed = now - src->retiredAt;
+			if (elapsed < kRetiredGraceSeconds)
+				return false;
+			bool blockDone = blockCounter.load(std::memory_order_acquire) > src->retiredBlock;
+			return blockDone || elapsed >= 1.0;
+		}), allSources.end());
 	}
 
 	void ensureAttached() {
@@ -510,15 +533,16 @@ struct AudioAnalysis::Impl {
 		if (!src)
 			return;
 		SourceCfg cfg;
+		uint32_t version = 0;
 		{
 			std::lock_guard<std::mutex> lk(src->cfgMutex);
 			cfg = src->cfg;
+			version = src->configVersion.load(std::memory_order_acquire);
 		}
 		double sr = src->sampleRate.load(std::memory_order_relaxed);
 		if (!(sr > 1000.0))
 			sr = 48000.0;
 
-		uint32_t version = src->configVersion.load(std::memory_order_acquire);
 		if (src->worker.appliedVersion != version || src->worker.waveRing.empty() ||
 		    std::fabs(src->worker.appliedSampleRate - sr) > 0.5) {
 			resetWorker(*src, cfg, sr);
@@ -670,8 +694,10 @@ struct AudioAnalysis::Impl {
 		double now = system::getTime();
 		src->lastFrame.store(src->lastFrame.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
-		// Build snapshot every tick when new data arrived, or occasionally for state changes
+		// Build snapshot at most ~60 Hz when new data arrived, or occasionally for state changes
 		if (!newData && (now - src->lastPublishTime) < 0.05)
+			return;
+		if (src->lastPublishTime > 0.0 && (now - src->lastPublishTime) < 0.016)
 			return;
 
 		auto snap = std::make_shared<AudioSnapshot>();
@@ -836,8 +862,19 @@ struct AudioAnalysis::Impl {
 		while (!stop.load(std::memory_order_acquire)) {
 			for (int i = 0; i < kMaxSourcesActive; i++) {
 				Source* src = slots[i].load(std::memory_order_acquire);
-				if (src)
-					processSource(src);
+				if (!src)
+					continue;
+				{
+					// Mark busy under listMutex so reapRetiredLocked() cannot
+					// destroy this Source while the worker uses it.
+					std::lock_guard<std::mutex> lk(listMutex);
+					if (slots[i].load(std::memory_order_relaxed) != src)
+						continue;
+					if (src->workerBusy.exchange(true, std::memory_order_acq_rel))
+						continue;
+				}
+				processSource(src);
+				src->workerBusy.store(false, std::memory_order_release);
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(4));
 		}
@@ -893,6 +930,7 @@ bool AudioAnalysis::createOrGetSource(const std::string& name, int64_t moduleId,
 		return false;
 	}
 	std::lock_guard<std::mutex> lk(impl->listMutex);
+	impl->reapRetiredLocked();
 	auto it = impl->byName.find(name);
 	if (it != impl->byName.end()) {
 		Impl::Source* s = it->second;
@@ -953,21 +991,27 @@ bool AudioAnalysis::releaseSource(const std::string& name) {
 		}
 	}
 	src->active = false;
+	src->retiredAt = system::getTime();
+	src->retiredBlock = impl->blockCounter.load(std::memory_order_acquire);
 	return true;
 }
 
 
 void AudioAnalysis::clearSources() {
 	std::lock_guard<std::mutex> lk(impl->listMutex);
+	double now = system::getTime();
 	for (auto& kv : impl->byName) {
 		Impl::Source* src = kv.second;
 		src->active = false;
+		src->retiredAt = now;
+		src->retiredBlock = impl->blockCounter.load(std::memory_order_acquire);
 		for (int i = 0; i < kMaxSourcesActive; i++) {
 			if (impl->slots[i].load(std::memory_order_relaxed) == src)
 				impl->slots[i].store(nullptr, std::memory_order_release);
 		}
 	}
 	impl->byName.clear();
+	impl->reapRetiredLocked();
 }
 
 
@@ -1136,6 +1180,8 @@ void AudioAnalysis::captureAudioFrame(int64_t frame) {
 
 
 void AudioAnalysis::endAudioBlock() {
+	if (impl)
+		impl->blockCounter.fetch_add(1, std::memory_order_release);
 }
 
 

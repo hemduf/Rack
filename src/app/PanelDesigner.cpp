@@ -2479,6 +2479,66 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 	}
 
+	void openAudioSourcePicker(const std::string& compName) {
+		json_t* comp = componentByName(compName);
+		if (!comp || !design)
+			return;
+		std::string srcName = getStr(comp, "source");
+		int64_t curMod = 0;
+		int curPort = -1;
+		json_t* audioSources = json_object_get(design, "audioSources");
+		if (audioSources && json_is_array(audioSources)) {
+			size_t i; json_t* a;
+			json_array_foreach(audioSources, i, a) {
+				if (json_is_object(a) && getStr(a, "name") == srcName) {
+					curMod = (int64_t) getNum(a, "moduleId", 0.0);
+					curPort = (int) getNum(a, "portId", 0.0);
+					break;
+				}
+			}
+		}
+		std::string kind = getStr(comp, "kind");
+		std::string channelMode = kind == "stereometer" ? "stereo" : "mono";
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel("Audio source"));
+		if (!APP || !APP->scene || !APP->scene->rack) {
+			menu->addChild(createMenuItem("No modules", "", []() {}, true));
+			return;
+		}
+		bool any = false;
+		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
+			if (!mw || !mw->module)
+				continue;
+			engine::Module* m = mw->module;
+			std::string modName = m->model ? m->model->getFullName() : ("Module " + std::to_string((long long) m->id));
+			menu->addChild(createSubmenuItem(modName, "", [this, compName, srcName, channelMode, m, modName, curMod, curPort](ui::Menu* sub) {
+				for (int portId = 0; portId < (int) m->outputs.size(); portId++) {
+					std::string portName = (portId < (int) m->outputInfos.size() && m->outputInfos[portId])
+						? m->outputInfos[portId]->getName()
+						: ("Output " + std::to_string(portId));
+					bool selected = (curMod == m->id && curPort == portId);
+					sub->addChild(createMenuItem((selected ? "✓ " : "   ") + portName, "", [this, srcName, m, portId, portName, modName, channelMode]() {
+						json_t* args = json_object();
+						json_object_set_new(args, "name", json_string(srcName.c_str()));
+						json_object_set_new(args, "label", json_string((modName + " · " + portName).c_str()));
+						json_object_set_new(args, "moduleId", json_integer(m->id));
+						json_object_set_new(args, "portId", json_integer(portId));
+						json_object_set_new(args, "portName", json_string(portName.c_str()));
+						json_object_set_new(args, "channelMode", json_string(channelMode.c_str()));
+						runOp("updateAudioSource", args);
+						json_decref(args);
+						pendingRebuild = true;
+					}));
+				}
+				if (m->outputs.empty())
+					sub->addChild(createMenuItem("No outputs", "", []() {}, true));
+			}));
+			any = true;
+		}
+		if (!any)
+			menu->addChild(createMenuItem("No modules in patch", "", []() {}, true));
+	}
+
 	void openMacroPicker(const std::string& compName) {
 		ui::Menu* menu = createMenu();
 		menu->addChild(createMenuLabel(tr("Designer.macro")));
@@ -3941,16 +4001,24 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 			if (isAudioKindStr(kind)) {
 				addSection(y, "Audio");
-				addLabel("Source", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
-				addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "source"), "",
-				           [this, compName](const std::string& text) {
-					           if (!design || text.empty()) return;
-					           json_t* args = json_object();
-					           json_object_set_new(args, "name", json_string(compName.c_str()));
-					           json_object_set_new(args, "source", json_string(text.c_str()));
-					           runOp("updateComponent", args);
-					           json_decref(args);
-					           });
+				std::string srcName = getStr(comp, "source");
+				std::string srcDisplay = srcName.empty() ? tr("Designer.none") : srcName;
+				json_t* audioSources = json_object_get(design, "audioSources");
+				if (audioSources && json_is_array(audioSources)) {
+					size_t i; json_t* a;
+					json_array_foreach(audioSources, i, a) {
+						if (json_is_object(a) && getStr(a, "name") == srcName) {
+							std::string pl = getStr(a, "portName");
+							if (!pl.empty())
+								srcDisplay = srcName + " · " + pl;
+							if (getNum(a, "moduleId", 0.0) <= 0.0)
+								srcDisplay += " (unbound)";
+							break;
+						}
+					}
+				}
+				addPickerRow(ix + labelInset, y, labelW, fieldW, "Source", srcDisplay,
+					[this, compName]() { openAudioSourcePicker(compName); }, "chevron-down");
 				y += 28.f;
 				if (kind == "spectrum" || kind == "spectrogram") {
 					addStepperRow(ix + labelInset, y, labelW, fieldW, "FFT", getNum(comp, "fftSize", 2048), 1.0, 1024.0, 16384.0,

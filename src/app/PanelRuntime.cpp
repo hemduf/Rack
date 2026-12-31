@@ -2078,9 +2078,12 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 
 	doc::Document* document = doc::get();
 	AudioAnalysis* analysis = document ? document->audioAnalysis() : NULL;
+	AudioSnapshotPtr snap = audioSnapshotFor(c);
+	if (analysis && !snap && c->audioConfigured)
+		c->audioConfigured = false;
 	if (analysis)
 		configureAudioComponent(c, analysis);
-	AudioSnapshotPtr snap = audioSnapshotFor(c);
+	snap = audioSnapshotFor(c);
 	const AudioSnapshot* s = snap.get();
 
 	// Label overlay
@@ -2296,7 +2299,11 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 					size_t idx = (size_t) (col * rows + row);
 					if (idx >= s->spectrogramDb.size())
 						continue;
-					double db = s->spectrogramDb[idx] + c->tilt * std::log2(std::max(20.0, 1000.0)) * 0.0;
+					double db = s->spectrogramDb[idx];
+					// Rows are log-spaced 20 Hz .. 20 kHz (top = high frequency)
+					double rowT = (double) (rows - 1 - row) / (double) std::max(1, rows - 1);
+					double rowFreq = 20.0 * std::pow(1000.0, rowT);
+					db += c->tilt * std::log2(std::max(20.0, rowFreq) / 1000.0);
 					double t = (db - minDb) / (maxDb - minDb);
 					if (t <= 0.02)
 						continue;

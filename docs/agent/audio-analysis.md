@@ -122,8 +122,9 @@ pitch-follow), `cycles` (1..8), `colorMode` (static / rgb / multiband),
 In the WYSIWYG Designer, audio kinds appear in the component toolbar after the
 built-in kinds. Adding one creates or reuses a named audio source (the
 component `source` and optional `moduleId` / `portId` / `channelMode` args are
-stored in the design `audioSources[]` table). The inspector exposes the source
-name and the main analysis options.
+stored in the design `audioSources[]` table). The inspector's **Source** picker
+lists every module output port in the patch (presentation and group panels),
+and exposes the main analysis options.
 
 ### Design JSON
 

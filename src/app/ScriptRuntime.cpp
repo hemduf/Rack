@@ -2051,7 +2051,8 @@ static bool audioConfigAllowed() {
 
 static ScriptAudioSource AudioAPI_source(const ScriptAudioFacade* self, const std::string& name, int64_t moduleId, int portId, const std::string& channelMode) {
 	ScriptAudioSource s;
-	s.name = name;
+	if (!audioConfigAllowed())
+		return s;
 	AudioAnalysis* mgr = scriptAudioManager();
 	if (!mgr) {
 		raiseScriptError("No audio manager");
@@ -2062,6 +2063,7 @@ static ScriptAudioSource AudioAPI_source(const ScriptAudioFacade* self, const st
 		raiseScriptError(err.empty() ? "Could not create audio source" : err);
 		return s;
 	}
+	s.name = name;
 	return s;
 }
 
@@ -2072,6 +2074,8 @@ static ScriptAudioSource AudioAPI_sourceDefault(const ScriptAudioFacade* self, c
 
 
 static bool AudioAPI_release(const ScriptAudioFacade* self, const std::string& name) {
+	if (!audioConfigAllowed())
+		return false;
 	AudioAnalysis* mgr = scriptAudioManager();
 	if (!mgr)
 		return false;

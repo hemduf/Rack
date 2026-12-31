@@ -653,6 +653,9 @@ Module* Engine::getMasterModule() {
 
 
 void Engine::setAudioTapListener(AudioTapListener* listener) {
+	// Wait for an in-flight block to finish so the old listener is never used
+	// after this call returns (Document/plugin teardown safe).
+	std::lock_guard<std::mutex> stepLock(internal->blockMutex);
 	internal->audioTapListener.store(listener, std::memory_order_release);
 }
 
