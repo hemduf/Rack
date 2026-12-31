@@ -13,6 +13,22 @@ namespace rack {
 namespace engine {
 
 
+struct Engine;
+
+/** Real-time-safe observer called by Engine::stepBlock().
+It must not allocate, lock, call scripts, or block.
+*/
+struct AudioTapListener {
+	virtual ~AudioTapListener() {}
+	/** Called after the engine lock is acquired and before stepping frames. */
+	virtual void beginAudioBlock(Engine* engine, int frames, int64_t blockFrame) {}
+	/** Called after each frame has been processed. */
+	virtual void captureAudioFrame(int64_t frame) {}
+	/** Called after all frames of the block have been processed. */
+	virtual void endAudioBlock() {}
+};
+
+
 /** Manages Modules and Cables and steps them in time.
 
 Engine contains a shared mutex that locks when the Engine state is being read or written (manipulated).
@@ -26,6 +42,9 @@ struct Engine {
 	PRIVATE Engine();
 	PRIVATE ~Engine();
 
+	/** Sets the audio tap listener for real-time script analysis. NULL clears it. */
+	void setAudioTapListener(AudioTapListener* listener);
+	AudioTapListener* getAudioTapListener();
 	/** Removes all modules and cables.
 	Exclusively locks.
 	*/

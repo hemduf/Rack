@@ -1,5 +1,6 @@
 #include <app/ScriptRuntime.hpp>
 #include <app/Document.hpp>
+#include <app/AudioAnalysis.hpp>
 #include <app/PanelRuntime.hpp>
 #include <context.hpp>
 #include <string.hpp>
@@ -13,6 +14,7 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -20,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -129,6 +132,31 @@ static void trackedFree(void* ptr) {
 struct ScriptRack {};
 struct Scripts {};
 
+struct ScriptAudioFacade {
+	int dummy = 0;
+};
+
+struct ScriptAudioSource {
+	std::string name;
+};
+
+struct ScriptAudioSnapshot {
+	std::atomic<int> refs {1};
+	AudioSnapshotPtr snapshot;
+
+	explicit ScriptAudioSnapshot(AudioSnapshotPtr snap) : snapshot(std::move(snap)) {}
+};
+
+static void ScriptAudioSnapshotAddRef(ScriptAudioSnapshot* self) {
+	if (self)
+		self->refs.fetch_add(1, std::memory_order_relaxed);
+}
+
+static void ScriptAudioSnapshotRelease(ScriptAudioSnapshot* self) {
+	if (self && self->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+		delete self;
+}
+
 struct ModuleCacheEntry {
 	uint64_t hash = 0;
 	std::string moduleName;
@@ -141,6 +169,7 @@ struct RuntimeState {
 	CScriptDictionary* stateHandle = NULL;
 	ScriptRack rack;
 	ScriptRack* rackHandle = NULL;
+	ScriptAudioFacade audio;
 	Scripts scripts;
 	Scripts* scriptsHandle = NULL;
 	int callCount = 0;
@@ -2000,6 +2029,502 @@ static void asHelpQuery(const std::string& q) {
 
 
 ////////////////////
+// Audio API (rack.audio)
+////////////////////
+
+
+static AudioAnalysis* scriptAudioManager() {
+	if (!gRt || !gRt->document)
+		return NULL;
+	return gRt->document->audioAnalysis();
+}
+
+
+static bool audioConfigAllowed() {
+	if (gRt && gRt->canvasHandle) {
+		raiseScriptError("Audio source configuration is not allowed in draw callbacks");
+		return false;
+	}
+	return true;
+}
+
+
+static ScriptAudioSource AudioAPI_source(const ScriptAudioFacade* self, const std::string& name, int64_t moduleId, int portId, const std::string& channelMode) {
+	ScriptAudioSource s;
+	s.name = name;
+	AudioAnalysis* mgr = scriptAudioManager();
+	if (!mgr) {
+		raiseScriptError("No audio manager");
+		return s;
+	}
+	std::string err;
+	if (!mgr->createOrGetSource(name, moduleId, portId, channelMode, &err)) {
+		raiseScriptError(err.empty() ? "Could not create audio source" : err);
+		return s;
+	}
+	return s;
+}
+
+
+static ScriptAudioSource AudioAPI_sourceDefault(const ScriptAudioFacade* self, const std::string& name, int64_t moduleId, int portId) {
+	return AudioAPI_source(self, name, moduleId, portId, "mono");
+}
+
+
+static bool AudioAPI_release(const ScriptAudioFacade* self, const std::string& name) {
+	AudioAnalysis* mgr = scriptAudioManager();
+	if (!mgr)
+		return false;
+	return mgr->releaseSource(name);
+}
+
+
+static bool AudioAPI_exists(const ScriptAudioFacade* self, const std::string& name) {
+	AudioAnalysis* mgr = scriptAudioManager();
+	if (!mgr)
+		return false;
+	return mgr->hasSource(name);
+}
+
+
+static int AudioAPI_sourceCount(const ScriptAudioFacade* self) {
+	AudioAnalysis* mgr = scriptAudioManager();
+	if (!mgr)
+		return 0;
+	return (int) mgr->listSources().size();
+}
+
+
+static std::string AudioSource_name(const ScriptAudioSource* self) {
+	return self->name;
+}
+
+
+static bool AudioSource_exists(const ScriptAudioSource* self) {
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->hasSource(self->name);
+}
+
+
+static ScriptAudioSnapshot* AudioSource_snapshot(const ScriptAudioSource* self) {
+	AudioAnalysis* mgr = scriptAudioManager();
+	if (!mgr)
+		return NULL;
+	AudioSnapshotPtr snap = mgr->latest(self->name);
+	if (!snap)
+		return NULL;
+	return new ScriptAudioSnapshot(snap);
+}
+
+
+static bool AudioSource_setWaveform(const ScriptAudioSource* self, int samples) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setWaveform(self->name, samples);
+}
+
+
+static bool AudioSource_setLevels(const ScriptAudioSource* self) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setLevels(self->name);
+}
+
+
+static bool AudioSource_setLoudness(const ScriptAudioSource* self) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setLoudness(self->name);
+}
+
+
+static bool AudioSource_setSpectrum(const ScriptAudioSource* self, int fftSize, double smoothing) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setSpectrum(self->name, fftSize, smoothing);
+}
+
+
+static bool AudioSource_setSpectrogram(const ScriptAudioSource* self, int fftSize, int columns, int rows, double smoothing) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setSpectrogram(self->name, fftSize, columns, rows, smoothing);
+}
+
+
+static bool AudioSource_setStereo(const ScriptAudioSource* self) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->setStereo(self->name);
+}
+
+
+static bool AudioSource_resetIntegrated(const ScriptAudioSource* self) {
+	if (!audioConfigAllowed())
+		return false;
+	AudioAnalysis* mgr = scriptAudioManager();
+	return mgr && mgr->resetIntegrated(self->name);
+}
+
+
+static double audioSnapshotAgeMs(const ScriptAudioSnapshot* self) {
+	if (!self || !self->snapshot)
+		return 0.0;
+	double age = (system::getTime() - self->snapshot->publishedAt) * 1000.0;
+	return age > 0.0 ? age : 0.0;
+}
+
+
+static bool AudioSnapshot_valid(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->valid;
+}
+
+
+static bool AudioSnapshot_stale(const ScriptAudioSnapshot* self) {
+	return audioSnapshotAgeMs(self) > 500.0;
+}
+
+
+static double AudioSnapshot_ageMs(const ScriptAudioSnapshot* self) {
+	return audioSnapshotAgeMs(self);
+}
+
+
+static double AudioSnapshot_sequence(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->sequence : 0.0;
+}
+
+
+static double AudioSnapshot_epoch(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->epoch : 0.0;
+}
+
+
+static double AudioSnapshot_engineFrame(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->engineFrame : 0.0;
+}
+
+
+static double AudioSnapshot_sampleRate(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->sampleRate : 0.0;
+}
+
+
+static int AudioSnapshot_channels(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->channels : 0;
+}
+
+
+static double AudioSnapshot_droppedSamples(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->droppedSamples : 0.0;
+}
+
+
+static double AudioSnapshot_discontinuity(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->discontinuity : 0.0;
+}
+
+
+static std::string AudioSnapshot_error(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->error : "";
+}
+
+
+static std::string AudioSnapshot_sourceName(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->sourceName : "";
+}
+
+
+static bool AudioSnapshot_hasWaveform(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasWaveform;
+}
+
+
+static int AudioSnapshot_waveformCount(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (int) self->snapshot->waveform.size() : 0;
+}
+
+
+static double AudioSnapshot_waveformSample(const ScriptAudioSnapshot* self, int i) {
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->waveform.size())
+		return 0.0;
+	return (double) self->snapshot->waveform[(size_t) i];
+}
+
+
+static double AudioSnapshot_waveformRms(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->waveformRms : 0.0;
+}
+
+
+static double AudioSnapshot_waveformMin(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->waveformMin : 0.0;
+}
+
+
+static double AudioSnapshot_waveformMax(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->waveformMax : 0.0;
+}
+
+
+static double AudioSnapshot_waveformFrequencyHz(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->waveformFrequencyHz : 0.0;
+}
+
+
+static bool AudioSnapshot_waveformTriggerFound(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->waveformTriggerFound;
+}
+
+
+static bool AudioSnapshot_hasLevels(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasLevels;
+}
+
+
+static double AudioSnapshot_peak(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->peak : 0.0;
+}
+
+
+static double AudioSnapshot_peakDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->peakDb : -120.0;
+}
+
+
+static double AudioSnapshot_peakHoldDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->peakHoldDb : -120.0;
+}
+
+
+static double AudioSnapshot_rmsFastDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->rmsFastDb : -120.0;
+}
+
+
+static double AudioSnapshot_rmsSlowDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->rmsSlowDb : -120.0;
+}
+
+
+static bool AudioSnapshot_clipped(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->clipped;
+}
+
+
+static bool AudioSnapshot_hasLoudness(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasLoudness;
+}
+
+
+static double AudioSnapshot_momentaryLufs(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->momentaryLufs : -70.0;
+}
+
+
+static double AudioSnapshot_shortTermLufs(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->shortTermLufs : -70.0;
+}
+
+
+static double AudioSnapshot_integratedLufs(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->integratedLufs : -70.0;
+}
+
+
+static double AudioSnapshot_lufsRmsFastDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->lufsRmsFastDb : -120.0;
+}
+
+
+static double AudioSnapshot_lufsRmsSlowDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->lufsRmsSlowDb : -120.0;
+}
+
+
+static double AudioSnapshot_lufsPeakDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->lufsPeakDb : -120.0;
+}
+
+
+static bool AudioSnapshot_lufsClipped(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->lufsClipped;
+}
+
+
+static double AudioSnapshot_integratedDurationMs(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->integratedDurationMs : 0.0;
+}
+
+
+static double AudioSnapshot_integratedActiveBlocks(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->integratedActiveBlocks : 0.0;
+}
+
+
+static double AudioSnapshot_integratedGatedBlocks(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->integratedGatedBlocks : 0.0;
+}
+
+
+static bool AudioSnapshot_hasSpectrum(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasSpectrum;
+}
+
+
+static int AudioSnapshot_fftSize(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->fftSize : 0;
+}
+
+
+static int AudioSnapshot_binCount(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (int) self->snapshot->spectrumDb.size() : 0;
+}
+
+
+static double AudioSnapshot_binDb(const ScriptAudioSnapshot* self, int i) {
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumDb.size())
+		return -120.0;
+	return (double) self->snapshot->spectrumDb[(size_t) i];
+}
+
+
+static double AudioSnapshot_binHz(const ScriptAudioSnapshot* self, int i) {
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumHz.size())
+		return 0.0;
+	return (double) self->snapshot->spectrumHz[(size_t) i];
+}
+
+
+static double AudioSnapshot_spectrumPeakHz(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->peakHz : 0.0;
+}
+
+
+static double AudioSnapshot_spectrumPeakDb(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->spectrumPeakDb : -120.0;
+}
+
+
+static std::string AudioSnapshot_spectrumPeakNote(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->peakNote : "";
+}
+
+
+static bool AudioSnapshot_hasSpectrogram(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasSpectrogram;
+}
+
+
+static int AudioSnapshot_spectrogramColumns(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->spectrogramColumns : 0;
+}
+
+
+static int AudioSnapshot_spectrogramRows(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->spectrogramRows : 0;
+}
+
+
+static int AudioSnapshot_spectrogramFftSize(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->spectrogramFftSize : 0;
+}
+
+
+static double AudioSnapshot_spectrogramCellDb(const ScriptAudioSnapshot* self, int col, int row) {
+	if (!self || !self->snapshot)
+		return -120.0;
+	const AudioSnapshot& s = *self->snapshot;
+	if (col < 0 || row < 0 || col >= s.spectrogramColumns || row >= s.spectrogramRows)
+		return -120.0;
+	size_t idx = (size_t) (col * s.spectrogramRows + row);
+	if (idx >= s.spectrogramDb.size())
+		return -120.0;
+	return (double) s.spectrogramDb[idx];
+}
+
+
+static int AudioSnapshot_spectrogramColumnWrite(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (int) self->snapshot->spectrogramColumnWrite : 0;
+}
+
+
+static double AudioSnapshot_spectrogramFrames(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? (double) self->snapshot->spectrogramFrames : 0.0;
+}
+
+
+static bool AudioSnapshot_hasStereo(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->hasStereo;
+}
+
+
+static bool AudioSnapshot_stereoAvailable(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot && self->snapshot->stereoAvailable;
+}
+
+
+static int AudioSnapshot_stereoPointCount(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->stereoPointCount : 0;
+}
+
+
+static double AudioSnapshot_pointX(const ScriptAudioSnapshot* self, int i) {
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoX.size())
+		return 0.0;
+	return (double) self->snapshot->stereoX[(size_t) i];
+}
+
+
+static double AudioSnapshot_pointY(const ScriptAudioSnapshot* self, int i) {
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoY.size())
+		return 0.0;
+	return (double) self->snapshot->stereoY[(size_t) i];
+}
+
+
+static double AudioSnapshot_correlation(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->correlation : 1.0;
+}
+
+
+static double AudioSnapshot_corrLow(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->correlationLow : 1.0;
+}
+
+
+static double AudioSnapshot_corrMid(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->correlationMid : 1.0;
+}
+
+
+static double AudioSnapshot_corrHigh(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->correlationHigh : 1.0;
+}
+
+
+static double AudioSnapshot_width(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->stereoWidth : 0.0;
+}
+
+
+static double AudioSnapshot_balance(const ScriptAudioSnapshot* self) {
+	return self && self->snapshot ? self->snapshot->stereoBalance : 0.0;
+}
+
+
+static ScriptAudioFacade* Rack_audio(const ScriptRack* self) {
+	return &gRt->audio;
+}
+
+
+////////////////////
 // Engine registration
 ////////////////////
 
@@ -2025,6 +2550,11 @@ static void registerScriptApi() {
 	registerValueType<ScriptSubpatch>("Subpatch");
 	registerValueType<ScriptVirtualPort>("VirtualPort");
 	registerValueType<ScriptInfo>("ScriptInfo");
+	registerValueType<ScriptAudioSource>("AudioSource");
+	checkReg(gEngine->RegisterObjectType("AudioAPI", 0, asOBJ_REF | asOBJ_NOCOUNT), "AudioAPI");
+	checkReg(gEngine->RegisterObjectType("AudioSnapshot", 0, asOBJ_REF), "AudioSnapshot");
+	checkReg(gEngine->RegisterObjectBehaviour("AudioSnapshot", asBEHAVE_ADDREF, "void f()", asFUNCTION(ScriptAudioSnapshotAddRef), asCALL_CDECL_OBJFIRST), "AudioSnapshot.addref");
+	checkReg(gEngine->RegisterObjectBehaviour("AudioSnapshot", asBEHAVE_RELEASE, "void f()", asFUNCTION(ScriptAudioSnapshotRelease), asCALL_CDECL_OBJFIRST), "AudioSnapshot.release");
 
 	// ModelInfo
 	REG_METHOD("ModelInfo", "string get_plugin() const", ScriptModel_plugin);
@@ -2167,8 +2697,92 @@ static void registerScriptApi() {
 	REG_METHOD("ScriptInfo", "bool get_enabled() const", ScriptInfo_enabled);
 	REG_METHOD("ScriptInfo", "double get_modified() const", ScriptInfo_modified);
 
+	// Audio API (rack.audio)
+	REG_METHOD("AudioAPI", "AudioSource source(const string &in name, int64 moduleId, int portId, const string &in channelMode)", AudioAPI_source);
+	REG_METHOD("AudioAPI", "AudioSource source(const string &in name, int64 moduleId, int portId)", AudioAPI_sourceDefault);
+	REG_METHOD("AudioAPI", "bool release(const string &in name)", AudioAPI_release);
+	REG_METHOD("AudioAPI", "bool exists(const string &in name)", AudioAPI_exists);
+	REG_METHOD("AudioAPI", "int get_sourceCount() const", AudioAPI_sourceCount);
+
+	REG_METHOD("AudioSource", "string get_name() const", AudioSource_name);
+	REG_METHOD("AudioSource", "bool exists() const", AudioSource_exists);
+	REG_METHOD("AudioSource", "AudioSnapshot@ snapshot() const", AudioSource_snapshot);
+	REG_METHOD("AudioSource", "bool setWaveform(int samples)", AudioSource_setWaveform);
+	REG_METHOD("AudioSource", "bool setLevels()", AudioSource_setLevels);
+	REG_METHOD("AudioSource", "bool setLoudness()", AudioSource_setLoudness);
+	REG_METHOD("AudioSource", "bool setSpectrum(int fftSize, double smoothing = 0.0)", AudioSource_setSpectrum);
+	REG_METHOD("AudioSource", "bool setSpectrogram(int fftSize, int columns = 128, int rows = 64, double smoothing = 0.0)", AudioSource_setSpectrogram);
+	REG_METHOD("AudioSource", "bool setStereo()", AudioSource_setStereo);
+	REG_METHOD("AudioSource", "bool resetIntegrated()", AudioSource_resetIntegrated);
+
+	REG_METHOD("AudioSnapshot", "bool get_valid() const", AudioSnapshot_valid);
+	REG_METHOD("AudioSnapshot", "bool get_stale() const", AudioSnapshot_stale);
+	REG_METHOD("AudioSnapshot", "double get_ageMs() const", AudioSnapshot_ageMs);
+	REG_METHOD("AudioSnapshot", "double get_sequence() const", AudioSnapshot_sequence);
+	REG_METHOD("AudioSnapshot", "double get_epoch() const", AudioSnapshot_epoch);
+	REG_METHOD("AudioSnapshot", "double get_engineFrame() const", AudioSnapshot_engineFrame);
+	REG_METHOD("AudioSnapshot", "double get_sampleRate() const", AudioSnapshot_sampleRate);
+	REG_METHOD("AudioSnapshot", "int get_channels() const", AudioSnapshot_channels);
+	REG_METHOD("AudioSnapshot", "double get_droppedSamples() const", AudioSnapshot_droppedSamples);
+	REG_METHOD("AudioSnapshot", "double get_discontinuity() const", AudioSnapshot_discontinuity);
+	REG_METHOD("AudioSnapshot", "string get_error() const", AudioSnapshot_error);
+	REG_METHOD("AudioSnapshot", "string get_sourceName() const", AudioSnapshot_sourceName);
+	REG_METHOD("AudioSnapshot", "bool get_hasWaveform() const", AudioSnapshot_hasWaveform);
+	REG_METHOD("AudioSnapshot", "int get_waveformCount() const", AudioSnapshot_waveformCount);
+	REG_METHOD("AudioSnapshot", "double waveformSample(int i) const", AudioSnapshot_waveformSample);
+	REG_METHOD("AudioSnapshot", "double get_waveformRms() const", AudioSnapshot_waveformRms);
+	REG_METHOD("AudioSnapshot", "double get_waveformMin() const", AudioSnapshot_waveformMin);
+	REG_METHOD("AudioSnapshot", "double get_waveformMax() const", AudioSnapshot_waveformMax);
+	REG_METHOD("AudioSnapshot", "double get_waveformFrequencyHz() const", AudioSnapshot_waveformFrequencyHz);
+	REG_METHOD("AudioSnapshot", "bool get_waveformTriggerFound() const", AudioSnapshot_waveformTriggerFound);
+	REG_METHOD("AudioSnapshot", "bool get_hasLevels() const", AudioSnapshot_hasLevels);
+	REG_METHOD("AudioSnapshot", "double get_peak() const", AudioSnapshot_peak);
+	REG_METHOD("AudioSnapshot", "double get_peakDb() const", AudioSnapshot_peakDb);
+	REG_METHOD("AudioSnapshot", "double get_peakHoldDb() const", AudioSnapshot_peakHoldDb);
+	REG_METHOD("AudioSnapshot", "double get_rmsFastDb() const", AudioSnapshot_rmsFastDb);
+	REG_METHOD("AudioSnapshot", "double get_rmsSlowDb() const", AudioSnapshot_rmsSlowDb);
+	REG_METHOD("AudioSnapshot", "bool get_clipped() const", AudioSnapshot_clipped);
+	REG_METHOD("AudioSnapshot", "bool get_hasLoudness() const", AudioSnapshot_hasLoudness);
+	REG_METHOD("AudioSnapshot", "double get_momentaryLufs() const", AudioSnapshot_momentaryLufs);
+	REG_METHOD("AudioSnapshot", "double get_shortTermLufs() const", AudioSnapshot_shortTermLufs);
+	REG_METHOD("AudioSnapshot", "double get_integratedLufs() const", AudioSnapshot_integratedLufs);
+	REG_METHOD("AudioSnapshot", "double get_lufsRmsFastDb() const", AudioSnapshot_lufsRmsFastDb);
+	REG_METHOD("AudioSnapshot", "double get_lufsRmsSlowDb() const", AudioSnapshot_lufsRmsSlowDb);
+	REG_METHOD("AudioSnapshot", "double get_lufsPeakDb() const", AudioSnapshot_lufsPeakDb);
+	REG_METHOD("AudioSnapshot", "bool get_lufsClipped() const", AudioSnapshot_lufsClipped);
+	REG_METHOD("AudioSnapshot", "double get_integratedDurationMs() const", AudioSnapshot_integratedDurationMs);
+	REG_METHOD("AudioSnapshot", "double get_integratedActiveBlocks() const", AudioSnapshot_integratedActiveBlocks);
+	REG_METHOD("AudioSnapshot", "double get_integratedGatedBlocks() const", AudioSnapshot_integratedGatedBlocks);
+	REG_METHOD("AudioSnapshot", "bool get_hasSpectrum() const", AudioSnapshot_hasSpectrum);
+	REG_METHOD("AudioSnapshot", "int get_fftSize() const", AudioSnapshot_fftSize);
+	REG_METHOD("AudioSnapshot", "int get_binCount() const", AudioSnapshot_binCount);
+	REG_METHOD("AudioSnapshot", "double binDb(int i) const", AudioSnapshot_binDb);
+	REG_METHOD("AudioSnapshot", "double binHz(int i) const", AudioSnapshot_binHz);
+	REG_METHOD("AudioSnapshot", "double get_spectrumPeakHz() const", AudioSnapshot_spectrumPeakHz);
+	REG_METHOD("AudioSnapshot", "double get_spectrumPeakDb() const", AudioSnapshot_spectrumPeakDb);
+	REG_METHOD("AudioSnapshot", "string get_spectrumPeakNote() const", AudioSnapshot_spectrumPeakNote);
+	REG_METHOD("AudioSnapshot", "bool get_hasSpectrogram() const", AudioSnapshot_hasSpectrogram);
+	REG_METHOD("AudioSnapshot", "int get_spectrogramColumns() const", AudioSnapshot_spectrogramColumns);
+	REG_METHOD("AudioSnapshot", "int get_spectrogramRows() const", AudioSnapshot_spectrogramRows);
+	REG_METHOD("AudioSnapshot", "int get_spectrogramFftSize() const", AudioSnapshot_spectrogramFftSize);
+	REG_METHOD("AudioSnapshot", "double spectrogramCellDb(int col, int row) const", AudioSnapshot_spectrogramCellDb);
+	REG_METHOD("AudioSnapshot", "int get_spectrogramColumnWrite() const", AudioSnapshot_spectrogramColumnWrite);
+	REG_METHOD("AudioSnapshot", "double get_spectrogramFrames() const", AudioSnapshot_spectrogramFrames);
+	REG_METHOD("AudioSnapshot", "bool get_hasStereo() const", AudioSnapshot_hasStereo);
+	REG_METHOD("AudioSnapshot", "bool get_stereoAvailable() const", AudioSnapshot_stereoAvailable);
+	REG_METHOD("AudioSnapshot", "int get_stereoPointCount() const", AudioSnapshot_stereoPointCount);
+	REG_METHOD("AudioSnapshot", "double stereoPointX(int i) const", AudioSnapshot_pointX);
+	REG_METHOD("AudioSnapshot", "double stereoPointY(int i) const", AudioSnapshot_pointY);
+	REG_METHOD("AudioSnapshot", "double get_correlation() const", AudioSnapshot_correlation);
+	REG_METHOD("AudioSnapshot", "double get_corrLow() const", AudioSnapshot_corrLow);
+	REG_METHOD("AudioSnapshot", "double get_corrMid() const", AudioSnapshot_corrMid);
+	REG_METHOD("AudioSnapshot", "double get_corrHigh() const", AudioSnapshot_corrHigh);
+	REG_METHOD("AudioSnapshot", "double get_width() const", AudioSnapshot_width);
+	REG_METHOD("AudioSnapshot", "double get_balance() const", AudioSnapshot_balance);
+
 	// Rack handle type
 	checkReg(gEngine->RegisterObjectType("Rack", 0, asOBJ_REF | asOBJ_NOCOUNT), "Rack");
+	REG_METHOD("Rack", "AudioAPI@ get_audio() const", Rack_audio);
 	REG_METHOD("Rack", "array<ModelInfo>@ findModels(const string &in query) const", Rack_findModels);
 	REG_METHOD("Rack", "array<ModelInfo>@ models() const", Rack_models);
 	REG_METHOD("Rack", "Module addModule(const string &in model) const", Rack_addModule);

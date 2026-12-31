@@ -278,6 +278,39 @@ static void drawKindGlyph(NVGcontext* vg, const std::string& kind, math::Vec c, 
 			nvgStroke(vg);
 		}
 	}
+	else if (kind == "oscilloscope" || kind == "waveform") {
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.44f, c.y);
+		nvgBezierTo(vg, c.x - s * 0.22f, c.y - s * 0.52f, c.x - s * 0.02f, c.y + s * 0.52f, c.x + s * 0.1f, c.y);
+		nvgBezierTo(vg, c.x + s * 0.2f, c.y - s * 0.35f, c.x + s * 0.32f, c.y + s * 0.35f, c.x + s * 0.44f, c.y);
+		nvgStroke(vg);
+	}
+	else if (kind == "spectrum" || kind == "spectrogram") {
+		for (int i = 0; i < 4; i++) {
+			float bh = s * (0.2f + 0.16f * ((i * 7) % 4));
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, c.x - s * 0.4f + i * s * 0.22f, c.y + s * 0.4f - bh, s * 0.14f, bh, 1.f);
+			nvgFill(vg);
+		}
+	}
+	else if (kind == "loudness" || kind == "vu") {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.42f, c.y - s * 0.26f, s * 0.84f, s * 0.52f, 2.f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.3f, c.y);
+		nvgLineTo(vg, c.x + s * 0.18f, c.y);
+		nvgStroke(vg);
+	}
+	else if (kind == "stereometer") {
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x, c.y, s * 0.4f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.24f, c.y + s * 0.24f);
+		nvgLineTo(vg, c.x + s * 0.24f, c.y - s * 0.24f);
+		nvgStroke(vg);
+	}
 	else if (kind == "align-left" || kind == "align-right" || kind == "align-hcenter") {
 		float lx = kind == "align-left" ? c.x - s * 0.44f : (kind == "align-right" ? c.x + s * 0.44f : c.x);
 		nvgBeginPath(vg);
@@ -633,12 +666,20 @@ struct ModuleOption {
 };
 
 
-static const char* kKinds[] = {"knob", "slider", "button", "toggle", "label", "led", "meter", "display", "custom", "image", "filmstrip"};
+static const char* kKinds[] = {"knob", "slider", "button", "toggle", "label", "led", "meter", "display", "custom", "image", "filmstrip",
+	"oscilloscope", "waveform", "spectrum", "spectrogram", "loudness", "vu", "stereometer"};
 static const char* kKindKeys[] = {
 	"Designer.kind.knob", "Designer.kind.slider", "Designer.kind.button", "Designer.kind.toggle",
 	"Designer.kind.label", "Designer.kind.led", "Designer.kind.meter", "Designer.kind.display",
-	"Designer.kind.custom", "Designer.kind.image", "Designer.kind.filmstrip"
+	"Designer.kind.custom", "Designer.kind.image", "Designer.kind.filmstrip",
+	"oscilloscope", "waveform", "spectrum", "spectrogram", "loudness", "vu", "stereometer"
 };
+
+
+static bool isAudioKindStr(const std::string& kind) {
+	return kind == "oscilloscope" || kind == "waveform" || kind == "spectrum" || kind == "spectrogram" ||
+	       kind == "loudness" || kind == "vu" || kind == "stereometer";
+}
 
 
 static int targetIdFor(bool presentation, int64_t subpatchId) {
@@ -3027,6 +3068,22 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(args, "w", json_real(140));
 			json_object_set_new(args, "h", json_real(80));
 		}
+		else if (kind == "oscilloscope" || kind == "waveform" || kind == "spectrum" || kind == "spectrogram") {
+			json_object_set_new(args, "w", json_real(240));
+			json_object_set_new(args, "h", json_real(140));
+		}
+		else if (kind == "loudness") {
+			json_object_set_new(args, "w", json_real(220));
+			json_object_set_new(args, "h", json_real(100));
+		}
+		else if (kind == "vu") {
+			json_object_set_new(args, "w", json_real(180));
+			json_object_set_new(args, "h", json_real(110));
+		}
+		else if (kind == "stereometer") {
+			json_object_set_new(args, "w", json_real(200));
+			json_object_set_new(args, "h", json_real(200));
+		}
 		bool ok = runOp("addComponent", args);
 		json_decref(args);
 		if (ok) {
@@ -3864,10 +3921,82 @@ struct DesignerWidget : widget::OpaqueWidget {
 				y += 28.f;
 			}
 
+			if (isAudioKindStr(kind)) {
+				addSection(y, "Audio");
+				addLabel("Source", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+				addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "source"), "",
+				           [this, compName](const std::string& text) {
+					           if (!design || text.empty()) return;
+					           json_t* args = json_object();
+					           json_object_set_new(args, "name", json_string(compName.c_str()));
+					           json_object_set_new(args, "source", json_string(text.c_str()));
+					           runOp("updateComponent", args);
+					           json_decref(args);
+					           });
+				y += 28.f;
+				if (kind == "spectrum" || kind == "spectrogram") {
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "FFT", getNum(comp, "fftSize", 2048), 1.0, 1024.0, 16384.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "fftSize", v); });
+					y += 28.f;
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Smoothing", getNum(comp, "smoothing", 0.5), 0.05, 0.0, 0.95,
+						[setCompNum, compName](double v) { setCompNum(compName, "smoothing", v); });
+					y += 28.f;
+				}
+				if (kind == "spectrum") {
+					addLabel("Scale", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "scale", "log"), "",
+					           [this, compName](const std::string& text) {
+						           json_t* args = json_object();
+						           json_object_set_new(args, "name", json_string(compName.c_str()));
+						           json_object_set_new(args, "scale", json_string(text.c_str()));
+						           runOp("updateComponent", args);
+						           json_decref(args);
+						           });
+					y += 28.f;
+				}
+				if (kind == "oscilloscope" || kind == "waveform") {
+					addLabel("Trigger", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "trigger", "free"), "",
+					           [this, compName](const std::string& text) {
+						           json_t* args = json_object();
+						           json_object_set_new(args, "name", json_string(compName.c_str()));
+						           json_object_set_new(args, "trigger", json_string(text.c_str()));
+						           runOp("updateComponent", args);
+						           json_decref(args);
+						           });
+					y += 28.f;
+				}
+				if (kind == "oscilloscope") {
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Cycles", getNum(comp, "cycles", 2), 1.0, 1.0, 8.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "cycles", v); });
+					y += 28.f;
+				}
+				if (kind == "spectrogram") {
+					addLabel("Orientation", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "orientation", "horizontal"), "",
+					           [this, compName](const std::string& text) {
+						           json_t* args = json_object();
+						           json_object_set_new(args, "name", json_string(compName.c_str()));
+						           json_object_set_new(args, "orientation", json_string(text.c_str()));
+						           runOp("updateComponent", args);
+						           json_decref(args);
+						           });
+					y += 28.f;
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Columns", getNum(comp, "historyColumns", 128), 8.0, 16.0, 256.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "historyColumns", v); });
+					y += 28.f;
+				}
+				if (kind == "vu") {
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Cal dB", getNum(comp, "calDb", 0), 1.0, -60.0, 24.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "calDb", v); });
+					y += 28.f;
+				}
+			}
+
 			// Appearance section: value, colors, image/filmstrip fields
 			if (kind != "label") {
 				addSection(y, "Designer.secAppearance");
-				if (kind != "image") {
+				if (kind != "image" && !isAudioKindStr(kind)) {
 					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.value", getNum(comp, "value", 0.5), 0.05, 0.0, 1.0,
 						[setCompNum, compName](double v) { setCompNum(compName, "value", v); });
 					y += 28.f;
@@ -3940,7 +4069,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				y += (float) ((flags.size() + 1) / 2) * 23.f + 6.f;
 			}
-			if (kind != "label" && kind != "custom" && kind != "image") {
+			if (kind != "label" && kind != "custom" && kind != "image" && !isAudioKindStr(kind)) {
 				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.macro", getStr(comp, "macro").empty() ? tr("Designer.none") : getStr(comp, "macro"),
 					[this, compName]() { openMacroPicker(compName); }, "chevron-down");
 				y += 28.f;
@@ -3950,14 +4079,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 					[this, compName]() { openViewTargetPicker(compName); }, "chevron-down");
 				y += 28.f;
 			}
-			if (kind != "label" && kind != "custom" && kind != "image") {
+			if (kind != "label" && kind != "custom" && kind != "image" && !isAudioKindStr(kind)) {
 				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.moveToView", currentViewName(),
 					[this, compName]() { openMoveViewPicker(compName); }, "chevron-down");
 				y += 28.f;
 			}
 
 			// Bindings section
-			if (kind != "label" && kind != "custom" && kind != "image") {
+			if (kind != "label" && kind != "custom" && kind != "image" && !isAudioKindStr(kind)) {
 				addSection(y, "Designer.secBindings");
 				addBindingRows(ix + labelInset, y, contentW, "component", compName, comp, true, false);
 			}
