@@ -696,13 +696,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 	struct DragItem {
 		std::string name;
 		double origX = 0.0, origY = 0.0;
-		double boundsX = 0.0, boundsY = 0.0, boundsW = 0.0, boundsH = 0.0;
 	};
 	std::vector<DragItem> dragItems;
+	// Selection bounds snapshotted at drag start (smart guides use it + current delta)
+	double dragSelX = 0.0, dragSelY = 0.0, dragSelW = 0.0, dragSelH = 0.0;
 	// Marquee (rubber-band) selection
 	bool marqueeCandidate = false;
 	bool marqueeActive = false;
-	bool marqueeAdd = false;
 	math::Vec marqueeStart;
 	math::Vec marqueeCurrent;
 	// Smart alignment guides (during move drags)
@@ -886,7 +886,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
 		for (const std::string& n : selectedComps) {
 			json_t* c = componentByName(n);
-			if (!c)
+			if (!c || getBoolVal(c, "locked", false))
 				continue;
 			double x, y, w, h;
 			componentBounds(c, &x, &y, &w, &h);
@@ -910,9 +910,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return true;
 	}
 
-	void visualBoundsOf(json_t* c, double* x, double* y, double* w, double* h) {
-		componentBounds(c, x, y, w, h);
-	}
 
 	json_t* macrosArray() {
 		if (!design)
@@ -978,6 +975,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 		selectedMacro = -1;
 		dragging = false;
 		dragChanged = false;
+		marqueeCandidate = false;
+		marqueeActive = false;
+		dragItems.clear();
+		guideV = guideH = false;
 		sourceDragCandidate = false;
 		sourceDragActive = false;
 		sourceDragKind = 0;
@@ -1740,7 +1741,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_array_foreach(comps, i, c) {
 			std::string nm = getStr(c, "name");
 			names.push_back(nm);
-			sel.push_back(isSelected(nm));
+			sel.push_back(isSelected(nm) && !getBoolVal(c, "locked", false));
 		}
 		int n = (int) names.size();
 		std::vector<std::string> desired = names;
@@ -1816,10 +1817,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return false;
 		std::vector<std::pair<std::string, json_t*>> ops;
 		for (const std::string& name : selectedComps) {
+			json_t* c = componentByName(name);
+			if (!c || getBoolVal(c, "locked", false))
+				continue;
 			json_t* a = json_object();
 			json_object_set_new(a, "name", json_string(name.c_str()));
 			ops.push_back({"removeComponent", a});
 		}
+		if (ops.empty())
+			return false;
 		bool ok = runBatch(ops);
 		if (ok)
 			clearSelection();
@@ -1868,12 +1874,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 		*hGuide = false;
 		*guideXOut = 0.0;
 		*guideYOut = 0.0;
-		double sx, sy, sw, sh;
-		if (!selectionBounds(&sx, &sy, &sw, &sh))
+		double sw = dragSelW, sh = dragSelH;
+		if (sw <= 0.0 && sh <= 0.0)
 			return;
 		double scale = std::max(0.05, ds * viewScale);
 		double threshold = 6.0 / scale;
-		double mx = sx + dx, my = sy + dy;
+		double mx = dragSelX + dx, my = dragSelY + dy;
 		std::vector<double> vLines = {0.0, designW * 0.5, designW};
 		std::vector<double> hLines = {0.0, designH * 0.5, designH};
 		json_t* comps = currentComponents();
@@ -3206,7 +3212,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 		};
 		auto addAlignToolbar = [&](float& yy) {
 			float btnW = 28.f, btnH = 26.f, gap = 3.f;
-			int count = (int) selectedComps.size();
+			int count = 0;
+			for (const std::string& n : selectedComps) {
+				json_t* c = componentByName(n);
+				if (c && !getBoolVal(c, "locked", false))
+					count++;
+			}
 			static const char* alignGlyphs[6] = {"align-left", "align-hcenter", "align-right", "align-top", "align-vcenter", "align-bottom"};
 			static const char* alignKeys[6] = {"Designer.alignLeft", "Designer.alignCenterH", "Designer.alignRight", "Designer.alignTop", "Designer.alignCenterV", "Designer.alignBottom"};
 			float x0 = ix + (inspectorRect.size.x - (8.f * btnW + 7.f * gap)) * 0.5f;
@@ -3216,6 +3227,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				b.style = 5;
 				b.glyph = alignGlyphs[i];
 				b.tooltip = tr(alignKeys[i]);
+				b.enabled = count > 0;
 				b.onClick = [this, i]() {
 					alignSelection(i);
 					pendingRebuild = true;
@@ -3333,13 +3345,20 @@ struct DesignerWidget : widget::OpaqueWidget {
 				addLabel(ellipsizeText(vg, tr("Designer.multiHint"), 9.5f, contentW, 0), ix + labelInset, y + 14.f, 9.5f, 1, 0, 0);
 				y += 24.f;
 
+				int editableCount = 0;
+				for (const std::string& n : selectedComps) {
+					json_t* c = componentByName(n);
+					if (c && !getBoolVal(c, "locked", false))
+						editableCount++;
+				}
 				bool prevCull = cullingInspector;
 				cullingInspector = false;
 				float delY = inspectorRect.pos.y + inspectorRect.size.y - 40.f;
 				UiButton del;
 				del.rect = math::Rect(ix + labelInset, delY, contentW, 26.f);
-				del.text = string::f(tr("Designer.deleteSelectionCount").c_str(), selCount);
+				del.text = string::f(tr("Designer.deleteSelectionCount").c_str(), editableCount);
 				del.style = 3;
+				del.enabled = editableCount > 0;
 				del.onClick = [this]() { deleteSelection(); };
 				addButton(std::move(del));
 				cullingInspector = prevCull;
@@ -3850,19 +3869,23 @@ struct DesignerWidget : widget::OpaqueWidget {
 		else if (b.style == 10 || b.style == 11) {
 			// value field: prefix left, value right (style 10 reserves room for +/- segments)
 			bool stepper = (b.style == 10);
-			bg = !b.enabled ? alpha(figma::field, 0.4f) : (hovered ? figma::fieldHover : figma::field);
+			if (stepper)
+				bg = !b.enabled ? alpha(figma::field, 0.4f) : (hovered ? figma::fieldHover : figma::field);
+			else
+				bg = alpha(figma::field, 0.65f);
 			drawRoundRect(vg, x, y, w, h, 4.f, bg);
 			if (!b.prefix.empty())
 				drawText(vg, b.prefix, x + 8.f, y + h * 0.5f + 0.5f, 9.5f, figma::muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			NVGcolor valueColor = stepper ? fg : figma::secondary;
 			float tw = measureText(vg, b.text, 10.5f, 1);
 			if (stepper && !b.prefix.empty()) {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 62.f, 1), x + w - 44.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 62.f, 1), x + w - 44.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
 			}
 			else if (stepper) {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 54.f, 1), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 54.f, 1), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			}
 			else {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - (b.prefix.empty() ? 16.f : 36.f), 1), x + w - 8.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - (b.prefix.empty() ? 16.f : 36.f), 1), x + w - 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
 			}
 			(void) tw;
 			return;
@@ -4453,8 +4476,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 					drawLabelItem(l);
 			}
 			for (const UiButton& b : buttons) {
-				if (b.inspector)
-					drawButton(vg, b, b.enabled && b.rect.contains(mouse));
+				if (!b.inspector)
+					continue;
+				bool hov = b.enabled && b.rect.contains(mouse);
+				drawButton(vg, b, hov);
+				if (hov && !b.tooltip.empty() && tooltipText.empty()) {
+					tooltipText = b.tooltip;
+					tooltipAnchor = b.rect;
+				}
 			}
 			nvgRestore(vg);
 		}
@@ -4507,6 +4536,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 			normalizeSelection();
 			if (!isSelected(dragCompName))
 				selectOnly(dragCompName);
+			double sbx = 0.0, sby = 0.0, sbw = 0.0, sbh = 0.0;
+			if (selectionBounds(&sbx, &sby, &sbw, &sbh)) {
+				dragSelX = sbx;
+				dragSelY = sby;
+				dragSelW = sbw;
+				dragSelH = sbh;
+			}
 			for (const std::string& name : selectedComps) {
 				json_t* c = componentByName(name);
 				if (!c || getBoolVal(c, "locked", false))
@@ -4515,7 +4551,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 				it.name = name;
 				it.origX = getNum(c, "x", 0.0);
 				it.origY = getNum(c, "y", 0.0);
-				componentBounds(c, &it.boundsX, &it.boundsY, &it.boundsW, &it.boundsH);
 				dragItems.push_back(it);
 			}
 			return;
@@ -4845,7 +4880,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 					clearSelection();
 				marqueeCandidate = true;
 				marqueeActive = false;
-				marqueeAdd = multiMod;
 				marqueeStart = marqueeCurrent = e.pos;
 				pendingRebuild = true;
 				e.consume(this);
