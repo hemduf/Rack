@@ -9,6 +9,8 @@
 #include <app/MenuBar.hpp>
 #include <app/Toolbar.hpp>
 #include <app/NodalView.hpp>
+#include <app/Subpatch.hpp>
+#include <app/SubpatchUI.hpp>
 #include <ui/common.hpp>
 #include <context.hpp>
 #include <system.hpp>
@@ -103,6 +105,7 @@ struct Scene::Internal {
 	widget::Widget* toolbar;
 	widget::Widget* footer;
 	widget::Widget* nodalView;
+	widget::Widget* subpatchNav;
 	ViewSplitter* splitter;
 	float splitRatio = 0.5f;
 
@@ -126,6 +129,9 @@ Scene::Scene() {
 	internal->splitter->ratio = &internal->splitRatio;
 	internal->splitter->hide();
 	addChild(internal->splitter);
+
+	internal->subpatchNav = createSubpatchNavBar();
+	addChild(internal->subpatchNav);
 
 	rack = rackScroll->rackWidget;
 
@@ -189,6 +195,8 @@ void Scene::step() {
 	int viewMode = getNodalViewMode();
 	internal->splitter->contentTop = contentTop;
 	internal->splitter->contentHeight = contentHeight;
+	internal->subpatchNav->box.pos = math::Vec(12.f, contentTop + 12.f);
+	internal->subpatchNav->show();
 
 	if (viewMode == 1) {
 		rackScroll->hide();
@@ -312,6 +320,48 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			APP->history->redo();
 			e.consume(this);
 		}
+		// Subpatch grouping
+		if (e.isKeyCommand(GLFW_KEY_G, RACK_MOD_CTRL)) {
+			subpatch::Manager& sm = subpatch::get();
+			if (rack->hasSelection() || !sm.selectedSubpatches.empty()) {
+				subpatch::groupSelectionAction(rack);
+				e.consume(this);
+			}
+		}
+		if (e.isKeyCommand(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			subpatch::Manager& sm = subpatch::get();
+			if (!sm.selectedSubpatches.empty()) {
+				std::vector<int64_t> ids(sm.selectedSubpatches.begin(), sm.selectedSubpatches.end());
+				for (int64_t id : ids)
+					subpatch::ungroupSubpatchAction(rack, id);
+				e.consume(this);
+			}
+		}
+		// Subpatch navigation
+		if ((e.mods & GLFW_MOD_ALT) && !(e.mods & RACK_MOD_MASK) && e.key == GLFW_KEY_LEFT) {
+			subpatch::navigateBack(subpatch::get());
+			subpatchNotifyFocusChanged();
+			e.consume(this);
+		}
+		if ((e.mods & GLFW_MOD_ALT) && !(e.mods & RACK_MOD_MASK) && e.key == GLFW_KEY_RIGHT) {
+			subpatch::navigateForward(subpatch::get());
+			subpatchNotifyFocusChanged();
+			e.consume(this);
+		}
+		if (e.isKeyCommand(GLFW_KEY_UP, RACK_MOD_CTRL)) {
+			subpatch::navigateUp(subpatch::get());
+			subpatchNotifyFocusChanged();
+			e.consume(this);
+		}
+		if (e.isKeyCommand(GLFW_KEY_DOWN, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_ENTER, RACK_MOD_CTRL)) {
+			subpatch::Manager& sm = subpatch::get();
+			if (!sm.selectedSubpatches.empty()) {
+				int64_t id = *sm.selectedSubpatches.begin();
+				subpatch::navigateTo(sm, id, true);
+				subpatchNotifyFocusChanged();
+				e.consume(this);
+			}
+		}
 		if (e.isKeyCommand(GLFW_KEY_MINUS, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, RACK_MOD_CTRL)) {
 			float zoom = std::log2(APP->scene->rackScroll->getZoom());
 			zoom *= 2;
@@ -371,7 +421,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 		}
 		if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL)) {
-			if (rack->hasSelection()) {
+			if (rack->hasSelection() || !subpatch::get().selectedSubpatches.empty()) {
 				rack->copyClipboardSelection();
 				e.consume(this);
 			}
@@ -401,19 +451,19 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			}
 		}
 		if (e.isKeyCommand(GLFW_KEY_D, RACK_MOD_CTRL)) {
-			if (rack->hasSelection()) {
+			if (rack->hasSelection() || !subpatch::get().selectedSubpatches.empty()) {
 				rack->cloneSelectionAction(false);
 				e.consume(this);
 			}
 		}
 		if (e.isKeyCommand(GLFW_KEY_D, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
-			if (rack->hasSelection()) {
+			if (rack->hasSelection() || !subpatch::get().selectedSubpatches.empty()) {
 				rack->cloneSelectionAction(true);
 				e.consume(this);
 			}
 		}
 		if (e.isKeyCommand(GLFW_KEY_DELETE) || e.isKeyCommand(GLFW_KEY_BACKSPACE)) {
-			if (rack->hasSelection()) {
+			if (rack->hasSelection() || !subpatch::get().selectedSubpatches.empty()) {
 				rack->deleteSelectionAction();
 				e.consume(this);
 			}
@@ -454,6 +504,64 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 				APP->window->setFullScreen(false);
 				e.consume(this);
 			}
+			else if (subpatch::get().focus != 0) {
+				subpatch::navigateUp(subpatch::get());
+				subpatchNotifyFocusChanged();
+				e.consume(this);
+			}
+		}
+		if (e.isKeyCommand(GLFW_KEY_ENTER, 0) || e.isKeyCommand(GLFW_KEY_KP_ENTER, 0)) {
+			subpatch::Manager& sm = subpatch::get();
+			if (!sm.selectedSubpatches.empty()) {
+				int64_t id = *sm.selectedSubpatches.begin();
+				subpatch::navigateTo(sm, id, true);
+				subpatchNotifyFocusChanged();
+				e.consume(this);
+			}
+		}
+		// Cycle through sibling modules and subpatches
+		if ((e.key == GLFW_KEY_TAB || e.key == GLFW_KEY_RIGHT_BRACKET) && e.action == GLFW_PRESS) {
+			subpatch::Manager& sm = subpatch::get();
+			int64_t focus = sm.subpatches.count(sm.focus) ? sm.focus : 0;
+			struct Sibling { int64_t subId = 0; ModuleWidget* mw = NULL; math::Vec pos; };
+			std::vector<Sibling> siblings;
+			for (int64_t mid : subpatch::childModules(sm, focus)) {
+				ModuleWidget* mw = rack->getModule(mid);
+				if (!mw)
+					continue;
+				Sibling s;
+				s.mw = mw;
+				rack->getNodalPos(mw, &s.pos);
+				siblings.push_back(s);
+			}
+			for (int64_t sid : subpatch::childSubpatches(sm, focus)) {
+				Sibling s;
+				s.subId = sid;
+				s.pos = sm.subpatches[sid].nodalPos;
+				siblings.push_back(s);
+			}
+			if (!siblings.empty()) {
+				std::sort(siblings.begin(), siblings.end(), [](const Sibling& a, const Sibling& b) {
+					if (a.pos.x != b.pos.x)
+						return a.pos.x < b.pos.x;
+					return a.pos.y < b.pos.y;
+				});
+				int cur = -1;
+				for (int i = 0; i < (int) siblings.size(); i++) {
+					if ((siblings[i].mw && rack->isSelected(siblings[i].mw)) ||
+					    (siblings[i].subId && sm.selectedSubpatches.count(siblings[i].subId)))
+						cur = i;
+				}
+				int dir = (e.mods & GLFW_MOD_SHIFT) ? -1 : 1;
+				int next = cur < 0 ? 0 : (cur + dir + (int) siblings.size()) % (int) siblings.size();
+				rack->deselectAll();
+				sm.selectedSubpatches.clear();
+				if (siblings[next].mw)
+					rack->select(siblings[next].mw, true);
+				else
+					subpatch::selectSubpatch(sm, siblings[next].subId, true);
+				e.consume(this);
+			}
 		}
 		if (e.isKeyCommand(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
 			toggleNodalView();
@@ -463,7 +571,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			rack->pasteClipboardAction();
 			e.consume(this);
 		}
-		if (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER)) {
+		if (!e.isConsumed() && (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER))) {
 			browser->show();
 			e.consume(this);
 		}

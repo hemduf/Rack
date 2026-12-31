@@ -2,6 +2,7 @@
 #include <app/Scene.hpp>
 #include <app/Browser.hpp>
 #include <app/NodalView.hpp>
+#include <app/Subpatch.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Icon.hpp>
 #include <ui/Menu.hpp>
@@ -133,6 +134,13 @@ static int selectionCount() {
 	if (!APP || !APP->scene || !APP->scene->rack)
 		return 0;
 	return (int) APP->scene->rack->getSelected().size();
+}
+
+
+static int totalSelectionCount() {
+	if (!APP || !APP->scene || !APP->scene->rack)
+		return 0;
+	return selectionCount() + (int) subpatch::get().selectedSubpatches.size();
 }
 
 
@@ -356,7 +364,7 @@ struct Toolbar : widget::OpaqueWidget {
 		add("copy",
 			[]() { return withShortcut(string::translate("RackWidget.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->copyClipboardSelection(); },
-			[]() { return selectionCount() > 0; });
+			[]() { return totalSelectionCount() > 0; });
 
 		add("clipboard-paste",
 			[]() { return withShortcut(string::translate("RackWidget.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL)); },
@@ -365,7 +373,7 @@ struct Toolbar : widget::OpaqueWidget {
 		add("copy-plus",
 			[]() { return withShortcut(string::translate("RackWidget.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->cloneSelectionAction(false); },
-			[]() { return selectionCount() > 0; });
+			[]() { return totalSelectionCount() > 0; });
 
 		add("trash-2",
 			[]() {
@@ -373,7 +381,25 @@ struct Toolbar : widget::OpaqueWidget {
 				return withShortcut(string::translate("RackWidget.delete"), shortcut);
 			},
 			[]() { APP->scene->rack->deleteSelectionAction(); },
-			[]() { return selectionCount() > 0; });
+			[]() { return totalSelectionCount() > 0; });
+
+		addSeparator();
+
+		// Subpatch grouping
+		add("boxes",
+			[]() { return withShortcut(string::translate("Subpatch.group"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL)); },
+			[]() { subpatch::groupSelectionAction(APP->scene->rack); },
+			[]() { return totalSelectionCount() > 0; });
+
+		add("folder-open",
+			[]() { return withShortcut(string::translate("Subpatch.ungroup"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
+			[]() {
+				subpatch::Manager& m = subpatch::get();
+				std::vector<int64_t> ids(m.selectedSubpatches.begin(), m.selectedSubpatches.end());
+				for (int64_t id : ids)
+					subpatch::ungroupSubpatchAction(APP->scene->rack, id);
+			},
+			[]() { return !subpatch::get().selectedSubpatches.empty(); });
 
 		addSeparator();
 
@@ -502,7 +528,7 @@ struct Toolbar : widget::OpaqueWidget {
 		Widget::draw(args);
 
 		// Selection count on the right
-		int n = selectionCount();
+		int n = totalSelectionCount();
 		if (n > 0) {
 			std::string text = (n == 1)
 				? string::translate("RackWidget.selectedOne")

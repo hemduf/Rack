@@ -6,6 +6,11 @@
 #include <osdialog.h>
 
 #include <app/RackWidget.hpp>
+#include <app/Subpatch.hpp>
+#include <app/SubpatchUI.hpp>
+#include <ui/MenuSeparator.hpp>
+#include <ui/Menu.hpp>
+#include <ui/MenuItem.hpp>
 #include <widget/TransparentWidget.hpp>
 #include <app/RailWidget.hpp>
 #include <app/Scene.hpp>
@@ -127,6 +132,9 @@ RackWidget::RackWidget() {
 
 	internal->cableContainer = new CableContainer;
 	addChild(internal->cableContainer);
+
+	// Subpatch frames and virtual jacks overlay
+	addChild(createSubpatchOverlay(this));
 }
 
 RackWidget::~RackWidget() {
@@ -258,6 +266,7 @@ void RackWidget::clear() {
 	// This isn't required because removing all ModuleWidgets should remove all cables, but do it just in case.
 	clearCables();
 	internal->nodalPositions.clear();
+	subpatch::clear();
 	// Remove ModuleWidgets
 	for (ModuleWidget* mw : getModules()) {
 		removeModule(mw);
@@ -340,6 +349,9 @@ void RackWidget::mergeJson(json_t* rootJ) {
 			json_object_set_new(cableJ, "outputPlugOrder", json_integer(outputPlugOrder));
 		}
 	}
+
+	// Subpatches (optional, ignored by older Rack versions)
+	json_object_set_new(rootJ, "subpatches", subpatch::toJson(subpatch::get()));
 }
 
 void RackWidget::fromJson(json_t* rootJ) {
@@ -415,8 +427,12 @@ void RackWidget::fromJson(json_t* rootJ) {
 	// In <=v0.6, cables were called wires
 	if (!cablesJ)
 		cablesJ = json_object_get(rootJ, "wires");
-	if (!cablesJ)
+	if (!cablesJ) {
+		json_t* subpatchesJ = json_object_get(rootJ, "subpatches");
+		if (subpatchesJ)
+			subpatch::fromJson(subpatch::get(), subpatchesJ);
 		return;
+	}
 	size_t cableIndex;
 	json_t* cableJ;
 	json_array_foreach(cablesJ, cableIndex, cableJ) {
@@ -468,6 +484,12 @@ void RackWidget::fromJson(json_t* rootJ) {
 	internal->plugContainer->children.sort([&](Widget* w1, Widget* w2) {
 		return get(plugOrders, w1, 0) < get(plugOrders, w2, 0);
 	});
+
+	// Load subpatches
+	json_t* subpatchesJ = json_object_get(rootJ, "subpatches");
+	if (subpatchesJ) {
+		subpatch::fromJson(subpatch::get(), subpatchesJ);
+	}
 }
 
 struct PasteJsonResult {
@@ -480,6 +502,7 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 	std::map<int64_t, ModuleWidget*> newModules;
 	math::Vec minPos(INFINITY, INFINITY);
 	math::Vec maxPos(-INFINITY, -INFINITY);
+	const math::Vec nodalDelta(60.f, 60.f);
 
 	// modules
 	json_t* modulesJ = json_object_get(rootJ, "modules");
@@ -521,6 +544,14 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 		that->internal->moduleContainer->addChild(mw);
 		that->select(mw);
 
+		// Preserve nodal position with a small offset so duplicates don't stack
+		json_t* nodalPosJ = json_object_get(moduleJ, "nodalPos");
+		if (nodalPosJ) {
+			double nx = 0.0, ny = 0.0;
+			if (json_unpack(nodalPosJ, "[F, F]", &nx, &ny) == 0)
+				that->setNodalPos(mw, math::Vec(nx, ny).plus(nodalDelta));
+		}
+
 		newModules[id] = mw;
 	}
 
@@ -543,6 +574,113 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 		history::ModuleAdd* h = new history::ModuleAdd;
 		h->setModule(mw);
 		complexAction->push(h);
+	}
+
+	// subpatches
+	json_t* subpatchesJ = json_object_get(rootJ, "subpatches");
+	if (subpatchesJ && json_is_array(subpatchesJ)) {
+		subpatch::Manager& sm = subpatch::get();
+		json_t* beforeJ = subpatch::snapshot(sm);
+		std::map<int64_t, int64_t> oldToNewSub;
+		// First pass: allocate new IDs
+		size_t si;
+		json_t* subJ;
+		json_array_foreach(subpatchesJ, si, subJ) {
+			if (!json_is_object(subJ))
+				continue;
+			int64_t oldId = json_integer_value(json_object_get(subJ, "id"));
+			if (oldId <= 0)
+				continue;
+			int64_t newId = sm.nextId++;
+			oldToNewSub[oldId] = newId;
+			subpatch::Info info;
+			info.id = newId;
+			json_t* nameJ = json_object_get(subJ, "name");
+			info.name = nameJ && json_is_string(nameJ) ? json_string_value(nameJ) : "Group";
+			json_t* colorJ = json_object_get(subJ, "color");
+			info.color = (colorJ && json_is_string(colorJ)) ? color::fromHexString(json_string_value(colorJ)) : subpatch::nextColor(sm);
+			info.collapsed = json_is_true(json_object_get(subJ, "collapsed"));
+			json_t* posJ = json_object_get(subJ, "nodalPos");
+			if (posJ) {
+				double x = 0.0, y = 0.0;
+				if (json_unpack(posJ, "[F, F]", &x, &y) == 0)
+					info.nodalPos = math::Vec(x, y).plus(nodalDelta);
+			}
+			json_t* wJ = json_object_get(subJ, "widthUnits");
+			json_t* hJ = json_object_get(subJ, "heightUnits");
+			if (wJ)
+				info.widthUnits = (int) math::clamp(json_integer_value(wJ), 4, 16);
+			if (hJ)
+				info.heightUnits = (int) math::clamp(json_integer_value(hJ), 2, 16);
+			sm.subpatches[newId] = info;
+		}
+		int64_t defaultParent = sm.subpatches.count(sm.focus) ? sm.focus : 0;
+		std::vector<int64_t> newRoots;
+		// Second pass: parents, module membership, ports
+		json_array_foreach(subpatchesJ, si, subJ) {
+			if (!json_is_object(subJ))
+				continue;
+			int64_t oldId = json_integer_value(json_object_get(subJ, "id"));
+			auto mapIt = oldToNewSub.find(oldId);
+			if (mapIt == oldToNewSub.end())
+				continue;
+			int64_t newId = mapIt->second;
+			int64_t oldParent = json_integer_value(json_object_get(subJ, "parent"));
+			int64_t newParent = defaultParent;
+			auto parentIt = oldToNewSub.find(oldParent);
+			if (parentIt != oldToNewSub.end()) {
+				newParent = parentIt->second;
+			}
+			else if (json_object_get(rootJ, "subpatchRoots")) {
+				// A root selected subpatch pasted into the current focus
+				newParent = defaultParent;
+				newRoots.push_back(newId);
+			}
+			sm.subpatches[newId].parent = newParent;
+
+			json_t* modsJ = json_object_get(subJ, "modules");
+			if (modsJ && json_is_array(modsJ)) {
+				size_t mi;
+				json_t* modJ;
+				json_array_foreach(modsJ, mi, modJ) {
+					int64_t oldModuleId = json_integer_value(modJ);
+					auto nmIt = newModules.find(oldModuleId);
+					if (nmIt != newModules.end() && nmIt->second->module)
+						sm.moduleParent[nmIt->second->module->id] = newId;
+				}
+			}
+			json_t* portsJ = json_object_get(subJ, "ports");
+			if (portsJ && json_is_array(portsJ)) {
+				size_t pi;
+				json_t* portJ;
+				json_array_foreach(portsJ, pi, portJ) {
+					if (!json_is_object(portJ))
+						continue;
+					int64_t oldModuleId = json_integer_value(json_object_get(portJ, "moduleId"));
+					auto nmIt = newModules.find(oldModuleId);
+					if (nmIt == newModules.end() || !nmIt->second->module)
+						continue;
+					subpatch::VirtualPort vp;
+					vp.id = sm.nextId++;
+					vp.subpatchId = newId;
+					json_t* pnameJ = json_object_get(portJ, "name");
+					vp.name = pnameJ && json_is_string(pnameJ) ? json_string_value(pnameJ) : "Port";
+					vp.isInput = json_is_true(json_object_get(portJ, "isInput"));
+					vp.moduleId = nmIt->second->module->id;
+					vp.portId = (int) json_integer_value(json_object_get(portJ, "portId"));
+					sm.virtualPorts[vp.id] = vp;
+				}
+			}
+		}
+		if (!newRoots.empty()) {
+			that->deselectAll();
+			sm.selectedSubpatches.clear();
+			for (int64_t id : newRoots)
+				subpatch::selectSubpatch(sm, id, true);
+		}
+		subpatch::touch(sm);
+		if (history::Action* snap = subpatch::makeSnapshotAction(string::translate("Subpatch.history.paste"), beforeJ))
+			complexAction->push(snap);
 	}
 
 	// cables
@@ -713,6 +851,23 @@ void RackWidget::removeModule(ModuleWidget* m) {
 
 	// Deselect module if selected
 	internal->selectedModules.erase(m);
+
+	// Remove subpatch membership and virtual ports targeting this module
+	if (m->module) {
+		subpatch::Manager& sm = subpatch::get();
+		int64_t moduleId = m->module->id;
+		sm.moduleParent.erase(moduleId);
+		for (auto it = sm.virtualPorts.begin(); it != sm.virtualPorts.end();) {
+			if (it->second.moduleId == moduleId) {
+				sm.jackPositions.erase(it->first);
+				it = sm.virtualPorts.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+		subpatch::touch(sm);
+	}
 
 	// Remove module from ModuleContainer
 	internal->moduleContainer->removeChild(m);
@@ -1047,10 +1202,38 @@ json_t* RackWidget::selectionToJson(bool cables) {
 	json_t* rootJ = json_object();
 
 	std::set<engine::Module*> modules;
+	subpatch::Manager& sm = subpatch::get();
+
+	// Collect modules from selected subpatches (and their subtrees)
+	std::set<ModuleWidget*> selectedWidgets(getSelected().begin(), getSelected().end());
+	std::set<int64_t> selectedSubSet;
+	std::vector<int64_t> selectedSubRoots;
+	for (int64_t id : sm.selectedSubpatches) {
+		if (!sm.subpatches.count(id))
+			continue;
+		bool nested = false;
+		for (int64_t other : sm.selectedSubpatches) {
+			if (other != id && subpatch::isSubpatchInSubtree(sm, id, other)) {
+				nested = true;
+				break;
+			}
+		}
+		if (!nested)
+			selectedSubRoots.push_back(id);
+		for (int64_t sid : subpatch::subtreeSubpatches(sm, id))
+			selectedSubSet.insert(sid);
+	}
+	for (int64_t sid : selectedSubSet) {
+		for (int64_t moduleId : subpatch::subtreeModules(sm, sid)) {
+			ModuleWidget* mw = getModule(moduleId);
+			if (mw)
+				selectedWidgets.insert(mw);
+		}
+	}
 
 	// modules
 	json_t* modulesJ = json_array();
-	for (ModuleWidget* mw : getSelected()) {
+	for (ModuleWidget* mw : selectedWidgets) {
 		json_t* moduleJ = mw->toJson();
 
 		// pos
@@ -1063,6 +1246,56 @@ json_t* RackWidget::selectionToJson(bool cables) {
 		modules.insert(mw->getModule());
 	}
 	json_object_set_new(rootJ, "modules", modulesJ);
+
+	// subpatches
+	if (!selectedSubRoots.empty()) {
+		json_t* rootsJ = json_array();
+		for (int64_t id : selectedSubRoots)
+			json_array_append_new(rootsJ, json_integer(id));
+		json_object_set_new(rootJ, "subpatchRoots", rootsJ);
+
+		json_t* subsJ = json_array();
+		// Order parents before children
+		std::vector<int64_t> ordered(selectedSubSet.begin(), selectedSubSet.end());
+		std::sort(ordered.begin(), ordered.end(), [&](int64_t a, int64_t b) {
+			return subpatch::pathToRoot(sm, a).size() < subpatch::pathToRoot(sm, b).size();
+		});
+		for (int64_t sid : ordered) {
+			auto it = sm.subpatches.find(sid);
+			if (it == sm.subpatches.end())
+				continue;
+			const subpatch::Info& info = it->second;
+			json_t* subJ = json_object();
+			json_object_set_new(subJ, "id", json_integer(info.id));
+			json_object_set_new(subJ, "name", json_string(info.name.c_str()));
+			json_object_set_new(subJ, "parent", json_integer(info.parent));
+			std::string colorStr = color::toHexString(info.color);
+			json_object_set_new(subJ, "color", json_string(colorStr.c_str()));
+			json_object_set_new(subJ, "collapsed", json_boolean(info.collapsed));
+			json_object_set_new(subJ, "nodalPos", json_pack("[f, f]", info.nodalPos.x, info.nodalPos.y));
+			json_object_set_new(subJ, "widthUnits", json_integer(info.widthUnits));
+			json_object_set_new(subJ, "heightUnits", json_integer(info.heightUnits));
+			json_t* modsJ = json_array();
+			for (int64_t moduleId : subpatch::subtreeModules(sm, sid))
+				json_array_append_new(modsJ, json_integer(moduleId));
+			json_object_set_new(subJ, "modules", modsJ);
+			json_t* portsJ = json_array();
+			for (auto& pp : sm.virtualPorts) {
+				const subpatch::VirtualPort& vp = pp.second;
+				if (vp.subpatchId != sid)
+					continue;
+				json_t* portJ = json_object();
+				json_object_set_new(portJ, "name", json_string(vp.name.c_str()));
+				json_object_set_new(portJ, "isInput", json_boolean(vp.isInput));
+				json_object_set_new(portJ, "moduleId", json_integer(vp.moduleId));
+				json_object_set_new(portJ, "portId", json_integer(vp.portId));
+				json_array_append_new(portsJ, portJ);
+			}
+			json_object_set_new(subJ, "ports", portsJ);
+			json_array_append_new(subsJ, subJ);
+		}
+		json_object_set_new(rootJ, "subpatches", subsJ);
+	}
 
 	if (cables) {
 		// cables
@@ -1337,24 +1570,7 @@ bool RackWidget::isSelectionBypassed() {
 }
 
 void RackWidget::deleteSelectionAction() {
-	history::ComplexAction* complexAction = new history::ComplexAction;
-	complexAction->name = string::translate("RackWidget.history.deleteModules");
-
-	// Copy selected set since removing ModuleWidgets modifies it.
-	std::set<ModuleWidget*> selectedModules = getSelected();
-	for (ModuleWidget* mw : selectedModules) {
-		mw->appendDisconnectActions(complexAction);
-
-		// history::ModuleRemove
-		history::ModuleRemove* moduleRemove = new history::ModuleRemove;
-		moduleRemove->setModule(mw);
-		complexAction->push(moduleRemove);
-
-		removeModule(mw);
-		delete mw;
-	}
-
-	APP->history->push(complexAction);
+	subpatch::deleteSelectionAction(this);
 }
 
 bool RackWidget::requestSelectionPos(math::Vec delta) {
@@ -1396,7 +1612,22 @@ void RackWidget::setSelectionPosNearest(math::Vec delta) {
 
 void RackWidget::appendSelectionContextMenu(ui::Menu* menu) {
 	int n = getSelected().size();
-	menu->addChild(createMenuLabel(n == 1 ? string::translate("RackWidget.selectedOne") : string::f(string::translate("RackWidget.selectedMany"), n)));
+	subpatch::Manager& sm = subpatch::get();
+	bool hasSubSelection = !sm.selectedSubpatches.empty();
+	int totalSelected = n + (int) sm.selectedSubpatches.size();
+	menu->addChild(createMenuLabel(totalSelected == 1 ? string::translate("RackWidget.selectedOne") : string::f(string::translate("RackWidget.selectedMany"), totalSelected)));
+
+	// Subpatch grouping
+	menu->addChild(createMenuItem(string::translate("Subpatch.group"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL), [=]() {
+		subpatch::groupSelectionAction(APP->scene->rack);
+	}, !(n > 0 || hasSubSelection)));
+	menu->addChild(createMenuItem(string::translate("Subpatch.ungroup"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [=]() {
+		subpatch::Manager& mm = subpatch::get();
+		std::vector<int64_t> ids(mm.selectedSubpatches.begin(), mm.selectedSubpatches.end());
+		for (int64_t id : ids)
+			subpatch::ungroupSubpatchAction(APP->scene->rack, id);
+	}, !hasSubSelection));
+	menu->addChild(new ui::MenuSeparator);
 
 	// Enable alwaysConsume of menu items if the number of selected modules changes
 
@@ -1413,7 +1644,7 @@ void RackWidget::appendSelectionContextMenu(ui::Menu* menu) {
 	// Copy
 	menu->addChild(createMenuItem(string::translate("RackWidget.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL), [=]() {
 		copyClipboardSelection();
-	}, n == 0));
+	}, totalSelected == 0));
 
 	// Paste
 	menu->addChild(createMenuItem(string::translate("RackWidget.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL), [=]() {
@@ -1452,17 +1683,17 @@ void RackWidget::appendSelectionContextMenu(ui::Menu* menu) {
 	// Duplicate
 	menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL), [=]() {
 		cloneSelectionAction(false);
-	}, n == 0));
+	}, totalSelected == 0));
 
 	// Duplicate with cables
 	menu->addChild(createMenuItem("└ " + string::translate("RackWidget.duplicateWithCables"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [=]() {
 		cloneSelectionAction(true);
-	}, n == 0));
+	}, totalSelected == 0));
 
 	// Delete
 	menu->addChild(createMenuItem(string::translate("RackWidget.delete"), widget::getKeyCommandName(GLFW_KEY_BACKSPACE, 0) + "/" + widget::getKeyCommandName(GLFW_KEY_DELETE, 0), [=]() {
 		deleteSelectionAction();
-	}, n == 0, true));
+	}, totalSelected == 0, true));
 }
 
 void RackWidget::clearCables() {

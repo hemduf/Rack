@@ -1,4 +1,6 @@
 #include <app/NodalView.hpp>
+#include <app/Subpatch.hpp>
+#include <app/SubpatchUI.hpp>
 #include <app/NodalExtension.hpp>
 #include <app/Scene.hpp>
 #include <app/RackScrollWidget.hpp>
@@ -7,6 +9,9 @@
 #include <app/PortWidget.hpp>
 #include <app/CableWidget.hpp>
 #include <app/Browser.hpp>
+#include <ui/Tooltip.hpp>
+#include <ui/TextField.hpp>
+#include <osdialog.h>
 #include <widget/OpaqueWidget.hpp>
 #include <widget/ZoomWidget.hpp>
 #include <ui/Icon.hpp>
@@ -890,8 +895,471 @@ struct InspectorPanel : widget::OpaqueWidget {
 
 
 ////////////////////
+// Nodal floating toolbar
+////////////////////
+
+
+struct NodalToolButton : widget::OpaqueWidget {
+	std::string icon;
+	std::function<std::string()> getLabel;
+	std::function<std::string()> getText;
+	std::function<void()> action;
+	std::function<bool()> isActive;
+	std::function<bool()> isEnabled;
+	ui::Tooltip* tooltip = NULL;
+
+	NodalToolButton() {
+		box.size = math::Vec(28.f, 26.f);
+	}
+
+	bool enabled() const {
+		return !isEnabled || isEnabled();
+	}
+
+	bool active() const {
+		return isActive && isActive();
+	}
+
+	void draw(const DrawArgs& args) override {
+		const NodalPalette p = nodalPalette();
+		bool en = enabled();
+		bool act = active();
+		bool hover = APP->event->getHoveredWidget() == this;
+		bool pressed = APP->event->getDraggedWidget() == this;
+
+		if (act) {
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgFillColor(args.vg, p.accentSoft);
+			nvgFill(args.vg);
+		}
+		else if (en && (hover || pressed)) {
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgFillColor(args.vg, pressed ? p.controlHover : color::alpha(p.text, 0.07f));
+			nvgFill(args.vg);
+		}
+
+		NVGcolor color = !en ? color::alpha(p.muted, 0.45f) : (act ? p.accent : p.text);
+		if (getText) {
+			std::string text = getText();
+			nodalDrawText(args.vg, text, box.size.x * 0.5f, box.size.y * 0.5f, 10.5f, FONT_MEDIUM, color, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		}
+		else {
+			const float iconSize = 15.f;
+			ui::drawIcon(args.vg, icon, math::Vec((box.size.x - iconSize) * 0.5f, (box.size.y - iconSize) * 0.5f), iconSize, color);
+		}
+	}
+
+	void onDragDrop(const DragDropEvent& e) override {
+		if (e.origin == this && enabled() && action)
+			action();
+	}
+
+	void onEnter(const EnterEvent& e) override {
+		if (tooltip) {
+			tooltip->requestDelete();
+			tooltip = NULL;
+		}
+		std::string text = getLabel ? getLabel() : "";
+		if (!text.empty()) {
+			tooltip = new ui::Tooltip;
+			tooltip->text = text;
+			APP->scene->addChild(tooltip);
+		}
+	}
+
+	void onLeave(const LeaveEvent& e) override {
+		if (tooltip) {
+			tooltip->requestDelete();
+			tooltip = NULL;
+		}
+	}
+
+	void onHide(const HideEvent& e) override {
+		if (tooltip) {
+			tooltip->requestDelete();
+			tooltip = NULL;
+		}
+		OpaqueWidget::onHide(e);
+	}
+};
+
+
+struct NodalToolbar : widget::OpaqueWidget {
+	std::vector<float> separators;
+	float cursorX = 6.f;
+
+	NodalToolbar() {
+		box.size = math::Vec(100.f, 32.f);
+	}
+
+	void addButton(const std::string& icon, std::function<std::string()> label, std::function<void()> action,
+	               std::function<bool()> active = std::function<bool()>(),
+	               std::function<bool()> enabled = std::function<bool()>()) {
+		NodalToolButton* b = new NodalToolButton;
+		b->icon = icon;
+		b->getLabel = label;
+		b->action = action;
+		b->isActive = active;
+		b->isEnabled = enabled;
+		b->box.pos = math::Vec(cursorX, 3.f);
+		addChild(b);
+		cursorX += 28.f + 2.f;
+		box.size.x = cursorX + 4.f;
+	}
+
+	void addTextButton(std::function<std::string()> text, std::function<std::string()> label, std::function<void()> action) {
+		NodalToolButton* b = new NodalToolButton;
+		b->getText = text;
+		b->getLabel = label;
+		b->action = action;
+		b->box.size.x = 46.f;
+		b->box.pos = math::Vec(cursorX, 3.f);
+		addChild(b);
+		cursorX += 46.f + 2.f;
+		box.size.x = cursorX + 4.f;
+	}
+
+	void addSeparator() {
+		cursorX += 4.f;
+		separators.push_back(cursorX);
+		cursorX += 1.f + 4.f;
+		box.size.x = cursorX + 4.f;
+	}
+
+	void draw(const DrawArgs& args) override {
+		const NodalPalette p = nodalPalette();
+		NVGcontext* vg = args.vg;
+
+		// Floating pill background
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 9.f);
+		nvgFillColor(vg, p.inspector);
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.inspectorBorder);
+		nvgStroke(vg);
+
+		for (float sx : separators) {
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, sx + 0.5f, 8.f);
+			nvgLineTo(vg, sx + 0.5f, box.size.y - 8.f);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, p.separator);
+			nvgStroke(vg);
+		}
+
+		Widget::draw(args);
+	}
+};
+
+
+////////////////////
 // Nodal view
 ////////////////////
+
+
+struct NodalSubpatchPort {
+	int64_t vpId = 0;
+	PortWidget* pw = NULL;
+	math::Vec pos;
+	bool isInput = true;
+	std::string name;
+	int64_t moduleId = 0;
+	int portId = 0;
+};
+
+
+struct NodalSubpatch {
+	int64_t id = 0;
+	subpatch::Info info;
+	bool collapsed = false;
+	math::Rect rect;
+	math::Rect header;
+	math::Rect collapseRect;
+	math::Rect miniRect;
+	int depth = 0;
+	int widthUnits = 6;
+	int heightUnits = 4;
+	bool dimmed = false;
+	std::vector<NodalSubpatchPort> ports;
+};
+
+
+struct InlineRenameField : ui::TextField {
+	int64_t subpatchId = 0;
+	std::function<void(int64_t, const std::string&)> onCommit;
+	std::function<void()> onCancel;
+
+	InlineRenameField() {
+		box.size = math::Vec(160.f, 24.f);
+	}
+
+	void onAction(const ActionEvent& e) override {
+		if (onCommit)
+			onCommit(subpatchId, getText());
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		if (e.action == GLFW_PRESS && e.key == GLFW_KEY_ESCAPE) {
+			if (onCancel)
+				onCancel();
+			e.consume(this);
+			return;
+		}
+		ui::TextField::onSelectKey(e);
+	}
+};
+
+
+struct SubpatchInspector : widget::OpaqueWidget {
+	int64_t subpatchId = 0;
+	math::Rect nameRect;
+	math::Rect collapseRect;
+	math::Rect ungroupRect;
+	math::Rect duplicateRect;
+	math::Rect deleteRect;
+	std::vector<math::Rect> colorRects;
+	struct PortRow {
+		int64_t vpId = 0;
+		math::Rect row;
+		math::Rect nameRect;
+		math::Rect removeRect;
+	};
+	std::vector<PortRow> portRows;
+
+	static const NVGcolor* paletteColors() {
+		static const NVGcolor colors[] = {
+			nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
+			nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
+		};
+		return colors;
+	}
+
+	void drawButton(NVGcontext* vg, math::Rect r, const std::string& label, const NodalPalette& p, bool danger = false) {
+		bool hover = r.contains(APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))));
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, RECT_ARGS(r), 6.f);
+		nvgFillColor(vg, hover ? p.controlHover : p.controlBg);
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.controlBorder);
+		nvgStroke(vg);
+		NVGcolor c = danger ? p.bypass : p.text;
+		nodalDrawText(vg, label, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f, 11.f, FONT_MEDIUM, c, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+	}
+
+	void draw(const DrawArgs& args) override {
+		const NodalPalette p = nodalPalette();
+		NVGcontext* vg = args.vg;
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(subpatchId);
+		if (it == sm.subpatches.end())
+			return;
+		const subpatch::Info& info = it->second;
+
+		// Background
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(vg, p.inspector);
+		nvgFill(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.5f, 0.f);
+		nvgLineTo(vg, 0.5f, box.size.y);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.inspectorBorder);
+		nvgStroke(vg);
+
+		// Title
+		nodalDrawText(vg, string::translate("Subpatch.inspector"), 14.f, 20.f, 13.f, FONT_SEMIBOLD, p.text);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.f, 38.5f);
+		nvgLineTo(vg, box.size.x, 38.5f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.separator);
+		nvgStroke(vg);
+
+		float x = 14.f;
+		float w = box.size.x - 28.f;
+		float y = 52.f;
+
+		// Name + rename
+		nameRect = math::Rect(x, y, w - 28.f, 26.f);
+		std::string name = nodalEllipsize(vg, info.name, 13.f, FONT_SEMIBOLD, w - 36.f);
+		nodalDrawText(vg, name, x + 2.f, y + 13.f, 13.f, FONT_SEMIBOLD, p.text);
+		ui::drawIcon(vg, "pencil", math::Vec(x + w - 20.f, y + 6.f), 14.f, p.muted);
+		y += 30.f;
+
+		// Path
+		std::vector<int64_t> path = subpatch::pathToRoot(sm, subpatchId);
+		std::string pathText = string::translate("Subpatch.root");
+		for (int64_t pid : path) {
+			if (pid == subpatchId)
+				continue;
+			auto pit = sm.subpatches.find(pid);
+			if (pit != sm.subpatches.end())
+				pathText += " / " + pit->second.name;
+		}
+		pathText = nodalEllipsize(vg, pathText, 10.f, FONT_REGULAR, w);
+		nodalDrawText(vg, pathText, x + 2.f, y + 6.f, 10.f, FONT_REGULAR, p.muted);
+		y += 24.f;
+
+		// Color swatches
+		colorRects.clear();
+		const NVGcolor* colors = paletteColors();
+		for (int i = 0; i < 8; i++) {
+			math::Rect r(x + i * 28.f, y, 22.f, 22.f);
+			colorRects.push_back(r);
+			nvgBeginPath(vg);
+			nvgCircle(vg, r.pos.x + 11.f, r.pos.y + 11.f, 8.f);
+			nvgFillColor(vg, colors[i]);
+			nvgFill(vg);
+			if (color::isEqual(colors[i], info.color)) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, r.pos.x + 11.f, r.pos.y + 11.f, 10.5f);
+				nvgStrokeWidth(vg, 1.5f);
+				nvgStrokeColor(vg, p.text);
+				nvgStroke(vg);
+			}
+		}
+		y += 34.f;
+
+		// Collapse button
+		collapseRect = math::Rect(x, y, w, 28.f);
+		drawButton(vg, collapseRect, info.collapsed ? string::translate("Subpatch.expand") : string::translate("Subpatch.collapse"), p);
+		y += 38.f;
+
+		// Stats
+		int moduleCount = (int) subpatch::subtreeModules(sm, subpatchId).size();
+		int subCount = (int) subpatch::subtreeSubpatches(sm, subpatchId).size() - 1;
+		int portCount = 0;
+		for (auto& pair : sm.virtualPorts)
+			if (pair.second.subpatchId == subpatchId)
+				portCount++;
+		std::string stats = string::f(string::translate("Subpatch.stats"), moduleCount, std::max(0, subCount), portCount);
+		nodalDrawText(vg, stats, x + 2.f, y + 6.f, 10.5f, FONT_REGULAR, p.muted);
+		y += 24.f;
+
+		// Virtual ports section
+		nodalDrawText(vg, string::translate("Subpatch.ports"), x + 2.f, y + 8.f, 11.f, FONT_SEMIBOLD, p.text);
+		y += 22.f;
+		portRows.clear();
+		float listTop = y;
+		for (auto& pair : sm.virtualPorts) {
+			const subpatch::VirtualPort& vp = pair.second;
+			if (vp.subpatchId != subpatchId)
+				continue;
+			if (y + 40.f > box.size.y - 120.f)
+				break;
+			PortRow row;
+			row.vpId = vp.id;
+			row.row = math::Rect(x, y, w, 40.f);
+			row.nameRect = math::Rect(x + 26.f, y, w - 54.f, 22.f);
+			row.removeRect = math::Rect(x + w - 24.f, y + 2.f, 22.f, 22.f);
+			portRows.push_back(row);
+
+			// Direction badge
+			nvgBeginPath(vg);
+			nvgCircle(vg, x + 10.f, y + 12.f, 6.f);
+			nvgFillColor(vg, vp.isInput ? p.controlBg : p.accentSoft);
+			nvgFill(vg);
+			nvgStrokeWidth(vg, 1.5f);
+			nvgStrokeColor(vg, vp.isInput ? p.muted : p.accent);
+			nvgStroke(vg);
+			nodalDrawText(vg, vp.isInput ? "I" : "O", x + 10.f, y + 12.f, 8.f, FONT_SEMIBOLD, vp.isInput ? p.muted : p.accent, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+
+			std::string pname = nodalEllipsize(vg, vp.name, 11.f, FONT_MEDIUM, w - 60.f);
+			nodalDrawText(vg, pname, x + 26.f, y + 12.f, 11.f, FONT_MEDIUM, p.text);
+			// Target label
+			std::string target = string::f("Module %lld · port %d", (long long) vp.moduleId, vp.portId + 1);
+			target = nodalEllipsize(vg, target, 9.f, FONT_REGULAR, w - 34.f);
+			nodalDrawText(vg, target, x + 26.f, y + 28.f, 9.f, FONT_REGULAR, p.muted);
+			ui::drawIcon(vg, "x", math::Vec(row.removeRect.pos.x + 4.f, row.removeRect.pos.y + 4.f), 12.f, p.muted);
+			y += 42.f;
+		}
+		if (portRows.empty())
+			nodalDrawText(vg, string::translate("Subpatch.noPorts"), x + 2.f, y + 8.f, 10.f, FONT_REGULAR, p.muted);
+		y = std::max(y + 16.f, listTop + 16.f);
+
+		// Bottom actions
+		float by = box.size.y - 98.f;
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.f, by - 10.5f);
+		nvgLineTo(vg, box.size.x, by - 10.5f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.separator);
+		nvgStroke(vg);
+		ungroupRect = math::Rect(x, by, w, 28.f);
+		drawButton(vg, ungroupRect, string::translate("Subpatch.ungroup"), p);
+		duplicateRect = math::Rect(x, by + 34.f, w * 0.5f - 4.f, 28.f);
+		deleteRect = math::Rect(x + w * 0.5f + 4.f, by + 34.f, w * 0.5f - 4.f, 28.f);
+		drawButton(vg, duplicateRect, string::translate("RackWidget.duplicate"), p);
+		drawButton(vg, deleteRect, string::translate("RackWidget.delete"), p, true);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action != GLFW_PRESS || e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(subpatchId);
+		if (it == sm.subpatches.end())
+			return;
+		math::Vec pos = e.pos;
+		e.consume(this);
+		if (nameRect.contains(pos)) {
+			char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.rename").c_str(), it->second.name.c_str());
+			if (s) {
+				subpatch::renameSubpatchAction(subpatchId, s);
+				std::free(s);
+			}
+			return;
+		}
+		const NVGcolor* colors = paletteColors();
+		for (int i = 0; i < (int) colorRects.size() && i < 8; i++) {
+			if (colorRects[i].contains(pos)) {
+				subpatch::setSubpatchColorAction(subpatchId, colors[i]);
+				return;
+			}
+		}
+		if (collapseRect.contains(pos)) {
+			subpatch::setSubpatchCollapsedAction(subpatchId, !it->second.collapsed);
+			return;
+		}
+		for (const PortRow& row : portRows) {
+			if (row.removeRect.contains(pos)) {
+				subpatch::removeVirtualPortAction(row.vpId);
+				return;
+			}
+			if (row.nameRect.contains(pos)) {
+				auto vit = sm.virtualPorts.find(row.vpId);
+				if (vit != sm.virtualPorts.end()) {
+					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), vit->second.name.c_str());
+					if (s) {
+						subpatch::renameVirtualPortAction(row.vpId, s);
+						std::free(s);
+					}
+				}
+				return;
+			}
+		}
+		if (ungroupRect.contains(pos)) {
+			subpatch::ungroupSubpatchAction(NULL, subpatchId);
+			return;
+		}
+		if (duplicateRect.contains(pos)) {
+			sm.selectedSubpatches.clear();
+			subpatch::selectSubpatch(sm, subpatchId, true);
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->cloneSelectionAction(false);
+			return;
+		}
+		if (deleteRect.contains(pos)) {
+			subpatch::deleteSubpatchAction(NULL, subpatchId);
+			return;
+		}
+	}
+};
 
 
 struct NodalNode {
@@ -916,20 +1384,50 @@ struct NodalNode {
 struct NodalView : widget::OpaqueWidget {
 	int viewMode = 0; // 0 = Eurorack, 1 = Nodal, 2 = Split
 	float zoom = 1.f;
-	math::Vec pan = math::Vec(40.f, 40.f);
+	math::Vec pan = math::Vec(40.f, 56.f);
 	InspectorPanel* inspector = NULL;
+	NodalToolbar* toolbar = NULL;
+	InlineRenameField* renameField = NULL;
+	SubpatchInspector* subpatchInspector = NULL;
+	bool showGrid = true;
+	bool showMiniViews = true;
+	bool inspectorVisible = true;
+	bool pendingFitFocus = false;
 
 	// Cached layout
 	std::vector<NodalNode> nodes;
+	std::vector<NodalSubpatch> subpatchNodes;
 	std::map<PortWidget*, math::Vec> portPositions;
 	std::map<ModuleWidget*, NodalNode*> nodeByModule;
+	std::map<int64_t, math::Vec> virtualPortPositions;
+	std::map<int64_t, PortWidget*> virtualPortTargets;
+	std::map<int64_t, math::Rect> allModuleRects;
+	std::set<int64_t> visibleModuleIds;
 	bool layoutValid = false;
+
+	// Subpatch interaction state
+	int hoveredVirtualPort = 0;
+	int64_t pressedSubpatch = 0;
+	int64_t draggedSubpatch = 0;
+	bool subpatchDragMoved = false;
+	int64_t pressedVirtualPort = 0;
+	math::Vec pressedVirtualPortPos;
+	math::Vec cableHoverVirtualPos;
+	bool cableHoverVirtualValid = false;
+	uint64_t lastSubpatchRevision = 0;
+	int64_t lastFocus = -1;
+	double lastSubpatchClickTime = -INFINITY;
+	int64_t lastClickedSubpatch = 0;
+	std::map<int64_t, math::Vec> dragStartSubpatchPos;
+	std::map<int64_t, math::Vec> dragStartModulePosById;
+	json_t* dragBeforeSnapshot = NULL;
 
 	// Interaction state
 	enum DragMode {
 		DRAG_NONE,
 		DRAG_PAN,
 		DRAG_NODES,
+		DRAG_SUBPATCH,
 		DRAG_CABLE,
 	};
 	DragMode dragMode = DRAG_NONE;
@@ -983,6 +1481,51 @@ struct NodalView : widget::OpaqueWidget {
 		inspector->onPreviewCableEnd = [this]() {
 			endCableDragFromPreview();
 		};
+
+		toolbar = new NodalToolbar;
+		addChild(toolbar);
+		toolbar->addButton("zoom-out",
+			[]() { return string::translate("Nodal.zoomOut"); },
+			[this]() { zoomStep(1.f / 1.2f); });
+		toolbar->addTextButton(
+			[this]() { return string::f("%.0f%%", zoom * 100.f); },
+			[]() { return string::translate("Nodal.zoomReset"); },
+			[this]() { resetZoom(); });
+		toolbar->addButton("zoom-in",
+			[]() { return string::translate("Nodal.zoomIn"); },
+			[this]() { zoomStep(1.2f); });
+		toolbar->addButton("maximize",
+			[]() { return string::translate("Nodal.fitAll"); },
+			[this]() { fitToContent(); });
+		toolbar->addButton("crosshair",
+			[]() { return string::translate("Nodal.centerSelection"); },
+			[this]() { centerOnSelection(); },
+			std::function<bool()>(),
+			[]() { return APP->scene && APP->scene->rack && !APP->scene->rack->getSelected().empty(); });
+		toolbar->addSeparator();
+		toolbar->addButton("layout-grid",
+			[]() { return string::translate("Nodal.toggleGrid"); },
+			[this]() { showGrid = !showGrid; },
+			[this]() { return showGrid; });
+		toolbar->addButton("image",
+			[]() { return string::translate("Nodal.toggleMiniViews"); },
+			[this]() {
+				showMiniViews = !showMiniViews;
+				updateLayout();
+			},
+			[this]() { return showMiniViews; });
+		toolbar->addButton("panel-right",
+			[]() { return string::translate("Nodal.toggleInspector"); },
+			[this]() { inspectorVisible = !inspectorVisible; },
+			[this]() { return inspectorVisible; });
+		toolbar->addSeparator();
+		toolbar->addButton("layout-template",
+			[]() { return string::translate("Nodal.autoArrange"); },
+			[this]() { autoArrangeWithConfirm(); });
+
+		subpatchInspector = new SubpatchInspector;
+		subpatchInspector->hide();
+		addChild(subpatchInspector);
 	}
 
 	~NodalView() {
@@ -1034,7 +1577,135 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	float canvasWidth() const {
-		return std::max(0.f, box.size.x - kInspectorWidth);
+		return std::max(0.f, box.size.x - (inspectorVisible ? kInspectorWidth : 0.f));
+	}
+
+	void zoomAt(float newZoom, math::Vec pivot) {
+		newZoom = math::clamp(newZoom, 0.25f, 2.f);
+		math::Vec world = screenToWorld(pivot);
+		zoom = newZoom;
+		pan = pivot.minus(world.mult(zoom));
+	}
+
+	void zoomStep(float factor) {
+		math::Vec pivot(canvasWidth() * 0.5f, box.size.y * 0.5f);
+		zoomAt(zoom * factor, pivot);
+	}
+
+	void resetZoom() {
+		math::Vec pivot(canvasWidth() * 0.5f, box.size.y * 0.5f);
+		zoomAt(1.f, pivot);
+	}
+
+	void fitToContent() {
+		updateLayout();
+		bool found = false;
+		math::Rect bounds;
+		for (const NodalNode& node : nodes) {
+			bounds = found ? bounds.expand(node.rect) : node.rect;
+			found = true;
+		}
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			bounds = found ? bounds.expand(sp.rect) : sp.rect;
+			found = true;
+		}
+		if (!found)
+			return;
+		bounds = bounds.grow(math::Vec(40.f, 40.f));
+		float cw = canvasWidth();
+		float ch = box.size.y;
+		if (bounds.size.x <= 0.f || bounds.size.y <= 0.f || cw <= 0.f || ch <= 0.f)
+			return;
+		const float topPad = 56.f;
+		float usableH = std::max(40.f, ch - topPad);
+		float z = math::clamp(std::min(cw / bounds.size.x, usableH / bounds.size.y), 0.25f, 1.5f);
+		zoom = z;
+		math::Vec center(cw * 0.5f, topPad + usableH * 0.5f);
+		pan = center.minus(bounds.getCenter().mult(z));
+	}
+
+	void centerOnSelection() {
+		if (!APP || !APP->scene || !APP->scene->rack)
+			return;
+		updateLayout();
+		math::Rect bounds;
+		bool found = false;
+		for (const NodalNode& node : nodes) {
+			if (!APP->scene->rack->isSelected(node.mw))
+				continue;
+			if (!found) {
+				bounds = node.rect;
+				found = true;
+			}
+			else {
+				bounds = bounds.expand(node.rect);
+			}
+		}
+		if (!found)
+			return;
+		pan = math::Vec(canvasWidth() * 0.5f, box.size.y * 0.5f).minus(bounds.getCenter().mult(zoom));
+	}
+
+	void autoArrangeAll() {
+		if (!APP || !APP->scene || !APP->scene->rack)
+			return;
+		RackWidget* rack = APP->scene->rack;
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		std::vector<ModuleWidget*> modules = rack->getModules();
+		std::map<ModuleWidget*, math::Vec> sizes;
+		for (ModuleWidget* mw : modules) {
+			if (!mw || !mw->module)
+				continue;
+			const NodalExtension* ext = getExtensionForModel(mw->model);
+			int wu = autoWidthUnits(vg, mw, ext);
+			int hu = autoHeightUnits(mw, ext);
+			sizes[mw] = math::Vec(wu * kUnit, hu * kUnit);
+		}
+		std::map<ModuleWidget*, int> depth;
+		for (ModuleWidget* mw : modules)
+			depth[mw] = 0;
+		for (int iter = 0; iter < (int) modules.size(); iter++) {
+			bool changed = false;
+			for (CableWidget* cw : rack->getCompleteCables()) {
+				if (!cw || !cw->outputPort || !cw->inputPort)
+					continue;
+				ModuleWidget* outMw = rack->getModule(cw->outputPort->module->id);
+				ModuleWidget* inMw = rack->getModule(cw->inputPort->module->id);
+				if (!outMw || !inMw || outMw == inMw)
+					continue;
+				int nd = depth[outMw] + 1;
+				if (nd > depth[inMw] && nd < (int) modules.size()) {
+					depth[inMw] = nd;
+					changed = true;
+				}
+			}
+			if (!changed)
+				break;
+		}
+		std::map<int, std::vector<ModuleWidget*>> columns;
+		for (ModuleWidget* mw : modules)
+			columns[depth[mw]].push_back(mw);
+		float x = 0.f;
+		for (auto& pair : columns) {
+			float y = 0.f;
+			float colW = 0.f;
+			for (ModuleWidget* mw : pair.second) {
+				math::Vec size = sizes.count(mw) ? sizes.at(mw) : math::Vec(240.f, 120.f);
+				rack->setNodalPos(mw, snapToGrid(math::Vec(x, y)));
+				y += size.y + kUnit;
+				colW = std::max(colW, size.x);
+			}
+			x = snapToGrid(math::Vec(x + colW + kUnit * 2.f, 0.f)).x;
+		}
+		updateLayout();
+		fitToContent();
+	}
+
+	void autoArrangeWithConfirm() {
+		std::string msg = string::translate("Nodal.confirmAutoArrange");
+		if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+			return;
+		autoArrangeAll();
 	}
 
 	math::Vec screenToWorld(math::Vec p) const {
@@ -1048,8 +1719,11 @@ struct NodalView : widget::OpaqueWidget {
 	NodalNode* nodeAtWorld(math::Vec world, NodalNode::Port** portOut = NULL) {
 		if (portOut)
 			*portOut = NULL;
+		int64_t focus = currentFocus();
 		for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
 			NodalNode& node = *it;
+			if (focus != 0 && !isModuleEditable(node.mw))
+				continue;
 			if (portOut) {
 				for (NodalNode::Port& port : node.ports) {
 					math::Vec local = world.minus(port.pos);
@@ -1111,6 +1785,8 @@ struct NodalView : widget::OpaqueWidget {
 		int minUnits = (int) std::ceil(needed / kUnit);
 		int units = requested > 0 ? requested : minUnits;
 		units = std::max(units, minUnits);
+		if (!showMiniViews)
+			units = minUnits;
 		return (int) math::clamp(units, kMinHeightUnits, kMaxHeightUnits);
 	}
 
@@ -1274,17 +1950,25 @@ struct NodalView : widget::OpaqueWidget {
 	void updateLayout() {
 		layoutValid = true;
 		nodes.clear();
+		subpatchNodes.clear();
 		portPositions.clear();
 		nodeByModule.clear();
+		virtualPortPositions.clear();
+		virtualPortTargets.clear();
+		allModuleRects.clear();
+		visibleModuleIds.clear();
 		if (!APP || !APP->scene || !APP->scene->rack)
 			return;
 		RackWidget* rack = APP->scene->rack;
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		subpatch::Manager& sm = subpatch::get();
+		int64_t focus = sm.subpatches.count(sm.focus) ? sm.focus : 0;
 		std::vector<ModuleWidget*> modules = rack->getModules();
 
 		// First compute sizes to auto-place missing modules
 		std::map<ModuleWidget*, math::Vec> sizes;
 		std::map<ModuleWidget*, const NodalExtension*> exts;
+		std::map<int64_t, ModuleWidget*> moduleById;
 		for (ModuleWidget* mw : modules) {
 			if (!mw || !mw->module)
 				continue;
@@ -1293,11 +1977,46 @@ struct NodalView : widget::OpaqueWidget {
 			int wu = autoWidthUnits(vg, mw, ext);
 			int hu = autoHeightUnits(mw, ext);
 			sizes[mw] = math::Vec(wu * kUnit, hu * kUnit);
+			moduleById[mw->module->id] = mw;
 		}
 		autoLayoutMissing(modules, sizes);
 
 		for (ModuleWidget* mw : modules) {
 			if (!mw || !mw->module)
+				continue;
+			math::Vec pos;
+			if (!rack->getNodalPos(mw, &pos))
+				pos = math::Vec(0.f, 0.f);
+			math::Vec snappedPos = snapToGrid(pos);
+			math::Vec size = sizes.count(mw) ? sizes.at(mw) : math::Vec(4 * kUnit, 2 * kUnit);
+			allModuleRects[mw->module->id] = math::Rect(snappedPos, size);
+		}
+
+		// Visibility: whole tree, descending into expanded subpatches and
+		// always expanding the ancestors/container of the focused subpatch.
+		std::set<int64_t> visibleSubs;
+		std::function<void(int64_t)> collect = [&](int64_t parent) {
+			for (int64_t sid : subpatch::childSubpatches(sm, parent)) {
+				auto it = sm.subpatches.find(sid);
+				if (it == sm.subpatches.end())
+					continue;
+				visibleSubs.insert(sid);
+				bool forceExpand = focus != 0 && (sid == focus || subpatch::isSubpatchInSubtree(sm, focus, sid));
+				if (!it->second.collapsed || forceExpand)
+					collect(sid);
+			}
+			for (ModuleWidget* mw : modules) {
+				if (!mw || !mw->module)
+					continue;
+				if (subpatch::moduleParent(sm, mw->module->id) == parent)
+					visibleModuleIds.insert(mw->module->id);
+			}
+		};
+		collect(0);
+
+		// Module nodes
+		for (ModuleWidget* mw : modules) {
+			if (!mw || !mw->module || !visibleModuleIds.count(mw->module->id))
 				continue;
 			NodalNode node;
 			node.mw = mw;
@@ -1369,8 +2088,193 @@ struct NodalView : widget::OpaqueWidget {
 
 			nodes.push_back(node);
 		}
+
+		// Subpatch containers: compute deepest first so parents can enclose children
+		std::vector<int64_t> visSubs(visibleSubs.begin(), visibleSubs.end());
+		std::sort(visSubs.begin(), visSubs.end(), [&](int64_t a, int64_t b) {
+			size_t da = subpatch::pathToRoot(sm, a).size();
+			size_t db = subpatch::pathToRoot(sm, b).size();
+			if (da != db)
+				return da > db;
+			return a < b;
+		});
+		std::map<int64_t, NodalSubpatch> built;
+		for (int64_t sid : visSubs) {
+			auto infoIt = sm.subpatches.find(sid);
+			if (infoIt == sm.subpatches.end())
+				continue;
+			const subpatch::Info& info = infoIt->second;
+			NodalSubpatch sp;
+			sp.id = sid;
+			sp.info = info;
+			bool forceExpand = focus != 0 && (sid == focus || subpatch::isSubpatchInSubtree(sm, focus, sid));
+			sp.collapsed = info.collapsed && !forceExpand;
+			sp.dimmed = focus != 0 && sid != focus && info.parent != focus;
+			sp.depth = (int) subpatch::pathToRoot(sm, sid).size();
+			auto inVps = subpatch::virtualPortsFor(sm, sid, true);
+			auto outVps = subpatch::virtualPortsFor(sm, sid, false);
+			int maxPorts = (int) std::max(inVps.size(), outVps.size());
+
+			if (sp.collapsed) {
+				int wu = (int) math::clamp(info.widthUnits, kMinWidthUnits, 16);
+				int minHu = (int) std::ceil((kHeaderH + 20.f + maxPorts * kPortRowH) / kUnit);
+				int hu = (int) math::clamp(std::max(info.heightUnits, std::max(2, minHu)), 2, 16);
+				sp.widthUnits = wu;
+				sp.heightUnits = hu;
+				math::Vec pos = snapToGrid(info.nodalPos);
+				sp.rect = math::Rect(pos, math::Vec(wu * kUnit, hu * kUnit));
+				sp.header = math::Rect(sp.rect.pos, math::Vec(sp.rect.size.x, kHeaderH));
+				sp.collapseRect = math::Rect(sp.rect.pos.x + sp.rect.size.x - 26.f, sp.rect.pos.y + 5.f, 20.f, 20.f);
+				float maxLabel = 0.f;
+				for (const subpatch::VirtualPort* vp : inVps)
+					maxLabel = std::max(maxLabel, nodalMeasureText(vg, vp->name, 9.5f, FONT_REGULAR));
+				for (const subpatch::VirtualPort* vp : outVps)
+					maxLabel = std::max(maxLabel, nodalMeasureText(vg, vp->name, 9.5f, FONT_REGULAR));
+				float sidePad = math::clamp(maxLabel + 28.f, 56.f, sp.rect.size.x * 0.34f);
+				sp.miniRect = math::Rect(
+					sp.rect.pos.x + sidePad,
+					sp.rect.pos.y + kHeaderH + 8.f,
+					std::max(0.f, sp.rect.size.x - sidePad * 2.f),
+					std::max(0.f, sp.rect.size.y - kHeaderH - 16.f));
+			}
+			else {
+				math::Rect bounds;
+				bool any = false;
+				for (ModuleWidget* mw : modules) {
+					if (!mw || !mw->module || !visibleModuleIds.count(mw->module->id))
+						continue;
+					if (subpatch::moduleParent(sm, mw->module->id) != sid)
+						continue;
+					auto rIt = allModuleRects.find(mw->module->id);
+					if (rIt == allModuleRects.end())
+						continue;
+					bounds = any ? bounds.expand(rIt->second) : rIt->second;
+					any = true;
+				}
+				for (int64_t cid : subpatch::childSubpatches(sm, sid)) {
+					auto cIt = built.find(cid);
+					if (cIt == built.end())
+						continue;
+					bounds = any ? bounds.expand(cIt->second.rect) : cIt->second.rect;
+					any = true;
+				}
+				if (!any) {
+					math::Vec pos = snapToGrid(info.nodalPos);
+					bounds = math::Rect(pos, math::Vec(4 * kUnit, 3 * kUnit));
+				}
+				float maxLabel = 0.f;
+				for (const subpatch::VirtualPort* vp : inVps)
+					maxLabel = std::max(maxLabel, nodalMeasureText(vg, vp->name, 9.5f, FONT_REGULAR));
+				for (const subpatch::VirtualPort* vp : outVps)
+					maxLabel = std::max(maxLabel, nodalMeasureText(vg, vp->name, 9.5f, FONT_REGULAR));
+				const float padX = math::clamp(maxLabel + 32.f, 30.f, 150.f);
+				const float padTop = kHeaderH + 18.f;
+				const float padBottom = 18.f;
+				sp.rect = math::Rect(
+					math::Vec(bounds.pos.x - padX, bounds.pos.y - padTop),
+					math::Vec(std::max(bounds.size.x + padX * 2.f, 4 * kUnit), bounds.size.y + padTop + padBottom));
+				sp.header = math::Rect(sp.rect.pos, math::Vec(sp.rect.size.x, kHeaderH));
+				sp.collapseRect = math::Rect(sp.rect.pos.x + sp.rect.size.x - 26.f, sp.rect.pos.y + 5.f, 20.f, 20.f);
+				sp.widthUnits = (int) std::ceil(sp.rect.size.x / kUnit);
+				sp.heightUnits = (int) std::ceil(sp.rect.size.y / kUnit);
+				sp.miniRect = math::Rect(0.f, 0.f, 0.f, 0.f);
+			}
+
+			// Virtual ports on left/right edges
+			auto buildSide = [&](bool isInput) {
+				std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(sm, sid, isInput);
+				struct Item {
+					const subpatch::VirtualPort* vp;
+					PortWidget* pw;
+					float y;
+				};
+				std::vector<Item> items;
+				for (const subpatch::VirtualPort* vp : vps) {
+					ModuleWidget* mw = rack->getModule(vp->moduleId);
+					if (!mw)
+						continue;
+					PortWidget* pw = isInput ? mw->getInput(vp->portId) : mw->getOutput(vp->portId);
+					if (!pw)
+						continue;
+					Item item;
+					item.vp = vp;
+					item.pw = pw;
+					item.y = (sp.rect.pos.y + kHeaderH + sp.rect.pos.y + sp.rect.size.y) * 0.5f;
+					auto pp = portPositions.find(pw);
+					if (pp != portPositions.end() && !sp.collapsed)
+						item.y = pp->second.y;
+					items.push_back(item);
+				}
+				int n = (int) items.size();
+				if (n == 0)
+					return;
+				float top = sp.rect.pos.y + kHeaderH + (sp.collapsed ? 14.f : 18.f);
+				float bottom = sp.rect.pos.y + sp.rect.size.y - (sp.collapsed ? 14.f : 18.f);
+				if (bottom < top)
+					bottom = top;
+				if (sp.collapsed || n == 1) {
+					for (int i = 0; i < n; i++)
+						items[i].y = (n == 1) ? (top + bottom) * 0.5f : top + (bottom - top) * ((float) i / (float) (n - 1));
+				}
+				else {
+					std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.y < b.y; });
+					float minSpacing = kPortRowH;
+					if (bottom - top < minSpacing * (n - 1)) {
+						for (int i = 0; i < n; i++)
+							items[i].y = (n == 1) ? (top + bottom) * 0.5f : top + (bottom - top) * ((float) i / (float) (n - 1));
+					}
+					else {
+						for (int i = 0; i < n; i++)
+							items[i].y = math::clamp(items[i].y, top, bottom);
+						for (int i = 1; i < n; i++)
+							items[i].y = std::max(items[i].y, items[i - 1].y + minSpacing);
+						for (int i = n - 2; i >= 0; i--)
+							items[i].y = std::min(items[i].y, items[i + 1].y - minSpacing);
+					}
+				}
+				for (int i = 0; i < n; i++) {
+					NodalSubpatchPort port;
+					port.vpId = items[i].vp->id;
+					port.pw = items[i].pw;
+					port.isInput = isInput;
+					port.name = items[i].vp->name;
+					port.moduleId = items[i].vp->moduleId;
+					port.portId = items[i].vp->portId;
+					port.pos = math::Vec(isInput ? sp.rect.pos.x : sp.rect.pos.x + sp.rect.size.x, items[i].y);
+					sp.ports.push_back(port);
+				}
+			};
+			buildSide(true);
+			buildSide(false);
+			built[sid] = sp;
+		}
+
+		// Store subpatch nodes outer-first for drawing, reverse for hit testing
+		std::vector<int64_t> drawOrder(visibleSubs.begin(), visibleSubs.end());
+		std::sort(drawOrder.begin(), drawOrder.end(), [&](int64_t a, int64_t b) {
+			size_t da = subpatch::pathToRoot(sm, a).size();
+			size_t db = subpatch::pathToRoot(sm, b).size();
+			if (da != db)
+				return da < db;
+			return a < b;
+		});
+		for (int64_t sid : drawOrder) {
+			auto it = built.find(sid);
+			if (it == built.end())
+				continue;
+			subpatchNodes.push_back(it->second);
+		}
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			for (const NodalSubpatchPort& port : sp.ports) {
+				virtualPortPositions[port.vpId] = port.pos;
+				virtualPortTargets[port.vpId] = port.pw;
+			}
+		}
+
 		for (NodalNode& node : nodes)
 			nodeByModule[node.mw] = &node;
+		if (hoveredVirtualPort && !virtualPortPositions.count(hoveredVirtualPort))
+			hoveredVirtualPort = 0;
 	}
 
 	math::Vec portPosition(PortWidget* pw) {
@@ -1378,6 +2282,258 @@ struct NodalView : widget::OpaqueWidget {
 		if (it != portPositions.end())
 			return it->second;
 		return mouseWorld;
+	}
+
+	PortWidget* portAtWorld(math::Vec world, math::Vec* posOut = NULL, int64_t* vpOut = NULL, bool* isInputOut = NULL, std::string* nameOut = NULL) {
+		if (vpOut)
+			*vpOut = 0;
+		int64_t focus = currentFocus();
+		for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+			if (focus != 0 && !isModuleEditable(it->mw))
+				continue;
+			for (const NodalNode::Port& port : it->ports) {
+				math::Vec d = world.minus(port.pos);
+				if (std::fabs(d.x) <= 10.f && std::fabs(d.y) <= 11.f) {
+					if (posOut)
+						*posOut = port.pos;
+					if (isInputOut)
+						*isInputOut = port.isInput;
+					if (nameOut)
+						*nameOut = port.name;
+					return port.pw;
+				}
+			}
+		}
+		for (auto it = subpatchNodes.rbegin(); it != subpatchNodes.rend(); ++it) {
+			if (focus != 0 && !isSubpatchEditable(*it))
+				continue;
+			for (const NodalSubpatchPort& port : it->ports) {
+				math::Vec d = world.minus(port.pos);
+				if (std::fabs(d.x) <= 11.f && std::fabs(d.y) <= 11.f) {
+					if (posOut)
+						*posOut = port.pos;
+					if (vpOut)
+						*vpOut = port.vpId;
+					if (isInputOut)
+						*isInputOut = port.isInput;
+					if (nameOut)
+						*nameOut = port.name;
+					return port.pw;
+				}
+			}
+		}
+		return NULL;
+	}
+
+	NodalSubpatch* subpatchHitAtWorld(math::Vec world) {
+		for (auto it = subpatchNodes.rbegin(); it != subpatchNodes.rend(); ++it) {
+			if (it->dimmed)
+				continue;
+			if (it->collapsed) {
+				if (it->rect.contains(world))
+					return &*it;
+			}
+			else if (it->header.contains(world)) {
+				return &*it;
+			}
+		}
+		return NULL;
+	}
+
+	NodalSubpatch* subpatchRectAtWorld(math::Vec world) {
+		for (auto it = subpatchNodes.rbegin(); it != subpatchNodes.rend(); ++it) {
+			if (it->dimmed)
+				continue;
+			if (it->rect.contains(world))
+				return &*it;
+		}
+		return NULL;
+	}
+
+	NodalSubpatch* subpatchById(int64_t id) {
+		for (NodalSubpatch& sp : subpatchNodes)
+			if (sp.id == id)
+				return &sp;
+		return NULL;
+	}
+
+	int64_t currentFocus() {
+		subpatch::Manager& sm = subpatch::get();
+		return sm.subpatches.count(sm.focus) ? sm.focus : 0;
+	}
+
+	bool isModuleEditable(ModuleWidget* mw) {
+		if (!mw || !mw->module)
+			return false;
+		int64_t focus = currentFocus();
+		if (focus == 0)
+			return true;
+		return subpatch::moduleParent(subpatch::get(), mw->module->id) == focus;
+	}
+
+	bool isSubpatchEditable(const NodalSubpatch& sp) {
+		int64_t focus = currentFocus();
+		return focus == 0 || sp.id == focus || sp.info.parent == focus;
+	}
+
+	bool cableEndpointPos(CableWidget* cw, PortWidget* pw, math::Vec* out) {
+		if (!pw || !pw->module)
+			return false;
+		if (cw && cw->cable) {
+			subpatch::Manager& sm = subpatch::get();
+			int64_t vpId = subpatch::boundaryVirtualPortForCable(sm, cw->cable, pw->module->id, pw->portId, pw->type == engine::Port::INPUT);
+			if (vpId > 0) {
+				auto it = virtualPortPositions.find(vpId);
+				if (it != virtualPortPositions.end()) {
+					*out = it->second;
+					return true;
+				}
+			}
+		}
+		auto it = portPositions.find(pw);
+		if (it != portPositions.end()) {
+			*out = it->second;
+			return true;
+		}
+		return false;
+	}
+
+	void fitRectToCanvas(math::Rect bounds) {
+		bounds = bounds.grow(math::Vec(40.f, 40.f));
+		float cw = canvasWidth();
+		float ch = box.size.y;
+		if (bounds.size.x <= 0.f || bounds.size.y <= 0.f || cw <= 0.f || ch <= 0.f)
+			return;
+		const float topPad = 56.f;
+		float usableH = std::max(40.f, ch - topPad);
+		float z = math::clamp(std::min(cw / bounds.size.x, usableH / bounds.size.y), 0.25f, 1.5f);
+		zoom = z;
+		math::Vec center(cw * 0.5f, topPad + usableH * 0.5f);
+		pan = center.minus(bounds.getCenter().mult(z));
+	}
+
+	void fitToFocus() {
+		updateLayout();
+		subpatch::Manager& sm = subpatch::get();
+		int64_t focus = sm.subpatches.count(sm.focus) ? sm.focus : 0;
+		if (focus == 0) {
+			fitToContent();
+			return;
+		}
+		if (NodalSubpatch* sp = subpatchById(focus)) {
+			fitRectToCanvas(sp->rect);
+		}
+	}
+
+	void cancelRename() {
+		if (!renameField)
+			return;
+		renameField->hide();
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(NULL);
+	}
+
+	void beginRename(int64_t id) {
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return;
+		updateLayout();
+		NodalSubpatch* sp = subpatchById(id);
+		if (!sp)
+			return;
+		if (!renameField) {
+			renameField = new InlineRenameField;
+			addChild(renameField);
+			renameField->onCommit = [this](int64_t sid, const std::string& text) {
+				subpatch::renameSubpatchAction(sid, text);
+				cancelRename();
+			};
+			renameField->onCancel = [this]() {
+				cancelRename();
+			};
+		}
+		renameField->subpatchId = id;
+		renameField->setText(it->second.name);
+		renameField->selectAll();
+		math::Vec tl = worldToScreen(sp->header.pos);
+		renameField->box.pos = tl.plus(math::Vec(42.f * zoom, 4.f * zoom));
+		renameField->box.size = math::Vec(std::max(90.f, (sp->header.size.x - 84.f) * zoom), std::max(20.f, 22.f * zoom));
+		renameField->show();
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(renameField);
+	}
+
+	void openSubpatchMenu(int64_t id) {
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return;
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(it->second.name));
+		menu->addChild(createMenuItem(string::translate("Subpatch.enter"), "", [id]() {
+			subpatch::navigateTo(subpatch::get(), id, true);
+			subpatchNotifyFocusChanged();
+		}));
+		menu->addChild(createMenuItem(string::translate("Subpatch.rename"), "", [id]() {
+			auto it2 = subpatch::get().subpatches.find(id);
+			if (it2 == subpatch::get().subpatches.end())
+				return;
+			char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.rename").c_str(), it2->second.name.c_str());
+			if (s) {
+				subpatch::renameSubpatchAction(id, s);
+				std::free(s);
+			}
+		}));
+		menu->addChild(createSubmenuItem(string::translate("Subpatch.color"), "", [id](ui::Menu* submenu) {
+			static const NVGcolor colors[] = {
+				nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
+				nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
+			};
+			for (NVGcolor c : colors) {
+				submenu->addChild(createMenuItem(color::toHexString(c), "", [id, c]() {
+					subpatch::setSubpatchColorAction(id, c);
+				}));
+			}
+		}));
+		bool collapsed = it->second.collapsed;
+		menu->addChild(createMenuItem(collapsed ? string::translate("Subpatch.expand") : string::translate("Subpatch.collapse"), "", [id, collapsed]() {
+			subpatch::setSubpatchCollapsedAction(id, !collapsed);
+		}));
+		menu->addChild(createMenuItem(string::translate("Subpatch.selectContents"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			subpatch::navigateTo(mm, id, true);
+			if (APP->scene && APP->scene->rack) {
+				APP->scene->rack->deselectAll();
+				for (int64_t mid : subpatch::childModules(mm, id)) {
+					ModuleWidget* mw = APP->scene->rack->getModule(mid);
+					if (mw)
+						APP->scene->rack->select(mw, true);
+				}
+			}
+		}));
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(string::translate("RackWidget.copy"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			mm.selectedSubpatches.clear();
+			subpatch::selectSubpatch(mm, id, true);
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->copyClipboardSelection();
+		}));
+		menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			mm.selectedSubpatches.clear();
+			subpatch::selectSubpatch(mm, id, true);
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->cloneSelectionAction(false);
+		}));
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(string::translate("Subpatch.ungroup"), "", [id]() {
+			subpatch::ungroupSubpatchAction(NULL, id);
+		}));
+		menu->addChild(createMenuItem(string::translate("RackWidget.delete"), "", [id]() {
+			subpatch::deleteSubpatchAction(NULL, id);
+		}));
 	}
 
 	void cancelCableDrag() {
@@ -1399,8 +2555,10 @@ struct NodalView : widget::OpaqueWidget {
 		cableHoverPort = NULL;
 		cableMissingType = engine::Port::INPUT;
 		pressedPort = NULL;
+		pressedVirtualPort = 0;
 		cableStartOverrideValid = false;
 		cableHoverIsPreview = false;
+		cableHoverVirtualValid = false;
 	}
 
 	void pushCableHistory() {
@@ -1540,8 +2698,9 @@ struct NodalView : widget::OpaqueWidget {
 		for (CableWidget* cw : APP->scene->rack->getCompleteCables()) {
 			if (!cw || !cw->isComplete())
 				continue;
-			math::Vec a = portPosition(cw->outputPort);
-			math::Vec b = portPosition(cw->inputPort);
+			math::Vec a, b;
+			if (!cableEndpointPos(cw, cw->outputPort, &a) || !cableEndpointPos(cw, cw->inputPort, &b))
+				continue;
 			math::Vec slump = a.plus(b).div(2.f);
 			slump.y += (1.f - settings::cableTension) * (150.f + a.minus(b).norm());
 			for (int i = 0; i <= 24; i++) {
@@ -1580,7 +2739,21 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void step() override {
+		subpatch::Manager& sm = subpatch::get();
+		if (lastFocus == -1) {
+			lastFocus = sm.focus;
+		}
+		else if (lastFocus != sm.focus) {
+			lastFocus = sm.focus;
+			updateLayout();
+			fitToFocus();
+		}
+		lastSubpatchRevision = sm.revision;
 		updateLayout();
+		if (pendingFitFocus && visible) {
+			pendingFitFocus = false;
+			fitToFocus();
+		}
 		updateInspectorTarget();
 		// Preload generic thumbnails for nodes without a custom mini-view
 		for (const NodalNode& node : nodes) {
@@ -1589,9 +2762,40 @@ struct NodalView : widget::OpaqueWidget {
 		}
 		if (pendingAddValid && APP && APP->scene && APP->scene->browser && !APP->scene->browser->isVisible())
 			pendingAddValid = false;
+		if (sm.pendingRename) {
+			int64_t id = sm.pendingRename;
+			sm.pendingRename = 0;
+			beginRename(id);
+		}
 		float cw = canvasWidth();
+		bool showSubInspector = false;
+		if (!sm.selectedSubpatches.empty()) {
+			int64_t sid = *sm.selectedSubpatches.begin();
+			if (sm.subpatches.count(sid)) {
+				subpatchInspector->subpatchId = sid;
+				showSubInspector = true;
+			}
+		}
+		inspector->visible = inspectorVisible && !showSubInspector;
 		inspector->box.pos = math::Vec(cw, 0.f);
 		inspector->box.size = math::Vec(kInspectorWidth, box.size.y);
+		subpatchInspector->visible = inspectorVisible && showSubInspector;
+		subpatchInspector->box.pos = math::Vec(cw, 0.f);
+		subpatchInspector->box.size = math::Vec(kInspectorWidth, box.size.y);
+		if (renameField && renameField->visible && APP && APP->event && APP->event->getSelectedWidget() != renameField) {
+			cancelRename();
+		}
+		if (renameField && renameField->visible) {
+			if (NodalSubpatch* sp = subpatchById(renameField->subpatchId)) {
+				math::Vec tl = worldToScreen(sp->header.pos);
+				renameField->box.pos = tl.plus(math::Vec(42.f * zoom, 4.f * zoom));
+				renameField->box.size = math::Vec(std::max(90.f, (sp->header.size.x - 84.f) * zoom), std::max(20.f, 22.f * zoom));
+			}
+			else {
+				cancelRename();
+			}
+		}
+		toolbar->box.pos = math::Vec(std::max(8.f, (cw - toolbar->box.size.x) * 0.5f), 12.f);
 		if (APP && APP->scene)
 			mousePos = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
 		mouseWorld = screenToWorld(mousePos);
@@ -1671,6 +2875,77 @@ struct NodalView : widget::OpaqueWidget {
 		}
 	}
 
+	void drawMiniMap(NVGcontext* vg, const NodalSubpatch& sp, const NodalPalette& p) {
+		math::Rect r = sp.miniRect;
+		if (r.size.x <= 8.f || r.size.y <= 8.f)
+			return;
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, RECT_ARGS(r), 5.f);
+		nvgFillColor(vg, p.miniBg);
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, color::alpha(sp.info.color, 0.30f));
+		nvgStroke(vg);
+
+		subpatch::Manager& sm = subpatch::get();
+		std::vector<int64_t> mods = subpatch::subtreeModules(sm, sp.id);
+		std::vector<math::Rect> rects;
+		math::Rect bounds;
+		bool any = false;
+		std::map<int64_t, math::Rect> rectById;
+		for (int64_t mid : mods) {
+			auto it = allModuleRects.find(mid);
+			if (it == allModuleRects.end())
+				continue;
+			rectById[mid] = it->second;
+			bounds = any ? bounds.expand(it->second) : it->second;
+			any = true;
+		}
+		if (!any) {
+			nodalDrawText(vg, string::translate("Subpatch.empty"), r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f, 9.f, FONT_REGULAR, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			return;
+		}
+		float pad = 8.f;
+		float availW = std::max(4.f, r.size.x - pad * 2.f);
+		float availH = std::max(4.f, r.size.y - pad * 2.f);
+		float scale = std::min(availW / std::max(1.f, bounds.size.x), availH / std::max(1.f, bounds.size.y));
+		math::Vec offset = math::Vec(r.pos.x + pad, r.pos.y + pad)
+			.plus(math::Vec(availW - bounds.size.x * scale, availH - bounds.size.y * scale) * 0.5f)
+			.minus(bounds.pos.mult(scale));
+		auto toMini = [&](math::Vec v) { return v.mult(scale).plus(offset); };
+
+		// Internal cables
+		if (APP && APP->scene && APP->scene->rack) {
+			for (CableWidget* cw : APP->scene->rack->getCompleteCables()) {
+				if (!cw || !cw->cable || !cw->cable->inputModule || !cw->cable->outputModule)
+					continue;
+				int64_t inId = cw->cable->inputModule->id;
+				int64_t outId = cw->cable->outputModule->id;
+				if (!rectById.count(inId) || !rectById.count(outId))
+					continue;
+				math::Vec a = toMini(rectById[outId].getCenter());
+				math::Vec b = toMini(rectById[inId].getCenter());
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, VEC_ARGS(a));
+				nvgLineTo(vg, VEC_ARGS(b));
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, color::alpha(cw->color, 0.55f));
+				nvgStroke(vg);
+			}
+		}
+
+		// Nodes
+		for (auto& pair : rectById) {
+			math::Rect mr(
+				toMini(pair.second.pos),
+				math::Vec(std::max(3.f, pair.second.size.x * scale), std::max(3.f, pair.second.size.y * scale)));
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, RECT_ARGS(mr), 2.f);
+			nvgFillColor(vg, color::alpha(sp.info.color, 0.55f));
+			nvgFill(vg);
+		}
+	}
+
 	void draw(const DrawArgs& args) override {
 		const NodalPalette p = nodalPalette();
 		NVGcontext* vg = args.vg;
@@ -1690,27 +2965,103 @@ struct NodalView : widget::OpaqueWidget {
 		// Grid
 		math::Vec topLeft = screenToWorld(math::Vec(0.f, 0.f));
 		math::Vec bottomRight = screenToWorld(math::Vec(cw, box.size.y));
-		float gridStep = kUnit;
-		nvgBeginPath(vg);
-		for (float x = std::floor(topLeft.x / gridStep) * gridStep; x <= bottomRight.x; x += gridStep) {
-			nvgMoveTo(vg, x, topLeft.y);
-			nvgLineTo(vg, x, bottomRight.y);
+		if (showGrid) {
+			float gridStep = kUnit;
+			nvgBeginPath(vg);
+			for (float x = std::floor(topLeft.x / gridStep) * gridStep; x <= bottomRight.x; x += gridStep) {
+				nvgMoveTo(vg, x, topLeft.y);
+				nvgLineTo(vg, x, bottomRight.y);
+			}
+			for (float y = std::floor(topLeft.y / gridStep) * gridStep; y <= bottomRight.y; y += gridStep) {
+				nvgMoveTo(vg, topLeft.x, y);
+				nvgLineTo(vg, bottomRight.x, y);
+			}
+			nvgStrokeWidth(vg, 1.f / zoom);
+			nvgStrokeColor(vg, p.grid);
+			nvgStroke(vg);
 		}
-		for (float y = std::floor(topLeft.y / gridStep) * gridStep; y <= bottomRight.y; y += gridStep) {
-			nvgMoveTo(vg, topLeft.x, y);
-			nvgLineTo(vg, bottomRight.x, y);
+
+		subpatch::Manager& sm = subpatch::get();
+		RackWidget* rack = APP->scene->rack;
+
+		// Subpatch frames and collapsed cards (background pass)
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			bool selected = sm.selectedSubpatches.count(sp.id) > 0;
+			NVGcolor c = sp.info.color;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, sp.dimmed ? 0.35f : 1.f);
+			if (sp.collapsed) {
+				math::Rect r = sp.rect;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, RECT_ARGS(r), 8.f);
+				nvgFillColor(vg, p.node);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, selected ? 2.2f : 1.2f);
+				nvgStrokeColor(vg, selected ? p.accent : color::alpha(c, 0.85f));
+				nvgStroke(vg);
+				// Header
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, kHeaderH, 8.f);
+				nvgFillColor(vg, color::alpha(c, 0.20f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgRect(vg, r.pos.x, r.pos.y + kHeaderH - 8.f, r.size.x, 8.f);
+				nvgFillColor(vg, color::alpha(c, 0.20f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, r.pos.x, r.pos.y + kHeaderH + 0.5f);
+				nvgLineTo(vg, r.pos.x + r.size.x, r.pos.y + kHeaderH + 0.5f);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, p.separator);
+				nvgStroke(vg);
+				// Color dot
+				nvgBeginPath(vg);
+				nvgCircle(vg, r.pos.x + 15.f, r.pos.y + kHeaderH * 0.5f, 4.5f);
+				nvgFillColor(vg, c);
+				nvgFill(vg);
+				ui::drawIcon(vg, "folder-open", math::Vec(r.pos.x + 25.f, r.pos.y + 8.f), 14.f, color::alpha(p.text, 0.85f));
+				std::string name = nodalEllipsize(vg, sp.info.name, 11.5f, FONT_SEMIBOLD, r.size.x - 88.f);
+				nodalDrawText(vg, name, r.pos.x + 45.f, r.pos.y + kHeaderH * 0.5f, 11.5f, FONT_SEMIBOLD, p.text);
+				ui::drawIcon(vg, "chevron-right", math::Vec(sp.collapseRect.pos.x + 3.f, sp.collapseRect.pos.y + 3.f), 14.f, p.muted);
+				drawMiniMap(vg, sp, p);
+			}
+			else {
+				math::Rect r = sp.rect;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, RECT_ARGS(r), 10.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
+				nvgFill(vg);
+				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
+				nvgStrokeColor(vg, color::alpha(c, selected ? 0.95f : 0.65f));
+				nvgStroke(vg);
+				// Header bar
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, sp.header.pos.x, sp.header.pos.y, sp.header.size.x, kHeaderH + 8.f, 8.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgRect(vg, sp.header.pos.x, sp.header.pos.y + kHeaderH - 8.f, sp.header.size.x, 8.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgCircle(vg, sp.header.pos.x + 15.f, sp.header.pos.y + kHeaderH * 0.5f, 4.5f);
+				nvgFillColor(vg, c);
+				nvgFill(vg);
+				ui::drawIcon(vg, "folder-open", math::Vec(sp.header.pos.x + 25.f, sp.header.pos.y + 8.f), 14.f, color::alpha(p.text, 0.85f));
+				std::string name = nodalEllipsize(vg, sp.info.name, 11.5f, FONT_SEMIBOLD, sp.header.size.x - 88.f);
+				nodalDrawText(vg, name, sp.header.pos.x + 45.f, sp.header.pos.y + kHeaderH * 0.5f, 11.5f, FONT_SEMIBOLD, p.text);
+				ui::drawIcon(vg, "chevron-down", math::Vec(sp.collapseRect.pos.x + 3.f, sp.collapseRect.pos.y + 3.f), 14.f, p.muted);
+			}
+			nvgRestore(vg);
 		}
-		nvgStrokeWidth(vg, 1.f / zoom);
-		nvgStrokeColor(vg, p.grid);
-		nvgStroke(vg);
 
 		// Complete cables
-		RackWidget* rack = APP->scene->rack;
 		for (CableWidget* cw : rack->getCompleteCables()) {
 			if (!cw || !cw->isComplete())
 				continue;
-			math::Vec a = portPosition(cw->outputPort);
-			math::Vec b = portPosition(cw->inputPort);
+			math::Vec a, b;
+			if (!cableEndpointPos(cw, cw->outputPort, &a) || !cableEndpointPos(cw, cw->inputPort, &b))
+				continue;
 			float opacity = settings::cableOpacity;
 			float thickness = 4.5f;
 			if (cw->cable && cw->cable->outputModule && cw->cable->outputId >= 0) {
@@ -1720,6 +3071,13 @@ struct NodalView : widget::OpaqueWidget {
 				if (output->getChannels() == 0)
 					opacity *= 0.5f;
 			}
+			int64_t focus = currentFocus();
+			if (focus != 0 && cw->cable && cw->cable->outputModule && cw->cable->inputModule) {
+				bool outIn = subpatch::isModuleInSubtree(sm, cw->cable->outputModule->id, focus);
+				bool inIn = subpatch::isModuleInSubtree(sm, cw->cable->inputModule->id, focus);
+				if (!outIn && !inIn)
+					opacity *= 0.35f;
+			}
 			drawCable(vg, a, b, cw->color, thickness, opacity);
 		}
 
@@ -1728,7 +3086,18 @@ struct NodalView : widget::OpaqueWidget {
 			PortWidget* attached = cableWidget->getPort(engine::Port::INPUT) ? cableWidget->getPort(engine::Port::INPUT) : cableWidget->getPort(engine::Port::OUTPUT);
 			if (attached) {
 				math::Vec a = cableStartOverrideValid ? cableStartOverrideWorld : portPosition(attached);
-				math::Vec b = cableHoverPort ? (cableHoverIsPreview ? mouseWorld : portPosition(cableHoverPort)) : mouseWorld;
+				math::Vec b;
+				if (cableHoverPort) {
+					if (cableHoverIsPreview)
+						b = mouseWorld;
+					else if (cableHoverVirtualValid)
+						b = cableHoverVirtualPos;
+					else
+						b = portPosition(cableHoverPort);
+				}
+				else {
+					b = mouseWorld;
+				}
 				if (attached->type == engine::Port::INPUT)
 					drawCable(vg, b, a, cableWidget->color, 4.5f, 1.f);
 				else
@@ -1736,12 +3105,14 @@ struct NodalView : widget::OpaqueWidget {
 			}
 		}
 
-		// Nodes
+		// Module nodes
 		for (const NodalNode& node : nodes) {
 			ModuleWidget* mw = node.mw;
 			bool selected = rack->isSelected(mw);
 			bool bypassed = mw->module && mw->module->isBypassed();
 			math::Rect r = node.rect;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, isModuleEditable(mw) ? 1.f : 0.35f);
 
 			// Card
 			nvgBeginPath(vg);
@@ -1778,7 +3149,7 @@ struct NodalView : widget::OpaqueWidget {
 
 			// Mini-view
 			math::Rect mini = node.miniRect;
-			if (mini.size.x > 4.f && mini.size.y > 4.f) {
+			if (showMiniViews && mini.size.x > 4.f && mini.size.y > 4.f) {
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y, 5.f);
 				nvgFillColor(vg, p.miniBg);
@@ -1822,6 +3193,56 @@ struct NodalView : widget::OpaqueWidget {
 				std::string bypassText = string::translate("RackWidget.bypass");
 				nodalDrawText(vg, bypassText, r.pos.x + r.size.x - 8.f, r.pos.y + 23.f, 8.5f, FONT_SEMIBOLD, p.bypass, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 			}
+			nvgRestore(vg);
+		}
+
+		// Virtual ports pass (on top of cables and nodes)
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			bool selected = sm.selectedSubpatches.count(sp.id) > 0;
+			NVGcolor c = sp.info.color;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, sp.dimmed ? 0.35f : 1.f);
+			for (const NodalSubpatchPort& port : sp.ports) {
+				bool hovered = (port.vpId == hoveredVirtualPort) ||
+					(cableHoverVirtualValid && cableHoverPort && cableHoverPort == port.pw);
+				if (hovered && port.pw && !sp.collapsed) {
+					auto pp = portPositions.find(port.pw);
+					if (pp != portPositions.end()) {
+						nvgBeginPath(vg);
+						nvgMoveTo(vg, VEC_ARGS(port.pos));
+						nvgLineTo(vg, VEC_ARGS(pp->second));
+						nvgStrokeWidth(vg, hovered ? 1.6f : 1.f);
+						nvgStrokeColor(vg, color::alpha(c, hovered ? 0.8f : 0.35f));
+						nvgStroke(vg);
+					}
+				}
+				// Label background
+				float maxLabelW = sp.collapsed ? std::max(24.f, sp.miniRect.pos.x - sp.rect.pos.x - 22.f) : 120.f;
+				std::string label = nodalEllipsize(vg, port.name, 9.5f, FONT_REGULAR, maxLabelW);
+				float tw = nodalMeasureText(vg, label, 9.5f, FONT_REGULAR);
+				float lx = port.isInput ? port.pos.x + 11.f : port.pos.x - 11.f;
+				float bx = port.isInput ? lx - 3.f : lx - tw - 3.f;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
+				nvgFillColor(vg, color::alpha(sp.collapsed ? p.node : p.canvas, 0.80f));
+				nvgFill(vg);
+				nodalDrawText(vg, label, lx, port.pos.y, 9.5f, FONT_REGULAR, p.text,
+					port.isInput ? (NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) : (NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE));
+
+				// Jack
+				nvgBeginPath(vg);
+				nvgCircle(vg, port.pos.x, port.pos.y, hovered ? 7.5f : 6.f);
+				nvgFillColor(vg, p.controlBg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, hovered ? 2.4f : 2.f);
+				nvgStrokeColor(vg, hovered ? p.text : c);
+				nvgStroke(vg);
+				nvgBeginPath(vg);
+				nvgCircle(vg, port.pos.x, port.pos.y, 2.2f);
+				nvgFillColor(vg, port.isInput ? p.muted : c);
+				nvgFill(vg);
+			}
+			nvgRestore(vg);
 		}
 
 		nvgRestore(vg);
@@ -1833,21 +3254,24 @@ struct NodalView : widget::OpaqueWidget {
 	void onHover(const HoverEvent& e) override {
 		mousePos = e.pos;
 		mouseWorld = screenToWorld(e.pos);
-		if (e.pos.x < canvasWidth()) {
+		bool overToolbar = toolbar && toolbar->box.contains(e.pos);
+		if (e.pos.x < canvasWidth() && !overToolbar) {
 			lastCanvasMouseWorld = mouseWorld;
 			lastCanvasMouseValid = true;
-			NodalNode::Port* port = NULL;
-			nodeAtWorld(mouseWorld, &port);
+			int64_t vpId = 0;
+			portAtWorld(mouseWorld, NULL, &vpId);
+			hoveredVirtualPort = (int) vpId;
 			// Hover event consumed by NodalView; child inspector still needs hover when applicable
 			e.consume(this);
 		}
 		else {
+			hoveredVirtualPort = 0;
 			OpaqueWidget::onHover(e);
 		}
 	}
 
 	void onHoverScroll(const HoverScrollEvent& e) override {
-		if (e.pos.x >= canvasWidth()) {
+		if (e.pos.x >= canvasWidth() || (toolbar && toolbar->box.contains(e.pos))) {
 			OpaqueWidget::onHoverScroll(e);
 			return;
 		}
@@ -1872,20 +3296,62 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onButton(const ButtonEvent& e) override {
-		if (e.pos.x >= canvasWidth()) {
+		if (e.pos.x >= canvasWidth() || (toolbar && toolbar->box.contains(e.pos))) {
 			OpaqueWidget::onButton(e);
 			return;
 		}
 		mousePos = e.pos;
 		mouseWorld = screenToWorld(e.pos);
 		RackWidget* rack = APP->scene->rack;
+		subpatch::Manager& sm = subpatch::get();
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
-			NodalNode::Port* port = NULL;
-			NodalNode* node = nodeAtWorld(mouseWorld, &port);
+			int64_t vpId = 0;
+			bool portIsInput = true;
+			std::string portName;
+			PortWidget* port = portAtWorld(mouseWorld, NULL, &vpId, &portIsInput, &portName);
+			if (port && vpId > 0) {
+				e.consume(this);
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel(portName));
+				menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, portName]() {
+					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), portName.c_str());
+					if (s) {
+						subpatch::renameVirtualPortAction(vpId, s);
+						std::free(s);
+					}
+				}));
+				menu->addChild(createMenuItem(string::translate("Subpatch.removePort"), "", [vpId]() {
+					subpatch::removeVirtualPortAction(vpId);
+				}));
+				return;
+			}
+			if (port && port->module) {
+				int64_t subId = subpatch::deepestSubpatchForModule(sm, port->module->id);
+				if (subId != 0 && !subpatch::findVirtualPort(sm, subId, port->module->id, port->portId, portIsInput)) {
+					e.consume(this);
+					int64_t moduleId = port->module->id;
+					int portId = port->portId;
+					bool isInput = portIsInput;
+					ui::Menu* menu = createMenu();
+					menu->addChild(createMenuLabel(port->getPortInfo() ? port->getPortInfo()->getFullName() : ""));
+					menu->addChild(createMenuItem(string::translate("Subpatch.exposePort"), "", [subId, moduleId, portId, isInput]() {
+						subpatch::addVirtualPortAction(subId, moduleId, portId, isInput);
+					}));
+					return;
+				}
+			}
+			if (NodalSubpatch* sp = subpatchHitAtWorld(mouseWorld)) {
+				e.consume(this);
+				openSubpatchMenu(sp->id);
+				return;
+			}
+			NodalNode::Port* nodePort = NULL;
+			NodalNode* node = nodeAtWorld(mouseWorld, &nodePort);
 			if (node) {
 				if (!rack->isSelected(node->mw)) {
 					rack->deselectAll();
+					sm.selectedSubpatches.clear();
 					rack->select(node->mw, true);
 				}
 				inspector->setTarget(node->mw);
@@ -1922,15 +3388,22 @@ struct NodalView : widget::OpaqueWidget {
 			e.consume(this);
 			pressedPort = NULL;
 			pressedNode = NULL;
+			pressedSubpatch = 0;
+			pressedVirtualPort = 0;
 			cableDragStarted = false;
-			NodalNode::Port* port = NULL;
-			NodalNode* node = nodeAtWorld(mouseWorld, &port);
+			math::Vec portPos;
+			int64_t vpId = 0;
+			PortWidget* port = portAtWorld(mouseWorld, &portPos, &vpId);
 			if (port) {
-				pressedPort = port->pw;
+				pressedPort = port;
 				pressedPortPos = e.pos;
+				pressedVirtualPort = vpId;
+				pressedVirtualPortPos = portPos;
 				cableOriginPort = NULL;
 				return;
 			}
+			NodalNode::Port* nodePort = NULL;
+			NodalNode* node = nodeAtWorld(mouseWorld, &nodePort);
 			if (node) {
 				int mods = APP->window->getMods();
 				bool shift = (mods & RACK_MOD_MASK) == GLFW_MOD_SHIFT;
@@ -1939,6 +3412,7 @@ struct NodalView : widget::OpaqueWidget {
 				}
 				else if (!rack->isSelected(node->mw)) {
 					rack->deselectAll();
+					sm.selectedSubpatches.clear();
 					rack->select(node->mw, true);
 				}
 				inspector->setTarget(node->mw);
@@ -1955,11 +3429,42 @@ struct NodalView : widget::OpaqueWidget {
 				lastClickedNode = node->mw;
 				return;
 			}
+			if (NodalSubpatch* sp = subpatchHitAtWorld(mouseWorld)) {
+				if (sp->collapseRect.contains(mouseWorld)) {
+					subpatch::setSubpatchCollapsedAction(sp->id, !sp->collapsed);
+					return;
+				}
+				int mods = APP->window->getMods();
+				bool shift = (mods & RACK_MOD_MASK) == GLFW_MOD_SHIFT;
+				if (shift) {
+					subpatch::toggleSubpatchSelection(sm, sp->id);
+				}
+				else if (!sm.selectedSubpatches.count(sp->id)) {
+					rack->deselectAll();
+					sm.selectedSubpatches.clear();
+					subpatch::selectSubpatch(sm, sp->id, true);
+				}
+				inspector->setTarget(NULL);
+				pressedSubpatch = sp->id;
+				double now = system::getTime();
+				if (now - lastSubpatchClickTime < 0.35 && lastClickedSubpatch == sp->id) {
+					subpatch::navigateTo(sm, sp->id, true);
+					subpatchNotifyFocusChanged();
+					lastSubpatchClickTime = -INFINITY;
+					lastClickedSubpatch = 0;
+					pressedSubpatch = 0;
+					return;
+				}
+				lastSubpatchClickTime = now;
+				lastClickedSubpatch = sp->id;
+				return;
+			}
 			// Empty canvas
 			int mods = APP->window->getMods();
 			bool shift = (mods & RACK_MOD_MASK) == GLFW_MOD_SHIFT;
 			if (!shift) {
 				rack->deselectAll();
+				sm.selectedSubpatches.clear();
 				inspector->setTarget(NULL);
 			}
 			return;
@@ -1976,10 +3481,38 @@ struct NodalView : widget::OpaqueWidget {
 		if (mousePos.x >= canvasWidth())
 			return;
 		RackWidget* rack = APP->scene->rack;
+		subpatch::Manager& sm = subpatch::get();
+		if (dragBeforeSnapshot) {
+			json_decref(dragBeforeSnapshot);
+			dragBeforeSnapshot = NULL;
+		}
 
 		if (pressedPort) {
 			// Delay cable creation until mouse actually moves
 			dragMode = DRAG_CABLE;
+			return;
+		}
+		if (pressedSubpatch) {
+			if (settings::lockModules)
+				return;
+			dragMode = DRAG_SUBPATCH;
+			draggedSubpatch = pressedSubpatch;
+			dragStartWorld = mouseWorld;
+			subpatchDragMoved = false;
+			dragStartSubpatchPos.clear();
+			dragStartModulePosById.clear();
+			for (int64_t sid : subpatch::subtreeSubpatches(sm, pressedSubpatch))
+				dragStartSubpatchPos[sid] = sm.subpatches[sid].nodalPos;
+			for (int64_t mid : subpatch::subtreeModules(sm, pressedSubpatch)) {
+				ModuleWidget* mw = rack->getModule(mid);
+				if (!mw)
+					continue;
+				math::Vec pos;
+				if (!rack->getNodalPos(mw, &pos))
+					pos = math::Vec(0.f, 0.f);
+				dragStartModulePosById[mid] = pos;
+			}
+			dragBeforeSnapshot = subpatch::snapshot(sm);
 			return;
 		}
 		if (pressedNode) {
@@ -1998,6 +3531,7 @@ struct NodalView : widget::OpaqueWidget {
 				if (rack->getNodalPos(pressedNode, &pos))
 					dragStartPositions[pressedNode] = pos;
 			}
+			dragBeforeSnapshot = subpatch::snapshot(sm);
 			return;
 		}
 		// Empty canvas: pan
@@ -2007,16 +3541,34 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragMove(const DragMoveEvent& e) override {
-		if (mousePos.x >= canvasWidth()) {
-			mousePos = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
-		}
-		else {
-			mousePos = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
-		}
+		mousePos = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
 		mouseWorld = screenToWorld(mousePos);
+		subpatch::Manager& sm = subpatch::get();
 
 		if (dragMode == DRAG_PAN) {
 			pan = panOrigin.plus(mousePos.minus(panStart));
+			return;
+		}
+		if (dragMode == DRAG_SUBPATCH) {
+			RackWidget* rack = APP->scene->rack;
+			math::Vec delta = mouseWorld.minus(dragStartWorld);
+			math::Vec snapped(std::round(delta.x / kUnit) * kUnit, std::round(delta.y / kUnit) * kUnit);
+			if (!snapped.isZero())
+				subpatchDragMoved = true;
+			for (auto& pair : dragStartModulePosById) {
+				ModuleWidget* mw = rack->getModule(pair.first);
+				if (mw)
+					rack->setNodalPos(mw, pair.second.plus(snapped));
+			}
+			for (auto& pair : dragStartSubpatchPos) {
+				auto it = sm.subpatches.find(pair.first);
+				if (it != sm.subpatches.end())
+					it->second.nodalPos = pair.second.plus(snapped);
+			}
+			if (subpatchDragMoved) {
+				subpatch::touch(sm);
+				updateLayout();
+			}
 			return;
 		}
 		if (dragMode == DRAG_NODES) {
@@ -2032,27 +3584,42 @@ struct NodalView : widget::OpaqueWidget {
 		}
 		if (dragMode == DRAG_CABLE) {
 			if (!cableDragStarted) {
-				if (pressedPort && mousePos.minus(pressedPortPos).norm() > 4.f)
+				if (pressedPort && mousePos.minus(pressedPortPos).norm() > 4.f) {
 					beginCableDrag(pressedPort);
+					if (pressedVirtualPort > 0 && virtualPortPositions.count(pressedVirtualPort)) {
+						cableStartOverrideWorld = virtualPortPositions[pressedVirtualPort];
+						cableStartOverrideValid = true;
+					}
+				}
 			}
 			if (cableDragStarted) {
 				PortWidget* hovered = NULL;
 				bool hoveredPreview = false;
+				bool hoveredVirtual = false;
+				int64_t hoveredVp = 0;
 				if (mousePos.x >= canvasWidth()) {
 					hovered = inspector->previewPortAtScene(APP->scene->getMousePos(), NULL);
 					hoveredPreview = hovered != NULL;
 				}
 				else {
-					NodalNode::Port* port = NULL;
-					nodeAtWorld(mouseWorld, &port);
-					hovered = port ? port->pw : NULL;
+					hovered = portAtWorld(mouseWorld, NULL, &hoveredVp);
+					hoveredVirtual = hoveredVp > 0;
 				}
 				if (hovered && hovered->type != cableMissingType) {
 					hovered = NULL;
 					hoveredPreview = false;
+					hoveredVirtual = false;
 				}
 				cableHoverPort = hovered;
 				cableHoverIsPreview = hoveredPreview;
+				cableHoverVirtualValid = false;
+				if (hovered && hoveredVirtual) {
+					auto it = virtualPortPositions.find(hoveredVp);
+					if (it != virtualPortPositions.end()) {
+						cableHoverVirtualPos = it->second;
+						cableHoverVirtualValid = true;
+					}
+				}
 			}
 		}
 	}
@@ -2060,18 +3627,69 @@ struct NodalView : widget::OpaqueWidget {
 	void onDragEnd(const DragEndEvent& e) override {
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
+		subpatch::Manager& sm = subpatch::get();
 		if (dragMode == DRAG_CABLE) {
 			if (cableDragStarted)
 				finishCableDrag();
 			else
 				draggingCableReset();
 		}
+		else if (dragMode == DRAG_SUBPATCH) {
+			if (dragBeforeSnapshot) {
+				if (subpatchDragMoved)
+					subpatch::pushSnapshotAction(string::translate("Subpatch.history.move"), dragBeforeSnapshot);
+				else
+					json_decref(dragBeforeSnapshot);
+				dragBeforeSnapshot = NULL;
+			}
+			draggedSubpatch = 0;
+			subpatchDragMoved = false;
+			dragStartSubpatchPos.clear();
+			dragStartModulePosById.clear();
+		}
 		else if (dragMode == DRAG_NODES) {
-			// Positions are already persisted through setNodalPos
+			RackWidget* rack = APP->scene->rack;
+			bool changed = false;
+			NodalSubpatch* targetSp = subpatchRectAtWorld(mouseWorld);
+			int64_t focus = currentFocus();
+			int64_t targetId = targetSp ? targetSp->id : focus;
+			std::vector<int64_t> moduleIds;
+			for (ModuleWidget* mw : rack->getSelected()) {
+				if (mw && mw->module) {
+					moduleIds.push_back(mw->module->id);
+					if (subpatch::moduleParent(sm, mw->module->id) != targetId)
+						changed = true;
+				}
+			}
+			for (auto& pair : dragStartPositions) {
+				if (!pair.first || !pair.first->module)
+					continue;
+				math::Vec pos;
+				if (rack->getNodalPos(pair.first, &pos) && !pos.equals(pair.second))
+					changed = true;
+			}
+			if (changed && !moduleIds.empty()) {
+				bool needsReparent = false;
+				for (int64_t mid : moduleIds) {
+					if (subpatch::moduleParent(sm, mid) != targetId)
+						needsReparent = true;
+				}
+				if (needsReparent)
+					subpatch::moveItemsToSubpatch(sm, moduleIds, {}, targetId);
+			}
+			if (dragBeforeSnapshot) {
+				if (changed)
+					subpatch::pushSnapshotAction(string::translate("Subpatch.history.move"), dragBeforeSnapshot);
+				else
+					json_decref(dragBeforeSnapshot);
+				dragBeforeSnapshot = NULL;
+			}
 		}
 		dragMode = DRAG_NONE;
 		pressedNode = NULL;
 		pressedPort = NULL;
+		pressedSubpatch = 0;
+		pressedVirtualPort = 0;
 	}
 };
 
@@ -2107,9 +3725,12 @@ void setNodalViewMode(int mode) {
 	NodalView* view = findNodalView();
 	if (!view)
 		return;
+	int oldMode = view->viewMode;
 	view->viewMode = (int) math::clamp(mode, 0, 2);
 	if (view->viewMode != 0) {
 		view->updateLayout();
+		if (oldMode != view->viewMode)
+			view->pendingFitFocus = true;
 		if (APP && APP->scene && APP->scene->rack) {
 			if (!view->inspector->target) {
 				const std::set<ModuleWidget*>& selected = APP->scene->rack->getSelected();
@@ -2117,6 +3738,10 @@ void setNodalViewMode(int mode) {
 					view->inspector->setTarget(*selected.begin());
 			}
 		}
+	}
+	if (oldMode != view->viewMode && view->viewMode != 1) {
+		if (subpatch::get().focus != 0)
+			subpatchNotifyFocusChanged();
 	}
 }
 
@@ -2140,20 +3765,7 @@ void nodalViewZoomFit() {
 	NodalView* view = findNodalView();
 	if (!view || view->viewMode == 0)
 		return;
-	view->updateLayout();
-	if (view->nodes.empty())
-		return;
-	math::Rect bounds = view->nodes[0].rect;
-	for (size_t i = 1; i < view->nodes.size(); i++)
-		bounds = bounds.expand(view->nodes[i].rect);
-	bounds = bounds.grow(math::Vec(40.f, 40.f));
-	float cw = view->canvasWidth();
-	float ch = view->box.size.y;
-	if (bounds.size.x <= 0.f || bounds.size.y <= 0.f || cw <= 0.f || ch <= 0.f)
-		return;
-	float z = math::clamp(std::min(cw / bounds.size.x, ch / bounds.size.y), 0.25f, 1.5f);
-	view->zoom = z;
-	view->pan = math::Vec(cw * 0.5f, ch * 0.5f).minus(bounds.getCenter().mult(z));
+	view->fitToContent();
 }
 
 

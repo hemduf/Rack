@@ -8,6 +8,7 @@
 #include <pthread.h>
 
 #include <engine/Engine.hpp>
+#include <app/Subpatch.hpp>
 #include <settings.hpp>
 #include <system.hpp>
 #include <context.hpp>
@@ -518,6 +519,8 @@ Engine::~Engine() {
 	assert(internal->modulesCache.empty());
 	assert(internal->cablesCache.empty());
 	assert(internal->paramHandlesCache.empty());
+
+	app::subpatch::release(this);
 
 	delete internal;
 }

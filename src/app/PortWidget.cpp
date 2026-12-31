@@ -1,4 +1,5 @@
 #include <app/PortWidget.hpp>
+#include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
 #include <ui/MenuItem.hpp>
 #include <ui/MenuSeparator.hpp>
@@ -282,6 +283,21 @@ void PortWidget::createContextMenu() {
 	engine::PortInfo* portInfo = getPortInfo();
 	assert(portInfo);
 	menu->addChild(createMenuLabel(portInfo->getFullName()));
+
+	// Expose as a virtual port of the innermost subpatch containing this module
+	if (module) {
+		subpatch::Manager& sm = subpatch::get();
+		int64_t subId = subpatch::deepestSubpatchForModule(sm, module->id);
+		if (subId != 0 && !subpatch::findVirtualPort(sm, subId, module->id, portId, type == engine::Port::INPUT)) {
+			int64_t moduleId = module->id;
+			int pId = portId;
+			bool isInput = (type == engine::Port::INPUT);
+			menu->addChild(createMenuItem(string::translate("Subpatch.exposePort"), "", [subId, moduleId, pId, isInput]() {
+				subpatch::addVirtualPortAction(subId, moduleId, pId, isInput);
+			}));
+			menu->addChild(new ui::MenuSeparator);
+		}
+	}
 
 	std::vector<CableWidget*> cws = APP->scene->rack->getCompleteCablesOnPort(this);
 	CableWidget* topCw = cws.empty() ? NULL : cws.back();

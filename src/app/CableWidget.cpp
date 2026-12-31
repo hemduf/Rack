@@ -1,4 +1,5 @@
 #include <app/CableWidget.hpp>
+#include <app/Subpatch.hpp>
 #include <widget/SvgWidget.hpp>
 #include <widget/TransformWidget.hpp>
 #include <app/Scene.hpp>
@@ -221,9 +222,25 @@ engine::Cable* CableWidget::getCable() {
 }
 
 
+static math::Vec cablePortPos(CableWidget* cw, PortWidget* port) {
+	if (!port)
+		return APP->scene->rack->getMousePos();
+	if (cw && cw->cable && port->module && APP && APP->engine) {
+		subpatch::Manager& sm = subpatch::get();
+		int64_t vpId = subpatch::boundaryVirtualPortForCable(sm, cw->cable, port->module->id, port->portId, port->type == engine::Port::INPUT);
+		if (vpId > 0) {
+			auto it = sm.jackPositions.find(vpId);
+			if (it != sm.jackPositions.end())
+				return it->second;
+		}
+	}
+	return port->getRelativeOffset(port->box.zeroPos().getCenter(), APP->scene->rack);
+}
+
+
 math::Vec CableWidget::getInputPos() {
 	if (inputPort) {
-		return inputPort->getRelativeOffset(inputPort->box.zeroPos().getCenter(), APP->scene->rack);
+		return cablePortPos(this, inputPort);
 	}
 	else if (hoveredInputPort) {
 		return hoveredInputPort->getRelativeOffset(hoveredInputPort->box.zeroPos().getCenter(), APP->scene->rack);
@@ -236,7 +253,7 @@ math::Vec CableWidget::getInputPos() {
 
 math::Vec CableWidget::getOutputPos() {
 	if (outputPort) {
-		return outputPort->getRelativeOffset(outputPort->box.zeroPos().getCenter(), APP->scene->rack);
+		return cablePortPos(this, outputPort);
 	}
 	else if (hoveredOutputPort) {
 		return hoveredOutputPort->getRelativeOffset(hoveredOutputPort->box.zeroPos().getCenter(), APP->scene->rack);

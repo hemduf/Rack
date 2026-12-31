@@ -1,0 +1,848 @@
+#include <app/SubpatchUI.hpp>
+#include <app/Subpatch.hpp>
+#include <app/Scene.hpp>
+#include <app/RackWidget.hpp>
+#include <app/RackScrollWidget.hpp>
+#include <app/NodalView.hpp>
+#include <app/ModuleWidget.hpp>
+#include <app/PortWidget.hpp>
+#include <app/CableWidget.hpp>
+#include <widget/Widget.hpp>
+#include <ui/Icon.hpp>
+#include <ui/Menu.hpp>
+#include <ui/MenuItem.hpp>
+#include <ui/MenuSeparator.hpp>
+#include <ui/Tooltip.hpp>
+#include <context.hpp>
+#include <history.hpp>
+#include <settings.hpp>
+#include <string.hpp>
+#include <system.hpp>
+#include <window/Window.hpp>
+#include <asset.hpp>
+#include <osdialog.h>
+#include <helpers.hpp>
+#include <color.hpp>
+#include <engine/Engine.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
+
+
+namespace rack {
+namespace app {
+
+
+struct OverlayPalette {
+	NVGcolor text;
+	NVGcolor muted;
+	NVGcolor bg;
+	NVGcolor controlBg;
+	NVGcolor border;
+	NVGcolor accent;
+};
+
+
+static OverlayPalette overlayPalette() {
+	OverlayPalette p;
+	p.accent = nvgRGB(0x4f, 0x8c, 0xff);
+	if (settings::uiTheme == "light") {
+		p.text = nvgRGB(0x1b, 0x1e, 0x24);
+		p.muted = nvgRGB(0x6b, 0x72, 0x80);
+		p.bg = nvgRGB(0xff, 0xff, 0xff);
+		p.controlBg = nvgRGB(0xf1, 0xf3, 0xf6);
+		p.border = nvgRGBAf(0.f, 0.f, 0.f, 0.16f);
+	}
+	else if (settings::uiTheme == "hcdark") {
+		p.text = nvgRGB(0xff, 0xff, 0xff);
+		p.muted = nvgRGB(0xbb, 0xbb, 0xbb);
+		p.bg = nvgRGB(0x0d, 0x0d, 0x0d);
+		p.controlBg = nvgRGB(0x1a, 0x1a, 0x1a);
+		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.35f);
+	}
+	else {
+		p.text = nvgRGB(0xe8, 0xea, 0xed);
+		p.muted = nvgRGB(0x8b, 0x92, 0x9e);
+		p.bg = nvgRGB(0x1b, 0x1e, 0x24);
+		p.controlBg = nvgRGB(0x24, 0x28, 0x30);
+		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.14f);
+	}
+	return p;
+}
+
+
+static NVGcontext* gOverlayFontVg = NULL;
+static int gOverlayFontRegular = -1;
+static int gOverlayFontSemiBold = -1;
+
+
+static void ensureOverlayFonts(NVGcontext* vg) {
+	if (!vg || !APP || !APP->window)
+		return;
+	if (vg == gOverlayFontVg && gOverlayFontRegular >= 0)
+		return;
+	gOverlayFontVg = vg;
+	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
+	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
+	gOverlayFontRegular = regular ? regular->handle : -1;
+	gOverlayFontSemiBold = semiBold ? semiBold->handle : -1;
+	if (gOverlayFontSemiBold < 0)
+		gOverlayFontSemiBold = gOverlayFontRegular;
+}
+
+
+static void overlayText(NVGcontext* vg, const std::string& text, float x, float y, float size, bool bold, NVGcolor color,
+                        int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
+	if (text.empty())
+		return;
+	ensureOverlayFonts(vg);
+	int font = bold ? gOverlayFontSemiBold : gOverlayFontRegular;
+	if (font < 0)
+		return;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextAlign(vg, align);
+	nvgFillColor(vg, color);
+	nvgText(vg, x, y, text.c_str(), NULL);
+}
+
+
+static const float kFrameHeaderH = 28.f;
+static const float kFramePadX = 20.f;
+static const float kFramePadBottom = 14.f;
+
+
+struct EPort {
+	int64_t vpId = 0;
+	PortWidget* pw = NULL;
+	math::Vec pos;
+	bool isInput = true;
+	std::string name;
+	int64_t moduleId = 0;
+	int portId = 0;
+};
+
+
+struct EFrame {
+	int64_t id = 0;
+	subpatch::Info info;
+	math::Rect rect;
+	math::Rect header;
+	int depth = 0;
+	int moduleCount = 0;
+	bool dimmed = false;
+	std::vector<EPort> ports;
+};
+
+
+struct SubpatchOverlay : widget::Widget {
+	RackWidget* rack = NULL;
+	std::vector<EFrame> frames;
+	int hoveredJack = -1;
+	int64_t hoveredFrame = 0;
+
+	// Header drag
+	int64_t pressedHeader = 0;
+	int64_t draggingHeader = 0;
+	math::Vec dragStartMouse;
+	std::map<ModuleWidget*, math::Vec> dragStartPositions;
+	bool headerMoved = false;
+	double lastHeaderClickTime = -INFINITY;
+	int64_t lastHeaderClicked = 0;
+
+	// Jack cable drag
+	int64_t pressedJack = 0;
+	int64_t draggingJack = 0;
+	math::Vec pressPos;
+	CableWidget* jackCable = NULL;
+	PortWidget* jackTarget = NULL;
+	PortWidget* jackHoverPort = NULL;
+	engine::Port::Type jackMissingType = engine::Port::INPUT;
+	history::ComplexAction* jackHistory = NULL;
+	bool jackDragStarted = false;
+
+	SubpatchOverlay(RackWidget* rack) : rack(rack) {
+		box.pos = math::Vec(0.f, 0.f);
+	}
+
+	~SubpatchOverlay() {
+		cancelJackDrag();
+	}
+
+	void cancelJackDrag() {
+		if (jackCable) {
+			if (rack)
+				rack->removeCable(jackCable);
+			delete jackCable;
+			jackCable = NULL;
+		}
+		if (jackHistory) {
+			delete jackHistory;
+			jackHistory = NULL;
+		}
+		jackDragStarted = false;
+		draggingJack = 0;
+		pressedJack = 0;
+		jackTarget = NULL;
+		jackHoverPort = NULL;
+	}
+
+	void step() override {
+		if (parent)
+			box.size = parent->box.size;
+		updateFrames();
+		Widget::step();
+	}
+
+	void updateFrames() {
+		frames.clear();
+		if (!rack || !APP || !APP->engine)
+			return;
+		subpatch::Manager& m = subpatch::get();
+		m.jackPositions.clear();
+
+		// Build frames, deepest first
+		std::vector<int64_t> ids;
+		for (auto& pair : m.subpatches)
+			ids.push_back(pair.first);
+		std::sort(ids.begin(), ids.end(), [&](int64_t a, int64_t b) {
+			return subpatch::pathToRoot(m, a).size() > subpatch::pathToRoot(m, b).size();
+		});
+
+		for (int64_t id : ids) {
+			auto it = m.subpatches.find(id);
+			if (it == m.subpatches.end())
+				continue;
+			std::vector<int64_t> moduleIds = subpatch::subtreeModules(m, id);
+			math::Rect bounds;
+			bool any = false;
+			int moduleCount = 0;
+			for (int64_t mid : moduleIds) {
+				ModuleWidget* mw = rack->getModule(mid);
+				if (!mw)
+					continue;
+				moduleCount++;
+				if (!any) {
+					bounds = mw->box;
+					any = true;
+				}
+				else {
+					bounds = bounds.expand(mw->box);
+				}
+			}
+			if (!any)
+				continue;
+			EFrame frame;
+			frame.id = id;
+			frame.info = it->second;
+			frame.depth = (int) subpatch::pathToRoot(m, id).size();
+			frame.moduleCount = moduleCount;
+			int64_t focus = m.subpatches.count(m.focus) ? m.focus : 0;
+			frame.dimmed = focus != 0 && id != focus && frame.info.parent != focus;
+			frame.rect = math::Rect(
+				math::Vec(bounds.pos.x - kFramePadX, bounds.pos.y - kFrameHeaderH - 10.f),
+				math::Vec(bounds.size.x + kFramePadX * 2.f, bounds.size.y + kFrameHeaderH + 10.f + kFramePadBottom));
+			frame.rect.size.x = std::max(frame.rect.size.x, 150.f);
+			frame.header = math::Rect(frame.rect.pos, math::Vec(frame.rect.size.x, kFrameHeaderH));
+
+			// Virtual ports on the frame edges
+			auto layoutSide = [&](bool isInput) {
+				std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(m, id, isInput);
+				int n = (int) vps.size();
+				float top = frame.rect.pos.y + kFrameHeaderH + 16.f;
+				float bottom = frame.rect.pos.y + frame.rect.size.y - 16.f;
+				for (int i = 0; i < n; i++) {
+					const subpatch::VirtualPort* vp = vps[i];
+					ModuleWidget* mw = rack->getModule(vp->moduleId);
+					if (!mw)
+						continue;
+					PortWidget* pw = isInput ? mw->getInput(vp->portId) : mw->getOutput(vp->portId);
+					if (!pw)
+						continue;
+					EPort port;
+					port.vpId = vp->id;
+					port.pw = pw;
+					port.isInput = isInput;
+					port.name = vp->name;
+					port.moduleId = vp->moduleId;
+					port.portId = vp->portId;
+					float y;
+					if (n <= 1)
+						y = (top + bottom) * 0.5f;
+					else
+						y = top + (bottom - top) * ((float) i / (float) (n - 1));
+					port.pos = math::Vec(isInput ? frame.rect.pos.x : frame.rect.pos.x + frame.rect.size.x, y);
+					frame.ports.push_back(port);
+					m.jackPositions[port.vpId] = port.pos;
+				}
+			};
+			layoutSide(true);
+			layoutSide(false);
+			frames.push_back(frame);
+		}
+
+		// Sort outer (lower depth) first for drawing and hit priority on inner last
+		std::sort(frames.begin(), frames.end(), [](const EFrame& a, const EFrame& b) {
+			if (a.depth != b.depth)
+				return a.depth < b.depth;
+			return a.id < b.id;
+		});
+	}
+
+	EPort* findJack(math::Vec pos, float radius = 11.f) {
+		for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+			for (EPort& port : it->ports) {
+				math::Vec d = pos.minus(port.pos);
+				if (std::fabs(d.x) <= radius && std::fabs(d.y) <= radius)
+					return &port;
+			}
+		}
+		return NULL;
+	}
+
+	EFrame* findHeader(math::Vec pos) {
+		for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+			if (it->header.contains(pos))
+				return &*it;
+		}
+		return NULL;
+	}
+
+	EFrame* frameById(int64_t id) {
+		for (EFrame& f : frames)
+			if (f.id == id)
+				return &f;
+		return NULL;
+	}
+
+	math::Vec targetPortPos(PortWidget* pw) {
+		if (!pw || !rack)
+			return math::Vec(0.f, 0.f);
+		return pw->getRelativeOffset(pw->box.zeroPos().getCenter(), rack);
+	}
+
+	void draw(const DrawArgs& args) override {
+		if (!rack || !APP || !APP->engine)
+			return;
+		NVGcontext* vg = args.vg;
+		const OverlayPalette p = overlayPalette();
+		subpatch::Manager& m = subpatch::get();
+
+		for (const EFrame& frame : frames) {
+			NVGcolor c = frame.info.color;
+			bool selected = m.selectedSubpatches.count(frame.id) > 0;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, frame.dimmed ? 0.35f : 1.f);
+
+			// Frame body
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, RECT_ARGS(frame.rect), 9.f);
+			nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
+			nvgFill(vg);
+			nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
+			nvgStrokeColor(vg, color::alpha(c, selected ? 0.95f : 0.65f));
+			nvgStroke(vg);
+
+			// Header
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 8.f);
+			nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
+			nvgFill(vg);
+			nvgBeginPath(vg);
+			nvgRect(vg, frame.header.pos.x, frame.header.pos.y + frame.header.size.y - 8.f, frame.header.size.x, 8.f);
+			nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
+			nvgFill(vg);
+
+			// Color dot
+			nvgBeginPath(vg);
+			nvgCircle(vg, frame.header.pos.x + 15.f, frame.header.pos.y + frame.header.size.y * 0.5f, 4.5f);
+			nvgFillColor(vg, c);
+			nvgFill(vg);
+
+			// Folder icon
+			ui::drawIcon(vg, "folder-open", math::Vec(frame.header.pos.x + 24.f, frame.header.pos.y + 7.f), 14.f, color::alpha(p.text, 0.85f));
+
+			// Name
+			float nameMax = std::max(20.f, frame.header.size.x - 78.f);
+			std::string name = frame.info.name;
+			ensureOverlayFonts(vg);
+			int font = gOverlayFontSemiBold >= 0 ? gOverlayFontSemiBold : gOverlayFontRegular;
+			if (font >= 0) {
+				nvgFontFaceId(vg, font);
+				nvgFontSize(vg, 12.f);
+				if (nvgTextBounds(vg, 0.f, 0.f, name.c_str(), NULL, NULL) > nameMax) {
+					while (!name.empty() && nvgTextBounds(vg, 0.f, 0.f, (name + "…").c_str(), NULL, NULL) > nameMax) {
+						unsigned char ch = (unsigned char) name.back();
+						name.pop_back();
+						if ((ch & 0xC0) == 0x80) {
+							while (!name.empty() && ((unsigned char) name.back() & 0xC0) == 0x80)
+								name.pop_back();
+						}
+					}
+					name += "…";
+				}
+			}
+			overlayText(vg, name, frame.header.pos.x + 44.f, frame.header.pos.y + frame.header.size.y * 0.5f, 12.f, true, p.text);
+
+			// Module count
+			std::string count = string::f("%d", frame.moduleCount);
+			overlayText(vg, count, frame.header.pos.x + frame.header.size.x - 12.f, frame.header.pos.y + frame.header.size.y * 0.5f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+
+			// Virtual ports
+			for (const EPort& port : frame.ports) {
+				bool hover = (port.vpId == hoveredJack);
+				if (hover && port.pw) {
+					math::Vec target = targetPortPos(port.pw);
+					nvgBeginPath(vg);
+					nvgMoveTo(vg, port.pos.x, port.pos.y);
+					nvgLineTo(vg, target.x, target.y);
+					nvgStrokeWidth(vg, 1.2f);
+					nvgStrokeColor(vg, color::alpha(c, 0.65f));
+					nvgStroke(vg);
+				}
+				nvgBeginPath(vg);
+				nvgCircle(vg, port.pos.x, port.pos.y, hover ? 8.f : 6.5f);
+				nvgFillColor(vg, p.controlBg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, hover ? 2.5f : 2.f);
+				nvgStrokeColor(vg, hover ? p.text : c);
+				nvgStroke(vg);
+				nvgBeginPath(vg);
+				nvgCircle(vg, port.pos.x, port.pos.y, 2.4f);
+				nvgFillColor(vg, port.isInput ? p.muted : c);
+				nvgFill(vg);
+
+				// Label
+				float labelX = port.isInput ? port.pos.x + 11.f : port.pos.x - 11.f;
+				int align = port.isInput ? (NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) : (NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				// Draw label with a subtle background for readability over rack modules
+				ensureOverlayFonts(vg);
+				if (gOverlayFontRegular >= 0) {
+					nvgFontFaceId(vg, gOverlayFontRegular);
+					nvgFontSize(vg, 9.5f);
+					float tw = nvgTextBounds(vg, 0.f, 0.f, port.name.c_str(), NULL, NULL);
+					float bx = port.isInput ? labelX - 3.f : labelX - tw - 3.f;
+					nvgBeginPath(vg);
+					nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
+					nvgFillColor(vg, color::alpha(p.bg, 0.82f));
+					nvgFill(vg);
+				}
+				overlayText(vg, port.name, labelX, port.pos.y, 9.5f, false, color::alpha(p.text, 0.92f), align);
+			}
+			nvgRestore(vg);
+		}
+	}
+
+	void onHover(const HoverEvent& e) override {
+		EPort* port = findJack(e.pos);
+		hoveredJack = port ? (int) port->vpId : -1;
+		// Do not consume: rack modules and cables need hover events
+	}
+
+	void onLeave(const LeaveEvent& e) override {
+		hoveredJack = -1;
+	}
+
+	PortWidget* findPortTarget(math::Vec pos, engine::Port::Type type, CableWidget* excludeCable) {
+		if (!rack)
+			return NULL;
+		// Prefer virtual jacks
+		if (EPort* port = findJack(pos, 14.f)) {
+			if (port->pw && port->pw->type == type) {
+				if (!excludeCable || !excludeCable->getPort(engine::Port::INPUT) || !excludeCable->getPort(engine::Port::OUTPUT))
+					return port->pw;
+			}
+		}
+		PortWidget* best = NULL;
+		float bestDist = 18.f;
+		for (ModuleWidget* mw : rack->getModules()) {
+			if (!mw)
+				continue;
+			for (PortWidget* pw : mw->getPorts()) {
+				if (!pw || pw->type != type)
+					continue;
+				math::Vec center = targetPortPos(pw);
+				float d = center.minus(pos).norm();
+				if (d < bestDist) {
+					bestDist = d;
+					best = pw;
+				}
+			}
+		}
+		return best;
+	}
+
+	void beginJackDrag(EPort* port) {
+		if (!port || !port->pw || !rack)
+			return;
+		jackHistory = new history::ComplexAction;
+		jackHistory->name = string::translate("PortWidget.history.moveCable");
+		jackTarget = port->pw;
+		jackMissingType = (jackTarget->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
+		int mods = APP->window->getMods();
+		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
+		CableWidget* existing = forceNew ? NULL : rack->getTopCable(jackTarget);
+		if (existing) {
+			history::CableRemove* h = new history::CableRemove;
+			h->setCable(existing);
+			jackHistory->push(h);
+			existing->getPort(jackTarget->type) = NULL;
+			existing->updateCable();
+			jackCable = existing;
+		}
+		else {
+			CableWidget* cw = new CableWidget;
+			cw->color = rack->getNextCableColor();
+			cw->getPort(jackTarget->type) = jackTarget;
+			rack->addCable(cw);
+			jackCable = cw;
+		}
+		jackDragStarted = true;
+		jackHoverPort = NULL;
+	}
+
+	void pushJackHistory() {
+		if (!jackHistory)
+			return;
+		if (jackHistory->isEmpty()) {
+			delete jackHistory;
+		}
+		else if (jackHistory->actions.size() == 1) {
+			APP->history->push(jackHistory->actions[0]);
+			jackHistory->actions.clear();
+			delete jackHistory;
+		}
+		else {
+			APP->history->push(jackHistory);
+		}
+		jackHistory = NULL;
+	}
+
+	void finishJackDrag() {
+		if (!jackDragStarted) {
+			jackDragStarted = false;
+			return;
+		}
+		bool attached = false;
+		if (jackCable && jackHoverPort) {
+			if (jackMissingType == engine::Port::OUTPUT) {
+				if (!jackCable->outputPort && !rack->getCable(jackHoverPort, jackCable->inputPort)) {
+					jackCable->outputPort = jackHoverPort;
+					jackCable->hoveredOutputPort = NULL;
+				}
+			}
+			else {
+				if (!jackCable->inputPort && !rack->getCable(jackCable->outputPort, jackHoverPort)) {
+					jackCable->inputPort = jackHoverPort;
+					jackCable->hoveredInputPort = NULL;
+				}
+			}
+			if (jackCable->isComplete()) {
+				jackCable->updateCable();
+				history::CableAdd* h = new history::CableAdd;
+				h->setCable(jackCable);
+				jackHistory->push(h);
+				attached = true;
+			}
+		}
+		if (!attached && jackCable) {
+			rack->removeCable(jackCable);
+			delete jackCable;
+		}
+		jackCable = NULL;
+		jackHoverPort = NULL;
+		pushJackHistory();
+		jackDragStarted = false;
+		draggingJack = 0;
+		jackTarget = NULL;
+	}
+
+	void openFrameMenu(EFrame* frame) {
+		if (!frame)
+			return;
+		subpatch::Manager& m = subpatch::get();
+		int64_t id = frame->id;
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(frame->info.name));
+
+		menu->addChild(createMenuItem(string::translate("Subpatch.enter"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			subpatch::navigateTo(mm, id, true);
+			subpatchNotifyFocusChanged();
+		}));
+		menu->addChild(createMenuItem(string::translate("Subpatch.rename"), "", [id]() {
+			auto it = subpatch::get().subpatches.find(id);
+			if (it == subpatch::get().subpatches.end())
+				return;
+			char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.rename").c_str(), it->second.name.c_str());
+			if (s) {
+				subpatch::renameSubpatchAction(id, s);
+				std::free(s);
+			}
+		}));
+		menu->addChild(createSubmenuItem(string::translate("Subpatch.color"), "", [id](ui::Menu* submenu) {
+			static const NVGcolor colors[] = {
+				nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
+				nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
+			};
+			for (NVGcolor c : colors) {
+				submenu->addChild(createMenuItem("     ", color::toHexString(c), [id, c]() {
+					subpatch::setSubpatchColorAction(id, c);
+				}));
+			}
+		}));
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(string::translate("RackWidget.copy"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			mm.selectedSubpatches.clear();
+			subpatch::selectSubpatch(mm, id, true);
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->copyClipboardSelection();
+		}));
+		menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), "", [id]() {
+			subpatch::Manager& mm = subpatch::get();
+			mm.selectedSubpatches.clear();
+			subpatch::selectSubpatch(mm, id, true);
+			if (APP->scene && APP->scene->rack)
+				APP->scene->rack->cloneSelectionAction(false);
+		}));
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(string::translate("Subpatch.ungroup"), "", [id]() {
+			subpatch::ungroupSubpatchAction(NULL, id);
+		}));
+		menu->addChild(createMenuItem(string::translate("RackWidget.delete"), "", [id]() {
+			subpatch::deleteSubpatchAction(NULL, id);
+		}));
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (!rack || !APP || !APP->scene)
+			return;
+		math::Vec pos = e.pos;
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+			if (EPort* port = findJack(pos)) {
+				e.consume(this);
+				int64_t vpId = port->vpId;
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel(port->name));
+				menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, name = port->name]() {
+					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), name.c_str());
+					if (s) {
+						subpatch::renameVirtualPortAction(vpId, s);
+						std::free(s);
+					}
+				}));
+				menu->addChild(createMenuItem(string::translate("Subpatch.removePort"), "", [vpId]() {
+					subpatch::removeVirtualPortAction(vpId);
+				}));
+				return;
+			}
+			if (EFrame* frame = findHeader(pos)) {
+				e.consume(this);
+				openFrameMenu(frame);
+				return;
+			}
+			return;
+		}
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			if (EPort* port = findJack(pos)) {
+				e.consume(this);
+				pressedJack = port->vpId;
+				draggingJack = port->vpId;
+				pressPos = pos;
+				jackDragStarted = false;
+				return;
+			}
+			if (EFrame* frame = findHeader(pos)) {
+				e.consume(this);
+				subpatch::Manager& m = subpatch::get();
+				rack->deselectAll();
+				m.selectedSubpatches.clear();
+				subpatch::selectSubpatch(m, frame->id, true);
+				pressedHeader = frame->id;
+				pressPos = pos;
+				double now = system::getTime();
+				if (now - lastHeaderClickTime < 0.35 && lastHeaderClicked == frame->id) {
+					subpatch::navigateTo(m, frame->id, true);
+					subpatchNotifyFocusChanged();
+					lastHeaderClickTime = -INFINITY;
+					lastHeaderClicked = 0;
+				}
+				else {
+					lastHeaderClickTime = now;
+					lastHeaderClicked = frame->id;
+				}
+				return;
+			}
+		}
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			if (pressedHeader || pressedJack) {
+				e.consume(this);
+				pressedHeader = 0;
+				if (!jackDragStarted)
+					pressedJack = 0;
+			}
+		}
+	}
+
+	void onDragStart(const DragStartEvent& e) override {
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		if (pressedJack) {
+			EPort* port = NULL;
+			for (EFrame& f : frames)
+				for (EPort& p : f.ports)
+					if (p.vpId == pressedJack)
+						port = &p;
+			if (port) {
+				draggingJack = port->vpId;
+				beginJackDrag(port);
+			}
+			return;
+		}
+		if (pressedHeader) {
+			if (settings::lockModules)
+				return;
+			draggingHeader = pressedHeader;
+			dragStartMouse = pressPos;
+			dragStartPositions.clear();
+			subpatch::Manager& m = subpatch::get();
+			for (int64_t mid : subpatch::subtreeModules(m, pressedHeader)) {
+				ModuleWidget* mw = rack->getModule(mid);
+				if (mw)
+					dragStartPositions[mw] = mw->box.pos;
+			}
+			headerMoved = false;
+		}
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		if (!rack || !APP || !APP->scene)
+			return;
+		math::Vec local = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
+		if (draggingHeader) {
+			math::Vec delta = local.minus(dragStartMouse);
+			math::Vec snapped(
+				std::round(delta.x / RACK_GRID_WIDTH) * RACK_GRID_WIDTH,
+				std::round(delta.y / RACK_GRID_HEIGHT) * RACK_GRID_HEIGHT);
+			if (!snapped.isZero() || headerMoved) {
+				if (!snapped.isZero())
+					headerMoved = true;
+				for (auto& pair : dragStartPositions) {
+					if (pair.first)
+						pair.first->box.pos = pair.second.plus(snapped);
+				}
+				rack->updateExpanders();
+				updateFrames();
+			}
+			return;
+		}
+		if (draggingJack && jackDragStarted && jackCable) {
+			PortWidget* hovered = findPortTarget(local, jackMissingType, jackCable);
+			if (hovered == jackTarget)
+				hovered = NULL;
+			if (hovered) {
+				if (jackMissingType == engine::Port::OUTPUT)
+					jackCable->hoveredOutputPort = hovered;
+				else
+					jackCable->hoveredInputPort = hovered;
+			}
+			else {
+				jackCable->hoveredOutputPort = NULL;
+				jackCable->hoveredInputPort = NULL;
+			}
+			jackHoverPort = hovered;
+		}
+	}
+
+	void onDragEnd(const DragEndEvent& e) override {
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		if (draggingJack) {
+			finishJackDrag();
+			pressedJack = 0;
+			return;
+		}
+		if (draggingHeader) {
+			if (headerMoved) {
+				math::Vec local = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
+				math::Vec delta = local.minus(dragStartMouse);
+				math::Vec snapped(
+					std::round(delta.x / RACK_GRID_WIDTH) * RACK_GRID_WIDTH,
+					std::round(delta.y / RACK_GRID_HEIGHT) * RACK_GRID_HEIGHT);
+				history::ComplexAction* complexAction = new history::ComplexAction;
+				complexAction->name = string::translate("Subpatch.history.move");
+				for (auto& pair : dragStartPositions) {
+					if (!pair.first)
+						continue;
+					math::Vec newPos = pair.second.plus(snapped);
+					if (newPos.equals(pair.first->box.pos))
+						continue;
+					history::ModuleMove* mm = new history::ModuleMove;
+					mm->moduleId = pair.first->module->id;
+					mm->oldPos = pair.second;
+					mm->newPos = newPos;
+					complexAction->push(mm);
+				}
+				if (!complexAction->isEmpty())
+					APP->history->push(complexAction);
+				else
+					delete complexAction;
+			}
+			draggingHeader = 0;
+			pressedHeader = 0;
+			headerMoved = false;
+			dragStartPositions.clear();
+		}
+	}
+};
+
+
+widget::Widget* createSubpatchOverlay(RackWidget* rack) {
+	return new SubpatchOverlay(rack);
+}
+
+
+void focusSubpatchInRack(int64_t subpatchId) {
+	if (!APP || !APP->scene || !APP->scene->rack || !APP->scene->rackScroll)
+		return;
+	RackWidget* rack = APP->scene->rack;
+	RackScrollWidget* rs = APP->scene->rackScroll;
+	if (subpatchId == 0) {
+		rs->zoomToModules();
+		return;
+	}
+	subpatch::Manager& m = subpatch::get();
+	if (!m.subpatches.count(subpatchId))
+		return;
+	math::Rect bounds;
+	bool any = false;
+	for (int64_t mid : subpatch::subtreeModules(m, subpatchId)) {
+		ModuleWidget* mw = rack->getModule(mid);
+		if (!mw)
+			continue;
+		if (!any) {
+			bounds = mw->box;
+			any = true;
+		}
+		else {
+			bounds = bounds.expand(mw->box);
+		}
+	}
+	if (!any)
+		return;
+	bounds = bounds.grow(math::Vec(40.f, 60.f));
+	rs->zoomToBound(bounds);
+}
+
+
+void subpatchNotifyFocusChanged() {
+	if (getNodalViewMode() != 1)
+		focusSubpatchInRack(subpatch::get().focus);
+}
+
+
+} // namespace app
+} // namespace rack
