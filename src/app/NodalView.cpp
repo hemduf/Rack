@@ -1678,6 +1678,7 @@ struct NodalView : widget::OpaqueWidget {
 		DRAG_CABLE,
 	};
 	DragMode dragMode = DRAG_NONE;
+	bool ignoreNextDrag = false;
 	math::Vec selectionStartWorld;
 	math::Vec selectionEndWorld;
 	math::Vec mousePos;
@@ -1866,17 +1867,7 @@ struct NodalView : widget::OpaqueWidget {
 		}
 		if (!found)
 			return;
-		bounds = bounds.grow(math::Vec(40.f, 40.f));
-		float cw = canvasWidth();
-		float ch = box.size.y;
-		if (bounds.size.x <= 0.f || bounds.size.y <= 0.f || cw <= 0.f || ch <= 0.f)
-			return;
-		const float topPad = 56.f;
-		float usableH = std::max(40.f, ch - topPad);
-		float z = math::clamp(std::min(cw / bounds.size.x, usableH / bounds.size.y), 0.25f, 1.5f);
-		zoom = z;
-		math::Vec center(cw * 0.5f, topPad + usableH * 0.5f);
-		pan = center.minus(bounds.getCenter().mult(z));
+		fitRectToCanvas(bounds);
 	}
 
 	void centerOnSelection() {
@@ -2696,16 +2687,18 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void fitRectToCanvas(math::Rect bounds) {
-		bounds = bounds.grow(math::Vec(40.f, 40.f));
 		float cw = canvasWidth();
 		float ch = box.size.y;
 		if (bounds.size.x <= 0.f || bounds.size.y <= 0.f || cw <= 0.f || ch <= 0.f)
 			return;
-		const float topPad = 56.f;
-		float usableH = std::max(40.f, ch - topPad);
-		float z = math::clamp(std::min(cw / bounds.size.x, usableH / bounds.size.y), 0.25f, 1.5f);
+		const float topInset = 72.f;
+		const float sideInset = 64.f;
+		const float bottomInset = 56.f;
+		float availW = std::max(40.f, cw - sideInset * 2.f);
+		float availH = std::max(40.f, ch - topInset - bottomInset);
+		float z = math::clamp(std::min(availW / bounds.size.x, availH / bounds.size.y), 0.25f, 1.5f);
 		zoom = z;
-		math::Vec center(cw * 0.5f, topPad + usableH * 0.5f);
+		math::Vec center(cw * 0.5f, topInset + availH * 0.5f);
 		pan = center.minus(bounds.getCenter().mult(z));
 	}
 
@@ -4005,6 +3998,8 @@ struct NodalView : widget::OpaqueWidget {
 				if (now - lastSubpatchClickTime < 0.35 && lastClickedSubpatch == sp->id) {
 					subpatch::navigateTo(sm, sp->id, true);
 					subpatchNotifyFocusChanged();
+					pendingFitFocus = true;
+					ignoreNextDrag = true;
 					lastSubpatchClickTime = -INFINITY;
 					lastClickedSubpatch = 0;
 					pressedSubpatch = 0;
@@ -4033,6 +4028,11 @@ struct NodalView : widget::OpaqueWidget {
 	void onDragStart(const DragStartEvent& e) override {
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE)
 			return;
+		if (ignoreNextDrag) {
+			ignoreNextDrag = false;
+			dragMode = DRAG_NONE;
+			return;
+		}
 		if (mousePos.x >= canvasWidth())
 			return;
 		RackWidget* rack = APP->scene->rack;
