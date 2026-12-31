@@ -259,6 +259,8 @@ struct Engine::Internal {
 	// For worker threads
 	Context* context;
 
+	std::atomic<AudioTapListener*> audioTapListener;
+
 	bool fallbackRunning = false;
 	std::thread fallbackThread;
 	std::mutex fallbackMutex;
@@ -574,10 +576,19 @@ void Engine::stepBlock(int frames) {
 	// Launch workers
 	Engine_relaunchWorkers(this, settings::threadCount);
 
+	AudioTapListener* tapListener = internal->audioTapListener.load(std::memory_order_acquire);
+	if (tapListener)
+		tapListener->beginAudioBlock(this, frames, internal->blockFrame);
+
 	// Step individual frames
 	for (int i = 0; i < frames; i++) {
 		Engine_stepFrame(this);
+		if (tapListener)
+			tapListener->captureAudioFrame(internal->blockFrame + i);
 	}
+
+	if (tapListener)
+		tapListener->endAudioBlock();
 
 	yieldWorkers();
 
@@ -638,6 +649,19 @@ void Engine::setMasterModule_NoLock(Module* module) {
 
 Module* Engine::getMasterModule() {
 	return internal->masterModule;
+}
+
+
+void Engine::setAudioTapListener(AudioTapListener* listener) {
+	// Wait for an in-flight block to finish so the old listener is never used
+	// after this call returns (Document/plugin teardown safe).
+	std::lock_guard<std::mutex> stepLock(internal->blockMutex);
+	internal->audioTapListener.store(listener, std::memory_order_release);
+}
+
+
+AudioTapListener* Engine::getAudioTapListener() {
+	return internal->audioTapListener.load(std::memory_order_acquire);
 }
 
 

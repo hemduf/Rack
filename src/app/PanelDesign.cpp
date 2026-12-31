@@ -124,7 +124,14 @@ static std::string asQuote(const std::string& s) {
 static bool isValidKind(const std::string& kind) {
 	return kind == "knob" || kind == "slider" || kind == "button" || kind == "toggle" ||
 	       kind == "label" || kind == "led" || kind == "meter" || kind == "display" || kind == "custom" ||
-	       kind == "image" || kind == "filmstrip";
+	       kind == "image" || kind == "filmstrip" ||
+	       kind == "oscilloscope" || kind == "waveform" || kind == "spectrum" || kind == "spectrogram" ||
+	       kind == "loudness" || kind == "vu" || kind == "stereometer";
+}
+
+static bool isAudioKind(const std::string& kind) {
+	return kind == "oscilloscope" || kind == "waveform" || kind == "spectrum" || kind == "spectrogram" ||
+	       kind == "loudness" || kind == "vu" || kind == "stereometer";
 }
 
 static bool isValidAssetId(const std::string& id) {
@@ -201,6 +208,7 @@ json_t* createDefault(bool presentation, int hp, double canvasWidth, double canv
 	json_object_set_new(d, "canvasWidth", json_real(std::max(160.0, std::min(8192.0, canvasWidth))));
 	json_object_set_new(d, "canvasHeight", json_real(std::max(120.0, std::min(8192.0, canvasHeight))));
 	json_object_set_new(d, "macros", json_array());
+	json_object_set_new(d, "audioSources", json_array());
 	json_t* views = json_array();
 	json_t* v = json_object();
 	json_object_set_new(v, "name", json_string("Main"));
@@ -419,6 +427,38 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 		if (!std::isfinite(cw) || !std::isfinite(ch) || cw < 160.0 || ch < 120.0 || cw > 8192.0 || ch > 8192.0)
 			return fail("Presentation canvas size must be 160..8192 x 120..8192");
 	}
+	// Audio sources (named taps used by audio monitor components)
+	std::set<std::string> audioSourceNames;
+	json_t* audioSources = json_object_get(design, "audioSources");
+	if (audioSources) {
+		if (!json_is_array(audioSources))
+			return fail("audioSources must be an array");
+		if (json_array_size(audioSources) > 16)
+			return fail("Too many audio sources (max 16)");
+		size_t ai;
+		json_t* a;
+		json_array_foreach(audioSources, ai, a) {
+			if (!a || !json_is_object(a))
+				return fail("Audio source must be an object");
+			std::string an = getStr(a, "name");
+			if (an.empty() || an.size() > 64 || hasControlChar(an))
+				return fail("Audio source name must be 1..64 characters");
+			if (audioSourceNames.count(an))
+				return fail("Duplicate audio source name: " + an);
+			audioSourceNames.insert(an);
+			json_t* mid = json_object_get(a, "moduleId");
+			json_t* pid = json_object_get(a, "portId");
+			if (mid && (!json_is_integer(mid) || json_integer_value(mid) < 0))
+				return fail("Audio source " + an + ": moduleId must be a non-negative integer");
+			if (pid && (!json_is_integer(pid) || json_integer_value(pid) < 0))
+				return fail("Audio source " + an + ": portId must be a non-negative integer");
+			std::string cm = getStr(a, "channelMode", "mono");
+			if (cm != "mono" && cm != "left" && cm != "right" && cm != "mid" && cm != "side" && cm != "stereo")
+				return fail("Audio source " + an + ": invalid channelMode '" + cm + "'");
+			if (getStr(a, "portName").size() > 128 || getStr(a, "label").size() > 128)
+				return fail("Audio source " + an + ": text too long");
+		}
+	}
 	// Macros
 	std::set<std::string> macroNames;
 	json_t* macros = json_object_get(design, "macros");
@@ -529,6 +569,41 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 				return fail("Component " + name + ": macro reference too long");
 			if (!macroName.empty() && !macroNames.count(macroName))
 				return fail("Component " + name + ": unknown macro '" + macroName + "'");
+			if (isAudioKind(kind)) {
+				std::string src = getStr(c, "source");
+				if (src.empty() || !audioSourceNames.count(src))
+					return fail("Component " + name + ": unknown or missing audio source '" + src + "'");
+				std::string scale = getStr(c, "scale", "log");
+				if (scale != "log" && scale != "linear" && scale != "mel")
+					return fail("Component " + name + ": invalid scale '" + scale + "'");
+				std::string dm = getStr(c, "displayMode", "both");
+				if (dm != "both" && dm != "bars" && dm != "line" && dm != "integrated" && dm != "momentary" && dm != "short-term" && dm != "rms-fast" && dm != "rms-slow" && dm != "all")
+					return fail("Component " + name + ": invalid displayMode '" + dm + "'");
+				std::string trig = getStr(c, "trigger", "free");
+				if (trig != "free" && trig != "zero-crossing" && trig != "pitch-follow")
+					return fail("Component " + name + ": invalid trigger '" + trig + "'");
+				std::string orient = getStr(c, "orientation", "horizontal");
+				if (orient != "horizontal" && orient != "vertical")
+					return fail("Component " + name + ": invalid orientation '" + orient + "'");
+				std::string cm = getStr(c, "colorMode", "static");
+				if (cm != "static" && cm != "rgb" && cm != "multiband")
+					return fail("Component " + name + ": invalid colorMode '" + cm + "'");
+				std::string ov = getStr(c, "overlay", "none");
+				if (ov != "none" && ov != "peak" && ov != "note" && ov != "freq" && ov != "dbhznote")
+					return fail("Component " + name + ": invalid overlay '" + ov + "'");
+				double fft = getNum(c, "fftSize", 2048.0);
+				if (!std::isfinite(fft) || fft < 1024.0 || fft > 16384.0)
+					return fail("Component " + name + ": fftSize must be 1024..16384");
+				double sm = getNum(c, "smoothing", 0.5);
+				if (!std::isfinite(sm) || sm < 0.0 || sm >= 1.0)
+					return fail("Component " + name + ": smoothing must be 0..1");
+				double cyc = getNum(c, "cycles", 2.0);
+				if (!std::isfinite(cyc) || cyc < 1.0 || cyc > 8.0)
+					return fail("Component " + name + ": cycles must be 1..8");
+				double hc = getNum(c, "historyColumns", 128.0);
+				if (!std::isfinite(hc) || hc < 16.0 || hc > 256.0)
+					return fail("Component " + name + ": historyColumns must be 16..256");
+			}
 			std::string viewTarget = getStr(c, "viewTarget");
 			if (viewTarget.size() > 64 || hasControlChar(viewTarget))
 				return fail("Component " + name + ": view target too long");
@@ -698,6 +773,24 @@ std::string generateScript(json_t* design, bool presentation) {
 		}
 	}
 
+	out += "\n    // Audio sources\n";
+	json_t* audioSources = json_object_get(design, "audioSources");
+	if (audioSources && json_is_array(audioSources)) {
+		size_t ai;
+		json_t* a;
+		json_array_foreach(audioSources, ai, a) {
+			if (!a || !json_is_object(a))
+				continue;
+			std::string an = getStr(a, "name");
+			if (an.empty())
+				continue;
+			int64_t mid = (int64_t) getNum(a, "moduleId", 0.0);
+			int pid = (int) getNum(a, "portId", 0.0);
+			std::string cm = getStr(a, "channelMode", "mono");
+			out += "    rack.audio.source(" + asQuote(an) + ", " + std::to_string((long long) mid) + ", " + std::to_string(pid) + ", " + asQuote(cm) + ");\n";
+		}
+	}
+
 	out += "\n    // Views\n";
 	json_t* views = json_object_get(design, "views");
 	std::vector<std::string> viewNames;
@@ -785,16 +878,38 @@ std::string generateScript(json_t* design, bool presentation) {
 					std::string behavior = getStr(c, "behavior", "static");
 					out += "    Component@ " + var + " = p.addFilmstrip(" + asQuote(name) + ", " + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + asQuote(getStr(c, "asset")) + ", " + std::to_string(frames) + ", " + std::to_string(cols) + ", " + std::to_string(rows) + ", " + asQuote(behavior) + ");\n";
 				}
+				else if (isAudioKind(kind)) {
+					out += "    Component@ " + var + " = p.addAudioView(" + asQuote(kind) + ", " + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + asQuote(getStr(c, "source")) + ");\n";
+				}
 				else {
 					out += "    Component@ " + var + " = p.addCustom(" + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				out += "    if (" + var + " !is null) {\n";
 				out += "        " + var + ".name = " + asQuote(name) + ";\n";
-				if (kind != "label" && kind != "image") {
+				if (kind != "label" && kind != "image" && !isAudioKind(kind)) {
 					out += "        " + var + ".value = " + fmtNum(value) + ";\n";
 				}
 				out += "        " + var + ".visible = " + (getBoolVal(c, "visible", true) ? "true" : "false") + ";\n";
 				out += "        " + var + ".enabled = " + (getBoolVal(c, "enabled", true) ? "true" : "false") + ";\n";
+				if (isAudioKind(kind)) {
+					int fft = (int) std::lround(getNum(c, "fftSize", 2048.0));
+					fft = std::max(1024, std::min(16384, fft));
+					out += "        " + var + ".fftSize = " + std::to_string(fft) + ";\n";
+					out += "        " + var + ".scale = " + asQuote(getStr(c, "scale", "log")) + ";\n";
+					out += "        " + var + ".smoothing = " + fmtNum(getNum(c, "smoothing", 0.5)) + ";\n";
+					out += "        " + var + ".displayMode = " + asQuote(getStr(c, "displayMode", "both")) + ";\n";
+					out += "        " + var + ".trigger = " + asQuote(getStr(c, "trigger", "free")) + ";\n";
+					out += "        " + var + ".cycles = " + std::to_string(std::max(1, std::min(8, (int) std::lround(getNum(c, "cycles", 2.0))))) + ";\n";
+					out += "        " + var + ".colorMode = " + asQuote(getStr(c, "colorMode", "static")) + ";\n";
+					out += "        " + var + ".orientation = " + asQuote(getStr(c, "orientation", "horizontal")) + ";\n";
+					out += "        " + var + ".tilt = " + fmtNum(getNum(c, "tilt", 0.0)) + ";\n";
+					out += "        " + var + ".historyColumns = " + std::to_string(std::max(16, std::min(256, (int) std::lround(getNum(c, "historyColumns", 128.0))))) + ";\n";
+					out += "        " + var + ".calDb = " + fmtNum(getNum(c, "calDb", 0.0)) + ";\n";
+					out += "        " + var + ".overlay = " + asQuote(getStr(c, "overlay", "none")) + ";\n";
+					out += "        " + var + ".peakHistory = " + (getBoolVal(c, "peakHistory", false) ? "true" : "false") + ";\n";
+					out += "        " + var + ".waveformLoop = " + (getBoolVal(c, "waveformLoop", true) ? "true" : "false") + ";\n";
+					out += "        " + var + ".waveformSpeed = " + fmtNum(getNum(c, "waveformSpeed", 1.0)) + ";\n";
+				}
 				if (kind == "image" || kind == "filmstrip") {
 					out += "        " + var + ".fit = " + asQuote(getStr(c, "fit", "stretch")) + ";\n";
 					out += "        " + var + ".opacity = " + fmtNum(getNum(c, "opacity", 1.0)) + ";\n";
@@ -965,12 +1080,13 @@ static void updateComponentField(json_t* c, json_t* args) {
 				json_object_set_new(c, key, json_boolean(json_number_value(v) != 0.0));
 		}
 	}
-	const char* strs[] = {"color", "background", "macro", "viewTarget", "asset", "behavior", "fit"};
+	const char* strs[] = {"color", "background", "macro", "viewTarget", "asset", "behavior", "fit",
+	                      "source", "scale", "displayMode", "trigger", "colorMode", "orientation", "overlay"};
 	for (const char* key : strs) {
 		if (has(key) && json_is_string(json_object_get(args, key)))
 			json_object_set_new(c, key, json_string(json_string_value(json_object_get(args, key))));
 	}
-	const char* ints[] = {"frames", "columns", "rows"};
+	const char* ints[] = {"frames", "columns", "rows", "fftSize", "cycles", "historyColumns"};
 	for (const char* key : ints) {
 		if (!has(key))
 			continue;
@@ -979,6 +1095,21 @@ static void updateComponentField(json_t* c, json_t* args) {
 			json_object_set_new(c, key, json_integer(json_integer_value(v)));
 		else if (json_is_number(v))
 			json_object_set_new(c, key, json_integer((json_int_t) std::lround(json_number_value(v))));
+	}
+	const char* audioNums[] = {"smoothing", "tilt", "calDb", "waveformSpeed"};
+	for (const char* key : audioNums) {
+		if (has(key) && json_is_number(json_object_get(args, key)))
+			json_object_set_new(c, key, json_real(json_number_value(json_object_get(args, key))));
+	}
+	const char* audioBools[] = {"peakHistory", "waveformLoop"};
+	for (const char* key : audioBools) {
+		if (!has(key))
+			continue;
+		json_t* v = json_object_get(args, key);
+		if (json_is_boolean(v))
+			json_object_set_new(c, key, json_boolean(json_is_true(v)));
+		else if (json_is_number(v))
+			json_object_set_new(c, key, json_boolean(json_number_value(v) != 0.0));
 	}
 	if (has("opacity")) {
 		json_t* v = json_object_get(args, "opacity");
@@ -1088,6 +1219,118 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 		return true;
 	};
 
+	if (op == "addAudioSource" || op == "audioSource.add") {
+		json_t* audioSources = json_object_get(design, "audioSources");
+		if (!audioSources || !json_is_array(audioSources)) {
+			audioSources = json_array();
+			json_object_set_new(design, "audioSources", audioSources);
+		}
+		if (json_array_size(audioSources) >= 16)
+			return fail("Too many audio sources (max 16)");
+		std::string name = argStr("name");
+		if (name.empty()) {
+			for (int i = 1; i < 10000; i++) {
+				std::string candidate = "audio" + std::to_string(i);
+				bool exists = false;
+				size_t i2; json_t* a2;
+				json_array_foreach(audioSources, i2, a2) {
+					if (json_is_object(a2) && getStr(a2, "name") == candidate) exists = true;
+				}
+				if (!exists) { name = candidate; break; }
+			}
+		}
+		if (name.empty() || name.size() > 64 || hasControlChar(name))
+			return fail("Invalid audio source name");
+		size_t i2; json_t* a2;
+		json_array_foreach(audioSources, i2, a2) {
+			if (json_is_object(a2) && getStr(a2, "name") == name)
+				return fail("Duplicate audio source name: " + name);
+		}
+		std::string cm = argStr("channelMode", "mono");
+		if (cm != "mono" && cm != "left" && cm != "right" && cm != "mid" && cm != "side" && cm != "stereo")
+			return fail("Invalid channelMode: " + cm);
+		json_t* a = json_object();
+		json_object_set_new(a, "name", json_string(name.c_str()));
+		json_object_set_new(a, "label", json_string(argStr("label").c_str()));
+		json_object_set_new(a, "moduleId", json_integer((json_int_t) argNum("moduleId", NULL)));
+		json_object_set_new(a, "portId", json_integer((json_int_t) argNum("portId", NULL)));
+		json_object_set_new(a, "portName", json_string(argStr("portName").c_str()));
+		json_object_set_new(a, "channelMode", json_string(cm.c_str()));
+		json_array_append_new(audioSources, a);
+		json_t* result = json_object();
+		json_object_set_new(result, "audioSource", json_incref(a));
+		return finish(result);
+	}
+	if (op == "updateAudioSource" || op == "audioSource.update") {
+		json_t* audioSources = json_object_get(design, "audioSources");
+		std::string name = argStr("name");
+		json_t* a = NULL;
+		if (audioSources && json_is_array(audioSources)) {
+			size_t i2; json_t* a2;
+			json_array_foreach(audioSources, i2, a2) {
+				if (json_is_object(a2) && getStr(a2, "name") == name) {
+					a = a2;
+					break;
+				}
+			}
+		}
+		if (!a)
+			return fail("Audio source not found: " + name);
+		std::string newName = argStr("newName");
+		if (!newName.empty() && newName != name) {
+			if (newName.size() > 64 || hasControlChar(newName))
+				return fail("Invalid audio source name");
+			json_object_set_new(a, "name", json_string(newName.c_str()));
+			json_t* views = json_object_get(design, "views");
+			if (views && json_is_array(views)) {
+				size_t vi, ci; json_t* vJ; json_t* cJ;
+				json_array_foreach(views, vi, vJ) {
+					json_t* comps = json_object_get(vJ, "components");
+					if (comps && json_is_array(comps)) {
+						json_array_foreach(comps, ci, cJ) {
+							if (getStr(cJ, "source") == name)
+								json_object_set_new(cJ, "source", json_string(newName.c_str()));
+						}
+					}
+				}
+			}
+		}
+		if (args && json_object_get(args, "label") && json_is_string(json_object_get(args, "label")))
+			json_object_set_new(a, "label", json_incref(json_object_get(args, "label")));
+		if (args && json_object_get(args, "portName") && json_is_string(json_object_get(args, "portName")))
+			json_object_set_new(a, "portName", json_incref(json_object_get(args, "portName")));
+		if (args && json_object_get(args, "moduleId") && json_is_number(json_object_get(args, "moduleId")))
+			json_object_set_new(a, "moduleId", json_integer((json_int_t) json_number_value(json_object_get(args, "moduleId"))));
+		if (args && json_object_get(args, "portId") && json_is_number(json_object_get(args, "portId")))
+			json_object_set_new(a, "portId", json_integer((json_int_t) json_number_value(json_object_get(args, "portId"))));
+		std::string cm = argStr("channelMode");
+		if (!cm.empty()) {
+			if (cm != "mono" && cm != "left" && cm != "right" && cm != "mid" && cm != "side" && cm != "stereo")
+				return fail("Invalid channelMode: " + cm);
+			json_object_set_new(a, "channelMode", json_string(cm.c_str()));
+		}
+		json_t* result = json_object();
+		json_object_set_new(result, "audioSource", json_incref(a));
+		return finish(result);
+	}
+	if (op == "removeAudioSource" || op == "audioSource.remove") {
+		json_t* audioSources = json_object_get(design, "audioSources");
+		std::string name = argStr("name");
+		if (!audioSources || !json_is_array(audioSources))
+			return fail("Audio source not found: " + name);
+		size_t i2; json_t* a2;
+		bool removed = false;
+		json_array_foreach(audioSources, i2, a2) {
+			if (json_is_object(a2) && getStr(a2, "name") == name) {
+				json_array_remove(audioSources, i2);
+				removed = true;
+				break;
+			}
+		}
+		if (!removed)
+			return fail("Audio source not found: " + name);
+		return finish(json_boolean(true));
+	}
 	if (op == "addComponent" || op == "component.add") {
 		json_t* views = json_object_get(design, "views");
 		if (!views || !json_is_array(views))
@@ -1121,6 +1364,10 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 		else if (kind == "image") { w = 140; h = 100; }
 		else if (kind == "filmstrip") { w = 64; h = 64; }
 		else if (kind == "custom") { w = 140; h = 80; }
+		else if (kind == "oscilloscope" || kind == "waveform" || kind == "spectrum" || kind == "spectrogram") { w = 240; h = 140; }
+		else if (kind == "loudness") { w = 220; h = 100; }
+		else if (kind == "vu") { w = 180; h = 110; }
+		else if (kind == "stereometer") { w = 200; h = 200; }
 		json_t* comps = json_object_get(viewJ, "components");
 		size_t count = comps && json_is_array(comps) ? json_array_size(comps) : 0;
 		x = cw * 0.5 - w * 0.5 + (double) (count % 8) * 12.0;
@@ -1136,6 +1383,65 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 			label = "Label";
 		json_t* c = makeComponent(kind, name, label, x, y, w, h);
 		updateComponentField(c, args);
+		if (isAudioKind(kind)) {
+			json_t* audioSources = json_object_get(design, "audioSources");
+			if (!audioSources || !json_is_array(audioSources)) {
+				audioSources = json_array();
+				json_object_set_new(design, "audioSources", audioSources);
+			}
+			std::string src = getStr(c, "source");
+			auto findSource = [&](const std::string& s) -> json_t* {
+				size_t i; json_t* a;
+				json_array_foreach(audioSources, i, a) {
+					if (json_is_object(a) && getStr(a, "name") == s)
+						return a;
+				}
+				return NULL;
+			};
+			if (src.empty()) {
+				if (json_array_size(audioSources) > 0 && findSource("audio1") == NULL) {
+					// Pick the first declared source
+					json_t* first = json_array_get(audioSources, 0);
+					if (first && json_is_object(first))
+						src = getStr(first, "name");
+				}
+				if (src.empty()) {
+					for (int i = 1; i < 10000; i++) {
+						std::string candidate = "audio" + std::to_string(i);
+						if (!findSource(candidate)) { src = candidate; break; }
+					}
+					json_t* a = json_object();
+					json_object_set_new(a, "name", json_string(src.c_str()));
+					json_object_set_new(a, "label", json_string(""));
+					double mid = getNum(args, "moduleId", 0.0);
+					double pid = getNum(args, "portId", 0.0);
+					json_object_set_new(a, "moduleId", json_integer((json_int_t) mid));
+					json_object_set_new(a, "portId", json_integer((json_int_t) pid));
+					json_object_set_new(a, "portName", json_string(""));
+					std::string cm = getStr(args, "channelMode", "mono");
+					if (cm != "mono" && cm != "left" && cm != "right" && cm != "mid" && cm != "side" && cm != "stereo")
+						cm = "mono";
+					json_object_set_new(a, "channelMode", json_string(cm.c_str()));
+					json_array_append_new(audioSources, a);
+				}
+				json_object_set_new(c, "source", json_string(src.c_str()));
+			}
+			else if (!findSource(src)) {
+				json_t* a = json_object();
+				json_object_set_new(a, "name", json_string(src.c_str()));
+				json_object_set_new(a, "label", json_string(""));
+				double mid = getNum(args, "moduleId", 0.0);
+				double pid = getNum(args, "portId", 0.0);
+				json_object_set_new(a, "moduleId", json_integer((json_int_t) mid));
+				json_object_set_new(a, "portId", json_integer((json_int_t) pid));
+				json_object_set_new(a, "portName", json_string(""));
+				std::string cm = getStr(args, "channelMode", "mono");
+				if (cm != "mono" && cm != "left" && cm != "right" && cm != "mid" && cm != "side" && cm != "stereo")
+					cm = "mono";
+				json_object_set_new(a, "channelMode", json_string(cm.c_str()));
+				json_array_append_new(audioSources, a);
+			}
+		}
 		if (args) {
 			if (json_t* m = json_object_get(args, "macro"))
 				if (json_is_string(m))

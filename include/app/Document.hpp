@@ -10,6 +10,7 @@ namespace app {
 
 namespace panel { class Manager; }
 namespace subpatch { struct Info; }
+class AudioAnalysis;
 
 namespace doc {
 
@@ -79,6 +80,8 @@ struct Document {
 
 	// Scripted custom group panels
 	panel::Manager* panels();
+	// Audio tapping and analysis (rack.audio)
+	AudioAnalysis* audioAnalysis();
 	/** Root patch presentation panel state (id 0). Owned by this Document. */
 	subpatch::Info* presentationInfo();
 	void pushEventMessage(const std::string& message);

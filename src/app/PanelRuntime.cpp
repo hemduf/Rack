@@ -1,4 +1,5 @@
 #include <app/PanelRuntime.hpp>
+#include <app/AudioAnalysis.hpp>
 #include <app/PanelAssets.hpp>
 #include <app/Document.hpp>
 #include <app/ScriptRuntime.hpp>
@@ -271,6 +272,13 @@ const char* componentKindName(ComponentKind kind) {
 		case ComponentKind::Custom: return "custom";
 		case ComponentKind::Image: return "image";
 		case ComponentKind::Filmstrip: return "filmstrip";
+		case ComponentKind::Oscilloscope: return "oscilloscope";
+		case ComponentKind::Waveform: return "waveform";
+		case ComponentKind::Spectrum: return "spectrum";
+		case ComponentKind::Spectrogram: return "spectrogram";
+		case ComponentKind::Loudness: return "loudness";
+		case ComponentKind::Vu: return "vu";
+		case ComponentKind::Stereometer: return "stereometer";
 	}
 	return "component";
 }
@@ -322,6 +330,13 @@ static const char* kindPrefix(ComponentKind kind) {
 		case ComponentKind::Custom: return "custom";
 		case ComponentKind::Image: return "image";
 		case ComponentKind::Filmstrip: return "filmstrip";
+		case ComponentKind::Oscilloscope: return "scope";
+		case ComponentKind::Waveform: return "waveform";
+		case ComponentKind::Spectrum: return "spectrum";
+		case ComponentKind::Spectrogram: return "spectrogram";
+		case ComponentKind::Loudness: return "loudness";
+		case ComponentKind::Vu: return "vu";
+		case ComponentKind::Stereometer: return "stereometer";
 	}
 	return "component";
 }
@@ -801,6 +816,46 @@ static Component* Panel_addFilmstrip(Panel* self, const std::string& name, const
 }
 
 
+static bool audioKindFromName(const std::string& kind, ComponentKind* out) {
+	if (kind == "oscilloscope") { *out = ComponentKind::Oscilloscope; return true; }
+	if (kind == "waveform") { *out = ComponentKind::Waveform; return true; }
+	if (kind == "spectrum") { *out = ComponentKind::Spectrum; return true; }
+	if (kind == "spectrogram") { *out = ComponentKind::Spectrogram; return true; }
+	if (kind == "loudness") { *out = ComponentKind::Loudness; return true; }
+	if (kind == "vu") { *out = ComponentKind::Vu; return true; }
+	if (kind == "stereometer") { *out = ComponentKind::Stereometer; return true; }
+	return false;
+}
+
+
+static Component* Panel_addAudioView(Panel* self, const std::string& kind, const std::string& name,
+                                     double x, double y, double w, double h, const std::string& source) {
+	if (!checkBuilding(self, "addAudioView()"))
+		return NULL;
+	ComponentKind ck;
+	if (!audioKindFromName(kind, &ck)) {
+		scriptError("Unknown audio view kind: " + kind);
+		return NULL;
+	}
+	if (name.empty() || name.size() > 64) {
+		scriptError("Audio view name must be 1..64 characters");
+		return NULL;
+	}
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Audio view size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ck, name, "", (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->audioSource = source.substr(0, 64);
+		c->enabled = false;
+	}
+	return retainScriptHandle(c);
+}
+
+
 static void Panel_addView(Panel* self, const std::string& name) {
 	if (!checkBuilding(self, "addView()"))
 		return;
@@ -1088,6 +1143,39 @@ static void Component_clearBindings(Component* self) {
 	self->macroName.clear();
 }
 static int Component_getBindingCount(const Component* self) { return (int) self->bindings.size(); }
+
+static std::string Component_getAudioSource(const Component* self) { return self->audioSource; }
+static void Component_setAudioSource(Component* self, const std::string& v) { self->audioSource = v.substr(0, 64); }
+static int Component_getFftSize(const Component* self) { return self->fftSize; }
+static void Component_setFftSize(Component* self, int v) { self->fftSize = std::max(256, std::min(16384, v)); }
+static std::string Component_getScale(const Component* self) { return self->scale; }
+static void Component_setScale(Component* self, const std::string& v) { self->scale = v.substr(0, 32); }
+static double Component_getSmoothing(const Component* self) { return self->smoothing; }
+static void Component_setSmoothing(Component* self, double v) { if (checkFinite(v, "smoothing")) self->smoothing = clamp01(v); }
+static std::string Component_getDisplayMode(const Component* self) { return self->displayMode; }
+static void Component_setDisplayMode(Component* self, const std::string& v) { self->displayMode = v.substr(0, 32); }
+static std::string Component_getTrigger(const Component* self) { return self->trigger; }
+static void Component_setTrigger(Component* self, const std::string& v) { self->trigger = v.substr(0, 32); }
+static int Component_getCycles(const Component* self) { return self->cycles; }
+static void Component_setCycles(Component* self, int v) { self->cycles = std::max(1, std::min(8, v)); }
+static std::string Component_getColorMode(const Component* self) { return self->colorMode; }
+static void Component_setColorMode(Component* self, const std::string& v) { self->colorMode = v.substr(0, 32); }
+static std::string Component_getOrientation(const Component* self) { return self->orientation; }
+static void Component_setOrientation(Component* self, const std::string& v) { self->orientation = v.substr(0, 32); }
+static double Component_getTilt(const Component* self) { return self->tilt; }
+static void Component_setTilt(Component* self, double v) { if (checkFinite(v, "tilt")) self->tilt = std::max(-24.0, std::min(24.0, v)); }
+static int Component_getHistoryColumns(const Component* self) { return self->historyColumns; }
+static void Component_setHistoryColumns(Component* self, int v) { self->historyColumns = std::max(16, std::min(256, v)); }
+static double Component_getCalDb(const Component* self) { return self->calDb; }
+static void Component_setCalDb(Component* self, double v) { if (checkFinite(v, "calDb")) self->calDb = std::max(-60.0, std::min(24.0, v)); }
+static std::string Component_getOverlay(const Component* self) { return self->overlay; }
+static void Component_setOverlay(Component* self, const std::string& v) { self->overlay = v.substr(0, 32); }
+static bool Component_getPeakHistory(const Component* self) { return self->peakHistory; }
+static void Component_setPeakHistory(Component* self, bool v) { self->peakHistory = v; }
+static bool Component_getWaveformLoop(const Component* self) { return self->waveformLoop; }
+static void Component_setWaveformLoop(Component* self, bool v) { self->waveformLoop = v; }
+static double Component_getWaveformSpeed(const Component* self) { return self->waveformSpeed; }
+static void Component_setWaveformSpeed(Component* self, double v) { if (checkFinite(v, "waveformSpeed")) self->waveformSpeed = std::max(0.1, std::min(4.0, v)); }
 
 
 ////////////////////
@@ -1593,6 +1681,7 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Panel", "Component@ addCustom(const string &in name, double x, double y, double w, double h)", Panel_addCustom);
 	PREG("Panel", "Component@ addImage(const string &in name, double x, double y, double w, double h, const string &in asset)", Panel_addImage);
 	PREG("Panel", "Component@ addFilmstrip(const string &in name, const string &in label, double x, double y, double w, double h, const string &in asset, int frames = 1, int columns = 1, int rows = 1, const string &in behavior = \"static\")", Panel_addFilmstrip);
+	PREG("Panel", "Component@ addAudioView(const string &in kind, const string &in name, double x, double y, double w, double h, const string &in source)", Panel_addAudioView);
 	PREG("Panel", "Component@ component(const string &in name) const", Panel_getComponent);
 	PREG("Panel", "Component@ componentAt(int index) const", Panel_componentAt);
 	PREG("Panel", "int get_componentCount() const", Panel_getComponentCount);
@@ -1672,6 +1761,38 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Component", "void bindMacro(Macro@ m)", Component_bindMacro);
 	PREG("Component", "void clearBindings()", Component_clearBindings);
 	PREG("Component", "int get_bindingCount() const", Component_getBindingCount);
+	PREG("Component", "string get_audioSource() const", Component_getAudioSource);
+	PREG("Component", "void set_audioSource(const string &in v)", Component_setAudioSource);
+	PREG("Component", "int get_fftSize() const", Component_getFftSize);
+	PREG("Component", "void set_fftSize(int v)", Component_setFftSize);
+	PREG("Component", "string get_scale() const", Component_getScale);
+	PREG("Component", "void set_scale(const string &in v)", Component_setScale);
+	PREG("Component", "double get_smoothing() const", Component_getSmoothing);
+	PREG("Component", "void set_smoothing(double v)", Component_setSmoothing);
+	PREG("Component", "string get_displayMode() const", Component_getDisplayMode);
+	PREG("Component", "void set_displayMode(const string &in v)", Component_setDisplayMode);
+	PREG("Component", "string get_trigger() const", Component_getTrigger);
+	PREG("Component", "void set_trigger(const string &in v)", Component_setTrigger);
+	PREG("Component", "int get_cycles() const", Component_getCycles);
+	PREG("Component", "void set_cycles(int v)", Component_setCycles);
+	PREG("Component", "string get_colorMode() const", Component_getColorMode);
+	PREG("Component", "void set_colorMode(const string &in v)", Component_setColorMode);
+	PREG("Component", "string get_orientation() const", Component_getOrientation);
+	PREG("Component", "void set_orientation(const string &in v)", Component_setOrientation);
+	PREG("Component", "double get_tilt() const", Component_getTilt);
+	PREG("Component", "void set_tilt(double v)", Component_setTilt);
+	PREG("Component", "int get_historyColumns() const", Component_getHistoryColumns);
+	PREG("Component", "void set_historyColumns(int v)", Component_setHistoryColumns);
+	PREG("Component", "double get_calDb() const", Component_getCalDb);
+	PREG("Component", "void set_calDb(double v)", Component_setCalDb);
+	PREG("Component", "string get_overlay() const", Component_getOverlay);
+	PREG("Component", "void set_overlay(const string &in v)", Component_setOverlay);
+	PREG("Component", "bool get_peakHistory() const", Component_getPeakHistory);
+	PREG("Component", "void set_peakHistory(bool v)", Component_setPeakHistory);
+	PREG("Component", "bool get_waveformLoop() const", Component_getWaveformLoop);
+	PREG("Component", "void set_waveformLoop(bool v)", Component_setWaveformLoop);
+	PREG("Component", "double get_waveformSpeed() const", Component_getWaveformSpeed);
+	PREG("Component", "void set_waveformSpeed(double v)", Component_setWaveformSpeed);
 
 	// Macro
 	PREG("Macro", "string get_name() const", Macro_getName);
@@ -1831,6 +1952,521 @@ static bool componentInView(const Panel* p, const Component* c) {
 	if (p->views.empty() || c->view.empty())
 		return true;
 	return c->view == p->activeView;
+}
+
+
+static AudioSnapshotPtr audioSnapshotFor(const Component* c) {
+	if (!c || c->audioSource.empty())
+		return nullptr;
+	doc::Document* d = doc::get();
+	if (!d)
+		return nullptr;
+	AudioAnalysis* an = d->audioAnalysis();
+	if (!an)
+		return nullptr;
+	return an->latest(c->audioSource);
+}
+
+
+static void configureAudioComponent(Component* c, AudioAnalysis* an) {
+	if (!c || !an || c->audioSource.empty())
+		return;
+	bool changedSource = (c->audioConfiguredSource != c->audioSource);
+	if (c->audioConfigured && !changedSource) {
+		if (c->kind == ComponentKind::Spectrum) {
+			if (c->audioConfiguredFft == c->fftSize && std::fabs(c->audioConfiguredSmoothing - c->smoothing) < 1e-6)
+				return;
+		}
+		else if (c->kind == ComponentKind::Spectrogram) {
+			if (c->audioConfiguredFft == c->fftSize && c->audioConfiguredCols == c->historyColumns && std::fabs(c->audioConfiguredSmoothing - c->smoothing) < 1e-6)
+				return;
+		}
+		else {
+			return;
+		}
+	}
+	switch (c->kind) {
+		case ComponentKind::Oscilloscope:
+		case ComponentKind::Waveform:
+			an->setWaveform(c->audioSource, 4096);
+			break;
+		case ComponentKind::Spectrum: {
+			int sz = c->fftSize;
+			static const int allowed[] = {1024, 2048, 4096, 8192, 16384};
+			bool ok = false;
+			for (int s : allowed) if (s == sz) ok = true;
+			if (!ok) sz = 2048;
+			an->setSpectrum(c->audioSource, sz, c->smoothing);
+			break;
+		}
+		case ComponentKind::Spectrogram: {
+			int sz = c->fftSize;
+			static const int allowed[] = {1024, 2048, 4096, 8192};
+			bool ok = false;
+			for (int s : allowed) if (s == sz) ok = true;
+			if (!ok) sz = 2048;
+			an->setSpectrogram(c->audioSource, sz, c->historyColumns, 64, c->smoothing);
+			break;
+		}
+		case ComponentKind::Loudness:
+			an->setLoudness(c->audioSource);
+			an->setLevels(c->audioSource);
+			break;
+		case ComponentKind::Vu:
+			an->setLevels(c->audioSource);
+			an->setLoudness(c->audioSource);
+			break;
+		case ComponentKind::Stereometer:
+			an->setStereo(c->audioSource);
+			break;
+		default:
+			break;
+	}
+	c->audioConfigured = true;
+	c->audioConfiguredSource = c->audioSource;
+	c->audioConfiguredFft = c->fftSize;
+	c->audioConfiguredCols = c->historyColumns;
+	c->audioConfiguredSmoothing = c->smoothing;
+}
+
+
+static NVGcolor audioHeatColor(double t) {
+	t = std::fmax(0.0, std::fmin(1.0, t));
+	// dark blue -> cyan -> magenta -> warm yellow
+	double r, g, b;
+	if (t < 0.33) {
+		double u = t / 0.33;
+		r = 8 + 40 * u;
+		g = 14 + 200 * u;
+		b = 40 + 215 * u;
+	}
+	else if (t < 0.66) {
+		double u = (t - 0.33) / 0.33;
+		r = 48 + 180 * u;
+		g = 214 - 100 * u;
+		b = 255;
+	}
+	else {
+		double u = (t - 0.66) / 0.34;
+		r = 228 + 27 * u;
+		g = 114 + 130 * u;
+		b = 255 - 180 * u;
+	}
+	return nvgRGBA((int) r, (int) g, (int) b, 255);
+}
+
+
+static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const theme::Palette& pal) {
+	if (!vg || !c)
+		return;
+	NVGcolor accent = c->color.empty() ? pal.accent : parseColor(c->color, pal.accent);
+	NVGcolor bg = c->background.empty() ? color::lerp(pal.bg, pal.panel, 0.45f) : parseColor(c->background, pal.bg);
+	NVGcolor text = pal.text;
+	NVGcolor muted = pal.muted;
+	float x = c->x, y = c->y, w = c->w, h = c->h;
+
+	nvgSave(vg);
+	nvgIntersectScissor(vg, x, y, w, h);
+	// Card background
+	nvgBeginPath(vg);
+	nvgRoundedRect(vg, x, y, w, h, 6.f);
+	nvgFillColor(vg, bg);
+	nvgFill(vg);
+	nvgStrokeWidth(vg, 1.f);
+	nvgStrokeColor(vg, pal.border);
+	nvgStroke(vg);
+
+	doc::Document* document = doc::get();
+	AudioAnalysis* analysis = document ? document->audioAnalysis() : NULL;
+	AudioSnapshotPtr snap = audioSnapshotFor(c);
+	if (analysis && !snap && c->audioConfigured)
+		c->audioConfigured = false;
+	if (analysis)
+		configureAudioComponent(c, analysis);
+	snap = audioSnapshotFor(c);
+	const AudioSnapshot* s = snap.get();
+
+	// Label overlay
+	float titleH = 0.f;
+	if (!c->label.empty()) {
+		titleH = 14.f;
+		panelText(vg, ellipsizeText(vg, c->label, 8.5f, true, std::max(10.f, w - 12.f)), x + 7.f, y + 9.f, 8.5f, true, color::alpha(text, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+	}
+	float px = x + 7.f;
+	float py = y + 5.f + titleH;
+	float pw = std::max(4.f, w - 14.f);
+	float ph = std::max(4.f, h - 10.f - titleH);
+
+	if (!s) {
+		panelText(vg, c->audioSource.empty() ? "NO AUDIO SOURCE" : "WAITING FOR AUDIO...", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		nvgRestore(vg);
+		return;
+	}
+	if (!s->valid) {
+		std::string msg = s->error.empty() ? "NO SIGNAL" : s->error;
+		panelText(vg, ellipsizeText(vg, msg, 8.5f, false, std::max(10.f, w - 14.f)), x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.85f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		nvgRestore(vg);
+		return;
+	}
+
+	switch (c->kind) {
+		case ComponentKind::Oscilloscope:
+		case ComponentKind::Waveform: {
+			if (!s->hasWaveform || s->waveform.size() < 2) {
+				panelText(vg, "WAVEFORM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			const std::vector<float>& wf = s->waveform;
+			int n = (int) wf.size();
+			int start = 0;
+			int count = n;
+			// Grid
+			nvgStrokeWidth(vg, 0.5f);
+			nvgStrokeColor(vg, color::alpha(muted, 0.16f));
+			for (int i = 1; i < 4; i++) {
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, px, py + ph * i / 4.f);
+				nvgLineTo(vg, px + pw, py + ph * i / 4.f);
+				nvgStroke(vg);
+			}
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, px, py + ph * 0.5f);
+			nvgLineTo(vg, px + pw, py + ph * 0.5f);
+			nvgStroke(vg);
+
+			if (c->trigger != "free") {
+				// Rising zero crossing trigger
+				int cross = -1;
+				for (int i = 1; i < n; i++) {
+					if (wf[(size_t) i - 1] < 0.f && wf[(size_t) i] >= 0.f) {
+						cross = i;
+						break;
+					}
+				}
+				if (cross >= 0) {
+					start = cross;
+					double periodSamples = 0.0;
+					if (s->waveformFrequencyHz > 0.0 && s->sampleRate > 0.f)
+						periodSamples = s->sampleRate / s->waveformFrequencyHz;
+					if (periodSamples > 1.0) {
+						int cycles = std::max(1, std::min(8, c->cycles));
+						count = (int) std::min<double>(n - start, periodSamples * cycles);
+					}
+					else {
+						count = n - start;
+					}
+					if (count < 2)
+						count = std::min(n, 64);
+				}
+			}
+			float cy = py + ph * 0.5f;
+			float amp = ph * 0.42f;
+			nvgBeginPath(vg);
+			for (int i = 0; i < count; i++) {
+				float t = count > 1 ? (float) i / (float) (count - 1) : 0.f;
+				float v = wf[(size_t) (start + i)] / 10.f;
+				float xx = px + pw * t;
+				float yy = cy - v * amp;
+				if (i == 0) nvgMoveTo(vg, xx, yy);
+				else nvgLineTo(vg, xx, yy);
+			}
+			nvgLineCap(vg, NVG_ROUND);
+			nvgLineJoin(vg, NVG_ROUND);
+			nvgStrokeWidth(vg, 5.f);
+			nvgStrokeColor(vg, color::alpha(accent, 0.16f));
+			nvgStroke(vg);
+			nvgStrokeWidth(vg, 1.8f);
+			nvgStrokeColor(vg, accent);
+			nvgStroke(vg);
+			if (c->peakHistory && s->hasLevels) {
+				float hh = ph * (float) std::fmax(0.0, std::fmin(1.0, (s->peakDb + 60.0) / 60.0));
+				nvgBeginPath(vg);
+				nvgRect(vg, px, py + ph - hh, pw, hh);
+				nvgFillColor(vg, color::alpha(accent, 0.08f));
+				nvgFill(vg);
+			}
+			break;
+		}
+		case ComponentKind::Spectrum: {
+			if (!s->hasSpectrum || s->spectrumDb.empty()) {
+				panelText(vg, "SPECTRUM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			const std::vector<float>& db = s->spectrumDb;
+			int bins = (int) db.size();
+			float sr = s->sampleRate > 1.f ? s->sampleRate : 48000.f;
+			float fMax = std::min(20000.f, sr * 0.5f);
+			float fMin = 20.f;
+			double minDb = -90.0;
+			double maxDb = 0.0;
+			int cols = std::max(8, std::min(256, (int) pw));
+			auto sampleDb = [&](float t) -> double {
+				double freq;
+				if (c->scale == "linear")
+					freq = (double) t * (sr * 0.5);
+				else if (c->scale == "mel") {
+					double mel = (double) t * (2595.0 * (std::log10(1.0 + fMax / 700.0)));
+					freq = 700.0 * (std::pow(10.0, mel / 2595.0) - 1.0);
+				}
+				else
+					freq = (double) fMin * std::pow((double) fMax / fMin, (double) t);
+				int k = (int) std::llround(freq * s->fftSize / (double) sr);
+				if (k < 0) k = 0;
+				if (k >= bins) k = bins - 1;
+				double v = db[(size_t) k] + c->tilt * std::log2(std::max(20.0, freq) / 1000.0);
+				return v;
+			};
+			// Computed curves for line and bars
+			std::vector<double> values((size_t) cols);
+			for (int i = 0; i < cols; i++) {
+				float t = (float) i / (float) std::max(1, cols - 1);
+				values[(size_t) i] = sampleDb(t);
+			}
+			if (c->displayMode != "line") {
+				float bw = pw / (float) cols;
+				for (int i = 0; i < cols; i++) {
+					double v = (values[(size_t) i] - minDb) / (maxDb - minDb);
+					v = std::fmax(0.0, std::fmin(1.0, v));
+					float bh = ph * (float) v;
+					if (bh < 0.5f) continue;
+					nvgBeginPath(vg);
+					nvgRect(vg, px + bw * i, py + ph - bh, std::max(1.f, bw - 1.f), bh);
+					nvgFillColor(vg, color::alpha(accent, 0.55f + 0.35f * (float) v));
+					nvgFill(vg);
+				}
+			}
+			if (c->displayMode != "bars") {
+				nvgBeginPath(vg);
+				for (int i = 0; i < cols; i++) {
+					double v = (values[(size_t) i] - minDb) / (maxDb - minDb);
+					v = std::fmax(0.0, std::fmin(1.0, v));
+					float xx = px + pw * (float) i / (float) std::max(1, cols - 1);
+					float yy = py + ph - ph * (float) v;
+					if (i == 0) nvgMoveTo(vg, xx, yy);
+					else nvgLineTo(vg, xx, yy);
+				}
+				nvgStrokeWidth(vg, 1.6f);
+				nvgStrokeColor(vg, accent);
+				nvgStroke(vg);
+			}
+			if (c->overlay != "none" && c->overlay != "") {
+				std::string ot;
+				if (c->overlay == "note")
+					ot = s->peakNote.empty() ? "—" : s->peakNote;
+				else if (c->overlay == "freq" || c->overlay == "peak")
+					ot = std::to_string((int) std::llround(s->peakHz)) + " Hz";
+				else if (c->overlay == "dbhznote")
+					ot = (s->peakNote.empty() ? "—" : s->peakNote) + "  " + std::to_string((int) std::llround(s->peakHz)) + " Hz  " + formatPanelNumber(s->peakDb) + " dB";
+				if (!ot.empty()) {
+					float mx = px + pw * 0.5f;
+					if (s->peakHz > 0.0 && c->scale == "linear")
+						mx = px + pw * (float) std::fmin(1.0, s->peakHz / (sr * 0.5));
+					else if (s->peakHz > 0.0 && c->scale != "mel")
+						mx = px + pw * (float) (std::log(std::max(20.0, (double) s->peakHz) / fMin) / std::log((double) fMax / fMin));
+					nvgBeginPath(vg);
+					nvgMoveTo(vg, mx, py);
+					nvgLineTo(vg, mx, py + ph);
+					nvgStrokeWidth(vg, 0.8f);
+					nvgStrokeColor(vg, color::alpha(text, 0.35f));
+					nvgStroke(vg);
+					panelText(vg, ellipsizeText(vg, ot, 8.f, true, std::max(10.f, w - 14.f)), x + w - 7.f, y + 9.f, 8.f, true, accent, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				}
+			}
+			break;
+		}
+		case ComponentKind::Spectrogram: {
+			if (!s->hasSpectrogram || s->spectrogramColumns <= 0 || s->spectrogramRows <= 0 || s->spectrogramDb.empty()) {
+				panelText(vg, "SPECTROGRAM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			int cols = s->spectrogramColumns;
+			int rows = s->spectrogramRows;
+			int visCols = std::min(cols, 64);
+			int visRows = std::min(rows, 36);
+			double minDb = -100.0;
+			double maxDb = 0.0;
+			bool vertical = (c->orientation == "vertical");
+			float cellW = pw / (float) visCols;
+			float cellH = ph / (float) visRows;
+			for (int ci = 0; ci < visCols; ci++) {
+				int col = (int) s->spectrogramColumnWrite - visCols + ci;
+				col %= cols;
+				if (col < 0) col += cols;
+				if ((uint64_t) col >= s->spectrogramFrames && s->spectrogramFrames < (uint64_t) cols)
+					continue;
+				for (int ri = 0; ri < visRows; ri++) {
+					int row = (int) ((double) ri * (rows - 1) / std::max(1, visRows - 1));
+					size_t idx = (size_t) (col * rows + row);
+					if (idx >= s->spectrogramDb.size())
+						continue;
+					double db = s->spectrogramDb[idx];
+					// Rows are log-spaced 20 Hz .. 20 kHz (top = high frequency)
+					double rowT = (double) (rows - 1 - row) / (double) std::max(1, rows - 1);
+					double rowFreq = 20.0 * std::pow(1000.0, rowT);
+					db += c->tilt * std::log2(std::max(20.0, rowFreq) / 1000.0);
+					double t = (db - minDb) / (maxDb - minDb);
+					if (t <= 0.02)
+						continue;
+					NVGcolor colr = audioHeatColor(t);
+					float rx, ry, rw, rh;
+					if (!vertical) {
+						rx = px + ci * cellW;
+						ry = py + (visRows - 1 - ri) * cellH;
+						rw = cellW + 0.5f;
+						rh = cellH + 0.5f;
+					}
+					else {
+						rx = px + ri * cellW;
+						ry = py + ci * cellH;
+						rw = cellW + 0.5f;
+						rh = cellH + 0.5f;
+					}
+					nvgBeginPath(vg);
+					nvgRect(vg, rx, ry, rw, rh);
+					nvgFillColor(vg, colr);
+					nvgFill(vg);
+				}
+			}
+			break;
+		}
+		case ComponentKind::Loudness: {
+			if (!s->hasLoudness) {
+				panelText(vg, "LOUDNESS OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			std::string mainLabel = "I";
+			double mainVal = s->integratedLufs;
+			if (c->displayMode == "momentary") { mainLabel = "M"; mainVal = s->momentaryLufs; }
+			else if (c->displayMode == "short-term") { mainLabel = "S"; mainVal = s->shortTermLufs; }
+			else if (c->displayMode == "rms-fast") { mainLabel = "RMS"; mainVal = s->lufsRmsFastDb; }
+			else if (c->displayMode == "rms-slow") { mainLabel = "RMS"; mainVal = s->lufsRmsSlowDb; }
+			float big = std::max(10.f, std::min(32.f, ph * 0.42f));
+			std::string bigText = formatPanelNumber(mainVal) + (c->displayMode == "rms-fast" || c->displayMode == "rms-slow" ? " dB" : " LUFS");
+			panelText(vg, bigText, x + w * 0.5f, py + ph * 0.42f, big, true, accent, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			std::string sub = "M " + formatPanelNumber(s->momentaryLufs) + "  S " + formatPanelNumber(s->shortTermLufs) + "  I " + formatPanelNumber(s->integratedLufs);
+			panelText(vg, "LUFS " + sub, x + w * 0.5f, py + ph * 0.72f, std::max(7.f, std::min(10.f, big * 0.36f)), false, color::alpha(text, 0.78f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			std::string sub2 = "PEAK " + formatPanelNumber(s->lufsPeakDb) + " dBFS  RMS fast " + formatPanelNumber(s->lufsRmsFastDb) + "  slow " + formatPanelNumber(s->lufsRmsSlowDb);
+			panelText(vg, ellipsizeText(vg, sub2, 7.5f, false, std::max(10.f, w - 14.f)), x + w * 0.5f, py + ph * 0.88f, 7.5f, false, color::alpha(muted, 0.9f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			if (s->lufsClipped) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, x + w - 12.f, y + h - 12.f, 3.f);
+				nvgFillColor(vg, nvgRGB(0xff, 0x55, 0x55));
+				nvgFill(vg);
+			}
+			break;
+		}
+		case ComponentKind::Vu: {
+			double db = s->hasLevels ? s->rmsFastDb : s->lufsRmsFastDb;
+			db += c->calDb;
+			double peakDb = (s->hasLevels ? s->peakDb : s->lufsPeakDb) + c->calDb;
+			double minDb = -60.0, maxDb = 3.0;
+			double t = (db - minDb) / (maxDb - minDb);
+			t = std::fmax(0.0, std::fmin(1.0, t));
+			float barH = std::min(14.f, ph * 0.35f);
+			float barY = py + ph * 0.42f;
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, px, barY, pw, barH, 3.f);
+			nvgFillColor(vg, color::alpha(pal.bg, 0.85f));
+			nvgFill(vg);
+			nvgStrokeWidth(vg, 0.8f);
+			nvgStrokeColor(vg, color::alpha(muted, 0.35f));
+			nvgStroke(vg);
+			if (t > 0.002) {
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, px + 1.5f, barY + 1.5f, std::max(1.f, (pw - 3.f) * (float) t), barH - 3.f, 2.f);
+				nvgFillColor(vg, t > 0.92 ? nvgRGB(0xff, 0x55, 0x55) : (t > 0.75 ? nvgRGB(0xff, 0xc0, 0x4d) : accent));
+				nvgFill(vg);
+			}
+			// Tick marks -60, -36, -18, -12, -6, 0
+			static const double ticks[] = {-60, -36, -18, -12, -6, 0};
+			for (double tick : ticks) {
+				float tx = px + pw * (float) ((tick - minDb) / (maxDb - minDb));
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, tx, barY + barH + 2.f);
+				nvgLineTo(vg, tx, barY + barH + 6.f);
+				nvgStrokeWidth(vg, 0.8f);
+				nvgStrokeColor(vg, color::alpha(muted, 0.6f));
+				nvgStroke(vg);
+			}
+			// Peak marker
+			if (peakDb > minDb) {
+				float tp = (float) std::fmin(1.0, std::fmax(0.0, (peakDb - minDb) / (maxDb - minDb)));
+				float tx = px + pw * tp;
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, tx, barY - 2.f);
+				nvgLineTo(vg, tx, barY + barH + 2.f);
+				nvgStrokeWidth(vg, 1.6f);
+				nvgStrokeColor(vg, s->clipped || peakDb >= 0.0 ? nvgRGB(0xff, 0x55, 0x55) : text);
+				nvgStroke(vg);
+			}
+			panelText(vg, formatPanelNumber(db + 60.0) + " dB", px, py + 2.f, 8.5f, true, accent, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+			if (s->clipped) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, x + w - 12.f, y + h - 12.f, 3.f);
+				nvgFillColor(vg, nvgRGB(0xff, 0x55, 0x55));
+				nvgFill(vg);
+			}
+			break;
+		}
+		case ComponentKind::Stereometer: {
+			if (!s->hasStereo) {
+				panelText(vg, "STEREO OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			if (!s->stereoAvailable) {
+				panelText(vg, "STEREO SOURCE REQUIRED", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+			float side = std::min(pw, ph);
+			float cx = px + pw * 0.5f;
+			float cy = py + ph * 0.46f;
+			float rad = side * 0.44f;
+			nvgBeginPath(vg);
+			nvgCircle(vg, cx, cy, rad);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, color::alpha(muted, 0.28f));
+			nvgStroke(vg);
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, cx - rad, cy);
+			nvgLineTo(vg, cx + rad, cy);
+			nvgMoveTo(vg, cx, cy - rad);
+			nvgLineTo(vg, cx, cy + rad);
+			nvgStroke(vg);
+			double scale = rad / 10.0 * 0.70710678;
+			int n = s->stereoPointCount;
+			int limit = std::min(n, 2048);
+			if (limit > 512)
+				limit = 512;
+			for (int i = 0; i < limit; i++) {
+				double L = s->stereoX[(size_t) i];
+				double R = s->stereoY[(size_t) i];
+				float xx = cx + (float) ((R - L) * scale);
+				float yy = cy - (float) ((L + R) * scale);
+				nvgBeginPath(vg);
+				nvgCircle(vg, xx, yy, 1.3f);
+				nvgFillColor(vg, color::alpha(accent, 0.65f));
+				nvgFill(vg);
+			}
+			// Correlation bar
+			float cbarY = y + h - 14.f;
+			float cbarX = px;
+			float cbarW = pw;
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, cbarX, cbarY, cbarW, 4.f, 2.f);
+			nvgFillColor(vg, color::alpha(pal.bg, 0.85f));
+			nvgFill(vg);
+			float ct = (float) ((std::fmax(-1.0, std::fmin(1.0, s->correlation)) + 1.0) * 0.5);
+			nvgBeginPath(vg);
+			nvgCircle(vg, cbarX + cbarW * ct, cbarY + 2.f, 3.f);
+			nvgFillColor(vg, s->correlation < 0.0 ? nvgRGB(0xff, 0x99, 0x55) : accent);
+			nvgFill(vg);
+			panelText(vg, "CORR " + formatPanelNumber(s->correlation), px, py + 2.f, 8.f, true, color::alpha(text, 0.8f), NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+			break;
+		}
+		default:
+			break;
+	}
+	nvgRestore(vg);
 }
 
 
@@ -2860,6 +3496,8 @@ struct Manager::Impl {
 					panelText(vg, c->name, x + w * 0.5f, y + h * 0.5f, 8.f, false, color::alpha(muted, 0.7f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 				break;
 			}
+			default:
+				break;
 		}
 	}
 
@@ -2925,7 +3563,9 @@ struct Manager::Impl {
 				nvgRestore(vg);
 			}
 			if (!drawn) {
-				if (c->kind == ComponentKind::Image || c->kind == ComponentKind::Filmstrip)
+				if (isAudioComponentKind(c->kind))
+					drawAudioComponent(vg, p, c, pal);
+				else if (c->kind == ComponentKind::Image || c->kind == ComponentKind::Filmstrip)
 					drawImageComponent(inst, c, vg, pal);
 				else
 					drawBuiltinComponent(canvas, p, c, pal);

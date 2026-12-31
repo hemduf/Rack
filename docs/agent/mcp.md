@@ -239,8 +239,8 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `error`. |
 | `rack_set_panel_design` | `design:object\|string name?` | Replace the full design JSON model (validates/generates script/undoable). |
 | `rack_create_panel_design` | `name?` | Create a new empty editable design for the target. |
-| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip). |
-| `rack_design_update_component` | `name newName?` + component fields | Update/rename a component (values, geometry, colors, macro, viewTarget, flags). |
+| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` + audio `source? moduleId? portId? channelMode? fftSize? scale? smoothing? displayMode? trigger? cycles? colorMode? orientation? tilt? historyColumns? calDb? overlay? peakHistory? waveformLoop? waveformSpeed?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip, oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer). Audio kinds auto-create/reuse an `audioSources[]` tap from `source` + `moduleId`/`portId`/`channelMode`. |
+| `rack_design_update_component` | `name newName?` + component fields + audio options | Update/rename a component (values, geometry, colors, macro, viewTarget, flags, audio analysis options/source). |
 | `rack_design_remove_component` | `name` | Remove a component. |
 | `rack_design_add_macro` | `name? value?` | Add a panel macro (0..1). |
 | `rack_design_update_macro` | `name newName? value?` | Update/rename a macro (updates component references). |
@@ -319,6 +319,12 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
   designs scale the `canvasWidth`×`canvasHeight` layout to the live surface;
   group designs use `hp` width. Existing script-authored panels are not
   modified until `rack_set_panel_design`/`rack_create_panel_design` is called.
+  Audio monitor components use named `audioSources[]` taps (`source` field);
+  `moduleId`/`portId`/`channelMode` on `rack_design_add_component` create or
+  update that tap. Group panels may tap any output port of the patch.
+- Audio analysis: `rack_run_script` can use `rack.audio.source(...)` and
+  `AudioSnapshot@ s = src.snapshot()` for real-time levels, LUFS, FFT spectrum,
+  spectrogram and stereo data; see [`audio-analysis.md`](audio-analysis.md).
 - `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
@@ -335,7 +341,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (473 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (590 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -435,7 +441,7 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
 - Direct TCP: auth, `initialize`, `tools/list` (88), `resources/read`
-  `rack://api` (473), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+  `rack://api` (590), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
   macro/binding/view/switch/open/close.
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,

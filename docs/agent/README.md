@@ -6,10 +6,11 @@ MCP, the in-process AngelScript API, and custom group panels.
 | Document | What it covers |
 | --- | --- |
 | [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 88 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (473 entries, 18 categories), runtime limits, callbacks |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (590 entries, 21 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, events, persistence, debug |
 | [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
+| [`audio-analysis.md`](audio-analysis.md) | Real-time audio analysis (`rack.audio`), immutable snapshots (waveform, levels, LUFS including integrated gating, spectrum, spectrogram, stereo), safe SPSC/worker transport and MiniMeters-inspired monitor components |
 | [`panel-designer.md`](panel-designer.md) | Panel Designer / Layout Builder: design JSON v2 model, drag & drop bindings/macros/views, grid/snap, images/filmstrips, layers, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 
@@ -23,6 +24,8 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
   mouse/wheel/key/text callbacks.
 - `presentation.as` — full-surface root patch presentation interface with
   responsive layout, macro, binding and custom Canvas scope.
+- `audio_monitor.as` — `rack.audio` example: create a source, enable waveform,
+  levels, loudness and spectrum, and print the latest snapshot.
 
 ## Quick start for agents
 
@@ -65,6 +68,12 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
    `rack_design_add_macro` / `rack_design_add_binding` / `rack_design_add_view`
    → `rack_get_panel_design` (`built:true`, `synced:true`); switch pages with
    `rack_set_panel_view`; see [`panel-designer.md`](panel-designer.md).
+8. **Audio monitors**: `rack.audio.source(name, moduleId, portId, channelMode)`
+   exposes real-time waveform, levels, LUFS, spectrum, spectrogram and stereo
+   snapshots to scripts; the same data powers the built-in
+   `oscilloscope`/`waveform`/`spectrum`/`spectrogram`/`loudness`/`vu`/
+   `stereometer` components in the designer and presentations. See
+   [`audio-analysis.md`](audio-analysis.md).
 
 ## Enabling / controlling the MCP server
 

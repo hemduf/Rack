@@ -1,4 +1,5 @@
 #include <app/Document.hpp>
+#include <app/AudioAnalysis.hpp>
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/PanelRuntime.hpp>
@@ -85,6 +86,7 @@ struct Document::Internal {
 	ScriptRuntime* runtime = NULL;
 	panel::Manager* panels = NULL;
 	McpServer* mcp = NULL;
+	AudioAnalysis* audio = NULL;
 	/** Root patch presentation interface (subpatch id 0). */
 	subpatch::Info presentation;
 	std::vector<ScriptAttachment> attached;
@@ -101,6 +103,7 @@ Document::Document() {
 	internal->runtime = new ScriptRuntime();
 	internal->panels = new panel::Manager(this);
 	internal->mcp = new McpServer(this);
+	internal->audio = new AudioAnalysis();
 }
 
 
@@ -111,6 +114,10 @@ Document::~Document() {
 		panel::Manager* panels = internal->panels;
 		internal->panels = NULL;
 		delete panels;
+	}
+	if (internal->audio) {
+		delete internal->audio;
+		internal->audio = NULL;
 	}
 	if (internal->runtime)
 		delete internal->runtime;
@@ -126,6 +133,8 @@ Document* get() {
 
 
 void Document::step() {
+	if (internal->audio)
+		internal->audio->ensureAttached();
 	if (internal->mcp)
 		internal->mcp->step();
 	if (internal->panels)
@@ -223,6 +232,11 @@ ScriptRuntime* Document::scriptRuntime() {
 
 panel::Manager* Document::panels() {
 	return internal->panels;
+}
+
+
+AudioAnalysis* Document::audioAnalysis() {
+	return internal->audio;
 }
 
 
@@ -551,6 +565,8 @@ void Document::patchFromJson(json_t* rootJ) {
 	clearAttachedScripts();
 	if (internal->panels)
 		internal->panels->clear();
+	if (internal->audio)
+		internal->audio->clearSources();
 	presentationFromJson(internal->presentation, rootJ ? json_object_get(rootJ, "presentation") : NULL);
 	if (!rootJ)
 		return;

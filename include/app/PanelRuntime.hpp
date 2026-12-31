@@ -42,7 +42,22 @@ enum class ComponentKind {
 	Custom,
 	Image,
 	Filmstrip,
+	Oscilloscope,
+	Waveform,
+	Spectrum,
+	Spectrogram,
+	Loudness,
+	Vu,
+	Stereometer,
 };
+
+
+static inline bool isAudioComponentKind(ComponentKind kind) {
+	return kind == ComponentKind::Oscilloscope || kind == ComponentKind::Waveform ||
+	       kind == ComponentKind::Spectrum || kind == ComponentKind::Spectrogram ||
+	       kind == ComponentKind::Loudness || kind == ComponentKind::Vu ||
+	       kind == ComponentKind::Stereometer;
+}
 
 
 struct Binding {
@@ -106,6 +121,29 @@ struct Component : public std::enable_shared_from_this<Component> {
 	std::string onChange;
 	std::string macroName;
 	std::vector<Binding> bindings;
+	// Audio monitor components
+	std::string audioSource;
+	int fftSize = 2048;
+	std::string scale = "log";
+	double smoothing = 0.5;
+	std::string displayMode = "both";
+	std::string trigger = "free";
+	int cycles = 2;
+	std::string colorMode = "static";
+	std::string orientation = "horizontal";
+	double tilt = 0.0;
+	int historyColumns = 128;
+	double calDb = 0.0;
+	std::string overlay = "none";
+	bool peakHistory = false;
+	bool waveformLoop = true;
+	double waveformSpeed = 1.0;
+	// Runtime cache for lazy audio analysis configuration
+	bool audioConfigured = false;
+	std::string audioConfiguredSource;
+	int audioConfiguredFft = 0;
+	int audioConfiguredCols = 0;
+	double audioConfiguredSmoothing = -1.0;
 
 	// Runtime interaction state
 	bool hovered = false;

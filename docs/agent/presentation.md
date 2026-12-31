@@ -165,6 +165,15 @@ void buildPanel(Panel@ p) {
   `MouseEvent`/`KeyEvent`/`TextEvent`; `hasShift`/`hasCtrl`/`hasAlt`,
   `keyCode`, `rgba`, `themeColor`. Input callbacks execute in Rack history
   transactions and roll back on error/timeout.
+- **Audio monitors**: use `rack.audio.source(name, moduleId, portId, mode)`
+  plus `p.addAudioView(kind, name, x, y, w, h, source)` to place built-in
+  real-time `oscilloscope`, `waveform`, `spectrum`, `spectrogram`, `loudness`,
+  `vu` or `stereometer` views in a presentation (or group panel). Analysis
+  options are component properties (`fftSize`, `scale`, `smoothing`,
+  `trigger`, `cycles`, `displayMode`, `orientation`, `tilt`, `calDb`,
+  `historyColumns`, `overlay`, `peakHistory`, `waveformLoop`,
+  `waveformSpeed`). Sources may tap any output port of the patch. See
+  [`audio-analysis.md`](audio-analysis.md).
 - Values can be driven externally with `rack.setPresentationValue(name,
   value)` / MCP `rack_set_presentation_value` and read with
   `getPresentationValue` / `get_presentation`. `Subpatch.setMacro` is only for
@@ -242,7 +251,7 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test expects **88 tools** and **473 API entries**; use
+- MCP smoke test expects **88 tools** and **590 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →

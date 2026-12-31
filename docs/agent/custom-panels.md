@@ -106,12 +106,36 @@ only for the duration of their callback.
 | `p.addMeter(label, x, y, w, h, color = "")` | `meter` | rectangle | Level bar from `value` 0..1. |
 | `p.addDisplay(label, x, y, w, h)` | `display` | rectangle | Value box showing label/value. |
 | `p.addCustom(name, x, y, w, h)` | `custom` | rectangle | Full script drawing + event handling via callbacks. |
+| `p.addAudioView(kind, name, x, y, w, h, source)` | audio monitor | rectangle | Built-in real-time audio view (`oscilloscope`, `waveform`, `spectrum`, `spectrogram`, `loudness`, `vu`, `stereometer`) bound to a named `AudioSource`; configure with component audio properties. |
 
 Component properties (AngelScript property syntax maps to `get_`/`set_`):
 `name`, `label`, `kind`, `x`, `y`, `width`, `height`, `value`, `visible`,
 `enabled`, `color`, `background`, `hovered`, `pressed`, `dragging`, `macro`,
 `view`, `viewTarget`, `bindingCount`, and callback names `onDraw`, `onMouse`,
 `onKey`, `onText`, `onWheel`, `onClick`, `onChange`.
+Audio monitor components add: `audioSource`, `fftSize`, `scale`, `smoothing`,
+`displayMode`, `trigger`, `cycles`, `colorMode`, `orientation`, `tilt`,
+`historyColumns`, `calDb`, `overlay`, `peakHistory`, `waveformLoop`,
+`waveformSpeed`.
+
+Audio monitor example:
+
+```angelscript
+void buildPanel(Panel@ p) {
+    p.hp = 24;
+    rack.audio.source("vca", 5592770251209570, 0, "mono");
+    Component@ scope = p.addAudioView("oscilloscope", "scope", 4, 20, 172, 110, "vca");
+    scope.trigger = "zero-crossing";
+    scope.cycles = 2;
+    Component@ spec = p.addAudioView("spectrum", "spec", 180, 20, 172, 110, "vca");
+    spec.fftSize = 2048;
+    spec.scale = "log";
+    spec.smoothing = 0.5;
+}
+```
+
+See [`audio-analysis.md`](audio-analysis.md) for `rack.audio`, `AudioSource`,
+`AudioSnapshot` fields and the analysis limits.
 
 - Setting `w.value` from script propagates to bindings/macro and is undoable
   (when not inside `buildPanel`); `onChange` runs with the new value.

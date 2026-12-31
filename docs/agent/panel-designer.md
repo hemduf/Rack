@@ -11,8 +11,13 @@ and picker-based ergonomics.
 
 - Works for both targets: `presentation` (root full-surface interface, default)
   and `panel` (`subpatchId` group collapsed-proxy panel).
-- Supports components, macros, parameter bindings, named views/pages and
-  click navigation (`viewTarget`) without writing AngelScript.
+- Supports components, macros, parameter bindings, named views/pages,
+  click navigation (`viewTarget`), embedded images/filmstrips and built-in
+  real-time audio monitors without writing AngelScript.
+- Audio monitor components (`oscilloscope`, `waveform`, `spectrum`,
+  `spectrogram`, `loudness`, `vu`, `stereometer`) read real patch signals
+  through named `audioSources[]` taps; the Source picker lists every output
+  port of every module in the patch (group panels included).
 - Edits apply live (preview rebuilds on the next UI step) and are undoable
   through normal Rack history (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z` / `Ctrl+Y`,
   `rack_undo` / `rack_redo`).
@@ -69,12 +74,21 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
   preview; click a row to edit it, drag a row (or an overview card) onto the
   canvas or a button/toggle to wire navigation. Drag a palette/parameter onto
   a page row to create the component in that page.
-- **Floating component toolbar (bottom-center of the canvas)**: 11 draggable
+- **Floating component toolbar (bottom-center of the canvas)**: 18 draggable
   kinds (`knob`, `slider`, `button`, `toggle`, `label`, `led`, `meter`,
-  `display`, `custom`, `image`, `filmstrip`) drawn as vector glyphs with
-  tooltips, plus **Import image or filmstrip**. Click adds at the centre; drag
-  drops at the pointer position (snapped to grid). Drag the toolbar grip or
-  background to move the toolbar anywhere over the canvas.
+  `display`, `custom`, `image`, `filmstrip`, plus the audio monitors
+  `oscilloscope`, `waveform`, `spectrum`, `spectrogram`, `loudness`, `vu`,
+  `stereometer`) drawn as vector glyphs with tooltips, plus **Import image or
+  filmstrip**. Click adds at the centre; drag drops at the pointer position
+  (snapped to grid). Drag the toolbar grip or background to move the toolbar
+  anywhere over the canvas.
+- **Audio monitor inspector**: audio kinds get an **Audio** section with a
+  **Source** picker listing each module's output ports in the whole patch
+  (updates the design `audioSources[]` entry with `moduleId`, `portId`,
+  `portName` and channel mode) plus kind-specific controls (FFT size,
+  smoothing, trigger, cycles, scale, orientation, columns, VU calibration).
+  Audio monitors are rendered live in the designer and preview; they do not
+  use parameter bindings or macros.
 - **Left sidebar tabs (Layers / Patch)**:
   - **Layers**: all components of the current page, topmost first, with eye
     (visibility) and lock (editor lock) toggles. Drag rows to reorder layers
@@ -268,6 +282,9 @@ The design is compact JSON, stored as a string in the patch (see
   "hp": 12,
   "canvasWidth": 1200,
   "canvasHeight": 800,
+  "audioSources": [
+    { "name": "vca", "label": "Main VCA", "moduleId": 5592770251209570, "portId": 0, "portName": "Channel", "channelMode": "mono" }
+  ],
   "macros": [
     {
       "name": "Master",
@@ -296,6 +313,15 @@ The design is compact JSON, stored as a string in the patch (see
           "macro": "Master",
           "viewTarget": "",
           "bindings": []
+        },
+        {
+          "name": "scope",
+          "kind": "oscilloscope",
+          "label": "OUTPUT",
+          "x": 220, "y": 120, "w": 360, "h": 140,
+          "source": "vca",
+          "trigger": "zero-crossing",
+          "cycles": 2
         }
       ]
     },
@@ -311,18 +337,28 @@ The design is compact JSON, stored as a string in the patch (see
   for presentations where it is ignored at build); `canvasWidth`/
   `canvasHeight` (presentation reference layout size, 160..8192 × 120..8192;
   default 1024×720, `design.create` uses the current scene size).
+- **`audioSources[]`**: named audio taps for monitor components, up to 16 entries `{name,label,moduleId,portId,portName,channelMode}`. `name` is unique 1..64; `channelMode` is one of `mono`, `left`, `right`, `mid`, `side`, `stereo`; `moduleId`/`portId` identify a module output port (0/0 means unbound/offline).
 - **`macros[]`**: `name` (1..64, unique), `value` 0..1, `bindings[]`.
 - **`views[]`**: 1..16 views, each `name` (1..64, unique) and `components[]`.
 - **Component fields**: `name` (1..64, unique across all views, no control
   chars), `kind` (`knob`, `slider`, `button`, `toggle`, `label`, `led`, `meter`,
-  `display`, `custom`, `image`, `filmstrip`), `label` (≤256), `x`/`y`
+  `display`, `custom`, `image`, `filmstrip`, `oscilloscope`, `waveform`,
+  `spectrum`, `spectrogram`, `loudness`, `vu`, `stereometer`), `label` (≤256), `x`/`y`
   (|value| ≤ 100000), `w`/`h` (knob/LED use `min(w,h)/2` as radius 3..200 /
   2..100; label uses `fontSize` 4..128; other kinds positive ≤4096), `value`
   0..1, `visible`, `enabled`, `locked` (editor-only), `horizontal` (slider),
   `fontSize`, `color`, `background`, `macro` (must exist in `macros`),
   `viewTarget` (must exist in `views`), `bindings[]`. Image/filmstrip add
   `asset` (existing asset id), `fit`, `opacity` 0..1, `invert`; filmstrip adds
-  `frames`, `columns`, `rows`, `behavior`. Version 1 designs remain valid.
+  `frames`, `columns`, `rows`, `behavior`. Audio kinds require `source`
+  (existing `audioSources[].name`) and accept `fftSize` (1024..16384),
+  `scale` (`log`/`linear`/`mel`), `smoothing` (0..1), `displayMode` (`both`,
+  `bars`, `line`, `integrated`, `momentary`, `short-term`, `rms-fast`,
+  `rms-slow`, `all`), `trigger` (`free`, `zero-crossing`, `pitch-follow`),
+  `cycles` (1..8), `colorMode` (`static`, `rgb`, `multiband`), `orientation`
+  (`horizontal`, `vertical`), `tilt`, `historyColumns` (16..256), `calDb`,
+  `overlay` (`none`, `peak`, `note`, `freq`, `dbhznote`), `peakHistory`,
+  `waveformLoop`, `waveformSpeed`. Version 1 designs remain valid.
 - **`assets[]`**: optional image table (version 2), up to 32 entries
   `{id,name,format,width,height,data}`; id `[A-Za-z0-9_-]{1,64}` unique, width/
   height 1..4096, base64 data valid ≤2 MB decoded, total ≤8 MB.
@@ -334,7 +370,7 @@ The design is compact JSON, stored as a string in the patch (see
   generates `bind(module, param, min, max)`. For the root presentation scope
   is all modules in the patch; for a group it is the group subtree.
 - **Limits**: 256 components total, 64 macros, 32 bindings each, 16 views,
-  generated script ≤256 KB. Invalid designs/operations are rejected with a
+  16 audioSources, generated script ≤256 KB. Invalid designs/operations are rejected with a
   clear error and leave the previous stored design untouched (operation-level
   changes are rolled back on validation failure).
 
@@ -348,6 +384,7 @@ The design is compact JSON, stored as a string in the patch (see
   live `p.width`/`p.height`, then place components in scaled surface
   coordinates. Group panels set `p.hp = <design hp>` and place components at
   their raw pixel coordinates (body height 340, width `hp*15`).
+- Audio sources are emitted as `rack.audio.source(name, moduleId, portId, channelMode)` calls (recreating named taps on panel build). Audio monitor components are created with `p.addAudioView(kind, name, x, y, w, h, source)` and their audio options (`fftSize`, `scale`, `smoothing`, `displayMode`, `trigger`, `cycles`, `colorMode`, `orientation`, `tilt`, `historyColumns`, `calDb`, `overlay`, `peakHistory`, `waveformLoop`, `waveformSpeed`) are assigned as component properties.
 - Macros are created first (`p.addMacro`), then macro bindings. Components
   always receive their design `.name`; images/filmstrips use
   `p.addImage(name,x,y,w,h,asset)` and
@@ -475,8 +512,8 @@ component/macro/binding/view or `true`.
 | `rack_get_panel_design` | `target? subpatchId?` | Read design model, generated source, `synced`/`built`/`error` and whether the designer overlay is open. |
 | `rack_set_panel_design` | `design:object\|string name?` | Replace the design with a full JSON object or string; validates, regenerates source, stores (undoable) and reloads. |
 | `rack_create_panel_design` | `name?` | Create a new empty editable design (current scene size for presentation; current HP for groups). |
-| `rack_design_add_component` | `kind` required; `view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to a view (default first view). Auto-names (`knob1`, ...) when `name` omitted; defaults per kind and centered placement. |
-| `rack_design_update_component` | `name` required; `newName?` + any component field | Update a component; `newName` renames (duplicates rejected); `radius` sets `w`/`h` to `2*radius`. |
+| `rack_design_add_component` | `kind` required; `view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` plus audio fields `source? moduleId? portId? channelMode? fftSize? scale? smoothing? displayMode? trigger? cycles? colorMode? orientation? tilt? historyColumns? calDb? overlay? peakHistory? waveformLoop? waveformSpeed?` | Add a component to a view (default first view). Kinds include the 7 audio monitors; audio kinds auto-create/reuse an `audioSources[]` entry, using `moduleId`/`portId`/`channelMode` when supplied. Auto-names (`knob1`, ...) when `name` omitted; defaults per kind and centered placement. |
+| `rack_design_update_component` | `name` required; `newName?` + any component field including audio options/source | Update a component; `newName` renames (duplicates rejected); `radius` sets `w`/`h` to `2*radius`. |
 | `rack_design_remove_component` | `name` | Remove a component. |
 | `rack_design_add_macro` | `name? value?` | Add a macro (default `Macro1`, value 0.5). |
 | `rack_design_update_macro` | `name` required; `newName? value?` | Rename (updates component macro references) and/or set value. |
@@ -574,9 +611,13 @@ MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
   `Rack.openPanelDesigner`, `Rack.closePanelDesigner`, `Rack.designerActive`,
   `Rack.setPresentationView`, `Rack.setPanelView`; document dispatch methods
   `design.*`/`designer.*`.
-- MCP smoke test expects **88 tools** and **473 API entries**; after edits
+- MCP smoke test expects **88 tools** and **590 API entries**; after edits
   verify with `rack_get_panel_design` (`built:true`, `synced:true`) and a
   preview (`rack_set_presentation_active` or clicking the group proxy).
+  For audio monitors, check the Source picker or `audioSources[]` when a
+  component shows `NO SIGNAL` / offline.
+- Internal design operations also include `addAudioSource`,
+  `updateAudioSource` and `removeAudioSource` for patching tap metadata.
 - UI checks are localized in all 7 languages (`Designer.*` keys); the
   designer uses Inter/Lucide/theme palette like the rest of the Rack UI.
 
