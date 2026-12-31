@@ -1,5 +1,6 @@
 #pragma once
 #include <app/common.hpp>
+#include <set>
 #include <jansson.h>
 #include <string>
 #include <vector>
@@ -70,6 +71,18 @@ struct Document {
 	// Script execution (console/editor/events)
 	bool runScript(const std::string& source, const std::string& filename, const std::string& mode,
 	               bool privileged, std::string* output, std::string* error, int timeoutMs = 0);
+	/** Compiles without executing. Returns true when valid; diagnostics holds warnings or errors. */
+	bool checkScript(const std::string& source, const std::string& filename, const std::string& mode,
+	                 std::string* diagnostics, std::string* error);
+	// Interactive debugger (script mode)
+	bool debugStart(const std::string& source, const std::string& filename, const std::set<int>& breakpoints,
+	                bool privileged, std::string* output, std::string* error, bool* pausedOut);
+	bool debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
+	void debugStop();
+	bool debugActive();
+	int debugLine();
+	std::string debugStack();
+	std::string debugVariables();
 
 	// Script runtime (in-process AngelScript, one per Document)
 	json_t* apiManifest();

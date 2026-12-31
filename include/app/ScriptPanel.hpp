@@ -1,6 +1,10 @@
 #pragma once
 #include <app/common.hpp>
+#include <app/CodeEditorModel.hpp>
+#include <jansson.h>
 #include <widget/OpaqueWidget.hpp>
+#include <string>
+#include <vector>
 
 
 namespace rack {
@@ -38,6 +42,29 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void clearDraft();
 	void jumpToLocation(int line, int col);
 	void jumpToDiagnostic(int index);
+	void snapshotActiveBuffer();
+	void restoreActiveBuffer();
+	void switchBuffer(int index);
+	void closeBuffer(int index);
+	void syncDraft();
+	bool confirmDiscardBuffer(int index);
+	bool anyDirtyBuffers();
+	void reloadActiveEditor();
+	void debugStartOrContinue();
+	void debugResume(int mode);
+	void debugStop();
+	void checkEditor();
+	void openFind(bool replaceMode);
+	void closeFind();
+	void updateFindSearch();
+	void openPalette(const std::string& initial = "");
+	void closePalette();
+	void rebuildPalette();
+	void executePaletteRow(int index);
+	void openGoToLine();
+	void createNewEditor();
+	std::vector<editor::CompletionItem> completionItemsFor(const editor::CompletionContext& ctx);
+	std::string hoverDocFor(const std::string& word);
 	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");
@@ -59,6 +86,12 @@ PRIVATE void scriptPanelSetHeight(float height);
 PRIVATE void scriptPanelOpenScript(const std::string& name);
 /** Opens the script editor on a script-authored panel/presentation source. */
 PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);
+/** Returns a new JSON reference with the active editor buffer, tabs and diagnostics, or NULL. */
+PRIVATE json_t* scriptPanelEditorStateJson();
+/** Returns the active buffer source and logical filename. */
+PRIVATE bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* panel);
+/** Replaces the active buffer text (undoable). */
+PRIVATE bool scriptPanelEditorApplyText(const std::string& source);
 
 
 } // namespace app

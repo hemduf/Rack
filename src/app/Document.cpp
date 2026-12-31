@@ -93,6 +93,7 @@ struct Document::Internal {
 	std::vector<std::string> eventMessages;
 	std::vector<std::string> pendingSaves;
 	bool inScriptRun = false;
+	bool debugTransactionActive = false;
 	int frameCounter = 0;
 	std::map<std::string, int> eventErrors;
 };
@@ -265,6 +266,134 @@ json_t* Document::apiManifest() {
 
 
 static bool savePatchNow(const std::string& target, std::string* error);
+
+
+bool Document::checkScript(const std::string& source, const std::string& filename, const std::string& mode,
+                           std::string* diagnostics, std::string* error) {
+	if (!ensureRuntime(error))
+		return false;
+	return internal->runtime->check(source, filename, mode, diagnostics, error);
+}
+
+
+bool Document::debugStart(const std::string& source, const std::string& filename, const std::set<int>& breakpoints,
+                          bool privileged, std::string* output, std::string* error, bool* pausedOut) {
+	if (!APP || !APP->history) {
+		if (error)
+			*error = "No Rack context";
+		return false;
+	}
+	if (APP->history->isTransactionActive()) {
+		if (error)
+			*error = "A script transaction is already running";
+		return false;
+	}
+	if (!ensureRuntime(error))
+		return false;
+	APP->history->beginTransaction("debug: " + (filename.empty() ? std::string("script") : filename));
+	internal->debugTransactionActive = true;
+	internal->pendingSaves.clear();
+	internal->inScriptRun = true;
+	bool paused = false;
+	std::string dbgErr;
+	bool ok = internal->runtime->debugStart(this, source, filename, breakpoints, privileged, output, &dbgErr, &paused);
+	internal->inScriptRun = false;
+	if (!ok) {
+		internal->pendingSaves.clear();
+		APP->history->abortTransaction();
+		internal->debugTransactionActive = false;
+		if (error)
+			*error = dbgErr;
+		return false;
+	}
+	if (paused) {
+		if (pausedOut)
+			*pausedOut = true;
+		return true;
+	}
+	internal->pendingSaves.clear();
+	APP->history->commitTransaction();
+	internal->debugTransactionActive = false;
+	if (pausedOut)
+		*pausedOut = false;
+	return true;
+}
+
+
+bool Document::debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
+	if (!internal->debugTransactionActive) {
+		if (error)
+			*error = "No active debug session";
+		return false;
+	}
+	internal->inScriptRun = true;
+	bool paused = false;
+	bool finished = false;
+	std::string dbgErr;
+	bool ok = internal->runtime->debugResume(mode, output, &dbgErr, &paused, &finished);
+	internal->inScriptRun = false;
+	if (!ok) {
+		internal->pendingSaves.clear();
+		if (APP && APP->history)
+			APP->history->abortTransaction();
+		internal->debugTransactionActive = false;
+		if (error)
+			*error = dbgErr;
+		if (pausedOut)
+			*pausedOut = false;
+		if (finishedOut)
+			*finishedOut = true;
+		return false;
+	}
+	if (paused) {
+		if (pausedOut)
+			*pausedOut = true;
+		if (finishedOut)
+			*finishedOut = false;
+		return true;
+	}
+	internal->pendingSaves.clear();
+	if (APP && APP->history)
+		APP->history->commitTransaction();
+	internal->debugTransactionActive = false;
+	if (pausedOut)
+		*pausedOut = false;
+	if (finishedOut)
+		*finishedOut = true;
+	return true;
+}
+
+
+void Document::debugStop() {
+	if (!internal->debugTransactionActive)
+		return;
+	if (internal->runtime)
+		internal->runtime->debugStop();
+	internal->pendingSaves.clear();
+	if (APP && APP->history)
+		APP->history->abortTransaction();
+	internal->debugTransactionActive = false;
+}
+
+
+bool Document::debugActive() {
+	return internal->debugTransactionActive;
+}
+
+
+int Document::debugLine() {
+	return internal->runtime ? internal->runtime->debugLine() : 0;
+}
+
+
+std::string Document::debugStack() {
+	return internal->runtime ? internal->runtime->debugStack() : "";
+}
+
+
+std::string Document::debugVariables() {
+	return internal->runtime ? internal->runtime->debugVariables() : "";
+}
 
 
 bool Document::runScript(const std::string& source, const std::string& filename, const std::string& mode,

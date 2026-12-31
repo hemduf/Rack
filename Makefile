@@ -142,6 +142,14 @@ $(EDITOR_TEST): tests/code_editor_model_test.cpp src/app/CodeEditorModel.cpp inc
 test: $(EDITOR_TEST)
 	./$(EDITOR_TEST)
 
+EDITOR_BENCH := build/tests/code_editor_benchmark
+$(EDITOR_BENCH): tests/code_editor_benchmark.cpp src/app/CodeEditorModel.cpp include/app/CodeEditorModel.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -o $@ tests/code_editor_benchmark.cpp src/app/CodeEditorModel.cpp
+
+bench-editor: $(EDITOR_BENCH)
+	./$(EDITOR_BENCH)
+
 # VST3 adapter
 
 VST3SDK_DIR ?= dep/vst3sdk

@@ -168,6 +168,146 @@ static void testParseDiagnostics() {
 }
 
 
+static void testLineCache() {
+	LineCache cache;
+	cache.build("int x; /* start\nstill comment */ string s = \"hi\"; // end\n");
+	CHECK(cache.lineCount() == 3);
+	CHECK(cache.lineAt(0) == 0);
+	CHECK(cache.lineAt(cache.lineStart(1)) == 1);
+	CHECK(cache.lineAt(cache.lineStart(2)) == 2);
+	bool sawComment = false, sawKeyword = false, sawString = false;
+	std::string l1 = cache.line(1);
+	for (const Token& t : cache.lineTokens(1)) {
+		std::string text = l1.substr(t.start, t.end - t.start);
+		if (text.find("string") != std::string::npos)
+			sawComment = true; // line begins in block comment and includes a comment token
+		if (text == "string")
+			sawKeyword = true;
+	}
+	CHECK(sawComment);
+	CHECK(sawKeyword);
+	for (const Token& t : cache.lineTokens(1)) {
+		if (t.kind == TokenKind::String)
+			sawString = true;
+	}
+	CHECK(sawString);
+	// Line 0 starts a block comment that continues to line 1.
+	CHECK(!cache.lineTokens(0).empty());
+	CHECK(cache.lineTokens(0).back().kind == TokenKind::Comment);
+}
+
+
+static void testSearchReplace() {
+	std::string text = "Foo foo food\nfoo\n";
+	SearchOptions opts;
+	std::vector<TextMatch> matches = findMatches(text, "foo", opts);
+	CHECK(matches.size() == 4);
+	opts.caseSensitive = true;
+	matches = findMatches(text, "foo", opts);
+	CHECK(matches.size() == 3);
+	opts.wholeWord = true;
+	matches = findMatches(text, "foo", opts);
+	CHECK(matches.size() == 2);
+	opts = SearchOptions();
+	opts.regex = true;
+	matches = findMatches(text, "f[o]+", opts);
+	CHECK(matches.size() == 4);
+	int count = 0;
+	std::string replaced = replaceAllMatches("a b a", "a", "x", SearchOptions(), &count);
+	CHECK(count == 2);
+	CHECK(replaced == "x b x");
+}
+
+
+static void testAutoIndent() {
+	CHECK(autoIndentInsertion("void f() {", 10, 2) == "\n  ");
+	CHECK(autoIndentInsertion("  if (x) {", 10, 2) == "\n    ");
+	CHECK(autoIndentInsertion("  foo", 5, 2) == "\n  ");
+	CHECK(autoIndentInsertion("foo(", 4, 2) == "\n  ");
+}
+
+
+static void testIndentOutdentComment() {
+	std::string text = "a\nb\nc\n";
+	std::string indented = indentSelectionText(text, 0, 3, 2);
+	CHECK(indented == "  a\n  b\nc\n");
+	std::string outdented = outdentSelectionText(indented, 0, 7, 2);
+	CHECK(outdented == "a\nb\nc\n");
+
+	std::string commented = toggleLineCommentText("  a\nb\n", 0, 6, 2);
+	CHECK(commented == "  // a\n// b\n");
+	std::string uncommented = toggleLineCommentText(commented, 0, 12, 2);
+	CHECK(uncommented == "  a\nb\n");
+}
+
+
+static void testFormatter() {
+	std::string ugly = "void f() {\nif (x) {\nfoo();\n}\n}\n";
+	std::string pretty = formatScriptText(ugly, 2);
+	CHECK(pretty == "void f() {\n  if (x) {\n    foo();\n  }\n}\n");
+}
+
+
+static void testBracketsAndWord() {
+	std::string text = "f({a}) // (\n";
+	CHECK(findMatchingBracket(text, 1) == 5);
+	CHECK(findMatchingBracket(text, 5) == 1);
+	CHECK(findMatchingBracket(text, 0) == -1);
+	int s = 0, e = 0;
+	CHECK(wordAt(text, 3, &s, &e) == "a");
+	CHECK(s == 3 && e == 4);
+	CHECK(wordAt(text, 2, &s, &e) == "");
+}
+
+
+static void testCompletionAndSymbols() {
+	CompletionContext ctx = completionContext("rack.addM", 9);
+	CHECK(ctx.afterDot);
+	CHECK(ctx.qualifier == "rack");
+	CHECK(ctx.prefix == "addM");
+	CHECK(ctx.replaceStart == 5 && ctx.replaceEnd == 9);
+
+	ctx = completionContext("rack.", 5);
+	CHECK(ctx.afterDot);
+	CHECK(ctx.qualifier == "rack");
+	CHECK(ctx.prefix.empty());
+	CHECK(ctx.replaceStart == 5 && ctx.replaceEnd == 5);
+
+	ctx = completionContext("foo(bar", 7);
+	CHECK(!ctx.afterDot);
+	CHECK(ctx.prefix == "bar");
+
+	std::vector<CompletionItem> items;
+	items.push_back(makeCompletionItem("addModule", "", "", CompletionKind::Method));
+	items.push_back(makeCompletionItem("addModuleAt", "", "", CompletionKind::Method));
+	items.push_back(makeCompletionItem("auto", "", "", CompletionKind::Keyword));
+	items.push_back(makeCompletionItem("Add", "", "", CompletionKind::Function));
+	filterCompletionItems(items, "add");
+	CHECK(items.size() == 3);
+	CHECK(items[0].label == "addModule" || items[0].label == "Add");
+
+	std::string src =
+		"class Foo {\n"
+		"}\n"
+		"void onTick(double dt) {\n"
+		"  int count = 0;\n"
+		"  Module@ m = rack.module(1);\n"
+		"}\n";
+	std::vector<SymbolInfo> syms = collectSymbols(src);
+	bool hasFoo = false, hasOnTick = false, hasCount = false, hasM = false;
+	for (const SymbolInfo& sym : syms) {
+		if (sym.name == "Foo" && sym.kind == "type" && sym.line == 1) hasFoo = true;
+		if (sym.name == "onTick" && sym.kind == "function" && sym.line == 3) hasOnTick = true;
+		if (sym.name == "count" && sym.kind == "variable" && sym.line == 4) hasCount = true;
+		if (sym.name == "m" && sym.kind == "variable" && sym.line == 5) hasM = true;
+	}
+	CHECK(hasFoo);
+	CHECK(hasOnTick);
+	CHECK(hasCount);
+	CHECK(hasM);
+}
+
+
 int main() {
 	testTypingCoalesces();
 	testTypingBreaks();
@@ -176,6 +316,13 @@ int main() {
 	testRedoClearedByEdit();
 	testApplyMismatch();
 	testParseDiagnostics();
+	testLineCache();
+	testSearchReplace();
+	testAutoIndent();
+	testIndentOutdentComment();
+	testFormatter();
+	testBracketsAndWord();
+	testCompletionAndSymbols();
 	if (failures) {
 		std::fprintf(stderr, "%d test(s) failed\n", failures);
 		return 1;

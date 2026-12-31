@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,159 @@ std::vector<Diagnostic> parseDiagnostics(const std::string& text);
 Returns a default diagnostic with line 0 and an empty message if there are none.
 */
 Diagnostic firstDiagnostic(const std::vector<Diagnostic>& diagnostics);
+
+
+////////////////////
+// Syntax & line cache
+////////////////////
+
+
+enum class TokenKind {
+	Plain,
+	Identifier,
+	Punctuation,
+	Comment,
+	String,
+	Keyword,
+	Type,
+	Builtin,
+	Number,
+	Preprocessor,
+};
+
+struct Token {
+	int start = 0;
+	int end = 0;
+	TokenKind kind = TokenKind::Plain;
+	Token() {}
+	Token(int start, int end, TokenKind kind) : start(start), end(end), kind(kind) {}
+};
+
+/** Cached line split and color tokens. Rebuild only when source text changes. */
+class LineCache {
+public:
+	void build(const std::string& source);
+	const std::string& source() const { return src; }
+	int lineCount() const { return (int) lines.size(); }
+	const std::string& line(int index) const { return lines[index]; }
+	const std::vector<Token>& lineTokens(int index) const { return tokens[index]; }
+	int lineStart(int index) const { return starts[index]; }
+	int lineEnd(int index) const { return starts[index] + (int) lines[index].size(); }
+	/** Returns 0-based line for a byte offset. */
+	int lineAt(int bytePos) const;
+
+	static const std::set<std::string>& keywords();
+	static const std::set<std::string>& types();
+
+private:
+	std::string src;
+	std::vector<std::string> lines;
+	std::vector<int> starts;
+	std::vector<std::vector<Token>> tokens;
+};
+
+
+////////////////////
+// Search / replace
+////////////////////
+
+
+struct SearchOptions {
+	bool caseSensitive = false;
+	bool wholeWord = false;
+	bool regex = false;
+};
+
+struct TextMatch {
+	int start = 0;
+	int length = 0;
+	TextMatch() {}
+	TextMatch(int start, int length) : start(start), length(length) {}
+};
+
+std::vector<TextMatch> findMatches(const std::string& text, const std::string& query, const SearchOptions& options);
+std::string replaceAllMatches(const std::string& text, const std::string& query, const std::string& replacement,
+                              const SearchOptions& options, int* countOut = NULL);
+
+
+////////////////////
+// Editing operations
+////////////////////
+
+
+/** Byte offset of the start of the line containing `pos`. */
+int lineStartOf(const std::string& text, int pos);
+/** Byte offset just past the last byte of the line (before '\n'). */
+int lineEndOf(const std::string& text, int pos);
+/** 0-based line index containing `pos`. */
+int lineIndexAt(const std::string& text, int pos);
+
+/** Returns the text to insert for Enter at `cursor`: newline plus auto-indent. */
+std::string autoIndentInsertion(const std::string& text, int cursor, int tabSize = 2);
+/** Indents all lines touched by [selStart, selEnd). */
+std::string indentSelectionText(const std::string& text, int selStart, int selEnd, int tabSize,
+                                int* newSelStart = NULL, int* newSelEnd = NULL);
+/** Outdents all lines touched by [selStart, selEnd). */
+std::string outdentSelectionText(const std::string& text, int selStart, int selEnd, int tabSize,
+                                 int* newSelStart = NULL, int* newSelEnd = NULL);
+/** Toggles // comments on all lines touched by the selection. */
+std::string toggleLineCommentText(const std::string& text, int selStart, int selEnd, int tabSize,
+                                  int* newSelStart = NULL, int* newSelEnd = NULL, bool* commentedOut = NULL);
+
+/** Simple brace-aware indentation formatter. */
+std::string formatScriptText(const std::string& text, int tabSize = 2);
+/** Returns matching bracket byte offset for a bracket at `pos`, or -1. */
+int findMatchingBracket(const std::string& text, int pos);
+/** Returns identifier under/adjacent to `pos`; start/end receive byte offsets. */
+std::string wordAt(const std::string& text, int pos, int* startOut = NULL, int* endOut = NULL);
+
+
+////////////////////
+// Completion / symbols
+////////////////////
+
+
+struct CompletionContext {
+	std::string prefix;
+	std::string qualifier;
+	int replaceStart = 0;
+	int replaceEnd = 0;
+	bool afterDot = false;
+};
+
+CompletionContext completionContext(const std::string& text, int cursor);
+
+enum class CompletionKind {
+	Keyword,
+	Type,
+	Function,
+	Method,
+	Property,
+	Variable,
+	Snippet,
+};
+
+struct CompletionItem {
+	std::string label;
+	std::string insertText;
+	std::string detail;
+	std::string documentation;
+	CompletionKind kind = CompletionKind::Keyword;
+};
+
+void filterCompletionItems(std::vector<CompletionItem>& items, const std::string& prefix);
+CompletionItem makeCompletionItem(const std::string& label, const std::string& detail, const std::string& documentation,
+                                  CompletionKind kind, const std::string& insertText = "");
+
+struct SymbolInfo {
+	std::string name;
+	std::string kind;
+	int line = 0; // 1-based
+	SymbolInfo() {}
+	SymbolInfo(const std::string& name, const std::string& kind, int line) : name(name), kind(kind), line(line) {}
+};
+
+std::vector<SymbolInfo> collectSymbols(const std::string& text);
 
 
 } // namespace editor
