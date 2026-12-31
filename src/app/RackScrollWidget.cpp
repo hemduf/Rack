@@ -84,6 +84,7 @@ void RackScrollWidget::zoomToBound(math::Rect bound) {
 	bound = bound.grow(math::Vec(24, 24));
 	math::Vec size = getSize();
 	float zoom = std::min(size.x / bound.size.x, size.y / bound.size.y);
+	zoom = math::clamp(zoom, std::pow(2.f, -2), std::pow(2.f, 2));
 	offset = bound.getCenter() * zoom - size / 2;
 	zoomWidget->setZoom(zoom);
 }

@@ -1913,6 +1913,13 @@ void RackWidget::setTouchedParam(ParamWidget* pw) {
 void RackWidget::updateExpanders() {
 	for (widget::Widget* w : internal->moduleContainer->children) {
 		ModuleWidget* mw = (ModuleWidget*) w;
+		if (!w->visible) {
+			if (mw->module) {
+				mw->module->leftExpander.moduleId = -1;
+				mw->module->rightExpander.moduleId = -1;
+			}
+			continue;
+		}
 
 		math::Vec pLeft = mw->getGridBox().getTopLeft();
 		math::Vec pRight = mw->getGridBox().getTopRight();
@@ -1922,7 +1929,7 @@ void RackWidget::updateExpanders() {
 		// Find adjacent modules
 		for (widget::Widget* w2 : internal->moduleContainer->children) {
 			ModuleWidget* mw2 = (ModuleWidget*) w2;
-			if (mw2 == mw)
+			if (mw2 == mw || !w2->visible)
 				continue;
 
 			math::Vec p2Left = mw2->getGridBox().getTopLeft();

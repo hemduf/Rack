@@ -34,6 +34,21 @@ struct PlugLight : componentlibrary::TRedGreenBlueLight<app::MultiLightWidget> {
 };
 
 
+static bool cableEndpointHidden(CableWidget* cw, PortWidget* pw) {
+	if (!pw || !pw->module || !APP || !APP->engine)
+		return false;
+	subpatch::Manager& sm = subpatch::get();
+	if (!subpatch::isModuleHiddenInRack(sm, pw->module->id))
+		return false;
+	if (cw && cw->cable) {
+		int64_t vpId = subpatch::boundaryVirtualPortForCable(sm, cw->cable, pw->module->id, pw->portId, pw->type == engine::Port::INPUT);
+		if (vpId > 0 && sm.jackPositions.count(vpId))
+			return false;
+	}
+	return true;
+}
+
+
 struct PlugWidget::Internal {
 	CableWidget* cableWidget;
 	engine::Port::Type type;
@@ -99,6 +114,11 @@ void PlugWidget::step() {
 		}
 	}
 	internal->plugLight->setBrightnesses(values);
+
+	if (internal->cableWidget) {
+		PortWidget* port = internal->cableWidget->getPort(internal->type);
+		visible = !cableEndpointHidden(internal->cableWidget, port);
+	}
 
 	Widget::step();
 }
@@ -324,6 +344,9 @@ void CableWidget::draw(const DrawArgs& args) {
 
 
 void CableWidget::drawLayer(const DrawArgs& args, int layer) {
+	// Hide cables whose endpoints are inside collapsed subpatches
+	if (cableEndpointHidden(this, outputPort) || cableEndpointHidden(this, inputPort))
+		return;
 	// Cable shadow and cable
 	float opacity = settings::cableOpacity;
 	bool thick = false;

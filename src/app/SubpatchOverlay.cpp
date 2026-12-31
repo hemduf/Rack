@@ -109,7 +109,39 @@ static void overlayText(NVGcontext* vg, const std::string& text, float x, float 
 }
 
 
+static float overlayMeasureText(NVGcontext* vg, const std::string& text, float size, bool bold) {
+	if (text.empty() || !vg)
+		return 0.f;
+	ensureOverlayFonts(vg);
+	int font = bold ? gOverlayFontSemiBold : gOverlayFontRegular;
+	if (font < 0)
+		return 0.f;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	return nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+}
+
+
+static std::string overlayEllipsize(NVGcontext* vg, const std::string& text, float size, bool bold, float maxWidth) {
+	if (text.empty() || maxWidth <= 0.f)
+		return "";
+	if (overlayMeasureText(vg, text, size, bold) <= maxWidth)
+		return text;
+	std::string s = text;
+	while (!s.empty() && overlayMeasureText(vg, s + "…", size, bold) > maxWidth) {
+		unsigned char ch = (unsigned char) s.back();
+		s.pop_back();
+		if ((ch & 0xC0) == 0x80) {
+			while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+				s.pop_back();
+		}
+	}
+	return s + "…";
+}
+
+
 static const float kFrameHeaderH = 28.f;
+static const float kProxyHeaderH = 40.f;
 static const float kFramePadX = 20.f;
 static const float kFramePadBottom = 14.f;
 
@@ -122,6 +154,7 @@ struct EPort {
 	std::string name;
 	int64_t moduleId = 0;
 	int portId = 0;
+	float maxLabelW = 0.f;
 };
 
 
@@ -130,9 +163,11 @@ struct EFrame {
 	subpatch::Info info;
 	math::Rect rect;
 	math::Rect header;
+	math::Rect collapseRect;
 	int depth = 0;
 	int moduleCount = 0;
 	bool dimmed = false;
+	bool proxy = false;
 	std::vector<EPort> ports;
 };
 
@@ -202,93 +237,174 @@ struct SubpatchOverlay : widget::Widget {
 			return;
 		subpatch::Manager& m = subpatch::get();
 		m.jackPositions.clear();
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 
-		// Build frames, deepest first
+		auto effectiveCollapsed = [&](int64_t sid) -> bool {
+			auto it = m.subpatches.find(sid);
+			if (it == m.subpatches.end())
+				return false;
+			return it->second.collapsed && !subpatch::isSubpatchForceExpanded(m, sid);
+		};
+		auto hiddenByCollapsedAncestor = [&](int64_t sid) -> bool {
+			auto it = m.subpatches.find(sid);
+			if (it == m.subpatches.end())
+				return false;
+			int64_t cur = it->second.parent;
+			int guard = 0;
+			while (cur != 0 && guard++ < 1000) {
+				auto pit = m.subpatches.find(cur);
+				if (pit == m.subpatches.end())
+					break;
+				if (effectiveCollapsed(cur))
+					return true;
+				cur = pit->second.parent;
+			}
+			return false;
+		};
+
+		// Hide modules belonging to collapsed subpatches (engine keeps running)
+		for (ModuleWidget* mw : rack->getModules()) {
+			if (!mw || !mw->module)
+				continue;
+			mw->visible = !subpatch::isModuleHiddenInRack(m, mw->module->id);
+		}
+
+		int64_t focus = m.subpatches.count(m.focus) ? m.focus : 0;
 		std::vector<int64_t> ids;
-		for (auto& pair : m.subpatches)
-			ids.push_back(pair.first);
+		for (auto& pair : m.subpatches) {
+			if (!hiddenByCollapsedAncestor(pair.first))
+				ids.push_back(pair.first);
+		}
 		std::sort(ids.begin(), ids.end(), [&](int64_t a, int64_t b) {
 			return subpatch::pathToRoot(m, a).size() > subpatch::pathToRoot(m, b).size();
 		});
 
+		std::map<int64_t, EFrame> built;
 		for (int64_t id : ids) {
 			auto it = m.subpatches.find(id);
 			if (it == m.subpatches.end())
-				continue;
-			std::vector<int64_t> moduleIds = subpatch::subtreeModules(m, id);
-			math::Rect bounds;
-			bool any = false;
-			int moduleCount = 0;
-			for (int64_t mid : moduleIds) {
-				ModuleWidget* mw = rack->getModule(mid);
-				if (!mw)
-					continue;
-				moduleCount++;
-				if (!any) {
-					bounds = mw->box;
-					any = true;
-				}
-				else {
-					bounds = bounds.expand(mw->box);
-				}
-			}
-			if (!any)
 				continue;
 			EFrame frame;
 			frame.id = id;
 			frame.info = it->second;
 			frame.depth = (int) subpatch::pathToRoot(m, id).size();
-			frame.moduleCount = moduleCount;
-			int64_t focus = m.subpatches.count(m.focus) ? m.focus : 0;
+			frame.moduleCount = (int) subpatch::subtreeModules(m, id).size();
 			frame.dimmed = focus != 0 && id != focus && frame.info.parent != focus;
-			frame.rect = math::Rect(
-				math::Vec(bounds.pos.x - kFramePadX, bounds.pos.y - kFrameHeaderH - 10.f),
-				math::Vec(bounds.size.x + kFramePadX * 2.f, bounds.size.y + kFrameHeaderH + 10.f + kFramePadBottom));
-			frame.rect.size.x = std::max(frame.rect.size.x, 150.f);
-			frame.header = math::Rect(frame.rect.pos, math::Vec(frame.rect.size.x, kFrameHeaderH));
+			bool collapsed = effectiveCollapsed(id);
+			frame.proxy = collapsed;
 
-			// Virtual ports on the frame edges
+			auto inVps = subpatch::virtualPortsFor(m, id, true);
+			auto outVps = subpatch::virtualPortsFor(m, id, false);
+			float inMax = 0.f, outMax = 0.f;
+			for (const subpatch::VirtualPort* vp : inVps)
+				inMax = std::max(inMax, overlayMeasureText(vg, vp->name, 9.5f, false));
+			for (const subpatch::VirtualPort* vp : outVps)
+				outMax = std::max(outMax, overlayMeasureText(vg, vp->name, 9.5f, false));
+
+			if (collapsed) {
+				math::Rect bounds;
+				bool any = false;
+				for (int64_t mid : subpatch::subtreeModules(m, id)) {
+					ModuleWidget* mw = rack->getModule(mid);
+					if (!mw)
+						continue;
+					bounds = any ? bounds.expand(mw->box) : mw->box;
+					any = true;
+				}
+				if (!any)
+					continue;
+				float w = math::clamp(inMax + outMax + 64.f, 8.f * RACK_GRID_WIDTH, 420.f);
+				frame.rect = math::Rect(math::Vec(bounds.pos.x, bounds.pos.y), math::Vec(w, RACK_GRID_HEIGHT));
+				frame.header = math::Rect(frame.rect.pos, math::Vec(frame.rect.size.x, kProxyHeaderH));
+				frame.collapseRect = math::Rect(frame.rect.pos.x + frame.rect.size.x - 28.f, frame.rect.pos.y + 10.f, 20.f, 20.f);
+			}
+			else {
+				math::Rect bounds;
+				bool any = false;
+				for (ModuleWidget* mw : rack->getModules()) {
+					if (!mw || !mw->module || !mw->visible)
+						continue;
+					if (subpatch::moduleParent(m, mw->module->id) != id)
+						continue;
+					bounds = any ? bounds.expand(mw->box) : mw->box;
+					any = true;
+				}
+				for (int64_t cid : subpatch::childSubpatches(m, id)) {
+					auto cit = built.find(cid);
+					if (cit == built.end())
+						continue;
+					bounds = any ? bounds.expand(cit->second.rect) : cit->second.rect;
+					any = true;
+				}
+				if (!any)
+					continue;
+				float padLeft = math::clamp(inMax + 34.f, kFramePadX, 240.f);
+				float padRight = math::clamp(outMax + 34.f, kFramePadX, 240.f);
+				frame.rect = math::Rect(
+					math::Vec(bounds.pos.x - padLeft, bounds.pos.y - kFrameHeaderH - 10.f),
+					math::Vec(std::max(bounds.size.x + padLeft + padRight, 150.f), bounds.size.y + kFrameHeaderH + 10.f + kFramePadBottom));
+				frame.header = math::Rect(frame.rect.pos, math::Vec(frame.rect.size.x, kFrameHeaderH));
+				frame.collapseRect = math::Rect(frame.rect.pos.x + frame.rect.size.x - 26.f, frame.rect.pos.y + 4.f, 20.f, 20.f);
+			}
+
+			// Virtual ports
+			float top = collapsed ? frame.rect.pos.y + kProxyHeaderH + 14.f : frame.rect.pos.y + kFrameHeaderH + 16.f;
+			float bottom = frame.rect.pos.y + frame.rect.size.y - (collapsed ? 18.f : 16.f);
+			float avail = std::max(20.f, frame.rect.size.x - 64.f);
+			float sum = inMax + outMax;
+			float leftAvail = sum > 0.f ? std::max(24.f, avail * (inMax / sum)) : avail;
+			float rightAvail = sum > 0.f ? std::max(24.f, avail - leftAvail) : avail;
 			auto layoutSide = [&](bool isInput) {
 				std::vector<const subpatch::VirtualPort*> vps = subpatch::virtualPortsFor(m, id, isInput);
-				int n = (int) vps.size();
-				float top = frame.rect.pos.y + kFrameHeaderH + 16.f;
-				float bottom = frame.rect.pos.y + frame.rect.size.y - 16.f;
-				for (int i = 0; i < n; i++) {
-					const subpatch::VirtualPort* vp = vps[i];
+				struct ValidPort {
+					const subpatch::VirtualPort* vp;
+					PortWidget* pw;
+				};
+				std::vector<ValidPort> valid;
+				for (const subpatch::VirtualPort* vp : vps) {
 					ModuleWidget* mw = rack->getModule(vp->moduleId);
 					if (!mw)
 						continue;
 					PortWidget* pw = isInput ? mw->getInput(vp->portId) : mw->getOutput(vp->portId);
-					if (!pw)
-						continue;
+					if (pw)
+						valid.push_back({vp, pw});
+				}
+				int n = (int) valid.size();
+				if (n == 0)
+					return;
+				float x = isInput ? (collapsed ? frame.rect.pos.x + 16.f : frame.rect.pos.x)
+					: (collapsed ? frame.rect.pos.x + frame.rect.size.x - 16.f : frame.rect.pos.x + frame.rect.size.x);
+				for (int i = 0; i < n; i++) {
 					EPort port;
-					port.vpId = vp->id;
-					port.pw = pw;
+					port.vpId = valid[i].vp->id;
+					port.pw = valid[i].pw;
 					port.isInput = isInput;
-					port.name = vp->name;
-					port.moduleId = vp->moduleId;
-					port.portId = vp->portId;
-					float y;
-					if (n <= 1)
-						y = (top + bottom) * 0.5f;
-					else
-						y = top + (bottom - top) * ((float) i / (float) (n - 1));
-					port.pos = math::Vec(isInput ? frame.rect.pos.x : frame.rect.pos.x + frame.rect.size.x, y);
+					port.name = valid[i].vp->name;
+					port.moduleId = valid[i].vp->moduleId;
+					port.portId = valid[i].vp->portId;
+					port.maxLabelW = collapsed ? (isInput ? leftAvail : rightAvail) : 0.f;
+					float y = (n == 1) ? (top + bottom) * 0.5f : top + (bottom - top) * ((float) i / (float) (n - 1));
+					port.pos = math::Vec(x, y);
 					frame.ports.push_back(port);
 					m.jackPositions[port.vpId] = port.pos;
 				}
 			};
 			layoutSide(true);
 			layoutSide(false);
-			frames.push_back(frame);
+			built[id] = frame;
 		}
 
-		// Sort outer (lower depth) first for drawing and hit priority on inner last
-		std::sort(frames.begin(), frames.end(), [](const EFrame& a, const EFrame& b) {
+		// Sort outer first for drawing and hit priority on inner last
+		std::vector<EFrame> ordered;
+		ordered.reserve(built.size());
+		for (auto& pair : built)
+			ordered.push_back(pair.second);
+		std::sort(ordered.begin(), ordered.end(), [](const EFrame& a, const EFrame& b) {
 			if (a.depth != b.depth)
 				return a.depth < b.depth;
 			return a.id < b.id;
 		});
+		frames = ordered;
 	}
 
 	EPort* findJack(math::Vec pos, float radius = 11.f) {
@@ -304,8 +420,13 @@ struct SubpatchOverlay : widget::Widget {
 
 	EFrame* findHeader(math::Vec pos) {
 		for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-			if (it->header.contains(pos))
+			if (it->proxy) {
+				if (it->rect.contains(pos))
+					return &*it;
+			}
+			else if (it->header.contains(pos)) {
 				return &*it;
+			}
 		}
 		return NULL;
 	}
@@ -336,64 +457,90 @@ struct SubpatchOverlay : widget::Widget {
 			nvgSave(vg);
 			nvgGlobalAlpha(vg, frame.dimmed ? 0.35f : 1.f);
 
-			// Frame body
-			nvgBeginPath(vg);
-			nvgRoundedRect(vg, RECT_ARGS(frame.rect), 9.f);
-			nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
-			nvgFill(vg);
-			nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
-			nvgStrokeColor(vg, color::alpha(c, selected ? 0.95f : 0.65f));
-			nvgStroke(vg);
+			if (frame.proxy) {
+				// Collapsed proxy panel (3U)
+				math::Rect r = frame.rect;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, RECT_ARGS(r), 6.f);
+				nvgFillColor(vg, p.bg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
+				nvgStrokeColor(vg, selected ? c : color::alpha(c, 0.75f));
+				nvgStroke(vg);
 
-			// Header
-			nvgBeginPath(vg);
-			nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 8.f);
-			nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
-			nvgFill(vg);
-			nvgBeginPath(vg);
-			nvgRect(vg, frame.header.pos.x, frame.header.pos.y + frame.header.size.y - 8.f, frame.header.size.x, 8.f);
-			nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
-			nvgFill(vg);
+				// Top color strip
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, 4.f, 2.f);
+				nvgFillColor(vg, c);
+				nvgFill(vg);
 
-			// Color dot
-			nvgBeginPath(vg);
-			nvgCircle(vg, frame.header.pos.x + 15.f, frame.header.pos.y + frame.header.size.y * 0.5f, 4.5f);
-			nvgFillColor(vg, c);
-			nvgFill(vg);
+				// Header background
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y, 6.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgRect(vg, frame.header.pos.x, frame.header.pos.y + frame.header.size.y - 8.f, frame.header.size.x, 8.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, r.pos.x, frame.header.pos.y + frame.header.size.y + 0.5f);
+				nvgLineTo(vg, r.pos.x + r.size.x, frame.header.pos.y + frame.header.size.y + 0.5f);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, p.border);
+				nvgStroke(vg);
 
-			// Folder icon
-			ui::drawIcon(vg, "folder-open", math::Vec(frame.header.pos.x + 24.f, frame.header.pos.y + 7.f), 14.f, color::alpha(p.text, 0.85f));
-
-			// Name
-			float nameMax = std::max(20.f, frame.header.size.x - 78.f);
-			std::string name = frame.info.name;
-			ensureOverlayFonts(vg);
-			int font = gOverlayFontSemiBold >= 0 ? gOverlayFontSemiBold : gOverlayFontRegular;
-			if (font >= 0) {
-				nvgFontFaceId(vg, font);
-				nvgFontSize(vg, 12.f);
-				if (nvgTextBounds(vg, 0.f, 0.f, name.c_str(), NULL, NULL) > nameMax) {
-					while (!name.empty() && nvgTextBounds(vg, 0.f, 0.f, (name + "…").c_str(), NULL, NULL) > nameMax) {
-						unsigned char ch = (unsigned char) name.back();
-						name.pop_back();
-						if ((ch & 0xC0) == 0x80) {
-							while (!name.empty() && ((unsigned char) name.back() & 0xC0) == 0x80)
-								name.pop_back();
-						}
-					}
-					name += "…";
-				}
+				// Color dot, icon, name, count
+				nvgBeginPath(vg);
+				nvgCircle(vg, r.pos.x + 16.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 4.5f);
+				nvgFillColor(vg, c);
+				nvgFill(vg);
+				ui::drawIcon(vg, "folder-open", math::Vec(r.pos.x + 26.f, r.pos.y + kProxyHeaderH * 0.5f - 6.f), 14.f, color::alpha(p.text, 0.85f));
+				float nameMax = std::max(16.f, r.size.x - 112.f);
+				std::string name = overlayEllipsize(vg, frame.info.name, 12.f, true, nameMax);
+				overlayText(vg, name, r.pos.x + 46.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 12.f, true, p.text);
+				std::string count = string::f("%d", frame.moduleCount);
+				overlayText(vg, count, r.pos.x + r.size.x - 34.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				ui::drawIcon(vg, "chevron-right", math::Vec(frame.collapseRect.pos.x + 3.f, frame.collapseRect.pos.y + 3.f), 14.f, p.muted);
 			}
-			overlayText(vg, name, frame.header.pos.x + 44.f, frame.header.pos.y + frame.header.size.y * 0.5f, 12.f, true, p.text);
+			else {
+				// Expanded group frame
+				math::Rect r = frame.rect;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, RECT_ARGS(r), 9.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
+				nvgFill(vg);
+				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
+				nvgStrokeColor(vg, color::alpha(c, selected ? 0.95f : 0.65f));
+				nvgStroke(vg);
 
-			// Module count
-			std::string count = string::f("%d", frame.moduleCount);
-			overlayText(vg, count, frame.header.pos.x + frame.header.size.x - 12.f, frame.header.pos.y + frame.header.size.y * 0.5f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				// Header
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 8.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgRect(vg, frame.header.pos.x, frame.header.pos.y + frame.header.size.y - 8.f, frame.header.size.x, 8.f);
+				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
+				nvgFill(vg);
+
+				nvgBeginPath(vg);
+				nvgCircle(vg, frame.header.pos.x + 15.f, frame.header.pos.y + frame.header.size.y * 0.5f, 4.5f);
+				nvgFillColor(vg, c);
+				nvgFill(vg);
+				ui::drawIcon(vg, "folder-open", math::Vec(frame.header.pos.x + 24.f, frame.header.pos.y + 7.f), 14.f, color::alpha(p.text, 0.85f));
+				float nameMax = std::max(20.f, frame.header.size.x - 112.f);
+				std::string name = overlayEllipsize(vg, frame.info.name, 12.f, true, nameMax);
+				overlayText(vg, name, frame.header.pos.x + 44.f, frame.header.pos.y + frame.header.size.y * 0.5f, 12.f, true, p.text);
+				std::string count = string::f("%d", frame.moduleCount);
+				overlayText(vg, count, frame.header.pos.x + frame.header.size.x - 34.f, frame.header.pos.y + frame.header.size.y * 0.5f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				ui::drawIcon(vg, "chevron-down", math::Vec(frame.collapseRect.pos.x + 3.f, frame.collapseRect.pos.y + 3.f), 14.f, p.muted);
+			}
 
 			// Virtual ports
 			for (const EPort& port : frame.ports) {
 				bool hover = (port.vpId == hoveredJack);
-				if (hover && port.pw) {
+				if (hover && port.pw && !frame.proxy) {
 					math::Vec target = targetPortPos(port.pw);
 					nvgBeginPath(vg);
 					nvgMoveTo(vg, port.pos.x, port.pos.y);
@@ -414,22 +561,23 @@ struct SubpatchOverlay : widget::Widget {
 				nvgFillColor(vg, port.isInput ? p.muted : c);
 				nvgFill(vg);
 
-				// Label
 				float labelX = port.isInput ? port.pos.x + 11.f : port.pos.x - 11.f;
 				int align = port.isInput ? (NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) : (NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
-				// Draw label with a subtle background for readability over rack modules
+				std::string label = port.name;
+				if (frame.proxy && port.maxLabelW > 0.f)
+					label = overlayEllipsize(vg, label, 9.5f, false, port.maxLabelW);
 				ensureOverlayFonts(vg);
 				if (gOverlayFontRegular >= 0) {
 					nvgFontFaceId(vg, gOverlayFontRegular);
 					nvgFontSize(vg, 9.5f);
-					float tw = nvgTextBounds(vg, 0.f, 0.f, port.name.c_str(), NULL, NULL);
+					float tw = nvgTextBounds(vg, 0.f, 0.f, label.c_str(), NULL, NULL);
 					float bx = port.isInput ? labelX - 3.f : labelX - tw - 3.f;
 					nvgBeginPath(vg);
 					nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
-					nvgFillColor(vg, color::alpha(p.bg, 0.82f));
+					nvgFillColor(vg, color::alpha(frame.proxy ? p.bg : p.bg, 0.82f));
 					nvgFill(vg);
 				}
-				overlayText(vg, port.name, labelX, port.pos.y, 9.5f, false, color::alpha(p.text, 0.92f), align);
+				overlayText(vg, label, labelX, port.pos.y, 9.5f, false, color::alpha(p.text, 0.92f), align);
 			}
 			nvgRestore(vg);
 		}
@@ -572,6 +720,10 @@ struct SubpatchOverlay : widget::Widget {
 			subpatch::navigateTo(mm, id, true);
 			subpatchNotifyFocusChanged();
 		}));
+		bool collapsed = frame->info.collapsed;
+		menu->addChild(createMenuItem(collapsed ? string::translate("Subpatch.expand") : string::translate("Subpatch.collapse"), "", [id, collapsed]() {
+			subpatch::setSubpatchCollapsedAction(id, !collapsed);
+		}));
 		menu->addChild(createMenuItem(string::translate("Subpatch.rename"), "", [id]() {
 			auto it = subpatch::get().subpatches.find(id);
 			if (it == subpatch::get().subpatches.end())
@@ -658,6 +810,10 @@ struct SubpatchOverlay : widget::Widget {
 			if (EFrame* frame = findHeader(pos)) {
 				e.consume(this);
 				subpatch::Manager& m = subpatch::get();
+				if (frame->collapseRect.contains(pos)) {
+					subpatch::setSubpatchCollapsedAction(frame->id, !frame->info.collapsed);
+					return;
+				}
 				rack->deselectAll();
 				m.selectedSubpatches.clear();
 				subpatch::selectSubpatch(m, frame->id, true);

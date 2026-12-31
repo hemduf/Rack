@@ -156,6 +156,28 @@ bool isModuleInSubtree(Manager& m, int64_t moduleId, int64_t subpatchId) {
 }
 
 
+bool isSubpatchForceExpanded(Manager& m, int64_t subpatchId) {
+	if (subpatchId == 0 || m.focus == 0 || !m.subpatches.count(m.focus))
+		return false;
+	return subpatchId == m.focus || isSubpatchInSubtree(m, m.focus, subpatchId);
+}
+
+
+bool isModuleHiddenInRack(Manager& m, int64_t moduleId) {
+	int64_t cur = moduleParent(m, moduleId);
+	int guard = 0;
+	while (cur != 0 && guard++ < 1000) {
+		auto it = m.subpatches.find(cur);
+		if (it == m.subpatches.end())
+			break;
+		if (it->second.collapsed && !isSubpatchForceExpanded(m, cur))
+			return true;
+		cur = it->second.parent;
+	}
+	return false;
+}
+
+
 std::vector<int64_t> childModules(Manager& m, int64_t parentId) {
 	std::vector<int64_t> out;
 	std::set<int64_t> seen;

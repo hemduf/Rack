@@ -68,7 +68,9 @@ NVGcolor nextColor(Manager& m);
 
 int64_t moduleParent(Manager& m, int64_t moduleId);
 bool isSubpatchInSubtree(Manager& m, int64_t subId, int64_t ancestorId);
+bool isSubpatchForceExpanded(Manager& m, int64_t subpatchId);
 bool isModuleInSubtree(Manager& m, int64_t moduleId, int64_t subpatchId);
+bool isModuleHiddenInRack(Manager& m, int64_t moduleId);
 std::vector<int64_t> childModules(Manager& m, int64_t parentId);
 std::vector<int64_t> childSubpatches(Manager& m, int64_t parentId);
 std::vector<int64_t> subtreeModules(Manager& m, int64_t subpatchId);
