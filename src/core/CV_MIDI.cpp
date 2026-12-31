@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -189,6 +190,89 @@ struct CV_MIDIWidget : ModuleWidget {
 		));
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawCVMidiMini(NVGcontext* vg, float w, float h, CV_MIDI* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	std::string devName = m->midiOutput.device ? m->midiOutput.device->getName() : "";
+	bool connected = !devName.empty();
+	if (!connected)
+		devName = "NO DEVICE";
+	int channels = m->midiOutput.channels;
+	std::string title = channels > 1 ? string::f("POLY %d", channels) : "MONO";
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, title, p.cyan,
+		connected ? p.green : lcdTextDim(), connected, devName, connected ? lcdTextBright() : lcdTextDim());
+
+	const float wheelH = 72.f;
+	const float transportH = 30.f;
+	const float gap = 6.f;
+	float gridY = topH + gap;
+	float transportY = h - transportH;
+	float wheelY = transportY - gap - wheelH;
+	float gridH = std::max(40.f, wheelY - gap - gridY);
+
+	ChannelCell cells[16];
+	for (int c = 0; c < 16; c++) {
+		bool enabled = c < channels;
+		cells[c].enabled = enabled;
+		cells[c].gate = enabled && m->midiOutput.gates[c];
+		cells[c].note = m->midiOutput.notes[c];
+		cells[c].velocity = enabled ? m->midiOutput.vels[c] / 127.f : 0.f;
+	}
+	drawChannelGrid(vg, 0.f, gridY, w, gridH, cells, 16, p.green, p.cyan);
+
+	lcdPanel(vg, 0.f, wheelY, w, wheelH, 3.f);
+	float rowX = 7.f;
+	float rowW = w - 14.f;
+	float pw = math::clamp((m->midiOutput.pw - 8192.f) / 8192.f, -1.f, 1.f);
+	float mod = m->midiOutput.ccs[1] >= 0 ? m->midiOutput.ccs[1] / 127.f : 0.f;
+	float vol = m->midiOutput.ccs[7] >= 0 ? m->midiOutput.ccs[7] / 127.f : 0.f;
+	float pan = m->midiOutput.ccs[10] >= 0 ? math::clamp((m->midiOutput.ccs[10] - 64.f) / 63.f, -1.f, 1.f) : 0.f;
+	drawWheelRow(vg, rowX, wheelY + 13.f, rowW, "PW", pw, true, p.blue, fmtSigned(pw));
+	drawWheelRow(vg, rowX, wheelY + 29.f, rowW, "MOD", mod, false, p.purple, string::f("%.2f", mod));
+	drawWheelRow(vg, rowX, wheelY + 45.f, rowW, "VOL", vol, false, p.cyan, string::f("%.2f", vol));
+	drawWheelRow(vg, rowX, wheelY + 61.f, rowW, "PAN", pan, true, p.orange, fmtSigned(pan));
+
+	lcdPanel(vg, 0.f, transportY, w, transportH, 3.f);
+	struct LedItem {
+		const char* label;
+		bool on;
+		NVGcolor color;
+	};
+	LedItem items[4] = {
+		{"CLK", m->midiOutput.clk, p.yellow},
+		{"STA", m->midiOutput.start, p.green},
+		{"STO", m->midiOutput.stop, p.red},
+		{"CON", m->midiOutput.cont, p.blue},
+	};
+	float step = w / 4.f;
+	for (int i = 0; i < 4; i++)
+		drawTransportLed(vg, step * (i + 0.5f), transportY + 10.f, items[i].label, items[i].on, items[i].color);
+
+	nvgRestore(vg);
+}
+
+
+static void cvMidiMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawCVMidiMini(vg, w, h, static_cast<CV_MIDI*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerCVMIDINodalView() {
+	static const int size[2] = {8, 8};
+	nodal::registerView("CV-MIDI", size, nodal::cvMidiMiniView);
+}
 
 
 Model* modelCV_MIDI = createModel<CV_MIDI, CV_MIDIWidget>("CV-MIDI");

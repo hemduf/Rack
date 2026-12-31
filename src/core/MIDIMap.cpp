@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -507,6 +508,150 @@ struct MIDIMapWidget : ModuleWidget {
 		menu->addChild(createBoolPtrMenuItem("Smooth CC", "", &module->smooth));
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawMidiMapMini(NVGcontext* vg, float w, float h, MIDIMap* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	int mapped = 0;
+	for (int id = 0; id < m->mapLen; id++) {
+		if (m->ccs[id] >= 0 && m->paramHandles[id].moduleId >= 0)
+			mapped++;
+	}
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, "MIDI MAP", p.yellow,
+		mapped > 0 ? p.yellow : lcdTextDim(), mapped > 0,
+		mapped > 0 ? string::f("%d MAPPED", mapped) : "EMPTY", mapped > 0 ? p.yellow : lcdTextDim());
+
+	const float rowH = 44.f;
+	float listY = topH + 6.f;
+	float avail = h - listY - 4.f;
+	int rows = (int) std::floor(avail / rowH);
+	if (rows < 1)
+		rows = 1;
+	bool overflow = m->mapLen > rows;
+	if (overflow && rows > 1)
+		rows--;
+	float listH = rows * rowH;
+	lcdPanel(vg, 0.f, listY, w, listH, 3.f);
+
+	for (int id = 0; id < rows; id++) {
+		float ry = listY + id * rowH;
+		bool learn = m->learningId == id;
+		bool hasCc = m->ccs[id] >= 0;
+		ParamHandle& ph = m->paramHandles[id];
+		bool hasParam = ph.moduleId >= 0;
+		if (id > 0) {
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, 6.f, ry + 0.5f);
+			nvgLineTo(vg, w - 6.f, ry + 0.5f);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.06f));
+			nvgStroke(vg);
+		}
+		if (learn)
+			rect(vg, 3.f, ry + 2.f, w - 6.f, rowH - 4.f, 2.f, alpha(p.yellow, 0.10f), alpha(p.yellow, 0.65f), 1.f);
+
+		// CC badge
+		float badgeX = 7.f;
+		float badgeY = ry + 7.f;
+		float badgeW = 52.f;
+		float badgeH = rowH - 14.f;
+		rect(vg, badgeX, badgeY, badgeW, badgeH, 2.f, nvgRGBAf(1.f, 1.f, 1.f, 0.06f), nvgRGBAf(1.f, 1.f, 1.f, 0.08f), 1.f);
+		std::string ccText;
+		if (hasCc)
+			ccText = string::f("CC %d", m->ccs[id]);
+		else if (learn && !m->learnedCc)
+			ccText = "CC ??";
+		else
+			ccText = "CC --";
+		NVGcolor ccColor = hasCc ? p.yellow : (learn ? p.yellow : lcdTextDim());
+		text(vg, ccText, badgeX + badgeW * 0.5f, badgeY + badgeH * 0.5f + 0.5f, 11.f, ccColor,
+			NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, true);
+
+		// Parameter name and value
+		std::string paramName;
+		std::string valueText;
+		float paramValue = 0.f;
+		if (hasParam && APP && APP->scene && APP->scene->rack) {
+			app::ModuleWidget* mw = APP->scene->rack->getModule(ph.moduleId);
+			if (mw && mw->module && ph.paramId >= 0 && ph.paramId < (int) mw->module->paramQuantities.size()) {
+				engine::ParamQuantity* pq = mw->module->paramQuantities[ph.paramId];
+				if (pq) {
+					std::string modelName = mw->model ? mw->model->name : "";
+					paramName = pq->name;
+					if (!modelName.empty())
+						paramName += " (" + modelName + ")";
+					paramValue = math::clamp(pq->getScaledValue(), 0.f, 1.f);
+					valueText = pq->getDisplayValueString() + pq->getUnit();
+				}
+			}
+		}
+
+		float textX = badgeX + badgeW + 7.f;
+		float textW = w - textX - 8.f;
+		if (learn && !m->learnedParam) {
+			text(vg, ellipsize(vg, "Learn: move CC / touch param", 9.f, textW), textX, ry + 15.f, 9.f, p.yellow,
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		}
+		else if (hasParam && !paramName.empty()) {
+			std::string val = ellipsize(vg, valueText, 8.5f, textW * 0.42f, true);
+			float valW = val.empty() ? 0.f : measure(vg, val, 8.5f, true) + 6.f;
+			text(vg, ellipsize(vg, paramName, 9.5f, textW - valW), textX, ry + 15.f, 9.5f, lcdTextBright(),
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			if (!val.empty())
+				text(vg, val, w - 8.f, ry + 15.f, 8.5f, lcdTextDim(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, true);
+		}
+		else if (learn) {
+			text(vg, ellipsize(vg, "Waiting for mapping...", 9.f, textW), textX, ry + 15.f, 9.f, p.yellow,
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		}
+		else {
+			text(vg, "Unmapped", textX, ry + 15.f, 9.5f, lcdTextDim(),
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		}
+
+		// Value bar
+		float barY = ry + rowH - 14.f;
+		NVGcolor barColor = learn ? p.yellow : (hasParam ? p.yellow : alpha(lcdTextDim(), 0.35f));
+		bar(vg, textX, barY, textW, 5.f, hasParam ? paramValue : 0.f, barColor, nvgRGBAf(1.f, 1.f, 1.f, 0.09f));
+
+		// Activity LED from incoming CC value
+		bool active = false;
+		if (hasCc) {
+			int8_t cv = m->values[m->ccs[id]];
+			active = cv >= 0 && (learn || cv != 0);
+		}
+		ledDot(vg, w - 12.f, ry + 10.f, 2.2f, p.yellow, active || learn);
+	}
+
+	if (overflow) {
+		text(vg, string::f("+%d more", m->mapLen - rows), w - 7.f, listY + listH + 9.f, 7.5f, lcdTextDim(),
+			NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, true);
+	}
+
+	nvgRestore(vg);
+}
+
+
+static void midiMapMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawMidiMapMini(vg, w, h, static_cast<MIDIMap*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerMIDIMapNodalView() {
+	static const int size[2] = {8, 7};
+	nodal::registerView("MIDI-Map", size, nodal::midiMapMiniView);
+}
 
 
 Model* modelMIDIMap = createModel<MIDIMap, MIDIMapWidget>("MIDI-Map");

@@ -4,6 +4,7 @@
 #include <condition_variable>
 
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 #include <audio.hpp>
 #include <context.hpp>
 
@@ -617,6 +618,183 @@ struct AudioWidget : ModuleWidget {
 		menu->addChild(createBoolPtrMenuItem("DC blocker", "", &module->dcFilterEnabled));
 	}
 };
+
+
+
+namespace nodal {
+
+
+static void drawAudio2Mini(NVGcontext* vg, float w, float h, Audio<2, 2>* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	audio::Device* dev = m->port.getDevice();
+	std::string devName = dev ? dev->getName() : "";
+	if (devName.empty())
+		devName = m->port.getDriverName();
+	if (devName.empty())
+		devName = "NO DEVICE";
+	bool master = m->port.isMaster();
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH,
+		master ? "MASTER" : "SLAVE", master ? p.green : lcdTextDim(),
+		master ? p.green : lcdTextDim(), master,
+		devName, devName == "NO DEVICE" ? lcdTextDim() : lcdTextBright());
+
+	const float vuY = topH + 6.f;
+	const float bottomH = 44.f;
+	const float vuH = std::max(40.f, h - vuY - bottomH - 6.f);
+	lcdPanel(vg, 0.f, vuY, w, vuH, 3.f);
+
+	static const char* segLabels[6] = {"0", "-3", "-6", "-12", "-24", "-36"};
+	float colW = (w - 10.f) * 0.5f;
+	for (int ch = 0; ch < 2; ch++) {
+		float cx = 5.f + ch * colW;
+		text(vg, ch == 0 ? "L" : "R", cx + 7.f, vuY + 11.f, 9.f, p.cyan, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		float segTop = vuY + 20.f;
+		float segH = (vuH - 26.f) / 6.f;
+		float barX = cx + 15.f;
+		float barW = std::max(8.f, colW - 42.f);
+		for (int i = 0; i < 6; i++) {
+			float b = math::clamp(m->lights[Audio<2, 2>::VU_LIGHTS + ch * 6 + i].getBrightness(), 0.f, 1.f);
+			NVGcolor c = (i == 0) ? p.red : (i == 1) ? p.yellow : p.green;
+			float sy = segTop + i * segH;
+			rect(vg, barX, sy + 1.f, barW, std::max(2.f, segH - 2.5f), 1.5f, alpha(c, 0.10f + 0.90f * b));
+			text(vg, segLabels[i], cx + colW - 5.f, sy + segH * 0.5f, 7.f, lcdTextDim(),
+				NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, true);
+		}
+	}
+
+	const float by = vuY + vuH + 6.f;
+	lcdPanel(vg, 0.f, by, w, std::max(20.f, h - by), 3.f);
+	float row1 = by + 14.f;
+	text(vg, "LEVEL", 8.f, row1, 8.f, lcdTextDim(), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+	float level = math::clamp(m->params[Audio<2, 2>::LEVEL_PARAM].getValue() / 2.f, 0.f, 1.f);
+	bar(vg, 44.f, row1 - 3.f, std::max(10.f, w - 44.f - 44.f), 6.f, level, p.cyan, nvgRGBAf(1.f, 1.f, 1.f, 0.10f));
+	std::string lvlText = "0.0 dB";
+	if (!m->paramQuantities.empty() && m->paramQuantities[Audio<2, 2>::LEVEL_PARAM]) {
+		engine::ParamQuantity* pq = m->paramQuantities[Audio<2, 2>::LEVEL_PARAM];
+		lvlText = pq->getDisplayValueString() + pq->getUnit();
+	}
+	text(vg, ellipsize(vg, lvlText, 8.f, 40.f, true), w - 7.f, row1, 8.f, lcdTextBright(),
+		NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, true);
+
+	float row2 = by + 32.f;
+	text(vg, "DC BLOCK", 8.f, row2, 8.f, lcdTextDim(), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+	bool dc = m->dcFilterEnabled;
+	float cw = chipWidth(vg, dc ? "ON" : "OFF", 8.f);
+	drawChip(vg, w - 7.f - cw, row2 - 7.f, 14.f, dc ? "ON" : "OFF", dc, p.green, 8.f);
+
+	nvgRestore(vg);
+}
+
+
+template <int N>
+static void drawAudioMultiMini(NVGcontext* vg, float w, float h, Audio<N, N>* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	audio::Device* dev = m->port.getDevice();
+	std::string devName = dev ? dev->getName() : "";
+	if (devName.empty())
+		devName = m->port.getDriverName();
+	if (devName.empty())
+		devName = "NO DEVICE";
+	bool master = m->port.isMaster();
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH,
+		master ? "MASTER" : "SLAVE", master ? p.green : lcdTextDim(),
+		master ? p.green : lcdTextDim(), master,
+		devName, devName == "NO DEVICE" ? lcdTextDim() : lcdTextBright());
+
+	const float gap = 6.f;
+	float secH = (h - topH - gap * 3.f) * 0.5f;
+	if (secH < 30.f)
+		secH = std::max(20.f, (h - topH - gap * 3.f) * 0.5f);
+
+	for (int sec = 0; sec < 2; sec++) {
+		// sec 0: module outputs, audio from device inputs into Rack
+		// sec 1: module inputs, audio from Rack into device outputs
+		bool fromDevice = (sec == 0);
+		float sy = topH + gap + sec * (secH + gap);
+		lcdPanel(vg, 0.f, sy, w, secH, 3.f);
+		text(vg, fromDevice ? "DEVICE \u2192 RACK" : "RACK \u2192 DEVICE", 7.f, sy + 10.f, 8.f, lcdTextDim(),
+			NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+
+		const int baseLight = fromDevice ? Audio<N, N>::OUTPUT_LIGHTS : Audio<N, N>::INPUT_LIGHTS;
+		int activeChannels = 0;
+		for (int i = 0; i < N; i++) {
+			int pair = i / 2;
+			if (m->lights[baseLight + pair * 2].getBrightness() > 0.05f)
+				activeChannels++;
+		}
+		text(vg, string::f("%d/%d", activeChannels, N), w - 7.f, sy + 10.f, 8.f,
+			activeChannels > 0 ? p.green : lcdTextDim(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, true);
+
+		float rowsTop = sy + 18.f;
+		float rowsH = secH - 22.f;
+		int rows = N / 2;
+		if (rows < 1)
+			rows = 1;
+		float rowH = rowsH / rows;
+		float cellW = (w - 10.f) * 0.5f;
+		for (int i = 0; i < N; i++) {
+			int row = i / 2;
+			int col = i % 2;
+			float cx = 5.f + col * cellW;
+			float cy = rowsTop + row * rowH + rowH * 0.5f;
+			int pair = i / 2;
+			bool active = m->lights[baseLight + pair * 2].getBrightness() > 0.05f;
+			bool clip = m->lights[baseLight + pair * 2 + 1].getBrightness() > 0.05f;
+			float v = fromDevice ? m->outputs[Audio<N, N>::AUDIO_OUTPUTS + i].getVoltage()
+			                     : m->inputs[Audio<N, N>::AUDIO_INPUTS + i].getVoltage();
+			float lvl = math::clamp(std::fabs(v) / 10.f, 0.f, 1.f);
+			NVGcolor lc = clip ? p.red : (active ? p.green : alpha(lcdTextDim(), 0.55f));
+			text(vg, string::f("%d", i + 1), cx + 2.f, cy, std::min(8.f, std::max(6.f, rowH * 0.38f)),
+				active ? lcdTextBright() : lcdTextDim(), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, true);
+			float barX = cx + 17.f;
+			float barW = std::max(6.f, cellW - 17.f - 11.f);
+			float barH = std::min(7.f, std::max(3.f, rowH * 0.34f));
+			bar(vg, barX, cy - barH * 0.5f, barW, barH, lvl, lc, nvgRGBAf(1.f, 1.f, 1.f, 0.09f));
+			ledDot(vg, cx + cellW - 5.f, cy, 2.4f, clip ? p.red : p.green, active || clip);
+		}
+	}
+
+	nvgRestore(vg);
+}
+
+
+static void audio2MiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawAudio2Mini(vg, w, h, static_cast<Audio<2, 2>*>(module));
+}
+
+
+static void audio8MiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawAudioMultiMini<8>(vg, w, h, static_cast<Audio<8, 8>*>(module));
+}
+
+
+static void audio16MiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawAudioMultiMini<16>(vg, w, h, static_cast<Audio<16, 16>*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerAudioNodalViews() {
+	static const int size2[2] = {8, 5};
+	static const int size8[2] = {8, 8};
+	static const int size16[2] = {10, 9};
+	nodal::registerView("AudioInterface2", size2, nodal::audio2MiniView);
+	nodal::registerView("AudioInterface", size8, nodal::audio8MiniView);
+	nodal::registerView("AudioInterface16", size16, nodal::audio16MiniView);
+}
 
 
 Model* modelAudio2 = createModel<Audio<2, 2>, AudioWidget<2, 2>>("AudioInterface2");

@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -238,6 +239,94 @@ struct MIDI_CVWidget : ModuleWidget {
 		// appendMidiMenu(menu, &module->midiInput);
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawMidiCVMini(NVGcontext* vg, float w, float h, MIDI_CV* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	std::string devName = m->midiInput.device ? m->midiInput.device->getName() : "";
+	bool connected = !devName.empty();
+	if (!connected)
+		devName = "NO DEVICE";
+	int channels = m->midiParser.channels;
+	std::string title = channels > 1 ? string::f("POLY %d", channels) : "MONO";
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, title, p.cyan,
+		connected ? p.green : lcdTextDim(), connected, devName, connected ? lcdTextBright() : lcdTextDim());
+
+	const float wheelH = 58.f;
+	const float transportH = 30.f;
+	const float gap = 6.f;
+	float gridY = topH + gap;
+	float transportY = h - transportH;
+	float wheelY = transportY - gap - wheelH;
+	float gridH = std::max(40.f, wheelY - gap - gridY);
+
+	ChannelCell cells[16];
+	for (int c = 0; c < 16; c++) {
+		bool enabled = c < channels;
+		cells[c].enabled = enabled;
+		cells[c].gate = enabled && m->midiParser.gates[c];
+		cells[c].note = m->midiParser.notes[c];
+		cells[c].velocity = enabled ? m->midiParser.velocities[c] / 127.f : 0.f;
+	}
+	drawChannelGrid(vg, 0.f, gridY, w, gridH, cells, 16, p.green, p.cyan);
+
+	lcdPanel(vg, 0.f, wheelY, w, wheelH, 3.f);
+	float rowX = 7.f;
+	float rowW = w - 14.f;
+	float pw = m->midiParser.getPw(0);
+	float mod = m->midiParser.getMod(0);
+	float aft = channels > 0 ? m->midiParser.aftertouches[0] / 127.f : 0.f;
+	drawWheelRow(vg, rowX, wheelY + 13.f, rowW, "PW", pw, true, p.blue, fmtSigned(pw));
+	drawWheelRow(vg, rowX, wheelY + 29.f, rowW, "MOD", mod, false, p.purple, string::f("%.2f", mod));
+	drawWheelRow(vg, rowX, wheelY + 45.f, rowW, "AFT", aft, false, p.cyan, string::f("%.2f", aft));
+
+	lcdPanel(vg, 0.f, transportY, w, transportH, 3.f);
+	bool retrig = false;
+	for (int c = 0; c < channels && c < 16; c++) {
+		if (m->midiParser.retriggerPulses[c].isHigh())
+			retrig = true;
+	}
+	struct LedItem {
+		const char* label;
+		bool on;
+		NVGcolor color;
+	};
+	LedItem items[6] = {
+		{"CLK", m->midiParser.clockPulse.isHigh(), p.yellow},
+		{"DIV", m->midiParser.clockDividerPulse.isHigh(), p.orange},
+		{"STA", m->midiParser.startPulse.isHigh(), p.green},
+		{"STO", m->midiParser.stopPulse.isHigh(), p.red},
+		{"CON", m->midiParser.continuePulse.isHigh(), p.blue},
+		{"RET", retrig, p.cyan},
+	};
+	float step = w / 6.f;
+	for (int i = 0; i < 6; i++)
+		drawTransportLed(vg, step * (i + 0.5f), transportY + 10.f, items[i].label, items[i].on, items[i].color);
+
+	nvgRestore(vg);
+}
+
+
+static void midiCVMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawMidiCVMini(vg, w, h, static_cast<MIDI_CV*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerMIDICVNodalView() {
+	static const int size[2] = {8, 8};
+	nodal::registerView("MIDIToCVInterface", size, nodal::midiCVMiniView);
+}
 
 
 // Use legacy slug for compatibility

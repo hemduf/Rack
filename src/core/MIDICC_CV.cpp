@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -273,6 +274,61 @@ struct MIDICC_CVWidget : ModuleWidget {
 		menu->addChild(createBoolPtrMenuItem("14-bit CC 0-31 / 32-63", "", &module->lsbMode));
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawMidiCCMini(NVGcontext* vg, float w, float h, MIDICC_CV* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	int learned = 0;
+	for (int i = 0; i < 16; i++) {
+		if (m->learnedCcs[i] >= 0)
+			learned++;
+	}
+	std::string right = m->mpeMode ? "MPE" : "CH 1";
+	if (m->lsbMode)
+		right += " · 14-BIT";
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, "CC \u2192 CV", p.cyan,
+		learned > 0 ? p.green : lcdTextDim(), learned > 0, right, m->mpeMode || m->lsbMode ? p.cyan : lcdTextDim());
+
+	MapCell cells[16];
+	for (int id = 0; id < 16; id++) {
+		int cc = m->learnedCcs[id];
+		bool valid = cc >= 0;
+		float v = m->outputs[MIDICC_CV::CC_OUTPUT + id].getVoltage();
+		cells[id].value = valid ? string::f("%d", cc) : "--";
+		cells[id].sub = "CC";
+		cells[id].valueText = fmtVoltage(v) + "V";
+		cells[id].level = math::clamp(v / 10.f, 0.f, 1.f);
+		cells[id].active = cells[id].level > 0.02f;
+		cells[id].learn = m->learningId == id;
+		cells[id].valid = valid;
+	}
+	float gridY = topH + 6.f;
+	drawMapGrid(vg, 0.f, gridY, w, h - gridY - 4.f, cells, 16, p.cyan);
+
+	nvgRestore(vg);
+}
+
+
+static void midiCCMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawMidiCCMini(vg, w, h, static_cast<MIDICC_CV*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerMIDICCNodalView() {
+	static const int size[2] = {7, 7};
+	nodal::registerView("MIDICCToCVInterface", size, nodal::midiCCMiniView);
+}
 
 
 // Use legacy slug for compatibility

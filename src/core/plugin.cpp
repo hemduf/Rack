@@ -18,6 +18,18 @@ void init(rack::Plugin* p) {
 	p->addModel(modelGate_MIDI);
 	p->addModel(modelBlank);
 	p->addModel(modelNotes);
+
+	// Nodal view mini-views for built-in Core modules
+	registerAudioNodalViews();
+	registerMIDICVNodalView();
+	registerMIDICCNodalView();
+	registerMIDIGateNodalView();
+	registerMIDIMapNodalView();
+	registerCVMIDINodalView();
+	registerCVMIDICCNodalView();
+	registerGateMIDINodalView();
+	registerBlankNodalView();
+	registerNotesNodalView();
 }
 
 

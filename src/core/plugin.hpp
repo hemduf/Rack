@@ -1,3 +1,4 @@
+#pragma once
 #include <rack.hpp>
 
 
@@ -17,6 +18,18 @@ extern Model* modelCV_MIDICC;
 extern Model* modelGate_MIDI;
 extern Model* modelBlank;
 extern Model* modelNotes;
+
+
+void registerAudioNodalViews();
+void registerMIDICVNodalView();
+void registerMIDICCNodalView();
+void registerMIDIGateNodalView();
+void registerMIDIMapNodalView();
+void registerCVMIDINodalView();
+void registerCVMIDICCNodalView();
+void registerGateMIDINodalView();
+void registerBlankNodalView();
+void registerNotesNodalView();
 
 
 template <class TChoice>

@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -223,6 +224,59 @@ struct Gate_MIDIWidget : ModuleWidget {
 		));
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawCVMidiGateMini(NVGcontext* vg, float w, float h, Gate_MIDI* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	int learned = 0;
+	for (int i = 0; i < 16; i++) {
+		if (m->learnedNotes[i] >= 0)
+			learned++;
+	}
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, "CV \u2192 GATE", p.green,
+		learned > 0 ? p.green : lcdTextDim(), learned > 0,
+		m->velocityMode ? "VELOCITY" : "GATE", lcdTextDim());
+
+	MapCell cells[16];
+	for (int id = 0; id < 16; id++) {
+		int note = m->learnedNotes[id];
+		bool valid = note >= 0;
+		bool gate = valid && m->midiOutput.lastGates[note];
+		float v = m->inputs[Gate_MIDI::GATE_INPUTS + id].getVoltage();
+		cells[id].value = valid ? noteName(note) : "--";
+		cells[id].valueText = fmtVoltage(v) + "V";
+		cells[id].level = math::clamp(v / 10.f, 0.f, 1.f);
+		cells[id].active = gate;
+		cells[id].learn = m->learningId == id;
+		cells[id].valid = valid;
+	}
+	float gridY = topH + 6.f;
+	drawMapGrid(vg, 0.f, gridY, w, h - gridY - 4.f, cells, 16, p.green);
+
+	nvgRestore(vg);
+}
+
+
+static void cvMidiGateMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawCVMidiGateMini(vg, w, h, static_cast<Gate_MIDI*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerGateMIDINodalView() {
+	static const int size[2] = {7, 7};
+	nodal::registerView("CV-Gate", size, nodal::cvMidiGateMiniView);
+}
 
 
 Model* modelGate_MIDI = createModel<Gate_MIDI, Gate_MIDIWidget>("CV-Gate");

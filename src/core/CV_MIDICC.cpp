@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -170,6 +171,59 @@ struct CV_MIDICCWidget : ModuleWidget {
 		addChild(display);
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawCVMidiCCMini(NVGcontext* vg, float w, float h, CV_MIDICC* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	int learned = 0;
+	for (int i = 0; i < 16; i++) {
+		if (m->learnedCcs[i] >= 0)
+			learned++;
+	}
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, "CV \u2192 CC", p.cyan,
+		learned > 0 ? p.green : lcdTextDim(), learned > 0,
+		learned > 0 ? string::f("%d CC", learned) : "EMPTY", learned > 0 ? p.cyan : lcdTextDim());
+
+	MapCell cells[16];
+	for (int id = 0; id < 16; id++) {
+		int cc = m->learnedCcs[id];
+		bool valid = cc >= 0;
+		float v = m->inputs[CV_MIDICC::CC_INPUTS + id].getVoltage();
+		cells[id].value = valid ? string::f("%d", cc) : "--";
+		cells[id].sub = "CC";
+		cells[id].valueText = fmtVoltage(v) + "V";
+		cells[id].level = math::clamp(v / 10.f, 0.f, 1.f);
+		cells[id].active = cells[id].level > 0.02f;
+		cells[id].learn = m->learningId == id;
+		cells[id].valid = valid;
+	}
+	float gridY = topH + 6.f;
+	drawMapGrid(vg, 0.f, gridY, w, h - gridY - 4.f, cells, 16, p.cyan);
+
+	nvgRestore(vg);
+}
+
+
+static void cvMidiCCMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawCVMidiCCMini(vg, w, h, static_cast<CV_MIDICC*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerCVMIDICCNodalView() {
+	static const int size[2] = {7, 7};
+	nodal::registerView("CV-CC", size, nodal::cvMidiCCMiniView);
+}
 
 
 Model* modelCV_MIDICC = createModel<CV_MIDICC, CV_MIDICCWidget>("CV-CC");

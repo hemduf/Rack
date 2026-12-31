@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -292,6 +293,75 @@ struct MIDI_GateWidget : ModuleWidget {
 		}));
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawMidiGateMini(NVGcontext* vg, float w, float h, MIDI_Gate* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	const float topH = 22.f;
+	int learned = 0;
+	for (int i = 0; i < 16; i++) {
+		if (m->learnedNotes[i] >= 0)
+			learned++;
+	}
+	std::string right;
+	if (m->mpeMode)
+		right = "MPE · ";
+	if (m->velocityMode == MIDI_Gate::VELOCITY_MODE)
+		right += "VEL";
+	else if (m->velocityMode == MIDI_Gate::AFTERTOUCH_MODE)
+		right += "AFT";
+	else
+		right += "FIXED";
+	if (m->trigMode)
+		right += " · TRIG";
+	drawHeaderStrip(vg, 0.f, 0.f, w, topH, "MIDI \u2192 GATE", p.green,
+		learned > 0 ? p.green : lcdTextDim(), learned > 0, right, lcdTextDim());
+
+	MapCell cells[16];
+	for (int id = 0; id < 16; id++) {
+		int note = m->learnedNotes[id];
+		bool valid = note >= 0;
+		bool gate = false;
+		uint8_t vel = 0;
+		for (int c = 0; c < 16; c++) {
+			if (m->gates[id][c]) {
+				gate = true;
+				vel = std::max(vel, m->velocities[id][c]);
+			}
+		}
+		cells[id].value = valid ? noteName(note) : "--";
+		cells[id].valueText = valid ? string::f("%d", (int) vel) : "";
+		cells[id].level = gate ? vel / 127.f : 0.f;
+		cells[id].active = gate;
+		cells[id].learn = m->learningId == id;
+		cells[id].valid = valid;
+	}
+	float gridY = topH + 6.f;
+	drawMapGrid(vg, 0.f, gridY, w, h - gridY - 4.f, cells, 16, p.green);
+
+	nvgRestore(vg);
+}
+
+
+static void midiGateMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawMidiGateMini(vg, w, h, static_cast<MIDI_Gate*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerMIDIGateNodalView() {
+	static const int size[2] = {7, 7};
+	nodal::registerView("MIDITriggerToCVInterface", size, nodal::midiGateMiniView);
+}
 
 
 // Use legacy slug for compatibility

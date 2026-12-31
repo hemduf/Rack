@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 
 
 namespace rack {
@@ -83,6 +84,126 @@ struct NotesWidget : ModuleWidget {
 		addChild(notesDisplay);
 	}
 };
+
+
+namespace nodal {
+
+
+static size_t utf8CodepointLength(unsigned char c) {
+	if (c < 0x80)
+		return 1;
+	if ((c & 0xE0) == 0xC0)
+		return 2;
+	if ((c & 0xF0) == 0xE0)
+		return 3;
+	if ((c & 0xF8) == 0xF0)
+		return 4;
+	return 1;
+}
+
+
+static void drawNotesMini(NVGcontext* vg, float w, float h, NotesModule* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	lcdPanel(vg, 0.f, 0.f, w, h, 3.f);
+
+	const float pad = 8.f;
+	float fs = math::clamp(std::min(w, h) * 0.042f, 10.f, 14.f);
+	float lineH = fs * 1.34f;
+	float maxW = w - pad * 2.f;
+	float charW = measure(vg, "M", fs, true);
+	if (charW < 1.f)
+		charW = fs * 0.55f;
+	int maxChars = std::max(1, (int) std::floor(maxW / charW));
+	int maxLines = std::max(1, (int) std::floor((h - pad * 2.f) / lineH));
+
+	std::string raw = m ? m->text : "";
+	if (raw.empty()) {
+		text(vg, "No notes", w * 0.5f, h * 0.5f, fs, alpha(lcdTextDim(), 0.65f),
+			NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		nvgRestore(vg);
+		return;
+	}
+
+	std::vector<std::string> lines;
+	size_t pos = 0;
+	while (pos <= raw.size() && (int) lines.size() <= maxLines + 1) {
+		size_t nl = raw.find('\n', pos);
+		std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.empty()) {
+			lines.push_back("");
+		}
+		else {
+			int count = 0;
+			std::string chunk;
+			size_t i = 0;
+			while (i < line.size()) {
+				size_t len = std::min(utf8CodepointLength((unsigned char) line[i]), line.size() - i);
+				if (count >= maxChars) {
+					lines.push_back(chunk);
+					chunk.clear();
+					count = 0;
+					if ((int) lines.size() > maxLines + 1)
+						break;
+				}
+				chunk.append(line, i, len);
+				i += len;
+				count++;
+			}
+			if (!chunk.empty())
+				lines.push_back(chunk);
+		}
+		if (nl == std::string::npos)
+			break;
+		pos = nl + 1;
+	}
+
+	bool overflow = (int) lines.size() > maxLines;
+	int drawLines = std::min((int) lines.size(), maxLines);
+	for (int i = 0; i < drawLines; i++) {
+		float y = pad + i * lineH + lineH * 0.5f;
+		std::string s = lines[i];
+		if (overflow && i == drawLines - 1) {
+			int limit = std::max(1, maxChars - 1);
+			if ((int) s.size() > limit)
+				s = s.substr(0, limit);
+			s += "\u2026";
+		}
+		text(vg, s, pad, y, fs, p.yellow, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, true);
+	}
+	if (overflow) {
+		float bx = w - 14.f;
+		float by = h - 12.f;
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, bx, by);
+		nvgLineTo(vg, bx + 8.f, by);
+		nvgLineTo(vg, bx + 4.f, by + 5.f);
+		nvgClosePath(vg);
+		nvgFillColor(vg, p.yellow);
+		nvgFill(vg);
+	}
+
+	nvgRestore(vg);
+}
+
+
+static void notesMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawNotesMini(vg, w, h, static_cast<NotesModule*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerNotesNodalView() {
+	static const int size[2] = {8, 6};
+	nodal::registerView("Notes", size, nodal::notesMiniView);
+}
 
 
 Model* modelNotes = createModel<NotesModule, NotesWidget>("Notes");

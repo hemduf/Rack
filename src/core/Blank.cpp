@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "NodalViews.hpp"
 #include <context.hpp>
 
 
@@ -176,6 +177,61 @@ struct BlankWidget : ModuleWidget {
 		ModuleWidget::step();
 	}
 };
+
+
+namespace nodal {
+
+
+static void drawBlankMini(NVGcontext* vg, float w, float h, BlankModule* m) {
+	nvgSave(vg);
+	nvgIntersectScissor(vg, 0.f, 0.f, w, h);
+	const MiniPalette p = palette();
+
+	rect(vg, 0.f, 0.f, w, h, 3.f, alpha(p.panel, 0.55f), alpha(p.border, 0.55f), 1.f);
+	// Subtle diagonal hatch
+	nvgSave(vg);
+	nvgScissor(vg, 0.f, 0.f, w, h);
+	nvgBeginPath(vg);
+	for (float x = -h; x < w + h; x += 9.f) {
+		nvgMoveTo(vg, x, h);
+		nvgLineTo(vg, x + h, 0.f);
+	}
+	nvgStrokeWidth(vg, 1.f);
+	nvgStrokeColor(vg, alpha(p.muted, 0.10f));
+	nvgStroke(vg);
+	nvgRestore(vg);
+
+	// Panel screws
+	float sr = std::min(4.f, std::min(w, h) * 0.055f);
+	float inset = std::max(6.f, sr * 2.2f);
+	circle(vg, inset, inset, sr, alpha(p.control, 0.9f), alpha(p.border, 0.8f), 1.f);
+	circle(vg, w - inset, inset, sr, alpha(p.control, 0.9f), alpha(p.border, 0.8f), 1.f);
+	circle(vg, inset, h - inset, sr, alpha(p.control, 0.9f), alpha(p.border, 0.8f), 1.f);
+	circle(vg, w - inset, h - inset, sr, alpha(p.control, 0.9f), alpha(p.border, 0.8f), 1.f);
+
+	float fs = math::clamp(std::min(w, h) * 0.15f, 12.f, 22.f);
+	text(vg, "BLANK", w * 0.5f, h * 0.43f, fs, alpha(p.text, 0.62f),
+		NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, true);
+	text(vg, string::f("%d HP", m ? m->width : 10), w * 0.5f, h * 0.43f + fs * 0.95f, 9.5f,
+		alpha(p.muted, 0.9f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, true);
+
+	nvgRestore(vg);
+}
+
+
+static void blankMiniView(NVGcontext* vg, float w, float h, engine::Module* module, void* data) {
+	(void) data;
+	drawBlankMini(vg, w, h, static_cast<BlankModule*>(module));
+}
+
+
+} // namespace nodal
+
+
+void registerBlankNodalView() {
+	static const int size[2] = {5, 3};
+	nodal::registerView("Blank", size, nodal::blankMiniView);
+}
 
 
 Model* modelBlank = createModel<BlankModule, BlankWidget>("Blank");
