@@ -1672,11 +1672,14 @@ struct NodalView : widget::OpaqueWidget {
 	enum DragMode {
 		DRAG_NONE,
 		DRAG_PAN,
+		DRAG_SELECT,
 		DRAG_NODES,
 		DRAG_SUBPATCH,
 		DRAG_CABLE,
 	};
 	DragMode dragMode = DRAG_NONE;
+	math::Vec selectionStartWorld;
+	math::Vec selectionEndWorld;
 	math::Vec mousePos;
 	math::Vec mouseWorld;
 	math::Vec lastCanvasMouseWorld;
@@ -2672,6 +2675,24 @@ struct NodalView : widget::OpaqueWidget {
 			return true;
 		}
 		return false;
+	}
+
+	void updateSelectionFromWorldRect() {
+		RackWidget* rack = APP->scene->rack;
+		subpatch::Manager& sm = subpatch::get();
+		rack->deselectAll();
+		sm.selectedSubpatches.clear();
+		math::Rect selectionBox = math::Rect::fromCorners(selectionStartWorld, selectionEndWorld);
+		if (selectionBox.size.x <= 0.f && selectionBox.size.y <= 0.f)
+			return;
+		for (const NodalNode& node : nodes) {
+			if (selectionBox.intersects(node.rect))
+				rack->select(node.mw, true);
+		}
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			if (sp.collapsed && selectionBox.intersects(sp.rect))
+				subpatch::selectSubpatch(sm, sp.id, true);
+		}
 	}
 
 	void fitRectToCanvas(math::Rect bounds) {
@@ -3756,6 +3777,18 @@ struct NodalView : widget::OpaqueWidget {
 			}
 		}
 
+		// Rubber-band selection rectangle (same style as the Eurorack view)
+		if (dragMode == DRAG_SELECT) {
+			math::Rect selectionBox = math::Rect::fromCorners(selectionStartWorld, selectionEndWorld);
+			nvgBeginPath(vg);
+			nvgRect(vg, RECT_ARGS(selectionBox));
+			nvgFillColor(vg, nvgRGBAf(1.f, 0.f, 0.f, 0.25f));
+			nvgFill(vg);
+			nvgStrokeWidth(vg, 2.f / std::max(0.25f, zoom));
+			nvgStrokeColor(vg, nvgRGBAf(1.f, 0.f, 0.f, 0.5f));
+			nvgStroke(vg);
+		}
+
 		nvgRestore(vg);
 
 		// Inspector child
@@ -3800,8 +3833,13 @@ struct NodalView : widget::OpaqueWidget {
 			pan = e.pos.minus(world.mult(zoom));
 		}
 		else {
-			pan.x -= e.scrollDelta.x * 20.f;
-			pan.y -= e.scrollDelta.y * 20.f;
+			math::Vec scrollDelta = e.scrollDelta;
+#if !defined ARCH_MAC
+			if ((mods & RACK_MOD_MASK) & GLFW_MOD_SHIFT)
+				scrollDelta = scrollDelta.flip();
+#endif
+			pan.x += scrollDelta.x;
+			pan.y += scrollDelta.y;
 		}
 		e.consume(this);
 	}
@@ -3816,6 +3854,14 @@ struct NodalView : widget::OpaqueWidget {
 		RackWidget* rack = APP->scene->rack;
 		subpatch::Manager& sm = subpatch::get();
 
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			e.consume(this);
+			return;
+		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
 			int64_t vpId = 0;
 			bool portIsInput = true;
@@ -3985,7 +4031,7 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragStart(const DragStartEvent& e) override {
-		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE)
 			return;
 		if (mousePos.x >= canvasWidth())
 			return;
@@ -3994,6 +4040,12 @@ struct NodalView : widget::OpaqueWidget {
 		if (dragBeforeSnapshot) {
 			json_decref(dragBeforeSnapshot);
 			dragBeforeSnapshot = NULL;
+		}
+		if (e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			dragMode = DRAG_PAN;
+			panStart = mousePos;
+			panOrigin = pan;
+			return;
 		}
 
 		if (pressedPort) {
@@ -4043,10 +4095,12 @@ struct NodalView : widget::OpaqueWidget {
 			dragBeforeSnapshot = subpatch::snapshot(sm);
 			return;
 		}
-		// Empty canvas: pan
-		dragMode = DRAG_PAN;
-		panStart = mousePos;
-		panOrigin = pan;
+		// Empty canvas: rubber-band selection, like the Eurorack view
+		dragMode = DRAG_SELECT;
+		selectionStartWorld = mouseWorld;
+		selectionEndWorld = mouseWorld;
+		rack->deselectAll();
+		sm.selectedSubpatches.clear();
 	}
 
 	void onDragMove(const DragMoveEvent& e) override {
@@ -4056,6 +4110,11 @@ struct NodalView : widget::OpaqueWidget {
 
 		if (dragMode == DRAG_PAN) {
 			pan = panOrigin.plus(mousePos.minus(panStart));
+			return;
+		}
+		if (dragMode == DRAG_SELECT) {
+			selectionEndWorld = mouseWorld;
+			updateSelectionFromWorldRect();
 			return;
 		}
 		if (dragMode == DRAG_SUBPATCH) {
@@ -4170,10 +4229,14 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
-		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE)
 			return;
 		subpatch::Manager& sm = subpatch::get();
-		if (dragMode == DRAG_CABLE) {
+		if (dragMode == DRAG_SELECT) {
+			selectionEndWorld = mouseWorld;
+			updateSelectionFromWorldRect();
+		}
+		else if (dragMode == DRAG_CABLE) {
 			if (cableDragStarted)
 				finishCableDrag();
 			else
