@@ -1753,7 +1753,10 @@ struct NodalView : widget::OpaqueWidget {
 	bool cableHoverIsPreview = false;
 	int64_t cableOriginVirtualPort = 0;
 	std::vector<PortWidget*> cableOriginTargets;
+	bool cableOriginForceNew = false;
 	int64_t cableHoverVirtualPort = 0;
+	PortWidget* cableLinkTargetPort = NULL;
+	int64_t cableLinkTargetVp = 0;
 
 	ModuleWidget* pressedNode = NULL;
 	float lastNodeClickTime = -INFINITY;
@@ -2876,7 +2879,10 @@ struct NodalView : widget::OpaqueWidget {
 		cableHoverVirtualValid = false;
 		cableOriginVirtualPort = 0;
 		cableOriginTargets.clear();
+		cableOriginForceNew = false;
 		cableHoverVirtualPort = 0;
+		cableLinkTargetPort = NULL;
+		cableLinkTargetVp = 0;
 	}
 
 	void pushCableHistory() {
@@ -2949,6 +2955,9 @@ struct NodalView : widget::OpaqueWidget {
 		else
 			cableMissingType = (port->type == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
 		cableOriginPort = port;
+		cableOriginForceNew = forceNew;
+		cableLinkTargetPort = NULL;
+		cableLinkTargetVp = 0;
 		cableDragStarted = true;
 		cableHoverPort = NULL;
 	}
@@ -2968,21 +2977,14 @@ struct NodalView : widget::OpaqueWidget {
 		bool forceNew = (mods & RACK_MOD_MASK) == RACK_MOD_CTRL;
 		NVGcolor color = rack->getNextCableColor();
 		if (!forceNew) {
-			bool foundColor = false;
 			for (PortWidget* pw : targets) {
 				for (CableWidget* cw : rack->getCompleteCablesOnPort(pw)) {
-					if (!cw)
-						continue;
-					if (!foundColor) {
+					if (cw) {
 						color = cw->color;
-						foundColor = true;
+						break;
 					}
-					history::CableRemove* h = new history::CableRemove;
-					h->setCable(cw);
-					cableHistory->push(h);
-					rack->removeCable(cw);
-					delete cw;
 				}
+				break;
 			}
 		}
 		CableWidget* cw = new CableWidget;
@@ -2992,6 +2994,9 @@ struct NodalView : widget::OpaqueWidget {
 		cableWidget = cw;
 		cableOriginVirtualPort = vpId;
 		cableOriginTargets = targets;
+		cableOriginForceNew = forceNew;
+		cableLinkTargetPort = NULL;
+		cableLinkTargetVp = 0;
 		cableMissingType = (portType == engine::Port::INPUT) ? engine::Port::OUTPUT : engine::Port::INPUT;
 		cableOriginPort = targets.front();
 		cableDragStarted = true;
@@ -3005,6 +3010,37 @@ struct NodalView : widget::OpaqueWidget {
 		}
 		RackWidget* rack = APP->scene->rack;
 		NVGcolor color = cableWidget ? cableWidget->color : rack->getNextCableColor();
+
+		// Same-direction drop: link a physical port to a virtual port target list
+		if (cableLinkTargetPort && cableOriginVirtualPort > 0) {
+			int64_t vpId = cableOriginVirtualPort;
+			int64_t moduleId = cableLinkTargetPort->module ? cableLinkTargetPort->module->id : 0;
+			int portId = cableLinkTargetPort->portId;
+			if (cableWidget) {
+				rack->removeCable(cableWidget);
+				delete cableWidget;
+				cableWidget = NULL;
+			}
+			pushCableHistory();
+			draggingCableReset();
+			if (moduleId != 0)
+				subpatch::addVirtualPortTargetAction(vpId, moduleId, portId);
+			return;
+		}
+		if (cableLinkTargetVp > 0 && cableOriginPort && cableOriginPort->module) {
+			int64_t vpId = cableLinkTargetVp;
+			int64_t moduleId = cableOriginPort->module->id;
+			int portId = cableOriginPort->portId;
+			if (cableWidget) {
+				rack->removeCable(cableWidget);
+				delete cableWidget;
+				cableWidget = NULL;
+			}
+			pushCableHistory();
+			draggingCableReset();
+			subpatch::addVirtualPortTargetAction(vpId, moduleId, portId);
+			return;
+		}
 
 		// Resolve fixed and destination port groups
 		std::vector<PortWidget*> fixedPorts;
@@ -3045,6 +3081,23 @@ struct NodalView : widget::OpaqueWidget {
 			}
 		}
 
+		// Default virtual-port drag moves existing connections; Ctrl drag adds new ones
+		if (cableOriginVirtualPort > 0 && !cableOriginForceNew) {
+			std::vector<CableWidget*> oldCables;
+			for (PortWidget* pw : fixedPorts) {
+				for (CableWidget* cw : rack->getCompleteCablesOnPort(pw)) {
+					if (cw && cw != cableWidget && std::find(oldCables.begin(), oldCables.end(), cw) == oldCables.end())
+						oldCables.push_back(cw);
+				}
+			}
+			for (CableWidget* cw : oldCables) {
+				history::CableRemove* h = new history::CableRemove;
+				h->setCable(cw);
+				cableHistory->push(h);
+				rack->removeCable(cw);
+				delete cw;
+			}
+		}
 		// Remove temporary / grabbed cable widget
 		if (cableWidget) {
 			rack->removeCable(cableWidget);
@@ -3248,6 +3301,27 @@ struct NodalView : widget::OpaqueWidget {
 		nvgStrokeWidth(vg, thickness);
 		nvgStrokeColor(vg, c);
 		nvgStroke(vg);
+	}
+
+	void drawPlugCap(NVGcontext* vg, math::Vec pos, NVGcolor color, float radius) {
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x, pos.y, radius + 2.2f);
+		nvgFillColor(vg, nvgRGBAf(0.06f, 0.07f, 0.09f, 0.92f));
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.1f);
+		nvgStrokeColor(vg, color::alpha(color, 0.55f));
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x, pos.y, radius);
+		nvgFillColor(vg, color);
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.1f);
+		nvgStrokeColor(vg, color::mult(color, 0.55f));
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x - radius * 0.28f, pos.y - radius * 0.28f, radius * 0.28f);
+		nvgFillColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.30f));
+		nvgFill(vg);
 	}
 
 	void drawGenericMiniView(NVGcontext* vg, const NodalNode& node, const NodalPalette& p) {
@@ -3619,6 +3693,32 @@ struct NodalView : widget::OpaqueWidget {
 			nvgRestore(vg);
 		}
 
+		// Internal virtual-port to physical-port cables (always visible)
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			if (sp.collapsed)
+				continue;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, sp.dimmed ? 0.35f : 1.f);
+			for (const NodalSubpatchPort& port : sp.ports) {
+				bool hovered = (port.vpId == hoveredVirtualPort);
+				if (!hovered && cableHoverVirtualValid && cableHoverPort) {
+					for (PortWidget* pw : port.pws) {
+						if (pw == cableHoverPort) {
+							hovered = true;
+							break;
+						}
+					}
+				}
+				for (PortWidget* pw : port.pws) {
+					auto pp = portPositions.find(pw);
+					if (pp == portPositions.end())
+						continue;
+					drawCable(vg, port.pos, pp->second, sp.info.color, hovered ? 5.5f : 4.4f, hovered ? 1.f : 0.9f);
+				}
+			}
+			nvgRestore(vg);
+		}
+
 		// Virtual ports pass (on top of cables and nodes)
 		for (const NodalSubpatch& sp : subpatchNodes) {
 			bool selected = sm.selectedSubpatches.count(sp.id) > 0;
@@ -3635,17 +3735,18 @@ struct NodalView : widget::OpaqueWidget {
 						}
 					}
 				}
-				if (hovered && !sp.collapsed) {
+				bool hasVisibleTarget = false;
+				if (!sp.collapsed) {
+					for (PortWidget* pw : port.pws) {
+						if (portPositions.count(pw))
+							hasVisibleTarget = true;
+					}
+				}
+				if (hasVisibleTarget) {
 					for (PortWidget* pw : port.pws) {
 						auto pp = portPositions.find(pw);
-						if (pp != portPositions.end()) {
-							nvgBeginPath(vg);
-							nvgMoveTo(vg, VEC_ARGS(port.pos));
-							nvgLineTo(vg, VEC_ARGS(pp->second));
-							nvgStrokeWidth(vg, 1.4f);
-							nvgStrokeColor(vg, color::alpha(c, 0.75f));
-							nvgStroke(vg);
-						}
+						if (pp != portPositions.end())
+							drawPlugCap(vg, pp->second, c, hovered ? 6.2f : 5.2f);
 					}
 				}
 				// Label background
@@ -3673,8 +3774,32 @@ struct NodalView : widget::OpaqueWidget {
 				nvgCircle(vg, port.pos.x, port.pos.y, 2.2f);
 				nvgFillColor(vg, port.isInput ? p.muted : c);
 				nvgFill(vg);
+				if (hasVisibleTarget)
+					drawPlugCap(vg, port.pos, c, hovered ? 6.2f : 5.2f);
 			}
 			nvgRestore(vg);
+		}
+
+		// Highlight virtual-port link target during drag
+		if (cableLinkTargetPort) {
+			auto it = portPositions.find(cableLinkTargetPort);
+			if (it != portPositions.end()) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, it->second.x, it->second.y, 11.f);
+				nvgStrokeWidth(vg, 2.5f);
+				nvgStrokeColor(vg, p.accent);
+				nvgStroke(vg);
+			}
+		}
+		else if (cableLinkTargetVp > 0) {
+			auto it = virtualPortPositions.find(cableLinkTargetVp);
+			if (it != virtualPortPositions.end()) {
+				nvgBeginPath(vg);
+				nvgCircle(vg, it->second.x, it->second.y, 12.f);
+				nvgStrokeWidth(vg, 2.5f);
+				nvgStrokeColor(vg, p.accent);
+				nvgStroke(vg);
+			}
 		}
 
 		nvgRestore(vg);
@@ -4038,6 +4163,38 @@ struct NodalView : widget::OpaqueWidget {
 					hovered = portAtWorld(mouseWorld, NULL, &hoveredVp);
 					hoveredVirtual = hoveredVp > 0;
 				}
+				// Same-direction drag = add target to a virtual port
+				cableLinkTargetPort = NULL;
+				cableLinkTargetVp = 0;
+				subpatch::Manager& sm = subpatch::get();
+				engine::Port::Type originType = cableOriginPort ? cableOriginPort->type : cableMissingType;
+				if (cableOriginVirtualPort > 0) {
+					subpatch::VirtualPort* ovp = subpatch::findVirtualPortById(sm, cableOriginVirtualPort);
+					if (hovered && hoveredVp == 0 && hovered->module && ovp && hovered->type == originType
+					    && subpatch::isModuleInSubtree(sm, hovered->module->id, ovp->subpatchId)
+					    && !subpatch::virtualPortContains(*ovp, hovered->module->id, hovered->portId)) {
+						cableLinkTargetPort = hovered;
+					}
+				}
+				else if (hovered && hoveredVp > 0 && cableOriginPort && cableOriginPort->module) {
+					subpatch::VirtualPort* vp = subpatch::findVirtualPortById(sm, hoveredVp);
+					if (vp && (vp->isInput ? engine::Port::INPUT : engine::Port::OUTPUT) == originType
+					    && subpatch::isModuleInSubtree(sm, cableOriginPort->module->id, vp->subpatchId)
+					    && !subpatch::virtualPortContains(*vp, cableOriginPort->module->id, cableOriginPort->portId)) {
+						cableLinkTargetVp = hoveredVp;
+					}
+				}
+				if (cableLinkTargetPort || cableLinkTargetVp > 0) {
+					cableHoverPort = NULL;
+					cableHoverIsPreview = false;
+					cableHoverVirtualValid = false;
+					cableHoverVirtualPort = 0;
+					if (cableWidget)
+						cableWidget->visible = false;
+					return;
+				}
+				if (cableWidget)
+					cableWidget->visible = true;
 				if (hovered && hovered->type != cableMissingType) {
 					hovered = NULL;
 					hoveredPreview = false;

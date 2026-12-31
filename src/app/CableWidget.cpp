@@ -117,7 +117,7 @@ void PlugWidget::step() {
 
 	if (internal->cableWidget) {
 		PortWidget* port = internal->cableWidget->getPort(internal->type);
-		visible = !cableEndpointHidden(internal->cableWidget, port);
+		visible = internal->cableWidget->visible && !cableEndpointHidden(internal->cableWidget, port);
 	}
 
 	Widget::step();
@@ -344,6 +344,8 @@ void CableWidget::draw(const DrawArgs& args) {
 
 
 void CableWidget::drawLayer(const DrawArgs& args, int layer) {
+	if (!visible)
+		return;
 	// Hide cables whose endpoints are inside collapsed subpatches
 	if (cableEndpointHidden(this, outputPort) || cableEndpointHidden(this, inputPort))
 		return;
