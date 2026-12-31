@@ -205,6 +205,10 @@ struct SubpatchOverlay : widget::Widget {
 	}
 
 	~SubpatchOverlay() {
+		draggingHeader = 0;
+		pressedHeader = 0;
+		headerMoved = false;
+		dragStartPositions.clear();
 		cancelJackDrag();
 		if (pendingHistory) {
 			delete pendingHistory;
@@ -528,6 +532,62 @@ struct SubpatchOverlay : widget::Widget {
 		action->push(h);
 	}
 
+	void drawInternalCable(NVGcontext* vg, math::Vec a, math::Vec b, NVGcolor color, float thickness, float alpha) {
+		math::Vec slump = a.plus(b).div(2.f);
+		slump.y += (1.f - settings::cableTension) * (150.f + a.minus(b).norm());
+		NVGcolor outline = color::mult(color, 0.78f);
+		outline.a = alpha * 0.95f;
+		NVGcolor inner = color::mult(color, 0.98f);
+		inner.a = alpha;
+		nvgLineCap(vg, NVG_ROUND);
+		nvgLineJoin(vg, NVG_ROUND);
+		// Shadow
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, VEC_ARGS(a.plus(math::Vec(0.f, 4.f))));
+		nvgQuadTo(vg, VEC_ARGS(slump.plus(math::Vec(0.f, 6.f))), VEC_ARGS(b.plus(math::Vec(0.f, 4.f))));
+		nvgStrokeWidth(vg, thickness + 2.f);
+		nvgStrokeColor(vg, nvgRGBAf(0.f, 0.f, 0.f, 0.24f * alpha));
+		nvgStroke(vg);
+		// Cable outline
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, VEC_ARGS(a));
+		nvgQuadTo(vg, VEC_ARGS(slump), VEC_ARGS(b));
+		nvgStrokeWidth(vg, thickness);
+		nvgStrokeColor(vg, outline);
+		nvgStroke(vg);
+		// Cable body
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, VEC_ARGS(a));
+		nvgQuadTo(vg, VEC_ARGS(slump), VEC_ARGS(b));
+		nvgStrokeWidth(vg, std::max(1.5f, thickness - 1.4f));
+		nvgStrokeColor(vg, inner);
+		nvgStroke(vg);
+	}
+
+	void drawPlugCap(NVGcontext* vg, math::Vec pos, NVGcolor color, float radius) {
+		// Dark base ring
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x, pos.y, radius + 2.5f);
+		nvgFillColor(vg, nvgRGBAf(0.06f, 0.07f, 0.09f, 0.92f));
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.2f);
+		nvgStrokeColor(vg, color::alpha(color, 0.55f));
+		nvgStroke(vg);
+		// Colored plug body
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x, pos.y, radius);
+		nvgFillColor(vg, color);
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.2f);
+		nvgStrokeColor(vg, color::mult(color, 0.55f));
+		nvgStroke(vg);
+		// Small highlight
+		nvgBeginPath(vg);
+		nvgCircle(vg, pos.x - radius * 0.28f, pos.y - radius * 0.28f, radius * 0.28f);
+		nvgFillColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.30f));
+		nvgFill(vg);
+	}
+
 	void draw(const DrawArgs& args) override {
 		if (!rack || !APP || !APP->engine)
 			return;
@@ -535,6 +595,7 @@ struct SubpatchOverlay : widget::Widget {
 		const OverlayPalette p = overlayPalette();
 		subpatch::Manager& m = subpatch::get();
 
+		// Pass 1: frame/panel backgrounds and headers
 		for (const EFrame& frame : frames) {
 			NVGcolor c = frame.info.color;
 			bool selected = m.selectedSubpatches.count(frame.id) > 0;
@@ -542,7 +603,6 @@ struct SubpatchOverlay : widget::Widget {
 			nvgGlobalAlpha(vg, frame.dimmed ? 0.35f : 1.f);
 
 			if (frame.proxy) {
-				// Collapsed proxy panel (3U)
 				math::Rect r = frame.rect;
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, RECT_ARGS(r), 6.f);
@@ -552,13 +612,11 @@ struct SubpatchOverlay : widget::Widget {
 				nvgStrokeColor(vg, selected ? c : color::alpha(c, 0.75f));
 				nvgStroke(vg);
 
-				// Top color strip
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, 4.f, 2.f);
 				nvgFillColor(vg, c);
 				nvgFill(vg);
 
-				// Header background
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y, 6.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
@@ -574,7 +632,6 @@ struct SubpatchOverlay : widget::Widget {
 				nvgStrokeColor(vg, p.border);
 				nvgStroke(vg);
 
-				// Color dot, icon, name, count
 				nvgBeginPath(vg);
 				nvgCircle(vg, r.pos.x + 16.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 4.5f);
 				nvgFillColor(vg, c);
@@ -588,7 +645,6 @@ struct SubpatchOverlay : widget::Widget {
 				ui::drawIcon(vg, "chevron-right", math::Vec(frame.collapseRect.pos.x + 3.f, frame.collapseRect.pos.y + 3.f), 14.f, p.muted);
 			}
 			else {
-				// Expanded group frame
 				math::Rect r = frame.rect;
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, RECT_ARGS(r), 9.f);
@@ -598,7 +654,6 @@ struct SubpatchOverlay : widget::Widget {
 				nvgStrokeColor(vg, color::alpha(c, selected ? 0.95f : 0.65f));
 				nvgStroke(vg);
 
-				// Header
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 8.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
@@ -620,21 +675,57 @@ struct SubpatchOverlay : widget::Widget {
 				overlayText(vg, count, frame.header.pos.x + frame.header.size.x - 34.f, frame.header.pos.y + frame.header.size.y * 0.5f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 				ui::drawIcon(vg, "chevron-down", math::Vec(frame.collapseRect.pos.x + 3.f, frame.collapseRect.pos.y + 3.f), 14.f, p.muted);
 			}
+			nvgRestore(vg);
+		}
 
-			// Virtual ports
+		// Pass 2: internal virtual-port to physical-port cables (always visible)
+		for (const EFrame& frame : frames) {
+			if (frame.proxy)
+				continue;
+			NVGcolor c = frame.info.color;
 			for (const EPort& port : frame.ports) {
 				bool hover = (port.vpId == hoveredJack);
-				if (hover && !frame.proxy) {
+				float thickness = hover ? 7.0f : 5.5f;
+				float alpha = hover ? 1.f : 0.88f;
+				for (PortWidget* pw : port.pws) {
+					if (!pw || !pw->module)
+						continue;
+					ModuleWidget* mw = rack->getModule(pw->module->id);
+					if (!mw || !mw->visible)
+						continue;
+					math::Vec target = targetPortPos(pw);
+					drawInternalCable(vg, port.pos, target, c, thickness, alpha);
+				}
+			}
+		}
+
+		// Pass 3: virtual jacks, labels, plugs and target plugs
+		for (const EFrame& frame : frames) {
+			NVGcolor c = frame.info.color;
+			nvgSave(vg);
+			nvgGlobalAlpha(vg, frame.dimmed ? 0.35f : 1.f);
+			for (const EPort& port : frame.ports) {
+				bool hover = (port.vpId == hoveredJack);
+				bool hasVisibleTarget = false;
+				for (PortWidget* pw : port.pws) {
+					if (!pw || !pw->module)
+						continue;
+					ModuleWidget* mw = rack->getModule(pw->module->id);
+					if (mw && mw->visible)
+						hasVisibleTarget = true;
+				}
+				// Draw target plugs first (under labels? at module jacks)
+				if (!frame.proxy && hasVisibleTarget) {
 					for (PortWidget* pw : port.pws) {
-						math::Vec target = targetPortPos(pw);
-						nvgBeginPath(vg);
-						nvgMoveTo(vg, port.pos.x, port.pos.y);
-						nvgLineTo(vg, target.x, target.y);
-						nvgStrokeWidth(vg, 1.2f);
-						nvgStrokeColor(vg, color::alpha(c, 0.65f));
-						nvgStroke(vg);
+						if (!pw || !pw->module)
+							continue;
+						ModuleWidget* mw = rack->getModule(pw->module->id);
+						if (!mw || !mw->visible)
+							continue;
+						drawPlugCap(vg, targetPortPos(pw), c, hover ? 6.5f : 5.5f);
 					}
 				}
+
 				nvgBeginPath(vg);
 				nvgCircle(vg, port.pos.x, port.pos.y, hover ? 8.f : 6.5f);
 				nvgFillColor(vg, p.controlBg);
@@ -646,6 +737,10 @@ struct SubpatchOverlay : widget::Widget {
 				nvgCircle(vg, port.pos.x, port.pos.y, 2.4f);
 				nvgFillColor(vg, port.isInput ? p.muted : c);
 				nvgFill(vg);
+
+				// Internal cable plug on the virtual jack
+				if (!frame.proxy && hasVisibleTarget)
+					drawPlugCap(vg, port.pos, c, hover ? 6.5f : 5.5f);
 
 				float labelX = port.isInput ? port.pos.x + 11.f : port.pos.x - 11.f;
 				int align = port.isInput ? (NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) : (NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
@@ -660,7 +755,7 @@ struct SubpatchOverlay : widget::Widget {
 					float bx = port.isInput ? labelX - 3.f : labelX - tw - 3.f;
 					nvgBeginPath(vg);
 					nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
-					nvgFillColor(vg, color::alpha(frame.proxy ? p.bg : p.bg, 0.82f));
+					nvgFillColor(vg, color::alpha(p.bg, 0.82f));
 					nvgFill(vg);
 				}
 				overlayText(vg, label, labelX, port.pos.y, 9.5f, false, color::alpha(p.text, 0.92f), align);
@@ -1123,6 +1218,15 @@ struct SubpatchOverlay : widget::Widget {
 	void onDragEnd(const DragEndEvent& e) override {
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
+		if (!rack || !APP || !APP->scene) {
+			draggingHeader = 0;
+			pressedHeader = 0;
+			headerMoved = false;
+			dragStartPositions.clear();
+			draggingJack = 0;
+			pressedJack = 0;
+			return;
+		}
 		if (draggingJack) {
 			finishJackDrag();
 			pressedJack = 0;
@@ -1138,7 +1242,7 @@ struct SubpatchOverlay : widget::Widget {
 				history::ComplexAction* complexAction = new history::ComplexAction;
 				complexAction->name = string::translate("Subpatch.history.move");
 				for (auto& pair : dragStartPositions) {
-					if (!pair.first)
+					if (!pair.first || !pair.first->module)
 						continue;
 					math::Vec newPos = pair.second.plus(snapped);
 					if (newPos.equals(pair.first->box.pos))
