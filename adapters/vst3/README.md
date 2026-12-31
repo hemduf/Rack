@@ -54,6 +54,16 @@ Pour un test rapide avec une installation Rack existante, `RACK_LIB` et
 `/Volumes/T7/Applications/...`), à condition que `libRack` contienne les ajouts
 de l'adaptateur (constructeur `Window::Backend`, presse-papiers).
 
+## Multi-instance dans un DAW
+
+L'adaptateur gère déjà un `rack::Context` par instance (moteur, patch, scène,
+automation, éditeur, état `RKV3`), mais `libRack`, le registre de plugins, le
+navigateur, les réglages, le clavier MIDI et le mutex UI restent des services
+process-global. La proposition d'architecture (audit, options, proxy VST3 +
+process helper par instance, IPC audio/paramètres/éditeur, plan de migration
+et critères d'acceptation) est dans
+[`MULTIINSTANCE.md`](MULTIINSTANCE.md).
+
 ## Architecture
 
 - `src/runtime.cpp` : services **process-level** de Rack, initialisés une seule
@@ -135,7 +145,9 @@ Les entrées/sorties hors bus actifs sont silencieuses.
 - Isolation **in-process** uniquement : un crash d'un module ou plugin Rack tue
   le DAW ; les variables globales des plugins Rack tiers restent partagées
   entre instances. Une isolation process réelle demanderait un proxy VST3 +
-  process helper et un protocole UI/IPC dédié.
+  process helper et un protocole UI/IPC dédié ; voir
+  [`MULTIINSTANCE.md`](MULTIINSTANCE.md) pour la solution proposée et son plan
+  par phases.
 - Une seule copie de `libRack` et une seule version de Rack par process. Les
   plugins `.vcvplugin` existants qui référencent `/tmp/Rack2/libRack.*` sont
   chargés via le mécanisme Rack existant ; le bundle doit contenir `libRack`
