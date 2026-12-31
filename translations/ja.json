@@ -706,5 +706,8 @@
 	"Designer.pasteInPlace": "同じ位置に貼り付け",
 	"Designer.duplicate": "複製",
 	"Designer.selectAll": "すべて選択",
-	"Designer.deleteSelection": "選択を削除"
+	"Designer.deleteSelection": "選択を削除",
+	"Script.panelEditing": "パネルスクリプト: %s",
+	"Script.panelApplied": "パネルスクリプトを適用しました",
+	"Script.panelEmpty": "パネルスクリプトが空です"
 }

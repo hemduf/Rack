@@ -109,13 +109,14 @@ void main() { /* optional: runs when the script is executed from the library */ 
   bindings/views with `rack_design_*` tools or the overlay (palette, live
   canvas preview, inspector tabs Component/Macros/Views, drag/resize, arrow
   nudge, Delete, `Cmd/Ctrl+Z`, `F5` preview, `F6` close). Design JSON
-  (`version:1`, `hp`/`canvasWidth`/`canvasHeight`, `macros[]`, `views[]` with
-  `components[]` and `bindings[]`) regenerates deterministic `buildPanel`
-  source; `rack_get_panel_design` reports `hasDesign`, `design`, `source`,
+  (`version:2`, embedded `assets[]`, `hp`/`canvasWidth`/`canvasHeight`,
+  `macros[]`, `views[]` with `components[]` and `bindings[]`) regenerates
+  deterministic `buildPanel` source; `rack_get_panel_design` reports `hasDesign`, `design`, `source`,
   `synced`, `built`, `error`, `designerActive`. Updates preserve
   `panelValues`/matching names and are undoable. Existing script-authored
-  panels without a design are never overwritten silently: the designer asks
-  **Create editable design** (undoable) or Cancel; `synced:false` means
+  panels without a design are never overwritten silently: opening the designer
+  switches to the script editor on the panel source (Save/Run applies it
+  back, undoable); `synced:false` means
   `panelSource` diverged — next design edit regenerates it (warning shown).
   Presentation designs scale their reference canvas uniformly to live
   `p.width`/`p.height`; group designs use `hp`. Full details:

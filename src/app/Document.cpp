@@ -2584,8 +2584,27 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 				return fail(string::f("Subpatch %lld not found", (long long) id));
 		}
 		panelDesignerOpen(presentation, id);
+		bool active = panelDesignerIsActive();
+		bool scriptEditor = false;
+		if (!active) {
+			// Script-authored panels with no design open in the script editor instead.
+			std::string source, design;
+			if (presentation) {
+				source = internal->presentation.panelSource;
+				design = internal->presentation.panelDesign;
+			}
+			else {
+				auto it = sm.subpatches.find(id);
+				if (it != sm.subpatches.end()) {
+					source = it->second.panelSource;
+					design = it->second.panelDesign;
+				}
+			}
+			scriptEditor = !source.empty() && design.empty();
+		}
 		json_t* obj = json_object();
-		json_object_set_new(obj, "active", json_boolean(panelDesignerIsActive()));
+		json_object_set_new(obj, "active", json_boolean(active));
+		json_object_set_new(obj, "scriptEditor", json_boolean(scriptEditor));
 		json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
 		json_object_set_new(obj, "subpatchId", json_integer(presentation ? 0 : id));
 		return succeed(obj);

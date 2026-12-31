@@ -17,10 +17,13 @@ and picker-based ergonomics.
   through normal Rack history (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z` / `Ctrl+Y`,
   `rack_undo` / `rack_redo`).
 - Fully driveable from the UI, console, AngelScript and MCP.
-- Existing script-authored panels (source without a design model) are **never
-  overwritten silently**. Opening the designer on one shows a prompt with
-  **Create editable design** (replaces the panel with an empty editable design,
-  undoable) or **Cancel**.
+- Existing script-authored panels (source without a design model) are **not
+  opened in the WYSIWYG designer**: trying to open the designer (presentation
+  Edit pill, `F6`, group menu, `:designer`, MCP `rack_open_panel_designer`,
+  `Rack.openPanelDesigner`) switches to the **script editor** with the panel's
+  AngelScript source loaded for that target (undoable `Save`/`Run` applies the
+  edited source to the panel and reports build errors; `Reload` restores the
+  stored source). The panel is never overwritten silently.
 
 Reference example: [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as).
 API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
@@ -502,7 +505,7 @@ first when you want explicit canvas size/HP initialization or a named script).
 
 ## End-to-end workflow
 
-1. **Start from scratch**: open the presentation designer (`F6`, toolbar,
+1. **Start from scratch**: open the presentation designer (`F6`, presentation Edit pill,
    `:designer`, or `rack_create_panel_design`), add macros/views/components.
 2. **Bind**: add a macro or component binding (`module` query or `moduleId`
    for exact targeting; empty module uses `param` lookup in scope) and link
@@ -540,7 +543,8 @@ MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
     limits (duplicate component or macro name, invalid binding, view missing)
     or console `[panel <name>]`/`[presentation]` errors.
   - A script-authored panel with no design reports `hasDesign:false`,
-    `design:null`; opening the designer prompts before replacing it.
+    `design:null`; `rack_open_panel_designer` / `Rack.openPanelDesigner` switch
+    to the script editor (`scriptEditor:true`) instead of opening the designer.
 - Designer errors appear in the bottom status line (`design.op`/`design.set`
   text) and prevent invalid designs from being stored; the last valid design
   is restored in the editor.

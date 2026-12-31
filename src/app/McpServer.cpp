@@ -403,7 +403,7 @@ static const ToolSpec kTools[] = {
 	{"rack_set_panel_view", "Set panel view", "Switch the active view/page of the presentation (default) or a group panel.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
 
-	{"rack_open_panel_designer", "Open panel designer", "Open the WYSIWYG Panel Designer overlay for the presentation (default) or a group panel.",
+	{"rack_open_panel_designer", "Open panel designer", "Open the WYSIWYG Panel Designer overlay for the presentation (default) or a group panel. Script-authored panels without a design model open in the script editor instead (scriptEditor:true).",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"}},"additionalProperties":false})", false, false},
 
 	{"rack_close_panel_designer", "Close panel designer", "Close the Panel Designer overlay.",

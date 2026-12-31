@@ -1,5 +1,6 @@
 #include <app/PanelDesigner.hpp>
 #include <app/PresentationView.hpp>
+#include <app/ScriptPanel.hpp>
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
@@ -54,6 +55,9 @@ static widget::Widget* gDesignerView = NULL;
 // Editor clipboard: survives page switches and designer close/reopen within the app.
 static std::string gDesignClipboard;
 static std::string gDesignClipboardView;
+static const void* gDesignClipboardDoc = NULL;
+static int gDesignClipboardTarget = 0; // 0 presentation, else subpatch id (with gDesignClipboardPanel flag)
+static bool gDesignClipboardPanel = false;
 static int gDesignPasteSerial = 0;
 
 
@@ -657,6 +661,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	bool scriptAuthored = false;
 	bool synced = true;
 	bool promptReplace = false;
+	bool pendingScriptRedirect = false;
 
 	int editView = 0;
 	/** Primary (last selected) component; selectedComps holds the full multi-selection. */
@@ -667,6 +672,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	int leftTab = 0; // 0 Components, 1 Patch, 2 Layers
 	bool overviewMode = false;
 	float inspectorScroll = 0.f;
+	float inspectorMaxScroll = 0.f;
 	bool cullingInspector = false;
 	float cullTop = 0.f, cullBottom = 0.f;
 	float inspectorContentMaxY = 0.f;
@@ -978,6 +984,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		scriptAuthored = false;
 		synced = true;
 		promptReplace = false;
+		pendingScriptRedirect = false;
 		clearSelection();
 		selectedMacro = -1;
 		dragging = false;
@@ -1004,8 +1011,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 		}
 		if (!design && !info->panelSource.empty()) {
+			// Script-authored panel with no design model: switch to script editing mode.
 			scriptAuthored = true;
-			promptReplace = true;
+			promptReplace = false;
+			pendingScriptRedirect = true;
 		}
 		if (!design && !scriptAuthored) {
 			double cw = 1024.0, ch = 720.0;
@@ -1227,6 +1236,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void addRule(float x, float y, float w, float h = 1.f) {
 		if (cullingInspector && (y + h <= cullTop || y >= cullBottom))
 			return;
+		if (cullingInspector)
+			inspectorContentMaxY = std::max(inspectorContentMaxY, y + h);
 		rules.push_back(math::Rect(x, y, w, h));
 	}
 
@@ -2052,6 +2063,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 			std::free(dumped);
 		json_decref(root);
 		gDesignClipboardView = currentViewName();
+		gDesignClipboardDoc = (const void*) currentDoc();
+		gDesignClipboardPanel = !presentation;
+		gDesignClipboardTarget = presentation ? 0 : (int) subpatchId;
 		gDesignPasteSerial = 0;
 		return !gDesignClipboard.empty();
 	}
@@ -2256,8 +2270,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_t* comps = json_object_get(root, "components");
 		json_t* assets = json_object_get(root, "assets");
 		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
+		bool sameTarget = (gDesignClipboardDoc == (const void*) currentDoc()) && gDesignClipboardPanel == !presentation &&
+		                  gDesignClipboardTarget == (presentation ? 0 : (int) subpatchId);
 		int index = gDesignPasteSerial;
-		if (!inPlace && gDesignClipboardView == currentViewName())
+		if (!inPlace && sameTarget && gDesignClipboardView == currentViewName())
 			index += 1;
 		double offset = inPlace ? 0.0 : step * (double) index;
 		bool ok = pasteSnapshot(comps, assets, offset, offset);
@@ -2309,6 +2325,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 		pendingRebuild = true;
 	}
 
+	void refocusDesigner() {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(this);
+	}
+
 	void openEditMenu() {
 		if (!design)
 			return;
@@ -2317,14 +2338,20 @@ struct DesignerWidget : widget::OpaqueWidget {
 		bool noSel = selectedComps.empty();
 		bool noClip = gDesignClipboard.empty();
 		ui::Menu* menu = createMenu();
-		menu->addChild(createMenuItem(tr("Designer.cut"), widget::getKeyCommandName(GLFW_KEY_X, RACK_MOD_CTRL), [this]() { cutSelection(); }, editable == 0));
-		menu->addChild(createMenuItem(tr("Designer.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL), [this]() { copySelection(); }, noSel));
-		menu->addChild(createMenuItem(tr("Designer.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL), [this]() { pasteClipboard(false); }, noClip));
-		menu->addChild(createMenuItem(tr("Designer.pasteInPlace"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [this]() { pasteClipboard(true); }, noClip));
-		menu->addChild(createMenuItem(tr("Designer.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL), [this]() { duplicateSelection(); }, noSel));
-		menu->addChild(createMenuItem(tr("Designer.deleteSelection"), widget::getKeyCommandName(GLFW_KEY_DELETE), [this]() { deleteSelection(); }, editable == 0));
+		auto run = [this](std::function<void()> fn) {
+			return [this, fn]() {
+				fn();
+				refocusDesigner();
+			};
+		};
+		menu->addChild(createMenuItem(tr("Designer.cut"), widget::getKeyCommandName(GLFW_KEY_X, RACK_MOD_CTRL), run([this]() { cutSelection(); }), editable == 0));
+		menu->addChild(createMenuItem(tr("Designer.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL), run([this]() { copySelection(); }), noSel));
+		menu->addChild(createMenuItem(tr("Designer.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL), run([this]() { pasteClipboard(false); }), noClip));
+		menu->addChild(createMenuItem(tr("Designer.pasteInPlace"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT), run([this]() { pasteClipboard(true); }), noClip));
+		menu->addChild(createMenuItem(tr("Designer.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL), run([this]() { duplicateSelection(); }), noSel));
+		menu->addChild(createMenuItem(tr("Designer.deleteSelection"), widget::getKeyCommandName(GLFW_KEY_DELETE), run([this]() { deleteSelection(); }), editable == 0));
 		menu->addChild(new ui::MenuSeparator);
-		menu->addChild(createMenuItem(tr("Designer.selectAll"), widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL), [this]() { selectAllComponents(); }, false));
+		menu->addChild(createMenuItem(tr("Designer.selectAll"), widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL), run([this]() { selectAllComponents(); }), false));
 	}
 
 	void openContextMenu(math::Vec pos) {
@@ -3590,14 +3617,17 @@ struct DesignerWidget : widget::OpaqueWidget {
 			addButton(std::move(b));
 		}
 
-		cullTop = iy + 34.f;
-		cullBottom = inspectorRect.pos.y + inspectorRect.size.y - 50.f;
-		cullingInspector = true;
-		inspectorContentMaxY = cullTop;
-		struct CullReset {
-			bool* flag;
-			~CullReset() { *flag = false; }
-		} cullReset{&cullingInspector};
+		size_t baseButtons = buttons.size();
+		size_t baseLabels = labels.size();
+		size_t baseRules = rules.size();
+		size_t baseDropZones = dropZones.size();
+		auto clearInspectorPass = [&]() {
+			removeFields();
+			buttons.resize(baseButtons);
+			labels.resize(baseLabels);
+			rules.resize(baseRules);
+			dropZones.resize(baseDropZones);
+		};
 		auto addCompCheckAt = [&](float lx, float ly, float lw, const char* labelKey, const char* key, bool checked, const std::string& compName) {
 			UiButton b;
 			float tw = measureText(vg, tr(labelKey), 10.5f, 0);
@@ -3725,6 +3755,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			yy += 28.f;
 		};
 
+		auto buildInspectorBody = [&]() {
 		if (inspectorTab == 0) {
 			normalizeSelection();
 			json_t* comp = selectedCompJson();
@@ -4215,16 +4246,49 @@ struct DesignerWidget : widget::OpaqueWidget {
 			addButton(std::move(del));
 			cullingInspector = prevCull;
 		}
+		};
+
+		// Two-pass inspector layout: measure full content height without culling and at scroll 0,
+		// clamp scroll to the real content height, then build the visible items.
+		float desiredScroll = inspectorScroll;
+		inspectorScroll = 0.f;
+		contentTop = iy + 44.f;
+		cullingInspector = true;
+		cullTop = -1e9f;
+		cullBottom = 1e9f;
+		inspectorContentMaxY = contentTop;
+		buildInspectorBody();
+		float contentBottomY = inspectorContentMaxY;
+		float viewBottom = inspectorRect.pos.y + inspectorRect.size.y - 50.f;
+		inspectorMaxScroll = std::max(0.f, contentBottomY + 8.f - viewBottom);
+		inspectorScroll = std::max(0.f, std::min(desiredScroll, inspectorMaxScroll));
+		clearInspectorPass();
+		cullTop = iy + 34.f;
+		cullBottom = viewBottom;
+		inspectorContentMaxY = cullTop;
+		contentTop = iy + 44.f - inspectorScroll;
+		buildInspectorBody();
+		cullingInspector = false;
 	}
 
 	void step() override {
 		if (!gDesignerActive)
 			return;
+		if (APP && APP->event && !APP->event->selectedWidget)
+			APP->event->setSelectedWidget(this);
 		if (!targetInfo()) {
 			panelDesignerClose();
 			return;
 		}
 		syncFromStored();
+		if (pendingScriptRedirect) {
+			pendingScriptRedirect = false;
+			bool pres = presentation;
+			int64_t id = subpatchId;
+			panelDesignerClose();
+			scriptPanelOpenPanelSource(pres, id);
+			return;
+		}
 		if (std::fabs(box.size.x - lastBoxW) > 0.5f || std::fabs(box.size.y - lastBoxH) > 0.5f)
 			pendingRebuild = true;
 		if (pendingRebuild && box.size.x > 0.f && box.size.y > 0.f) {
@@ -5203,9 +5267,18 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void onButton(const ButtonEvent& e) override {
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
 			if (!promptReplace && !scriptAuthored && design) {
-				openContextMenu(e.pos);
-				e.consume(this);
-				return;
+				bool overField = false;
+				for (DesignField* f : fields) {
+					if (f && f->box.contains(e.pos)) {
+						overField = true;
+						break;
+					}
+				}
+				if (!overField) {
+					openContextMenu(e.pos);
+					e.consume(this);
+					return;
+				}
 			}
 		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
@@ -5436,7 +5509,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		math::Vec pos = e.pos;
 		if (inspectorRect.contains(pos)) {
 			inspectorScroll -= (float) e.scrollDelta.y * 28.f;
-			inspectorScroll = std::max(0.f, std::min(800.f, inspectorScroll));
+			inspectorScroll = std::max(0.f, std::min(inspectorMaxScroll, inspectorScroll));
 			pendingRebuild = true;
 			e.consume(this);
 			return;
@@ -5674,6 +5747,30 @@ bool panelDesignerGetTarget(bool* presentationOut, int64_t* subpatchIdOut) {
 }
 
 
+static bool panelTargetIsScriptAuthored(bool presentation, int64_t subpatchId) {
+	doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	if (!doc)
+		return false;
+	std::string source, design;
+	if (presentation) {
+		subpatch::Info* info = doc->presentationInfo();
+		if (!info)
+			return false;
+		source = info->panelSource;
+		design = info->panelDesign;
+	}
+	else {
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(subpatchId);
+		if (it == sm.subpatches.end())
+			return false;
+		source = it->second.panelSource;
+		design = it->second.panelDesign;
+	}
+	return !source.empty() && design.empty();
+}
+
+
 void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 	if (!gDesignerView)
 		return;
@@ -5685,6 +5782,14 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 		subpatch::Manager& sm = subpatch::get();
 		if (subpatchId <= 0 || !sm.subpatches.count(subpatchId))
 			return;
+	}
+	// Panels defined by AngelScript without a design model are not editable in the
+	// WYSIWYG designer: open the script editor on the panel source instead.
+	if (panelTargetIsScriptAuthored(presentation, subpatchId)) {
+		if (panelDesignerIsActive())
+			panelDesignerClose();
+		scriptPanelOpenPanelSource(presentation, subpatchId);
+		return;
 	}
 	w->presentation = presentation;
 	w->subpatchId = presentation ? 0 : subpatchId;

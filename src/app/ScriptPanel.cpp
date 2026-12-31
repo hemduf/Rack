@@ -5,6 +5,8 @@
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/Theme.hpp>
+#include <app/Subpatch.hpp>
+#include <app/PanelRuntime.hpp>
 #include <app/RackWidget.hpp>
 #include <ui/TextField.hpp>
 #include <ui/Icon.hpp>
@@ -1008,6 +1010,10 @@ struct ScriptPanel::Internal {
 	std::string editorName = "untitled.as";
 	bool editorDirty = false;
 	bool loadingEditor = false;
+	// When non-zero, the editor edits an inline panel/presentation script instead of a repo file.
+	int panelEditKind = 0; // 0 = script file, 1 = presentation, 2 = group panel
+	int64_t panelEditSubpatchId = 0;
+	std::string panelEditName;
 	std::string status;
 	bool statusError = false;
 
@@ -1875,10 +1881,102 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 	internal->loadingEditor = false;
 	internal->editorDirty = false;
 	internal->editorName = scriptrepo::normalizeName(name);
+	internal->panelEditKind = 0;
+	internal->panelEditSubpatchId = 0;
+	internal->panelEditName.clear();
 	internal->nameField->setText(internal->editorName);
 	internal->status.clear();
 	internal->statusError = false;
 	showTab(1);
+}
+
+
+void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return;
+	std::string source, name;
+	if (presentation) {
+		subpatch::Info* info = doc->presentationInfo();
+		if (!info)
+			return;
+		source = info->panelSource;
+		name = info->panelName.empty() ? "presentation.as" : info->panelName;
+	}
+	else {
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(subpatchId);
+		if (it == sm.subpatches.end())
+			return;
+		source = it->second.panelSource;
+		name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
+	}
+	internal->panelEditKind = presentation ? 1 : 2;
+	internal->panelEditSubpatchId = presentation ? 0 : subpatchId;
+	internal->panelEditName = name;
+	internal->loadingEditor = true;
+	internal->editor->setText(source);
+	internal->loadingEditor = false;
+	internal->editorDirty = false;
+	internal->editorName = name;
+	internal->nameField->setText(name);
+	internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
+	internal->statusError = false;
+	show();
+	showTab(1);
+}
+
+
+bool ScriptPanel::applyPanelScript() {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc || internal->panelEditKind == 0)
+		return false;
+	std::string source = internal->editor->getText();
+	if (source.empty()) {
+		internal->status = tr("Script.panelEmpty");
+		internal->statusError = true;
+		LogLine l; l.text = internal->status; l.color = theme::palette().danger; internal->log.push_back(l);
+		return false;
+	}
+	json_t* req = json_object();
+	json_object_set_new(req, "source", json_stringn(source.data(), source.size()));
+	if (!internal->panelEditName.empty())
+		json_object_set_new(req, "name", json_string(internal->panelEditName.c_str()));
+	json_t* res = NULL;
+	std::string err;
+	bool ok = false;
+	if (internal->panelEditKind == 1) {
+		ok = doc->dispatchCall("presentation.set", req, true, &res, &err);
+	}
+	else {
+		json_object_set_new(req, "id", json_integer(internal->panelEditSubpatchId));
+		ok = doc->dispatchCall("subpatches.setPanel", req, true, &res, &err);
+	}
+	if (res)
+		json_decref(res);
+	json_decref(req);
+	if (ok && doc->panels())
+		doc->panels()->step();
+	std::string perr;
+	if (ok && doc->panels())
+		perr = doc->panels()->panelError(internal->panelEditKind == 1 ? 0 : internal->panelEditSubpatchId);
+	if (!ok) {
+		internal->status = err.empty() ? "Could not apply panel script" : err;
+		internal->statusError = true;
+		LogLine l; l.text = internal->status; l.color = theme::palette().danger; internal->log.push_back(l);
+		return false;
+	}
+	if (!perr.empty()) {
+		internal->status = perr;
+		internal->statusError = true;
+		LogLine l; l.text = perr; l.color = theme::palette().danger; internal->log.push_back(l);
+		return false;
+	}
+	internal->editorDirty = false;
+	internal->status = tr("Script.panelApplied");
+	internal->statusError = false;
+	LogLine l; l.text = internal->status; l.color = scriptPalette().success; internal->log.push_back(l);
+	return true;
 }
 
 
@@ -1910,6 +2008,10 @@ void ScriptPanel::runEditor() {
 
 
 void ScriptPanel::saveEditor(const std::string& name) {
+	if (internal->panelEditKind != 0) {
+		applyPanelScript();
+		return;
+	}
 	std::string target = name;
 	if (target.empty() && internal->nameField)
 		target = trim(internal->nameField->getText());
@@ -2280,7 +2382,7 @@ void ScriptPanel::step() {
 	NVGcontext* layoutVg = (APP && APP->window) ? APP->window->vg : NULL;
 	internal->consoleInput->visible = (internal->tab == 0);
 	internal->editor->visible = (internal->tab == 1);
-	internal->nameField->visible = (internal->tab == 1);
+	internal->nameField->visible = (internal->tab == 1 && internal->panelEditKind == 0);
 	internal->apiSearch->visible = (internal->tab == 3);
 	if (internal->tab == 0) {
 		float inputH = 30.f;
@@ -2603,17 +2705,26 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			{"Script.paste", "clipboard-paste"},
 		};
 		std::function<void()> actions[] = {
-			[this]() { runEditor(); },
+			[this]() { if (internal->panelEditKind != 0) applyPanelScript(); else runEditor(); },
 			[this]() { saveEditor(); },
-			[this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); },
+			[this]() {
+				if (internal->panelEditKind != 0)
+					openPanelSource(internal->panelEditKind == 1, internal->panelEditSubpatchId);
+				else if (!internal->editorName.empty())
+					openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false));
+			},
 			[this]() {
 				internal->loadingEditor = true;
 				internal->editor->setText("");
 				internal->loadingEditor = false;
 				internal->editorDirty = false;
+				internal->panelEditKind = 0;
+				internal->panelEditSubpatchId = 0;
+				internal->panelEditName.clear();
 				internal->editorName = "untitled.as";
 				internal->nameField->setText(internal->editorName);
 				internal->status.clear();
+				internal->statusError = false;
 			},
 			[this]() {
 				if (internal->editor->cursor != internal->editor->selection)
@@ -2638,6 +2749,14 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		}
 		if (internal->editorDirty)
 			drawText(vg, "●", firstRowRight + 6.f, toolbarY + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		if (internal->panelEditKind != 0 && layout.name.size.x > 20.f) {
+			drawRoundRect(vg, layout.name.pos.x, layout.name.pos.y, layout.name.size.x, layout.name.size.y, 3.f,
+				alpha(p.accent, 0.14f), alpha(p.accent, 0.45f), 1.f);
+			std::string label = string::f(tr("Script.panelEditing").c_str(), internal->panelEditName.c_str());
+			drawText(vg, ellipsizeText(vg, label, 9.5f, std::max(10.f, layout.name.size.x - 14.f), 1),
+				layout.name.pos.x + 7.f, layout.name.pos.y + layout.name.size.y * 0.5f + 0.5f, 9.5f, p.accent,
+				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		}
 		// status bar: reserve the measured width of the localized line/column label.
 		float statusY = box.size.y - 12.f;
 		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
@@ -2987,14 +3106,14 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 
 
 void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
+	if (std::fabs(internal->lastMousePos.x - internal->prevMousePos.x) > 5.f ||
+	    std::fabs(internal->lastMousePos.y - internal->prevMousePos.y) > 5.f)
+		return;
 	if (internal->lastMousePos.y >= 0.f && internal->lastMousePos.y < kScriptSplitterH) {
 		panelHeight = 330.f;
 		e.consume(this);
 		return;
 	}
-	if (std::fabs(internal->lastMousePos.x - internal->prevMousePos.x) > 5.f ||
-	    std::fabs(internal->lastMousePos.y - internal->prevMousePos.y) > 5.f)
-		return;
 	for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction) {
 			auto action = it->doubleAction;
@@ -3123,6 +3242,15 @@ void scriptPanelOpenScript(const std::string& name) {
 		panel->show();
 		panel->openScript(name, !scriptrepo::exists(name, false) && scriptrepo::exists(name, true));
 	}
+}
+
+
+void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId) {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel)
+		panel->openPanelSource(presentation, subpatchId);
 }
 
 

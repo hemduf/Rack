@@ -114,7 +114,7 @@ with the Panel Designer:
 - `panelValues`/`values` are preserved across design updates for names that
   remain; design edits are undoable snapshot actions.
 - Existing script-authored presentations (source without `design`) are kept
-  intact; opening the designer prompts before replacing them.
+  intact; opening the designer switches to the script editor on the presentation source.
 
 ### Panel contract
 

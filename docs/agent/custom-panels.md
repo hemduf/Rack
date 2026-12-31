@@ -44,8 +44,9 @@ script): [`panel-designer.md`](panel-designer.md).
   `rack_design_add_macro`, `rack_design_add_binding`, `rack_design_add_view`,
   `rack_set_panel_design`, `rack_get_panel_design`, ...) accept
   `{target:"panel", subpatchId}`. A group with a designer model stores
-  `panelDesign` alongside `panelSource`; existing script-authored panels are
-  prompted before replacement and never overwritten silently.
+  `panelDesign` alongside `panelSource`; existing script-authored panels open
+  in the script editor (editing `panelSource` directly, undoable) instead of
+  the WYSIWYG designer and are never overwritten silently.
 
 ## Panel contract
 

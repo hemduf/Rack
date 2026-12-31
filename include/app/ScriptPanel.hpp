@@ -30,6 +30,9 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void showTab(int tab);
 	void toggle();
 	void openScript(const std::string& name, bool builtin = false);
+	/** Switch to the Editor tab editing a script-authored panel/presentation source in place. */
+	void openPanelSource(bool presentation, int64_t subpatchId);
+	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");
 	void refreshLibrary();
@@ -48,6 +51,8 @@ PRIVATE void scriptPanelShowTab(int tab);
 PRIVATE float scriptPanelHeight();
 PRIVATE void scriptPanelSetHeight(float height);
 PRIVATE void scriptPanelOpenScript(const std::string& name);
+/** Opens the script editor on a script-authored panel/presentation source. */
+PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);
 
 
 } // namespace app

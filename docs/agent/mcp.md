@@ -260,7 +260,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_design_duplicate_view` | `name newName?` | Duplicate a view and its components. |
 | `rack_design_move_view` | `name index` | Reorder a view in the list. |
 | `rack_set_panel_view` | `target? subpatchId? name` | Switch the active view/page of the presentation or group panel. |
-| `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. |
+| `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. Script-authored panels without a design open in the script editor (`scriptEditor:true`). |
 | `rack_close_panel_designer` | *(none)* | Close the Panel Designer overlay. |
 
 ### Scripts and scripting API

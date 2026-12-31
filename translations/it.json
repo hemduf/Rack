@@ -706,5 +706,8 @@
 	"Designer.pasteInPlace": "Incolla sul posto",
 	"Designer.duplicate": "Duplica",
 	"Designer.selectAll": "Seleziona tutto",
-	"Designer.deleteSelection": "Elimina selezione"
+	"Designer.deleteSelection": "Elimina selezione",
+	"Script.panelEditing": "Script del pannello: %s",
+	"Script.panelApplied": "Script del pannello applicato",
+	"Script.panelEmpty": "Lo script del pannello è vuoto"
 }

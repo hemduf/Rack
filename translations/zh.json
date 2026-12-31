@@ -706,5 +706,8 @@
 	"Designer.pasteInPlace": "原位粘贴",
 	"Designer.duplicate": "创建副本",
 	"Designer.selectAll": "全选",
-	"Designer.deleteSelection": "删除所选"
+	"Designer.deleteSelection": "删除所选",
+	"Script.panelEditing": "面板脚本：%s",
+	"Script.panelApplied": "面板脚本已应用",
+	"Script.panelEmpty": "面板脚本为空"
 }

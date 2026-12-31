@@ -374,6 +374,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
+		if (panelDesignerIsActive()) {
+			// The panel designer owns all other shortcuts while open.
+			e.consume(this);
+			return;
+		}
 		if (e.isKeyCommand(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
 			scriptPanelToggle();
 			e.consume(this);
