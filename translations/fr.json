@@ -479,8 +479,8 @@
 	"Script.tab.api": "API",
 	"Script.placeholder": "AngelScript — tapez une commande ou :help",
 	"Script.ready": "Console de script prête. Tapez :help pour les commandes, help() pour l'API AngelScript.",
-	"Script.consoleHint": "Entrée : exécuter · ↑/↓ : historique · Tab : complétion · :help",
-	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :api [query]          ouvrir la référence API avec un filtre optionnel\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre.",
+	"Script.consoleHint": "Entrée : exécuter · ↑/↓ : historique · PgUp/PgDn : défilement · Tab : complétion · :help",
+	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :api [query]          ouvrir la référence API avec un filtre optionnel\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\nOnglets : Ctrl/Cmd+1..4 bascule Console / Éditeur / Bibliothèque / API.\nListes : flèches/PgUp/PgDn sélectionnent, Entrée ouvre ou insère, double-clic idem.\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre.",
 	"Script.moreModels": "... %d modèles de plus",
 	"Script.noModel": "Aucun modèle trouvé.",
 	"Script.noModule": "Aucun module.",
@@ -556,5 +556,7 @@
 	"Script.error.replaceFailed": "Impossible de remplacer le script : %s",
 	"Script.error.deleteFailed": "Impossible de supprimer le script : %s",
 	"Script.error.exists": "Un script portant ce nom existe déjà",
-	"Script.error.renameFailed": "Impossible de renommer le script"
+	"Script.error.renameFailed": "Impossible de renommer le script",
+	"Script.libHint": "↑/↓ sélectionner · Entrée ouvrir · double-clic ouvrir",
+	"Script.apiHint": "↑/↓ naviguer · PgUp/PgDn page · Entrée insérer · Échap effacer"
 }

@@ -278,6 +278,7 @@ struct MonoTextField : ui::TextField {
 	NVGcolor textColor = nvgRGB(0xe4, 0xe8, 0xee);
 	NVGcolor bgColor = nvgRGB(13, 15, 18);
 	NVGcolor borderColor = nvgRGBAf(1.f, 1.f, 1.f, 0.10f);
+	float rightPad = 0.f;
 	bool drawBackground = true;
 
 	MonoTextField() {
@@ -305,12 +306,13 @@ struct MonoTextField : ui::TextField {
 		int end = (this == APP->event->selectedWidget) ? std::max(cursor, selection) : -1;
 		NVGcolor hi = textColor;
 		hi.a = 0.35f;
-		bndIconLabelCaret(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+		float contentW = std::max(0.f, box.size.x - padding * 2.f - rightPad);
+		bndIconLabelCaret(vg, padding, padding, contentW, box.size.y - padding * 2.f,
 		                  -1, textColor, fontSize, text.c_str(), hi, begin, end);
 		if (text.empty() && !placeholder.empty()) {
 			NVGcolor ph = textColor;
 			ph.a = 0.38f;
-			bndIconLabelCaret(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+			bndIconLabelCaret(vg, padding, padding, contentW, box.size.y - padding * 2.f,
 			                  -1, ph, fontSize, placeholder.c_str(), ph, 0, -1);
 		}
 		bndSetFont(APP->window->uiFont->handle);
@@ -324,7 +326,8 @@ struct MonoTextField : ui::TextField {
 		if (font < 0)
 			return 0;
 		bndSetFont(font);
-		int pos = bndIconLabelTextPosition(vg, padding, padding, box.size.x - padding * 2.f, box.size.y - padding * 2.f,
+		float contentW = std::max(0.f, box.size.x - padding * 2.f - rightPad);
+		int pos = bndIconLabelTextPosition(vg, padding, padding, contentW, box.size.y - padding * 2.f,
 		                                   -1, fontSize, text.c_str(), mousePos.x, mousePos.y);
 		bndSetFont(APP->window->uiFont->handle);
 		if (pos < 0)
@@ -336,10 +339,50 @@ struct MonoTextField : ui::TextField {
 };
 
 
+struct ApiSearchField : MonoTextField {
+	std::function<bool(const SelectKeyEvent&)> onSpecialKey;
+
+	ApiSearchField() {
+		rightPad = 22.f;
+	}
+
+	void draw(const DrawArgs& args) override {
+		MonoTextField::draw(args);
+		if (!text.empty()) {
+			NVGcolor c = textColor;
+			c.a = 0.55f;
+			ui::drawIcon(args.vg, "x", math::Vec(box.size.x - 18.f, (box.size.y - 11.f) * 0.5f), 11.f, c);
+		}
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && !text.empty() && e.pos.x >= box.size.x - 22.f) {
+			setText("");
+			if (onChanged)
+				onChanged();
+			e.consume(this);
+			return;
+		}
+		MonoTextField::onButton(e);
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (onSpecialKey && onSpecialKey(e)) {
+				e.consume(this);
+				return;
+			}
+		}
+		MonoTextField::onSelectKey(e);
+	}
+};
+
+
 struct ConsoleInput : MonoTextField {
 	std::function<void()> onSubmit;
 	std::function<void(int)> onHistory;
 	std::function<void()> onComplete;
+	std::function<void(int)> onScroll;
 
 	ConsoleInput() {
 		fontSize = 12.5f;
@@ -369,6 +412,18 @@ struct ConsoleInput : MonoTextField {
 			if (e.isKeyCommand(GLFW_KEY_TAB)) {
 				if (onComplete)
 					onComplete();
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_UP)) {
+				if (onScroll)
+					onScroll(1);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+				if (onScroll)
+					onScroll(-1);
 				e.consume(this);
 				return;
 			}
@@ -678,6 +733,7 @@ struct LogLine {
 struct Hit {
 	math::Rect rect;
 	std::function<void()> action;
+	std::function<void()> doubleAction;
 	bool enabled = true;
 };
 
@@ -689,6 +745,13 @@ struct LibItem {
 	bool enabled = false;
 	bool autorun = false;
 	double modified = 0.0;
+};
+
+
+struct LibRow {
+	int item;
+	bool header;
+	std::string label;
 };
 
 
@@ -830,7 +893,7 @@ struct ScriptPanel::Internal {
 	int tab = 0;
 	ConsoleInput* consoleInput = NULL;
 	CodeEditor* editor = NULL;
-	MonoTextField* apiSearch = NULL;
+	ApiSearchField* apiSearch = NULL;
 	MonoTextField* nameField = NULL;
 
 	std::vector<LogLine> log;
@@ -847,15 +910,43 @@ struct ScriptPanel::Internal {
 	std::vector<LibItem> lib;
 	int libSel = -1;
 	int libScroll = 0;
+	int libVisibleRows = 8;
+	bool ensureLibVisible = false;
 	bool libLoaded = false;
 
 	std::vector<ApiItem> api;
 	int apiSel = -1;
 	int apiScroll = 0;
+	int apiVisibleRows = 8;
+	int apiTotal = 0;
+	bool ensureApiVisible = false;
 	bool apiLoaded = false;
+
+	int consolePageLines = 8;
+	math::Vec lastMousePos;
 
 	std::vector<Hit> hits;
 	NVGcolor hoverColor;
+
+	std::vector<LibRow> libraryRows() const {
+		std::vector<LibRow> rows;
+		rows.push_back({-1, true, tr("Script.lib.patchScripts")});
+		for (int i = 0; i < (int) lib.size(); i++) {
+			if (lib[i].attached)
+				rows.push_back({i, false, ""});
+		}
+		rows.push_back({-1, true, tr("Script.lib.userScripts")});
+		for (int i = 0; i < (int) lib.size(); i++) {
+			if (!lib[i].attached && !lib[i].builtin)
+				rows.push_back({i, false, ""});
+		}
+		rows.push_back({-1, true, tr("Script.lib.examples")});
+		for (int i = 0; i < (int) lib.size(); i++) {
+			if (!lib[i].attached && lib[i].builtin)
+				rows.push_back({i, false, ""});
+		}
+		return rows;
+	}
 };
 
 
@@ -1320,6 +1411,10 @@ ScriptPanel::ScriptPanel() {
 		internal->logScroll = 0;
 	};
 
+	internal->consoleInput->onScroll = [this](int dir) {
+		internal->logScroll = std::max(0, internal->logScroll + dir * internal->consolePageLines);
+	};
+
 	internal->editor = new CodeEditor;
 	addChild(internal->editor);
 	internal->editor->onRun = [this]() { runEditor(); };
@@ -1329,13 +1424,17 @@ ScriptPanel::ScriptPanel() {
 			internal->editorDirty = true;
 	};
 
-	internal->apiSearch = new MonoTextField;
+	internal->apiSearch = new ApiSearchField;
 	internal->apiSearch->placeholder = tr("Script.apiSearchPlaceholder");
 	internal->apiSearch->fontSize = 12.f;
 	addChild(internal->apiSearch);
 	internal->apiSearch->onChanged = [this]() {
 		refreshApi();
 		internal->apiScroll = 0;
+		internal->apiSel = -1;
+	};
+	internal->apiSearch->onSpecialKey = [this](const SelectKeyEvent& e) {
+		return handleListKey(e);
 	};
 
 	internal->nameField = new MonoTextField;
@@ -1396,9 +1495,11 @@ void ScriptPanel::refreshApi() {
 		return;
 	json_t* manifest = doc->apiManifest();
 	internal->api.clear();
+	internal->apiTotal = 0;
 	std::string filter = internal->apiSearch ? lowerStr(trim(internal->apiSearch->getText())) : "";
 	if (manifest && json_is_array(manifest)) {
 		size_t n = json_array_size(manifest);
+		internal->apiTotal = (int) n;
 		for (size_t i = 0; i < n; i++) {
 			json_t* e = json_array_get(manifest, i);
 			ApiItem it;
@@ -1483,7 +1584,7 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 	internal->nameField->setText(internal->editorName);
 	internal->status.clear();
 	internal->statusError = false;
-	internal->tab = 1;
+	showTab(1);
 }
 
 
@@ -1560,6 +1661,10 @@ void ScriptPanel::showTab(int tab) {
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(internal->editor);
 	}
+	else if (internal->tab == 2) {
+		if (APP && APP->event)
+			APP->event->setSelectedWidget(this);
+	}
 	else if (internal->tab == 3) {
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(internal->apiSearch);
@@ -1577,6 +1682,157 @@ void ScriptPanel::toggle() {
 		show();
 		showTab(internal->tab);
 	}
+}
+
+
+void ScriptPanel::insertApiSelection() {
+	if (internal->apiSel < 0 || internal->apiSel >= (int) internal->api.size())
+		return;
+	const ApiItem& it = internal->api[internal->apiSel];
+	showTab(1);
+	internal->editor->insertText(it.name);
+}
+
+
+bool ScriptPanel::handleListKey(const SelectKeyEvent& e) {
+	if (e.action != GLFW_PRESS && e.action != GLFW_REPEAT)
+		return false;
+
+	if (internal->tab == 2) {
+		std::vector<LibRow> rows = internal->libraryRows();
+		int currentRow = -1;
+		int first = -1;
+		int last = -1;
+		for (int i = 0; i < (int) rows.size(); i++) {
+			if (rows[i].header)
+				continue;
+			if (first < 0)
+				first = i;
+			last = i;
+			if (rows[i].item == internal->libSel)
+				currentRow = i;
+		}
+		if (first < 0)
+			return false;
+		auto selectRow = [&](int r) {
+			if (r >= 0 && r < (int) rows.size() && !rows[r].header) {
+				internal->libSel = rows[r].item;
+				internal->ensureLibVisible = true;
+				return true;
+			}
+			return false;
+		};
+		auto moveBy = [&](int delta) {
+			if (currentRow < 0) {
+				selectRow(delta > 0 ? first : last);
+				return;
+			}
+			int dir = delta > 0 ? 1 : -1;
+			int remaining = std::abs(delta);
+			int r = currentRow;
+			while (remaining > 0) {
+				int next = r + dir;
+				while (next >= 0 && next < (int) rows.size() && rows[next].header)
+					next += dir;
+				if (next < 0 || next >= (int) rows.size())
+					break;
+				r = next;
+				remaining--;
+			}
+			selectRow(r);
+		};
+		if (e.isKeyCommand(GLFW_KEY_UP)) {
+			if (currentRow < 0)
+				selectRow(last);
+			else
+				moveBy(-1);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_DOWN)) {
+			if (currentRow < 0)
+				selectRow(first);
+			else
+				moveBy(1);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_HOME)) {
+			selectRow(first);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_END)) {
+			selectRow(last);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_UP)) {
+			moveBy(-std::max(1, internal->libVisibleRows - 1));
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+			moveBy(std::max(1, internal->libVisibleRows - 1));
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER)) {
+			if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size()) {
+				LibItem& it = internal->lib[internal->libSel];
+				openScript(it.name, it.builtin);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	if (internal->tab == 3) {
+		auto moveBy = [&](int delta) {
+			int n = (int) internal->api.size();
+			if (n <= 0)
+				return;
+			int sel = internal->apiSel;
+			if (sel < 0 || sel >= n)
+				sel = delta >= 0 ? 0 : n - 1;
+			else
+				sel = math::clamp(sel + delta, 0, n - 1);
+			internal->apiSel = sel;
+			internal->ensureApiVisible = true;
+		};
+		if (e.isKeyCommand(GLFW_KEY_UP)) {
+			moveBy(-1);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_DOWN)) {
+			moveBy(1);
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_UP)) {
+			moveBy(-std::max(1, internal->apiVisibleRows - 1));
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+			moveBy(std::max(1, internal->apiVisibleRows - 1));
+			return true;
+		}
+		if (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER)) {
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				insertApiSelection();
+				return true;
+			}
+		}
+		if (e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			if (internal->apiSearch && !internal->apiSearch->text.empty()) {
+				internal->apiSearch->setText("");
+				refreshApi();
+				internal->apiScroll = 0;
+				internal->apiSel = -1;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
+	if (handleListKey(e))
+		e.consume(this);
 }
 
 
@@ -1653,8 +1909,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	internal->hits.clear();
 	math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 
-	auto addHit = [&](math::Rect r, std::function<void()> fn, bool enabled = true) {
-		Hit h; h.rect = r; h.action = fn; h.enabled = enabled;
+	auto addHit = [&](math::Rect r, std::function<void()> fn, std::function<void()> doubleFn = std::function<void()>()) {
+		Hit h; h.rect = r; h.action = fn; h.doubleAction = doubleFn; h.enabled = true;
 		internal->hits.push_back(h);
 	};
 	auto drawButton = [&](math::Rect r, const std::string& label, bool active, bool enabled, std::function<void()> fn, const std::string& icon = "") {
@@ -1677,12 +1933,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			addHit(r, fn);
 	};
 
-	// Tabs: measure localized labels and shrink/ellipsize only when the available header width is tight.
+	// Tabs: icons + localized labels, measured and shrunk only when the header width is tight.
 	std::string tabLabels[4] = {tr("Script.tab.console"), tr("Script.tab.editor"), tr("Script.tab.library"), tr("Script.tab.api")};
+	const char* tabIcons[4] = {"terminal", "pen-line", "library", "book-open"};
 	float tabWidths[4];
 	float tabTotal = 0.f;
 	for (int i = 0; i < 4; i++) {
-		tabWidths[i] = std::max(72.f, measureText(vg, tabLabels[i], 11.5f, 1) + 24.f);
+		tabWidths[i] = std::max(76.f, measureText(vg, tabLabels[i], 11.5f, 1) + 40.f);
 		tabTotal += tabWidths[i];
 	}
 	std::string shortcut = "⌘/Ctrl+Shift+J";
@@ -1707,9 +1964,16 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		else if (hover) {
 			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.control, 0.5f));
 		}
-		std::string tabLabel = ellipsizeText(vg, tabLabels[i], 11.5f, std::max(16.f, r.size.x - 12.f), 1);
-		drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f,
-		         active ? p.accent : p.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
+		NVGcolor tabColor = active ? p.accent : p.text;
+		bool showIcon = r.size.x >= 66.f;
+		if (showIcon)
+			ui::drawIcon(vg, tabIcons[i], math::Vec(r.pos.x + 11.f, headerH * 0.5f - 6.f), 12.f, tabColor);
+		float labelMaxW = std::max(12.f, r.size.x - (showIcon ? 34.f : 12.f));
+		std::string tabLabel = ellipsizeText(vg, tabLabels[i], 11.5f, labelMaxW, 1);
+		if (showIcon)
+			drawText(vg, tabLabel, r.pos.x + 27.f, headerH * 0.5f + 0.5f, 11.5f, tabColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 2 : 1);
+		else
+			drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f, tabColor, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
 		addHit(r, [this, i]() { showTab(i); });
 		tabX += tw;
 	}
@@ -1762,6 +2026,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			}
 		}
 		int visible = std::max(1, (int) std::floor((outH - 10.f) / lineH));
+		internal->consolePageLines = visible;
 		int total = (int) wrapped.size();
 		int maxScroll = std::max(0, total - visible);
 		internal->logScroll = math::clamp(internal->logScroll, 0, maxScroll);
@@ -1967,31 +2232,28 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			drawButton(buttonRects[i], tr(libSpecs[i].key), false, true, actions[i], libSpecs[i].icon);
 
 		// List
+		const float footerH = 16.f;
 		float listX = 8.f;
 		float listY = toolbarBottom + 7.f;
 		float listW = box.size.x - 16.f;
-		float listH = std::max(20.f, box.size.y - listY - 8.f);
+		float listH = std::max(20.f, box.size.y - listY - footerH - 4.f);
 		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
 		const float rowH = 24.f;
-		// Build rows with headers
-		struct Row { int item; bool header; std::string label; };
-		std::vector<Row> rows;
-		rows.push_back({-1, true, tr("Script.lib.patchScripts")});
-		for (int i = 0; i < (int) internal->lib.size(); i++) {
-			if (internal->lib[i].attached)
-				rows.push_back({i, false, ""});
-		}
-		rows.push_back({-1, true, tr("Script.lib.userScripts")});
-		for (int i = 0; i < (int) internal->lib.size(); i++) {
-			if (!internal->lib[i].attached && !internal->lib[i].builtin)
-				rows.push_back({i, false, ""});
-		}
-		rows.push_back({-1, true, tr("Script.lib.examples")});
-		for (int i = 0; i < (int) internal->lib.size(); i++) {
-			if (!internal->lib[i].attached && internal->lib[i].builtin)
-				rows.push_back({i, false, ""});
-		}
+		std::vector<LibRow> rows = internal->libraryRows();
 		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
+		internal->libVisibleRows = visibleRows;
+		if (internal->ensureLibVisible && internal->libSel >= 0) {
+			for (int i = 0; i < (int) rows.size(); i++) {
+				if (!rows[i].header && rows[i].item == internal->libSel) {
+					if (i < internal->libScroll)
+						internal->libScroll = i;
+					else if (i >= internal->libScroll + visibleRows)
+						internal->libScroll = i - visibleRows + 1;
+					break;
+				}
+			}
+			internal->ensureLibVisible = false;
+		}
 		int maxScroll = std::max(0, (int) rows.size() - visibleRows);
 		internal->libScroll = math::clamp(internal->libScroll, 0, maxScroll);
 		nvgSave(vg);
@@ -2001,7 +2263,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			if (ri >= (int) rows.size())
 				break;
 			float y = listY + 4.f + r * rowH;
-			const Row& row = rows[ri];
+			const LibRow& row = rows[ri];
 			if (row.header) {
 				drawText(vg, ellipsizeText(vg, row.label, 8.5f, std::max(20.f, listW - 16.f), 1), listX + 8.f, y + rowH * 0.5f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 				continue;
@@ -2039,8 +2301,14 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				continue;
 			int itemIdx = rows[ri].item;
 			math::Rect rr(listX + 3.f, listY + 4.f + r * rowH + 1.f, listW - 6.f, rowH - 2.f);
-			addHit(rr, [this, itemIdx]() { internal->libSel = itemIdx; });
+			addHit(rr, [this, itemIdx]() { internal->libSel = itemIdx; }, [this, itemIdx]() {
+				if (itemIdx >= 0 && itemIdx < (int) internal->lib.size()) {
+					LibItem& it = internal->lib[itemIdx];
+					openScript(it.name, it.builtin);
+				}
+			});
 		}
+		drawText(vg, ellipsizeText(vg, tr("Script.libHint"), 8.5f, std::max(20.f, listW - 4.f)), listX + 2.f, box.size.y - 10.f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -2076,13 +2344,24 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		for (size_t i = 0; i < apiRects.size() && i < 3; i++)
 			drawButton(apiRects[i], tr(apiSpecs[i].key), false, true, apiActions[i], apiSpecs[i].icon);
 
+		const float footerH = 16.f;
 		float listX = 8.f;
 		float listY = apiBottom + 7.f;
 		float listW = box.size.x - 16.f;
-		float listH = std::max(20.f, box.size.y - listY - 8.f);
+		float listH = std::max(20.f, box.size.y - listY - footerH - 4.f);
 		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
 		const float rowH = 40.f;
 		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
+		internal->apiVisibleRows = visibleRows;
+		if (internal->ensureApiVisible) {
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				if (internal->apiSel < internal->apiScroll)
+					internal->apiScroll = internal->apiSel;
+				else if (internal->apiSel >= internal->apiScroll + visibleRows)
+					internal->apiScroll = internal->apiSel - visibleRows + 1;
+			}
+			internal->ensureApiVisible = false;
+		}
 		int maxScroll = std::max(0, (int) internal->api.size() - visibleRows);
 		internal->apiScroll = math::clamp(internal->apiScroll, 0, maxScroll);
 		nvgSave(vg);
@@ -2102,11 +2381,19 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			         it.kind == "type" ? p.warning : nvgRGB(0x9b, 0xd1, 0x7a), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			if (!it.description.empty())
 				drawText(vg, ellipsizeText(vg, it.description, 9.5f, listW - 20.f), listX + 10.f, y + 28.f, 9.5f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-			addHit(rr, [this, idx]() { internal->apiSel = idx; });
+			addHit(rr, [this, idx]() { internal->apiSel = idx; }, [this, idx]() {
+				internal->apiSel = idx;
+				insertApiSelection();
+			});
 		}
 		nvgRestore(vg);
 		if (internal->api.empty())
 			drawText(vg, ellipsizeText(vg, tr("Script.apiEmpty"), 11.f, std::max(20.f, listW - 20.f)), listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		std::string countText = string::f("%d / %d", (int) internal->api.size(), internal->apiTotal);
+		float countW = measureText(vg, countText, 8.5f, 0);
+		float hintMaxW = std::max(20.f, listW - countW - 18.f);
+		drawText(vg, ellipsizeText(vg, tr("Script.apiHint"), 8.5f, hintMaxW), listX + 2.f, box.size.y - 10.f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		drawText(vg, countText, listX + listW - 2.f, box.size.y - 10.f, 8.5f, alpha(p.muted, 0.85f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -2116,6 +2403,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 
 
 void ScriptPanel::onButton(const ButtonEvent& e) {
+	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT)
+		internal->lastMousePos = e.pos;
 	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 		if (e.pos.y < 6.f) {
 			resizing = true;
@@ -2133,6 +2422,18 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		}
 	}
 	OpaqueWidget::onButton(e);
+}
+
+
+void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
+	for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
+		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction) {
+			auto action = it->doubleAction;
+			action();
+			e.consume(this);
+			return;
+		}
+	}
 }
 
 

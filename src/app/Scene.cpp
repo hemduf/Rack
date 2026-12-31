@@ -315,6 +315,12 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
+		if (scriptPanelIsVisible()) {
+			if (e.isKeyCommand(GLFW_KEY_1, RACK_MOD_CTRL)) { scriptPanelShowTab(0); e.consume(this); return; }
+			if (e.isKeyCommand(GLFW_KEY_2, RACK_MOD_CTRL)) { scriptPanelShowTab(1); e.consume(this); return; }
+			if (e.isKeyCommand(GLFW_KEY_3, RACK_MOD_CTRL)) { scriptPanelShowTab(2); e.consume(this); return; }
+			if (e.isKeyCommand(GLFW_KEY_4, RACK_MOD_CTRL)) { scriptPanelShowTab(3); e.consume(this); return; }
+		}
 		if (e.isKeyCommand(GLFW_KEY_N, RACK_MOD_CTRL)) {
 			APP->patch->loadTemplateDialog();
 			e.consume(this);

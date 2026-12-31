@@ -18,11 +18,13 @@ struct ScriptPanel : widget::OpaqueWidget {
 
 	void step() override;
 	void draw(const DrawArgs& args) override;
-	void onButton(const ButtonEvent& e) override;
 	void onDragStart(const DragStartEvent& e) override;
 	void onDragMove(const DragMoveEvent& e) override;
 	void onDragEnd(const DragEndEvent& e) override;
 	void onHoverScroll(const HoverScrollEvent& e) override;
+	void onButton(const ButtonEvent& e) override;
+	void onDoubleClick(const DoubleClickEvent& e) override;
+	void onSelectKey(const SelectKeyEvent& e) override;
 
 	void showTab(int tab);
 	void toggle();
@@ -31,6 +33,8 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void saveEditor(const std::string& name = "");
 	void refreshLibrary();
 	void refreshApi();
+	bool handleListKey(const SelectKeyEvent& e);
+	void insertApiSelection();
 };
 
 
