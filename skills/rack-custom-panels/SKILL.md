@@ -45,8 +45,10 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   component toolbar, grid/snap chips, layer reordering, drag & drop
   param/macro/view bindings, embedded images and KnobMan-style filmstrips
   (`p.addImage`/`p.addFilmstrip`, design version 2 assets), blue selection
-  tags and sectioned inspector. `Panel@`/`Component@`/`Macro@`/`Canvas@`
-  handles are refcounted and stay valid across panel reloads.
+  tags, sectioned inspector, multi-selection (Shift/Cmd-click, marquee,
+  Cmd/Ctrl+A), align/distribute/z-order toolbar, smart alignment guides and
+  paired X/Y/W/H steppers. `Panel@`/`Component@`/`Macro@`/`Canvas@` handles
+  are refcounted and stay valid across panel reloads.
 - MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
   `rack_set_panel_value`, `rack_get_panel_value`, `rack_set_panel_hp`,
   `rack_reload_panels`; presentation: `rack_get_presentation`,

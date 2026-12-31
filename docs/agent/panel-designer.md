@@ -89,11 +89,39 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
   errors on invalid targets. Compound gestures (create control + binding,
   create macro + binding, asset + component) are one atomic history entry.
 
+### Multi-selection, alignment and smart guides
+
+- **Select multiple components**: Shift/Cmd(Ctrl)-click on the canvas or in the
+  Layers list toggles components in the selection; dragging on empty canvas
+  draws a rubber-band marquee that selects every intersecting component
+  (Shift/Cmd adds to the current selection); `Cmd/Ctrl+A` selects all unlocked
+  visible components. Clicking a selected component keeps the group and drags
+  all selected components together with one atomic history entry. `Delete` /
+  `Backspace` removes all selected components.
+- **Inspector alignment toolbar**: alignment buttons (left, horizontal centers,
+  right, top, vertical centers, bottom), distribute horizontally/vertically
+  (enabled for 3+ selected components; equal gaps preserving outer edges) and
+  z-order buttons (bring to front, bring forward, send backward, send to back).
+  With a single component selected, alignment is relative to the page/artboard
+  bounds; with 2+ components it aligns relative to the selection bounding box.
+  All alignment/distribute/arrange operations are single undoable history
+  actions. The multi-selection inspector also shows the combined `X/Y` steppers
+  (moves the whole selection) and read-only `W/H` bounds.
+- **Smart guides**: while dragging, component edges and centers snap to the
+  edges/centers of other components and to the artboard edges/center (within
+  ~6 screen px) and draw magenta alignment guides; axes without a guide fall
+  back to grid snapping. Hold **Alt/Option** to disable both guides and grid
+  snapping.
+- **Multi-selection canvas overlay**: each selected component gets a blue
+  outline; the selection union box shows a blue `N selected` tag and `W × H`
+  dimensions tag.
+
 ### Grid and snapping
 
 - Top-left canvas chips: `Grid` toggle (`G`), `Snap` toggle, and grid size menu
   (`4 / 8 / 10 / 16 / 32 px`, default 8; persisted in Rack settings).
-- Snapping applies to moving, resizing, creation and drops. Hold **Alt/Option**
+- Snapping applies to moving, resizing, creation and drops (smart alignment
+  guides take precedence over the grid on aligned axes). Hold **Alt/Option**
   for free placement; `Shift+arrows` nudges 8 px, `Cmd/Ctrl+arrows` nudges one
   grid step, arrows nudge 1 px. Grid is shown only in edit mode.
 
@@ -141,8 +169,10 @@ fields, `#0d99ff` blue accent, white/secondary text):
   hovering a component draws a thin blue outline; build errors are shown in
   the canvas and status line.
 - **Right inspector** (full height, underline tabs, scrollable sections with
-  pinned delete footer `Layout / Appearance / Interaction / Bindings`) with
-  three tabs:
+  separators and pinned delete footer) — selection header, alignment/order
+  icon toolbar, then Figma-style compact sections with paired `X/Y`, `W/H`
+  stepper fields (`−` / `+` segments, no free numeric typing) and two-column
+  checkboxes. Three tabs:
   - **Component** — sectioned into **Layout** (label, X/Y, size/radius/font
     size), **Appearance** (value, colors, asset/fit/opacity/behavior/frame
     fields), **Interaction** (visible/enabled/locked/horizontal, macro, view
