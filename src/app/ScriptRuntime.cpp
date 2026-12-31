@@ -199,6 +199,8 @@ struct RuntimeState {
 	struct CachedPanelFn {
 		asIScriptFunction* fn = NULL;
 		bool boolRet = false;
+		std::string name;
+		std::string sig;
 	};
 	std::unordered_map<uint64_t, CachedPanelFn> panelFnCache;
 	std::deque<asIScriptContext*> freeContexts;
@@ -3642,7 +3644,7 @@ static asIScriptFunction* findPanelFnCached(asIScriptModule* mod, const std::str
 		return NULL;
 	uint64_t key = panelFnKey(moduleName, name, sig);
 	auto it = gRt->panelFnCache.find(key);
-	if (it != gRt->panelFnCache.end()) {
+	if (it != gRt->panelFnCache.end() && it->second.name == name && it->second.sig == sig) {
 		if (boolRet)
 			*boolRet = it->second.boolRet;
 		return it->second.fn;
@@ -3652,7 +3654,12 @@ static asIScriptFunction* findPanelFnCached(asIScriptModule* mod, const std::str
 	RuntimeState::CachedPanelFn entry;
 	entry.fn = fn;
 	entry.boolRet = br;
-	gRt->panelFnCache.emplace(key, entry);
+	entry.name = name;
+	entry.sig = sig;
+	if (it != gRt->panelFnCache.end())
+		it->second = entry;
+	else
+		gRt->panelFnCache.emplace(key, entry);
 	if (boolRet)
 		*boolRet = br;
 	return fn;
@@ -3753,7 +3760,7 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	}
 	int r = ctx->Prepare(fn);
 	if (r < 0) {
-		releasePanelContext(ctx);
+		ctx->Release();
 		if (error)
 			*error = "Could not prepare panel callback";
 		gRt->document = prevDoc;
@@ -3836,6 +3843,9 @@ bool ScriptRuntime::compilePanel(const std::string& source, const std::string& f
 	}
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	// Contexts in the pool may still hold a prepared function from the old
+	// module; release them before discarding it.
+	releasePanelContexts(gRt);
 	clearPanelRuntimeCaches(gRt);
 	if (gEngine) {
 		if (asIScriptModule* old = gEngine->GetModule(moduleName.c_str()))
@@ -3852,6 +3862,7 @@ void ScriptRuntime::unloadModule(const std::string& moduleName) {
 		return;
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
+	releasePanelContexts(gRt);
 	clearPanelRuntimeCaches(gRt);
 	if (gEngine) {
 		if (asIScriptModule* mod = gEngine->GetModule(moduleName.c_str()))
@@ -4267,6 +4278,9 @@ void ScriptRuntime::reset() {
 	gRt->canvasHandle = NULL;
 	gRt->moduleCache.clear();
 	gRt->consoleCounter = 0;
+	gRt->boolTypeId = -1;
+	gRt->lineCounter = 0;
+	gRt->timeoutGraceUsed = false;
 	internal->initialized = false;
 	gRt = previous;
 }

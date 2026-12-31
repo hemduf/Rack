@@ -231,6 +231,7 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 	float fontSize = 10.f;
 	int saveDepth = 0;
 	int lineCap = 0;
+	int lineJoin = 0;
 	int scriptRefCount = 0;
 	std::shared_ptr<void> scriptKeepAlive;
 	bool valid() const { return vg != NULL; }

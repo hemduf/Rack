@@ -6,6 +6,7 @@
 #include <app/Subpatch.hpp>
 #include <app/Theme.hpp>
 #include <app/Scene.hpp>
+#include <app/PresentationView.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
 #include <context.hpp>
@@ -282,6 +283,11 @@ void Canvas::resetPaint() {
 	fontSize = 10.f;
 	saveDepth = 0;
 	lineCap = 0;
+	lineJoin = 0;
+	if (vg) {
+		nvgLineCap(vg, 0);
+		nvgLineJoin(vg, 0);
+	}
 }
 
 
@@ -378,7 +384,7 @@ static T* retainScriptHandle(T* obj) {
 			obj->scriptKeepAlive = obj->shared_from_this();
 		}
 		catch (const std::bad_weak_ptr&) {
-			return NULL;
+			// Not owned by a shared_ptr (rare test/stack object): no keep-alive needed.
 		}
 	}
 	obj->scriptRefCount++;
@@ -1273,6 +1279,7 @@ static void Canvas_setLineCap(Canvas* self, int cap) {
 		nvgLineCap(self->vg, cap);
 }
 static void Canvas_setLineJoin(Canvas* self, int join) {
+	self->lineJoin = join;
 	if (self->valid())
 		nvgLineJoin(self->vg, join);
 }
@@ -1492,22 +1499,25 @@ static void Canvas_text(Canvas* self, const std::string& text, double x, double 
 	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
 	panelText(self->vg, text, (float) x, (float) y, fs, self->fontWeight != 0, c, alignFlags);
 }
+// POD thread-local cache: no non-trivial TLS destructor in the shared library,
+// which keeps VST3 host plugin unload/thread-exit safe.
 struct TextWidthCacheEntry {
-	std::string text;
-	float size = 0.f;
-	bool bold = false;
-	int fontRegular = -1;
-	int fontSemi = -1;
-	float width = 0.f;
+	char text[64];
+	uint8_t length;
+	float size;
+	bool bold;
+	int fontRegular;
+	int fontSemi;
+	float width;
 };
 static thread_local TextWidthCacheEntry gTextWidthCache[64];
-static thread_local int gTextWidthCacheNext = 0;
 
 static double Canvas_textWidth(Canvas* self, const std::string& text, double size) {
 	if (!self->valid())
 		return 0.0;
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
 	bool bold = self->fontWeight != 0;
+	bool cacheable = text.size() < 64u;
 	// Small direct-mapped cache: static labels are measured every frame otherwise.
 	uint32_t h = 2166136261u;
 	for (size_t i = 0; i < text.size(); i++) {
@@ -1519,18 +1529,21 @@ static double Canvas_textWidth(Canvas* self, const std::string& text, double siz
 	h ^= szbits; h *= 16777619u;
 	h ^= bold ? 0x9e3779b9u : 0u;
 	TextWidthCacheEntry& e = gTextWidthCache[h & 63u];
-	if (e.fontRegular == gPanelFontRegular && e.fontSemi == gPanelFontSemi &&
-	    e.size == fs && e.bold == bold && e.text == text) {
+	if (cacheable && e.length == text.size() && e.fontRegular == gPanelFontRegular &&
+	    e.fontSemi == gPanelFontSemi && e.size == fs && e.bold == bold &&
+	    std::memcmp(e.text, text.data(), text.size()) == 0) {
 		return (double) e.width;
 	}
 	float w = panelMeasureText(self->vg, text, fs, bold);
-	e.text = text;
-	e.size = fs;
-	e.bold = bold;
-	e.fontRegular = gPanelFontRegular;
-	e.fontSemi = gPanelFontSemi;
-	e.width = w;
-	gTextWidthCacheNext++;
+	if (cacheable) {
+		std::memcpy(e.text, text.data(), text.size());
+		e.length = (uint8_t) text.size();
+		e.size = fs;
+		e.bold = bold;
+		e.fontRegular = gPanelFontRegular;
+		e.fontSemi = gPanelFontSemi;
+		e.width = w;
+	}
 	return (double) w;
 }
 static double Canvas_textHeight(Canvas* self, double size) {
@@ -3680,8 +3693,13 @@ void Manager::step() {
 	subpatch::Manager& sm = subpatch::get();
 	subpatch::Info* pres = internal->doc->presentationInfo();
 	if (APP->scene) {
-		internal->presentationWidth = (float) std::max(1.0, (double) APP->scene->box.size.x);
-		internal->presentationHeight = (float) std::max(1.0, (double) APP->scene->box.size.y);
+		// The presentation overlay can be smaller than the window (split view with
+		// the Script panel): use its actual surface so responsive panels reflow.
+		math::Vec surface = presentationSurfaceSize();
+		if (surface.x <= 0.f || surface.y <= 0.f)
+			surface = APP->scene->box.size;
+		internal->presentationWidth = (float) std::max(1.0, (double) surface.x);
+		internal->presentationHeight = (float) std::max(1.0, (double) surface.y);
 	}
 	// Remove the root presentation instance when no presentation script is attached.
 	auto presIt = internal->instances.find(0);
