@@ -1429,9 +1429,597 @@
   },
   {
     "kind": "type",
+    "category": "AudioSource",
+    "name": "AudioSource",
+    "signature": "class AudioSource",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "opAssign",
+    "signature": "AudioSource& AudioSource::opAssign(const AudioSource&in)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "get_name",
+    "signature": "string AudioSource::get_name() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "exists",
+    "signature": "bool AudioSource::exists() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "snapshot",
+    "signature": "AudioSnapshot@ AudioSource::snapshot() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setWaveform",
+    "signature": "bool AudioSource::setWaveform(int samples)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setLevels",
+    "signature": "bool AudioSource::setLevels()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setLoudness",
+    "signature": "bool AudioSource::setLoudness()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setSpectrum",
+    "signature": "bool AudioSource::setSpectrum(int fftSize, double smoothing = 0.0)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setSpectrogram",
+    "signature": "bool AudioSource::setSpectrogram(int fftSize, int columns = 128, int rows = 64, double smoothing = 0.0)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "setStereo",
+    "signature": "bool AudioSource::setStereo()",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSource",
+    "name": "resetIntegrated",
+    "signature": "bool AudioSource::resetIntegrated()",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "AudioAPI",
+    "name": "AudioAPI",
+    "signature": "class AudioAPI",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioAPI",
+    "name": "source",
+    "signature": "AudioSource AudioAPI::source(const string&in name, int64 moduleId, int portId, const string&in channelMode)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioAPI",
+    "name": "source",
+    "signature": "AudioSource AudioAPI::source(const string&in name, int64 moduleId, int portId)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioAPI",
+    "name": "release",
+    "signature": "bool AudioAPI::release(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioAPI",
+    "name": "exists",
+    "signature": "bool AudioAPI::exists(const string&in name)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioAPI",
+    "name": "get_sourceCount",
+    "signature": "int AudioAPI::get_sourceCount() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
+    "category": "AudioSnapshot",
+    "name": "AudioSnapshot",
+    "signature": "class AudioSnapshot",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_valid",
+    "signature": "bool AudioSnapshot::get_valid() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_stale",
+    "signature": "bool AudioSnapshot::get_stale() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_ageMs",
+    "signature": "double AudioSnapshot::get_ageMs() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_sequence",
+    "signature": "double AudioSnapshot::get_sequence() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_epoch",
+    "signature": "double AudioSnapshot::get_epoch() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_engineFrame",
+    "signature": "double AudioSnapshot::get_engineFrame() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_sampleRate",
+    "signature": "double AudioSnapshot::get_sampleRate() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_channels",
+    "signature": "int AudioSnapshot::get_channels() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_droppedSamples",
+    "signature": "double AudioSnapshot::get_droppedSamples() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_discontinuity",
+    "signature": "double AudioSnapshot::get_discontinuity() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_error",
+    "signature": "string AudioSnapshot::get_error() const",
+    "description": "Print an error to the console."
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_sourceName",
+    "signature": "string AudioSnapshot::get_sourceName() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasWaveform",
+    "signature": "bool AudioSnapshot::get_hasWaveform() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformCount",
+    "signature": "int AudioSnapshot::get_waveformCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "waveformSample",
+    "signature": "double AudioSnapshot::waveformSample(int i) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformRms",
+    "signature": "double AudioSnapshot::get_waveformRms() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformMin",
+    "signature": "double AudioSnapshot::get_waveformMin() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformMax",
+    "signature": "double AudioSnapshot::get_waveformMax() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformFrequencyHz",
+    "signature": "double AudioSnapshot::get_waveformFrequencyHz() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_waveformTriggerFound",
+    "signature": "bool AudioSnapshot::get_waveformTriggerFound() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasLevels",
+    "signature": "bool AudioSnapshot::get_hasLevels() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_peak",
+    "signature": "double AudioSnapshot::get_peak() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_peakDb",
+    "signature": "double AudioSnapshot::get_peakDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_peakHoldDb",
+    "signature": "double AudioSnapshot::get_peakHoldDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_rmsFastDb",
+    "signature": "double AudioSnapshot::get_rmsFastDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_rmsSlowDb",
+    "signature": "double AudioSnapshot::get_rmsSlowDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_clipped",
+    "signature": "bool AudioSnapshot::get_clipped() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasLoudness",
+    "signature": "bool AudioSnapshot::get_hasLoudness() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_momentaryLufs",
+    "signature": "double AudioSnapshot::get_momentaryLufs() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_shortTermLufs",
+    "signature": "double AudioSnapshot::get_shortTermLufs() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_integratedLufs",
+    "signature": "double AudioSnapshot::get_integratedLufs() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_lufsRmsFastDb",
+    "signature": "double AudioSnapshot::get_lufsRmsFastDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_lufsRmsSlowDb",
+    "signature": "double AudioSnapshot::get_lufsRmsSlowDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_lufsPeakDb",
+    "signature": "double AudioSnapshot::get_lufsPeakDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_lufsClipped",
+    "signature": "bool AudioSnapshot::get_lufsClipped() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_integratedDurationMs",
+    "signature": "double AudioSnapshot::get_integratedDurationMs() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_integratedActiveBlocks",
+    "signature": "double AudioSnapshot::get_integratedActiveBlocks() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_integratedGatedBlocks",
+    "signature": "double AudioSnapshot::get_integratedGatedBlocks() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasSpectrum",
+    "signature": "bool AudioSnapshot::get_hasSpectrum() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_fftSize",
+    "signature": "int AudioSnapshot::get_fftSize() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_binCount",
+    "signature": "int AudioSnapshot::get_binCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "binDb",
+    "signature": "double AudioSnapshot::binDb(int i) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "binHz",
+    "signature": "double AudioSnapshot::binHz(int i) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrumPeakHz",
+    "signature": "double AudioSnapshot::get_spectrumPeakHz() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrumPeakDb",
+    "signature": "double AudioSnapshot::get_spectrumPeakDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrumPeakNote",
+    "signature": "string AudioSnapshot::get_spectrumPeakNote() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasSpectrogram",
+    "signature": "bool AudioSnapshot::get_hasSpectrogram() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrogramColumns",
+    "signature": "int AudioSnapshot::get_spectrogramColumns() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrogramRows",
+    "signature": "int AudioSnapshot::get_spectrogramRows() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrogramFftSize",
+    "signature": "int AudioSnapshot::get_spectrogramFftSize() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "spectrogramCellDb",
+    "signature": "double AudioSnapshot::spectrogramCellDb(int col, int row) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrogramColumnWrite",
+    "signature": "int AudioSnapshot::get_spectrogramColumnWrite() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_spectrogramFrames",
+    "signature": "double AudioSnapshot::get_spectrogramFrames() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_hasStereo",
+    "signature": "bool AudioSnapshot::get_hasStereo() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_stereoAvailable",
+    "signature": "bool AudioSnapshot::get_stereoAvailable() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_stereoPointCount",
+    "signature": "int AudioSnapshot::get_stereoPointCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "stereoPointX",
+    "signature": "double AudioSnapshot::stereoPointX(int i) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "stereoPointY",
+    "signature": "double AudioSnapshot::stereoPointY(int i) const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_correlation",
+    "signature": "double AudioSnapshot::get_correlation() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_corrLow",
+    "signature": "double AudioSnapshot::get_corrLow() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_corrMid",
+    "signature": "double AudioSnapshot::get_corrMid() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_corrHigh",
+    "signature": "double AudioSnapshot::get_corrHigh() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_width",
+    "signature": "double AudioSnapshot::get_width() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "AudioSnapshot",
+    "name": "get_balance",
+    "signature": "double AudioSnapshot::get_balance() const",
+    "description": ""
+  },
+  {
+    "kind": "type",
     "category": "Rack",
     "name": "Rack",
     "signature": "class Rack",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_audio",
+    "signature": "AudioAPI@ Rack::get_audio() const",
     "description": ""
   },
   {
@@ -2123,6 +2711,13 @@
   {
     "kind": "method",
     "category": "Panel",
+    "name": "addAudioView",
+    "signature": "Component@ Panel::addAudioView(const string&in kind, const string&in name, double x, double y, double w, double h, const string&in source)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
     "name": "component",
     "signature": "Component@ Panel::component(const string&in name) const",
     "description": "Get a component by name."
@@ -2664,6 +3259,230 @@
     "category": "Component",
     "name": "get_bindingCount",
     "signature": "int Component::get_bindingCount() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_audioSource",
+    "signature": "string Component::get_audioSource() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_audioSource",
+    "signature": "void Component::set_audioSource(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_fftSize",
+    "signature": "int Component::get_fftSize() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_fftSize",
+    "signature": "void Component::set_fftSize(int v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_scale",
+    "signature": "string Component::get_scale() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_scale",
+    "signature": "void Component::set_scale(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_smoothing",
+    "signature": "double Component::get_smoothing() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_smoothing",
+    "signature": "void Component::set_smoothing(double v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_displayMode",
+    "signature": "string Component::get_displayMode() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_displayMode",
+    "signature": "void Component::set_displayMode(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_trigger",
+    "signature": "string Component::get_trigger() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_trigger",
+    "signature": "void Component::set_trigger(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_cycles",
+    "signature": "int Component::get_cycles() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_cycles",
+    "signature": "void Component::set_cycles(int v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_colorMode",
+    "signature": "string Component::get_colorMode() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_colorMode",
+    "signature": "void Component::set_colorMode(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_orientation",
+    "signature": "string Component::get_orientation() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_orientation",
+    "signature": "void Component::set_orientation(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_tilt",
+    "signature": "double Component::get_tilt() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_tilt",
+    "signature": "void Component::set_tilt(double v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_historyColumns",
+    "signature": "int Component::get_historyColumns() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_historyColumns",
+    "signature": "void Component::set_historyColumns(int v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_calDb",
+    "signature": "double Component::get_calDb() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_calDb",
+    "signature": "void Component::set_calDb(double v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_overlay",
+    "signature": "string Component::get_overlay() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_overlay",
+    "signature": "void Component::set_overlay(const string&in v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_peakHistory",
+    "signature": "bool Component::get_peakHistory() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_peakHistory",
+    "signature": "void Component::set_peakHistory(bool v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_waveformLoop",
+    "signature": "bool Component::get_waveformLoop() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_waveformLoop",
+    "signature": "void Component::set_waveformLoop(bool v)",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_waveformSpeed",
+    "signature": "double Component::get_waveformSpeed() const",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_waveformSpeed",
+    "signature": "void Component::set_waveformSpeed(double v)",
     "description": ""
   },
   {

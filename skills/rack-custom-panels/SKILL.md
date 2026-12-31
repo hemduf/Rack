@@ -63,7 +63,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack_design_add_binding`/`_update_binding`/`_remove_binding`,
   `rack_design_add_view`/`_rename_view`/`_remove_view`, `rack_design_update`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (88 tools total; API manifest 473 entries);
+  `rack_close_panel_designer` (88 tools total; API manifest 590 entries);
   resources `rack://api` and guide `rack://guide`.
 
 ## Contract

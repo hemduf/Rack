@@ -103,6 +103,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | Kind | Name | Signature | Description |
 | --- | --- | --- | --- |
 | type | `Rack` | `class Rack` | Document facade exposed as the global `rack`. |
+| method | `get_audio` | `AudioAPI@ Rack::get_audio() const` | Audio analysis facade (`rack.audio`) for real-time waveform, levels, LUFS, spectrum, spectrogram and stereo data. |
 | method | `findModels` | `ModelInfo[]@ Rack::findModels(const string&in query) const` | Search available module models. Query supports words and filters plugin:, tag:, slug:, name:. |
 | method | `models` | `ModelInfo[]@ Rack::models() const` | List all available module models. |
 | method | `addModule` | `Module Rack::addModule(const string&in model) const` | Create a module from a model query (e.g. "Fundamental:VCO-1" or "VCO-1"). |
@@ -350,6 +351,104 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `attach` | `void Scripts::attach(const string&in name, bool autorun = false) const` | Attach a script to the current patch. |
 | method | `detach` | `void Scripts::detach(const string&in name) const` | Detach a script from the current patch. |
 
+### AudioAPI
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `AudioAPI` | `class AudioAPI` | Audio analysis facade exposed as rack.audio. |
+| method | `source` | `AudioSource AudioAPI::source(const string&in name, int64 moduleId, int portId, const string&in channelMode)` | Create or get a named audio source tapping a module output port (name, moduleId, portId, channelMode). |
+| method | `source` | `AudioSource AudioAPI::source(const string&in name, int64 moduleId, int portId)` | Create or get a named audio source tapping a module output port (name, moduleId, portId, channelMode). |
+| method | `release` | `bool AudioAPI::release(const string&in name)` | Release a named audio source; existing snapshots stay valid. |
+| method | `exists` | `bool AudioAPI::exists(const string&in name)` | True when a named audio source exists. |
+| method | `get_sourceCount` | `int AudioAPI::get_sourceCount() const` | Number of active named audio sources. |
+
+### AudioSource
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `AudioSource` | `class AudioSource` | Value handle for a named audio source. |
+| method | `opAssign` | `AudioSource& AudioSource::opAssign(const AudioSource&in)` | Value assignment operator generated for this handle type. |
+| method | `get_name` | `string AudioSource::get_name() const` | Source name. |
+| method | `exists` | `bool AudioSource::exists() const` | True if the source still exists. |
+| method | `snapshot` | `AudioSnapshot@ AudioSource::snapshot() const` | Return an immutable AudioSnapshot handle (null until the first snapshot). |
+| method | `setWaveform` | `bool AudioSource::setWaveform(int samples)` | Enable waveform capture with up to N samples (16..16384). |
+| method | `setLevels` | `bool AudioSource::setLevels()` | Enable peak / RMS / clip level analysis. |
+| method | `setLoudness` | `bool AudioSource::setLoudness()` | Enable BS.1770 loudness (momentary, short-term, integrated) and RMS. |
+| method | `setSpectrum` | `bool AudioSource::setSpectrum(int fftSize, double smoothing = 0.0)` | Enable FFT spectrum (fftSize 1024..16384, smoothing 0..0.95). |
+| method | `setSpectrogram` | `bool AudioSource::setSpectrogram(int fftSize, int columns = 128, int rows = 64, double smoothing = 0.0)` | Enable spectrogram history (fftSize, columns, rows, smoothing). |
+| method | `setStereo` | `bool AudioSource::setStereo()` | Enable stereo Lissajous points, correlation, width and balance. |
+| method | `resetIntegrated` | `bool AudioSource::resetIntegrated()` | Reset integrated LUFS block history. |
+
+### AudioSnapshot
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `AudioSnapshot` | `class AudioSnapshot` | Immutable audio analysis snapshot published at ~60 Hz max. |
+| method | `get_valid` | `bool AudioSnapshot::get_valid() const` | True when the source is resolved and has produced samples. |
+| method | `get_stale` | `bool AudioSnapshot::get_stale() const` | True when no new snapshot arrived for more than 500 ms. |
+| method | `get_ageMs` | `double AudioSnapshot::get_ageMs() const` | Milliseconds since the snapshot was published. |
+| method | `get_sequence` | `double AudioSnapshot::get_sequence() const` | Monotonic publication sequence number. |
+| method | `get_epoch` | `double AudioSnapshot::get_epoch() const` | Configuration epoch (changes on source/analysis reconfiguration). |
+| method | `get_engineFrame` | `double AudioSnapshot::get_engineFrame() const` | Engine frame index of the last captured sample. |
+| method | `get_sampleRate` | `double AudioSnapshot::get_sampleRate() const` | Engine sample rate in Hz. |
+| method | `get_channels` | `int AudioSnapshot::get_channels() const` | Channel count (1 mono, 2 stereo). |
+| method | `get_droppedSamples` | `double AudioSnapshot::get_droppedSamples() const` | Samples dropped because the audio ring was full. |
+| method | `get_discontinuity` | `double AudioSnapshot::get_discontinuity() const` | Discontinuity counter (ring overrun or reconfiguration). |
+| method | `get_error` | `string AudioSnapshot::get_error() const` | Print an error to the console. |
+| method | `get_sourceName` | `string AudioSnapshot::get_sourceName() const` | Name of the audio source this snapshot belongs to. |
+| method | `get_hasWaveform` | `bool AudioSnapshot::get_hasWaveform() const` | True when waveform analysis is enabled and available. |
+| method | `get_waveformCount` | `int AudioSnapshot::get_waveformCount() const` | Number of waveform samples in waveformSample(i). |
+| method | `waveformSample` | `double AudioSnapshot::waveformSample(int i) const` | Waveform sample value at index i (volts). |
+| method | `get_waveformRms` | `double AudioSnapshot::get_waveformRms() const` | RMS of the waveform window (volts). |
+| method | `get_waveformMin` | `double AudioSnapshot::get_waveformMin() const` | Minimum sample value of the waveform window (volts). |
+| method | `get_waveformMax` | `double AudioSnapshot::get_waveformMax() const` | Maximum sample value of the waveform window (volts). |
+| method | `get_waveformFrequencyHz` | `double AudioSnapshot::get_waveformFrequencyHz() const` | Estimated fundamental frequency from zero crossings (Hz). |
+| method | `get_waveformTriggerFound` | `bool AudioSnapshot::get_waveformTriggerFound() const` | True when a rising zero crossing was found for triggering. |
+| method | `get_hasLevels` | `bool AudioSnapshot::get_hasLevels() const` | True when level analysis is enabled and available. |
+| method | `get_peak` | `double AudioSnapshot::get_peak() const` | Instantaneous peak absolute amplitude (volts). |
+| method | `get_peakDb` | `double AudioSnapshot::get_peakDb() const` | Peak level in dBFS (+/-10 V full scale). |
+| method | `get_peakHoldDb` | `double AudioSnapshot::get_peakHoldDb() const` | Peak-hold level in dBFS with 20 dB/s falloff. |
+| method | `get_rmsFastDb` | `double AudioSnapshot::get_rmsFastDb() const` | RMS level, 0.3 s window, in dBFS. |
+| method | `get_rmsSlowDb` | `double AudioSnapshot::get_rmsSlowDb() const` | RMS level, 1.0 s window, in dBFS. |
+| method | `get_clipped` | `bool AudioSnapshot::get_clipped() const` | True while a >= 10 V clip is held. |
+| method | `get_hasLoudness` | `bool AudioSnapshot::get_hasLoudness() const` | True when loudness analysis is enabled and available. |
+| method | `get_momentaryLufs` | `double AudioSnapshot::get_momentaryLufs() const` | Momentary loudness (400 ms window, LUFS). |
+| method | `get_shortTermLufs` | `double AudioSnapshot::get_shortTermLufs() const` | Short-term loudness (3 s window, LUFS). |
+| method | `get_integratedLufs` | `double AudioSnapshot::get_integratedLufs() const` | Integrated loudness with -70 LUFS absolute and -10 LU relative gating. |
+| method | `get_lufsRmsFastDb` | `double AudioSnapshot::get_lufsRmsFastDb() const` | RMS fast (0.3 s) shown with loudness (dBFS). |
+| method | `get_lufsRmsSlowDb` | `double AudioSnapshot::get_lufsRmsSlowDb() const` | RMS slow (1.0 s) shown with loudness (dBFS). |
+| method | `get_lufsPeakDb` | `double AudioSnapshot::get_lufsPeakDb() const` | Peak level shown with loudness (dBFS). |
+| method | `get_lufsClipped` | `bool AudioSnapshot::get_lufsClipped() const` | Clip indicator attached to loudness data. |
+| method | `get_integratedDurationMs` | `double AudioSnapshot::get_integratedDurationMs() const` | Duration covered by integrated loudness gating blocks (ms). |
+| method | `get_integratedActiveBlocks` | `double AudioSnapshot::get_integratedActiveBlocks() const` | Number of 400 ms blocks above the absolute gate. |
+| method | `get_integratedGatedBlocks` | `double AudioSnapshot::get_integratedGatedBlocks() const` | Number of blocks passing the relative gate. |
+| method | `get_hasSpectrum` | `bool AudioSnapshot::get_hasSpectrum() const` | True when spectrum analysis is enabled and available. |
+| method | `get_fftSize` | `int AudioSnapshot::get_fftSize() const` | FFT size (bins = fftSize/2 + 1). |
+| method | `get_binCount` | `int AudioSnapshot::get_binCount() const` | Number of spectrum bins. |
+| method | `binDb` | `double AudioSnapshot::binDb(int i) const` | Smoothed magnitude of spectrum bin i in dBFS. |
+| method | `binHz` | `double AudioSnapshot::binHz(int i) const` | Center frequency of spectrum bin i in Hz. |
+| method | `get_spectrumPeakHz` | `double AudioSnapshot::get_spectrumPeakHz() const` | Frequency of the loudest spectrum bin (Hz). |
+| method | `get_spectrumPeakDb` | `double AudioSnapshot::get_spectrumPeakDb() const` | Magnitude of the loudest spectrum bin (dBFS). |
+| method | `get_spectrumPeakNote` | `string AudioSnapshot::get_spectrumPeakNote() const` | Note name of the loudest spectrum bin (e.g. A4). |
+| method | `get_hasSpectrogram` | `bool AudioSnapshot::get_hasSpectrogram() const` | True when spectrogram analysis is enabled and available. |
+| method | `get_spectrogramColumns` | `int AudioSnapshot::get_spectrogramColumns() const` | Number of spectrogram history columns. |
+| method | `get_spectrogramRows` | `int AudioSnapshot::get_spectrogramRows() const` | Number of log-frequency rows per column. |
+| method | `get_spectrogramFftSize` | `int AudioSnapshot::get_spectrogramFftSize() const` | FFT size used by the spectrogram. |
+| method | `spectrogramCellDb` | `double AudioSnapshot::spectrogramCellDb(int col, int row) const` | Log-frequency dB cell for column and row (row 0 = highest frequency). |
+| method | `get_spectrogramColumnWrite` | `int AudioSnapshot::get_spectrogramColumnWrite() const` | Index of the next spectrogram column ring write. |
+| method | `get_spectrogramFrames` | `double AudioSnapshot::get_spectrogramFrames() const` | Total spectrogram columns written. |
+| method | `get_hasStereo` | `bool AudioSnapshot::get_hasStereo() const` | True when stereo analysis is enabled and available. |
+| method | `get_stereoAvailable` | `bool AudioSnapshot::get_stereoAvailable() const` | True when the tapped source is a real stereo pair. |
+| method | `get_stereoPointCount` | `int AudioSnapshot::get_stereoPointCount() const` | Number of Lissajous points available. |
+| method | `stereoPointX` | `double AudioSnapshot::stereoPointX(int i) const` | Left/right plotted X coordinate at point i (volts). |
+| method | `stereoPointY` | `double AudioSnapshot::stereoPointY(int i) const` | Left/right plotted Y coordinate at point i (volts). |
+| method | `get_correlation` | `double AudioSnapshot::get_correlation() const` | Stereo phase correlation (-1..+1). |
+| method | `get_corrLow` | `double AudioSnapshot::get_corrLow() const` | Low-band stereo correlation (<= 200 Hz). |
+| method | `get_corrMid` | `double AudioSnapshot::get_corrMid() const` | Mid-band stereo correlation (200 Hz..2 kHz). |
+| method | `get_corrHigh` | `double AudioSnapshot::get_corrHigh() const` | High-band stereo correlation (>= 2 kHz). |
+| method | `get_width` | `double AudioSnapshot::get_width() const` | Side/mid RMS ratio. |
+| method | `get_balance` | `double AudioSnapshot::get_balance() const` | Right/left balance (-1..+1). |
+
 ### Panel
 
 | Kind | Name | Signature | Description |
@@ -392,6 +491,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `addCustom` | `Component@ Panel::addCustom(const string&in name, double x, double y, double w, double h)` | Add a custom component drawn and handled by script callbacks. |
 | method | `addImage` | `Component@ Panel::addImage(const string&in name, double x, double y, double w, double h, const string&in asset)` | Add a static image component using an embedded design asset id. |
 | method | `addFilmstrip` | `Component@ Panel::addFilmstrip(const string&in name, const string&in label, double x, double y, double w, double h, const string&in asset, int frames = 1, int columns = 1, int rows = 1, const string&in behavior = "static")` | Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button. |
+| method | `addAudioView` | `Component@ Panel::addAudioView(const string&in kind, const string&in name, double x, double y, double w, double h, const string&in source)` | Add a built-in audio monitor view (oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer) bound to a named audio source. |
 | method | `component` | `Component@ Panel::component(const string&in name) const` | Get a component by name. |
 | method | `componentAt` | `Component@ Panel::componentAt(int index) const` | Get a component by name. |
 | method | `get_componentCount` | `int Panel::get_componentCount() const` | Number of active components. |
@@ -409,7 +509,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_id` | `int Component::get_id() const` | Unique component id. |
 | method | `get_name` | `string Component::get_name() const` | Unique component name used by Subpatch.getMacro/setMacro and persistence. |
 | method | `set_name` | `void Component::set_name(const string&in name)` | Unique component name used by Subpatch.getMacro/setMacro and persistence. |
-| method | `get_kind` | `string Component::get_kind() const` | Component kind: knob, slider, button, toggle, label, led, meter, display, custom. |
+| method | `get_kind` | `string Component::get_kind() const` | Component kind: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip, oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer. |
 | method | `get_label` | `string Component::get_label() const` | Visible label text. |
 | method | `set_label` | `void Component::set_label(const string&in label)` | Visible label text. |
 | method | `get_view` | `string Component::get_view() const` | View/page this component belongs to (empty when the panel has no views). |
@@ -475,6 +575,38 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `bindMacro` | `void Component::bindMacro(Macro@ m)` | Bind this component's value to a panel macro. |
 | method | `clearBindings` | `void Component::clearBindings()` | Remove direct bindings and macro binding. |
 | method | `get_bindingCount` | `int Component::get_bindingCount() const` | Number of direct parameter bindings. |
+| method | `get_audioSource` | `string Component::get_audioSource() const` | Audio source name used by audio monitor components. |
+| method | `set_audioSource` | `void Component::set_audioSource(const string&in v)` | Bind an audio monitor component to a named audio source. |
+| method | `get_fftSize` | `int Component::get_fftSize() const` | Spectrum/spectrogram FFT size. |
+| method | `set_fftSize` | `void Component::set_fftSize(int v)` | Set spectrum/spectrogram FFT size (1024..16384). |
+| method | `get_scale` | `string Component::get_scale() const` | Spectrum/spectrogram frequency scale (log, linear, mel). |
+| method | `set_scale` | `void Component::set_scale(const string&in v)` | Set spectrum/spectrogram frequency scale. |
+| method | `get_smoothing` | `double Component::get_smoothing() const` | Spectrum smoothing 0..0.95. |
+| method | `set_smoothing` | `void Component::set_smoothing(double v)` | Set spectrum/spectrogram smoothing. |
+| method | `get_displayMode` | `string Component::get_displayMode() const` | Display mode (both, bars, line, integrated, momentary, short-term, rms-fast, rms-slow, all). |
+| method | `set_displayMode` | `void Component::set_displayMode(const string&in v)` | Set audio component display mode. |
+| method | `get_trigger` | `string Component::get_trigger() const` | Oscilloscope trigger mode (free, zero-crossing, pitch-follow). |
+| method | `set_trigger` | `void Component::set_trigger(const string&in v)` | Set oscilloscope trigger mode. |
+| method | `get_cycles` | `int Component::get_cycles() const` | Number of cycles shown by the oscilloscope (1..8). |
+| method | `set_cycles` | `void Component::set_cycles(int v)` | Set oscilloscope cycle count. |
+| method | `get_colorMode` | `string Component::get_colorMode() const` | Stereometer/waveform color mode (static, rgb, multiband). |
+| method | `set_colorMode` | `void Component::set_colorMode(const string&in v)` | Set stereo/waveform color mode. |
+| method | `get_orientation` | `string Component::get_orientation() const` | Spectrogram orientation (horizontal, vertical). |
+| method | `set_orientation` | `void Component::set_orientation(const string&in v)` | Set spectrogram orientation. |
+| method | `get_tilt` | `double Component::get_tilt() const` | Spectrogram/spectrum spectral tilt in dB per octave. |
+| method | `set_tilt` | `void Component::set_tilt(double v)` | Set spectral tilt. |
+| method | `get_historyColumns` | `int Component::get_historyColumns() const` | Spectrogram history columns (16..256). |
+| method | `set_historyColumns` | `void Component::set_historyColumns(int v)` | Set spectrogram history columns. |
+| method | `get_calDb` | `double Component::get_calDb() const` | VU calibration offset in dB. |
+| method | `set_calDb` | `void Component::set_calDb(double v)` | Set VU calibration offset. |
+| method | `get_overlay` | `string Component::get_overlay() const` | Spectrum overlay (none, peak, note, freq, dbhznote). |
+| method | `set_overlay` | `void Component::set_overlay(const string&in v)` | Set spectrum overlay. |
+| method | `get_peakHistory` | `bool Component::get_peakHistory() const` | Show peak history on waveform components. |
+| method | `set_peakHistory` | `void Component::set_peakHistory(bool v)` | Toggle waveform peak history. |
+| method | `get_waveformLoop` | `bool Component::get_waveformLoop() const` | Waveform scrolling loop toggle. |
+| method | `set_waveformLoop` | `void Component::set_waveformLoop(bool v)` | Toggle waveform scrolling loop. |
+| method | `get_waveformSpeed` | `double Component::get_waveformSpeed() const` | Waveform scroll speed multiplier. |
+| method | `set_waveformSpeed` | `void Component::set_waveformSpeed(double v)` | Set waveform scroll speed. |
 
 ### Macro
 
@@ -600,5 +732,6 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - `Subpatch.setPanel("name.as")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.
 - Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.
 - Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.
+- `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
 

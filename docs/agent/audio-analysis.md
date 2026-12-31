@@ -21,8 +21,9 @@ audio engine.
 ## Script API
 
 `rack.audio` is available in console scripts, `onTick` scripts, `buildPanel`,
-and panel callbacks. Configuration methods (`set*`, `resetIntegrated`) are
-rejected from draw callbacks; reading `snapshot()` is always allowed.
+and panel callbacks. Source creation/release and configuration methods
+(`source`, `release`, `set*`, `resetIntegrated`) are rejected from draw
+callbacks; reading `snapshot()` is always allowed.
 
 ```angelscript
 void main() {
@@ -149,7 +150,10 @@ and exposes the main analysis options.
 ```
 
 The generated `buildPanel` script calls `rack.audio.source(...)` for each
-entry in `audioSources` and `p.addAudioView(...)` for the monitor components.
+entry in `audioSources`, then `p.addAudioView(...)` and assigns the audio
+component properties. Adding an audio component in the designer without an
+existing source creates an unbound entry; use the inspector **Source** picker
+(whole patch, including group panels) to bind it to a real module output.
 
 MCP: `rack_design_add_component` / `rack_design_update_component` accept the
 audio kinds and the fields above (plus `moduleId`, `portId`, `channelMode` when

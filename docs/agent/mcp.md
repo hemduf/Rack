@@ -239,8 +239,8 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `error`. |
 | `rack_set_panel_design` | `design:object\|string name?` | Replace the full design JSON model (validates/generates script/undoable). |
 | `rack_create_panel_design` | `name?` | Create a new empty editable design for the target. |
-| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip). |
-| `rack_design_update_component` | `name newName?` + component fields | Update/rename a component (values, geometry, colors, macro, viewTarget, flags). |
+| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` + audio `source? moduleId? portId? channelMode? fftSize? scale? smoothing? displayMode? trigger? cycles? colorMode? orientation? tilt? historyColumns? calDb? overlay? peakHistory? waveformLoop? waveformSpeed?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip, oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer). Audio kinds auto-create/reuse an `audioSources[]` tap from `source` + `moduleId`/`portId`/`channelMode`. |
+| `rack_design_update_component` | `name newName?` + component fields + audio options | Update/rename a component (values, geometry, colors, macro, viewTarget, flags, audio analysis options/source). |
 | `rack_design_remove_component` | `name` | Remove a component. |
 | `rack_design_add_macro` | `name? value?` | Add a panel macro (0..1). |
 | `rack_design_update_macro` | `name newName? value?` | Update/rename a macro (updates component references). |
@@ -319,6 +319,12 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
   designs scale the `canvasWidth`×`canvasHeight` layout to the live surface;
   group designs use `hp` width. Existing script-authored panels are not
   modified until `rack_set_panel_design`/`rack_create_panel_design` is called.
+  Audio monitor components use named `audioSources[]` taps (`source` field);
+  `moduleId`/`portId`/`channelMode` on `rack_design_add_component` create or
+  update that tap. Group panels may tap any output port of the patch.
+- Audio analysis: `rack_run_script` can use `rack.audio.source(...)` and
+  `AudioSnapshot@ s = src.snapshot()` for real-time levels, LUFS, FFT spectrum,
+  spectrogram and stereo data; see [`audio-analysis.md`](audio-analysis.md).
 - `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
