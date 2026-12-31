@@ -2,6 +2,7 @@
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/Theme.hpp>
 #include <context.hpp>
 #include <asset.hpp>
@@ -114,7 +115,9 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 
 struct PresentationWidget : widget::OpaqueWidget {
 	math::Rect exitRect;
+	math::Rect editRect;
 	bool exitHovered = false;
+	bool editHovered = false;
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -153,25 +156,33 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 
+	void drawPill(NVGcontext* vg, math::Rect r, const char* icon, const std::string& label, bool hovered) {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 6.f);
+		nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, hovered ? 0.72f : 0.52f));
+		nvgFill(vg);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, hovered ? 0.35f : 0.18f));
+		nvgStroke(vg);
+		NVGcolor fg = hovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f);
+		ui::drawIcon(vg, icon, math::Vec(r.pos.x + 9.f, r.pos.y + (r.size.y - 12.f) * 0.5f), 12.f, fg);
+		drawText(vg, label, r.pos.x + 26.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+	}
+
 	void drawExitButton(NVGcontext* argsVg) {
 		ensureFonts(argsVg);
-		std::string label = string::translate("Presentation.exit");
-		float tw = measureText(argsVg, label, 10.5f, 1);
-		float w = tw + 36.f;
+		std::string exitLabel = string::translate("Presentation.exit");
+		std::string editLabel = string::translate("Designer.edit");
 		float h = 24.f;
-		exitRect = math::Rect(box.size.x - w - 12.f, 12.f, w, h);
+		float ew = measureText(argsVg, exitLabel, 10.5f, 1) + 36.f;
+		float edw = measureText(argsVg, editLabel, 10.5f, 1) + 36.f;
+		exitRect = math::Rect(box.size.x - ew - 12.f, 12.f, ew, h);
+		editRect = math::Rect(exitRect.pos.x - edw - 6.f, 12.f, edw, h);
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 		exitHovered = exitRect.contains(mouse);
-		nvgBeginPath(argsVg);
-		nvgRoundedRect(argsVg, exitRect.pos.x, exitRect.pos.y, exitRect.size.x, exitRect.size.y, 6.f);
-		nvgFillColor(argsVg, nvgRGBAf(0.f, 0.f, 0.f, exitHovered ? 0.72f : 0.52f));
-		nvgFill(argsVg);
-		nvgStrokeWidth(argsVg, 1.f);
-		nvgStrokeColor(argsVg, nvgRGBAf(1.f, 1.f, 1.f, exitHovered ? 0.35f : 0.18f));
-		nvgStroke(argsVg);
-		NVGcolor fg = exitHovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f);
-		ui::drawIcon(argsVg, "x", math::Vec(exitRect.pos.x + 9.f, exitRect.pos.y + (h - 12.f) * 0.5f), 12.f, fg);
-		drawText(argsVg, label, exitRect.pos.x + 26.f, exitRect.pos.y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		editHovered = editRect.contains(mouse);
+		drawPill(argsVg, editRect, "pencil", editLabel, editHovered);
+		drawPill(argsVg, exitRect, "x", exitLabel, exitHovered);
 	}
 
 
@@ -205,6 +216,12 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && editRect.contains(e.pos)) {
+			presentationSetActive(false);
+			panelDesignerOpen(true, 0);
+			e.consume(this);
+			return;
+		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && exitRect.contains(e.pos)) {
 			presentationSetActive(false);
 			e.consume(this);

@@ -81,6 +81,10 @@ struct Component {
 	double lastValue = 0.0;
 	std::string color;
 	std::string background;
+	/** View/page assignment (empty when the panel has no views). */
+	std::string view;
+	/** Optional view to switch to when this component is clicked (button/toggle). */
+	std::string viewTarget;
 	std::string onDraw;
 	std::string onMouse;
 	std::string onKey;
@@ -128,6 +132,10 @@ struct Panel {
 	std::string onMouse;
 	std::string onKey;
 	std::string onText;
+	/** Optional named views/pages. Components added through the Panel API belong
+	to the active view; legacy panels without views show every component. */
+	std::vector<std::string> views;
+	std::string activeView;
 	std::vector<std::unique_ptr<Component>> components;
 	std::vector<std::unique_ptr<Macro>> macros;
 	int nextComponentId = 1;
@@ -143,6 +151,7 @@ struct Panel {
 	Macro* addMacro(const std::string& name, double value);
 	Macro* findMacro(const std::string& name);
 	bool removeComponent(const std::string& name);
+	bool hasView(const std::string& name) const;
 	void clear();
 };
 
@@ -247,6 +256,9 @@ public:
 
 	int64_t focusedPanel() const;
 	void clearFocus();
+
+	/** Switches the active view of a live panel (root presentation id 0 or group panel id). */
+	bool setView(int64_t subpatchId, const std::string& view);
 
 	/** External value access used by the subpatch RPC/API. */
 	bool setExternalValue(int64_t subpatchId, const std::string& name, double value);

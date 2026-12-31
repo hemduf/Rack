@@ -1737,6 +1737,77 @@ static double Rack_getPresentationValue(const ScriptRack* self, const std::strin
 	if (res) json_decref(res);
 	return v;
 }
+static std::string Rack_getPanelDesign(const ScriptRack* self, bool presentation, int64_t subpatchId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string(presentation ? "presentation" : "panel"));
+	json_object_set_new(args, "subpatchId", json_integer(presentation ? 0 : subpatchId));
+	json_t* res = rpcCall("design.get", args);
+	json_decref(args);
+	if (!res)
+		return "";
+	std::string out;
+	json_t* design = json_object_get(res, "design");
+	if (design && json_is_object(design)) {
+		char* s = json_dumps(design, JSON_COMPACT | JSON_ENCODE_ANY | JSON_REAL_PRECISION(9));
+		if (s) {
+			out = s;
+			std::free(s);
+		}
+	}
+	json_decref(res);
+	return out;
+}
+static void Rack_setPanelDesign(const ScriptRack* self, bool presentation, int64_t subpatchId, const std::string& designJson) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string(presentation ? "presentation" : "panel"));
+	json_object_set_new(args, "subpatchId", json_integer(presentation ? 0 : subpatchId));
+	json_object_set_new(args, "design", json_stringn(designJson.data(), designJson.size()));
+	json_t* res = rpcCall("design.set", args);
+	json_decref(args);
+	if (res)
+		json_decref(res);
+}
+static void Rack_openPanelDesigner(const ScriptRack* self, bool presentation, int64_t subpatchId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string(presentation ? "presentation" : "panel"));
+	json_object_set_new(args, "subpatchId", json_integer(presentation ? 0 : subpatchId));
+	json_t* res = rpcCall("designer.open", args);
+	json_decref(args);
+	if (res)
+		json_decref(res);
+}
+static void Rack_closePanelDesigner(const ScriptRack* self) {
+	json_t* res = rpcCall("designer.close", makeArgs());
+	if (res)
+		json_decref(res);
+}
+static bool Rack_designerActive(const ScriptRack* self) {
+	json_t* res = rpcCall("designer.get", makeArgs());
+	bool v = getBool(res, "active", false);
+	if (res)
+		json_decref(res);
+	return v;
+}
+static bool Rack_setPresentationView(const ScriptRack* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("presentation.setView", args);
+	json_decref(args);
+	if (res)
+		json_decref(res);
+	return true;
+}
+static bool Rack_setPanelView(const ScriptRack* self, int64_t subpatchId, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(subpatchId));
+	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_t* res = rpcCall("panels.setView", args);
+	json_decref(args);
+	if (res)
+		json_decref(res);
+	return true;
+}
 static ScriptCable Rack_connect(const ScriptRack* self, const ScriptPort& out, const ScriptPort& in) {
 	ScriptCable c;
 	if (out.isInput || !in.isInput) {
@@ -2128,6 +2199,13 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "void set_presentationActive(bool active)", Rack_setPresentationActive);
 	REG_METHOD("Rack", "void setPresentationValue(const string &in name, double value) const", Rack_setPresentationValue);
 	REG_METHOD("Rack", "double getPresentationValue(const string &in name) const", Rack_getPresentationValue);
+	REG_METHOD("Rack", "bool setPresentationView(const string &in name) const", Rack_setPresentationView);
+	REG_METHOD("Rack", "bool setPanelView(int64 subpatchId, const string &in name) const", Rack_setPanelView);
+	REG_METHOD("Rack", "string getPanelDesign(bool presentation = true, int64 subpatchId = 0) const", Rack_getPanelDesign);
+	REG_METHOD("Rack", "void setPanelDesign(bool presentation, int64 subpatchId, const string &in designJson) const", Rack_setPanelDesign);
+	REG_METHOD("Rack", "void openPanelDesigner(bool presentation = true, int64 subpatchId = 0) const", Rack_openPanelDesigner);
+	REG_METHOD("Rack", "void closePanelDesigner() const", Rack_closePanelDesigner);
+	REG_METHOD("Rack", "bool get_designerActive() const", Rack_designerActive);
 	REG_METHOD("Rack", "Cable connect(const Port &in outPort, const Port &in inPort) const", Rack_connect);
 
 	// Scripts handle type
@@ -2242,6 +2320,13 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.presentationActive", "True when the Rack window is showing presentation mode; assign to show or hide it."},
 		{"rack.setPresentationValue", "Set a presentation panel macro/component value by name (0..1)."},
 		{"rack.getPresentationValue", "Get a presentation panel macro/component value by name."},
+		{"rack.setPresentationView", "Switch the active presentation view/page by name."},
+		{"rack.setPanelView", "Switch the active view/page of a group panel by name."},
+		{"rack.getPanelDesign", "Get the WYSIWYG design model JSON for the presentation (default) or a group panel."},
+		{"rack.setPanelDesign", "Replace the WYSIWYG design model JSON (generates and persists the panel script)."},
+		{"rack.openPanelDesigner", "Open the Panel Designer overlay for the presentation (default) or a group panel."},
+		{"rack.closePanelDesigner", "Close the Panel Designer overlay."},
+		{"rack.designerActive", "True when the Panel Designer overlay is open."},
 		{"rack.findModels", "Search available module models."},
 		{"Module.param", "Get a parameter by name or index."},
 		{"Module.setParam", "Set a parameter value by name or index."},
@@ -2274,6 +2359,12 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Subpatch.panelError", "Last panel build/runtime error, if any."},
 		{"Subpatch.addTarget", "Add a target port to this virtual port."},
 		{"Panel.hp", "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."},
+		{"Panel.addView", "Add a named view/page during buildPanel (max 16 views)."},
+		{"Panel.setView", "Switch the build or runtime active view by name (returns false if unknown)."},
+		{"Panel.view", "Current active/build view name."},
+		{"Panel.viewCount", "Number of views defined on the panel."},
+		{"Panel.viewAt", "Name of the view at an index."},
+		{"Panel.hasView", "True when the panel defines a view with this name."},
 		{"Panel.isPresentation", "True when buildPanel is building the root patch full-surface presentation panel."},
 		{"Panel.width", "Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels)."},
 		{"Panel.height", "Panel height in pixels (340 for group panels, full surface height for presentation panels)."},
@@ -2304,6 +2395,8 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Component.label", "Visible label text."},
 		{"Component.macro", "Name of the macro bound to this component, or empty."},
 		{"Component.name", "Unique component name used by Subpatch.getMacro/setMacro and persistence."},
+		{"Component.view", "View/page this component belongs to (empty when the panel has no views)."},
+		{"Component.viewTarget", "Optional view name to switch to when this component is clicked (button/toggle)."},
 		{"Macro.name", "Macro name."},
 		{"Macro.value", "Macro value 0..1; changing it drives all bound parameters."},
 		{"Macro.bind", "Bind this macro to a module parameter (multiple bindings allowed)."},

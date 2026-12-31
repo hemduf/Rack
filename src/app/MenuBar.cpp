@@ -9,6 +9,7 @@
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/PresentationView.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/TipWindow.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Button.hpp>
@@ -515,6 +516,18 @@ struct ViewButton : MenuButton {
 			[]() { return presentationIsActive(); },
 			[]() { presentationToggle(); }
 		), "layout-template"));
+
+		menu->addChild(withIcon(createCheckMenuItem(string::translate("Designer.title"), widget::getKeyCommandName(GLFW_KEY_F6),
+			[]() { return panelDesignerIsActive(); },
+			[]() {
+				if (panelDesignerIsActive())
+					panelDesignerClose();
+				else {
+					presentationSetActive(false);
+					panelDesignerOpen(true, 0);
+				}
+			}
+		), "pencil"));
 
 		menu->addChild(new ui::MenuSeparator);
 

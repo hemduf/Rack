@@ -33,6 +33,8 @@ struct Info {
 	std::string panelSource;
 	int panelHp = 8;
 	std::map<std::string, double> panelValues;
+	/** JSON layout model for the WYSIWYG panel designer (generated panelSource). */
+	std::string panelDesign;
 };
 
 

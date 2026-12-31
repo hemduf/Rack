@@ -1717,6 +1717,55 @@
   {
     "kind": "method",
     "category": "Rack",
+    "name": "setPresentationView",
+    "signature": "bool Rack::setPresentationView(const string&in name) const",
+    "description": "Switch the active presentation view/page by name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setPanelView",
+    "signature": "bool Rack::setPanelView(int64 subpatchId, const string&in name) const",
+    "description": "Switch the active view/page of a group panel by name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "getPanelDesign",
+    "signature": "string Rack::getPanelDesign(bool presentation = true, int64 subpatchId = 0) const",
+    "description": "Get the WYSIWYG design model JSON for the presentation (default) or a group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setPanelDesign",
+    "signature": "void Rack::setPanelDesign(bool presentation, int64 subpatchId, const string&in designJson) const",
+    "description": "Replace the WYSIWYG design model JSON (generates and persists the panel script)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "openPanelDesigner",
+    "signature": "void Rack::openPanelDesigner(bool presentation = true, int64 subpatchId = 0) const",
+    "description": "Open the Panel Designer overlay for the presentation (default) or a group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "closePanelDesigner",
+    "signature": "void Rack::closePanelDesigner() const",
+    "description": "Close the Panel Designer overlay."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_designerActive",
+    "signature": "bool Rack::get_designerActive() const",
+    "description": "True when the Panel Designer overlay is open."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
     "name": "connect",
     "signature": "Cable Rack::connect(const Port&in outPort, const Port&in inPort) const",
     "description": "Connect an output port to an input port."
@@ -1825,6 +1874,48 @@
     "name": "set_hp",
     "signature": "void Panel::set_hp(int hp)",
     "description": "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addView",
+    "signature": "void Panel::addView(const string&in name)",
+    "description": "Add a named view/page during buildPanel (max 16 views)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "setView",
+    "signature": "bool Panel::setView(const string&in name)",
+    "description": "Switch the build or runtime active view by name (returns false if unknown)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_view",
+    "signature": "string Panel::get_view() const",
+    "description": "Current active/build view name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_viewCount",
+    "signature": "int Panel::get_viewCount() const",
+    "description": "Number of views defined on the panel."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "viewAt",
+    "signature": "string Panel::viewAt(int index) const",
+    "description": "Name of the view at an index."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "hasView",
+    "signature": "bool Panel::hasView(const string&in name) const",
+    "description": "True when the panel defines a view with this name."
   },
   {
     "kind": "method",
@@ -2119,6 +2210,34 @@
     "name": "set_label",
     "signature": "void Component::set_label(const string&in label)",
     "description": "Visible label text."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_view",
+    "signature": "string Component::get_view() const",
+    "description": "View/page this component belongs to (empty when the panel has no views)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_view",
+    "signature": "void Component::set_view(const string&in name)",
+    "description": "View/page this component belongs to (empty when the panel has no views)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_viewTarget",
+    "signature": "string Component::get_viewTarget() const",
+    "description": "Optional view name to switch to when this component is clicked (button/toggle)."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_viewTarget",
+    "signature": "void Component::set_viewTarget(const string&in name)",
+    "description": "Optional view name to switch to when this component is clicked (button/toggle)."
   },
   {
     "kind": "method",

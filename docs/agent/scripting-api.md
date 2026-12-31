@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **438 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **455 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -143,6 +143,13 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `set_presentationActive` | `void Rack::set_presentationActive(bool active)` | True when the Rack window is showing presentation mode; assign to show or hide it. |
 | method | `setPresentationValue` | `void Rack::setPresentationValue(const string&in name, double value) const` | Set a presentation panel macro/component value by name (0..1). |
 | method | `getPresentationValue` | `double Rack::getPresentationValue(const string&in name) const` | Get a presentation panel macro/component value by name. |
+| method | `setPresentationView` | `bool Rack::setPresentationView(const string&in name) const` | Switch the active presentation view/page by name. |
+| method | `setPanelView` | `bool Rack::setPanelView(int64 subpatchId, const string&in name) const` | Switch the active view/page of a group panel by name. |
+| method | `getPanelDesign` | `string Rack::getPanelDesign(bool presentation = true, int64 subpatchId = 0) const` | Get the WYSIWYG design model JSON for the presentation (default) or a group panel. |
+| method | `setPanelDesign` | `void Rack::setPanelDesign(bool presentation, int64 subpatchId, const string&in designJson) const` | Replace the WYSIWYG design model JSON (generates and persists the panel script). |
+| method | `openPanelDesigner` | `void Rack::openPanelDesigner(bool presentation = true, int64 subpatchId = 0) const` | Open the Panel Designer overlay for the presentation (default) or a group panel. |
+| method | `closePanelDesigner` | `void Rack::closePanelDesigner() const` | Close the Panel Designer overlay. |
+| method | `get_designerActive` | `bool Rack::get_designerActive() const` | True when the Panel Designer overlay is open. |
 | method | `connect` | `Cable Rack::connect(const Port&in outPort, const Port&in inPort) const` | Connect an output port to an input port. |
 
 ### ModelInfo
@@ -350,6 +357,12 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | type | `Panel` | `class Panel` | Panel model passed to buildPanel(Panel@ p) and callbacks. |
 | method | `get_hp` | `int Panel::get_hp() const` | Panel width in HP (required in buildPanel for group panels; ignored for presentation panels). |
 | method | `set_hp` | `void Panel::set_hp(int hp)` | Panel width in HP (required in buildPanel for group panels; ignored for presentation panels). |
+| method | `addView` | `void Panel::addView(const string&in name)` | Add a named view/page during buildPanel (max 16 views). |
+| method | `setView` | `bool Panel::setView(const string&in name)` | Switch the build or runtime active view by name (returns false if unknown). |
+| method | `get_view` | `string Panel::get_view() const` | Current active/build view name. |
+| method | `get_viewCount` | `int Panel::get_viewCount() const` | Number of views defined on the panel. |
+| method | `viewAt` | `string Panel::viewAt(int index) const` | Name of the view at an index. |
+| method | `hasView` | `bool Panel::hasView(const string&in name) const` | True when the panel defines a view with this name. |
 | method | `get_isPresentation` | `bool Panel::get_isPresentation() const` | True when buildPanel is building the root patch full-surface presentation panel. |
 | method | `get_subpatchId` | `int64 Panel::get_subpatchId() const` | Owning group id. |
 | method | `get_width` | `double Panel::get_width() const` | Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels). |
@@ -397,6 +410,10 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_kind` | `string Component::get_kind() const` | Component kind: knob, slider, button, toggle, label, led, meter, display, custom. |
 | method | `get_label` | `string Component::get_label() const` | Visible label text. |
 | method | `set_label` | `void Component::set_label(const string&in label)` | Visible label text. |
+| method | `get_view` | `string Component::get_view() const` | View/page this component belongs to (empty when the panel has no views). |
+| method | `set_view` | `void Component::set_view(const string&in name)` | View/page this component belongs to (empty when the panel has no views). |
+| method | `get_viewTarget` | `string Component::get_viewTarget() const` | Optional view name to switch to when this component is clicked (button/toggle). |
+| method | `set_viewTarget` | `void Component::set_viewTarget(const string&in name)` | Optional view name to switch to when this component is clicked (button/toggle). |
 | method | `get_x` | `double Component::get_x() const` | X position in panel coordinates. |
 | method | `set_x` | `void Component::set_x(double x)` | Set X position. |
 | method | `get_y` | `double Component::get_y() const` | Y position in panel coordinates. |

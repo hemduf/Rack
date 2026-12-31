@@ -1,4 +1,5 @@
 #include <app/SubpatchUI.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/ScriptRepository.hpp>
@@ -1210,6 +1211,9 @@ struct SubpatchOverlay : widget::Widget {
 			addScripts("examples", "Examples");
 			if (listJ)
 				json_decref(listJ);
+		}));
+		menu->addChild(createMenuItem(string::translate("Designer.menuOpen"), "", [id]() {
+			panelDesignerOpen(false, id);
 		}));
 		if (hasPanel) {
 			menu->addChild(createMenuItem("Remove Custom Panel", "", [id]() {

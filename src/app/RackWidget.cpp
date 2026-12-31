@@ -634,6 +634,12 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 			json_t* panelHpJ = json_object_get(subJ, "panelHp");
 			if (panelHpJ && json_is_integer(panelHpJ))
 				info.panelHp = (int) math::clamp(json_integer_value(panelHpJ), 1, 128);
+			json_t* panelDesignJ = json_object_get(subJ, "panelDesign");
+			if (panelDesignJ && json_is_string(panelDesignJ)) {
+				size_t len = json_string_length(panelDesignJ);
+				if (len > 0 && len <= 512u * 1024u)
+					info.panelDesign.assign(json_string_value(panelDesignJ), len);
+			}
 			json_t* panelValuesJ = json_object_get(subJ, "panelValues");
 			if (panelValuesJ && json_is_object(panelValuesJ)) {
 				const char* key;
@@ -1351,6 +1357,8 @@ json_t* RackWidget::selectionToJson(bool cables) {
 			json_object_set_new(subJ, "nodalPos", json_pack("[f, f]", info.nodalPos.x, info.nodalPos.y));
 			json_object_set_new(subJ, "widthUnits", json_integer(info.widthUnits));
 			json_object_set_new(subJ, "heightUnits", json_integer(info.heightUnits));
+			if (!info.panelDesign.empty())
+				json_object_set_new(subJ, "panelDesign", json_stringn(info.panelDesign.data(), info.panelDesign.size()));
 			if (!info.panelSource.empty()) {
 				json_object_set_new(subJ, "panelName", json_string(info.panelName.c_str()));
 				json_object_set_new(subJ, "panelSource", json_stringn(info.panelSource.data(), info.panelSource.size()));

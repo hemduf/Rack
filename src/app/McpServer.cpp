@@ -159,6 +159,9 @@ static const char* kGuideText =
 	"   (script defines `buildPanel(Panel@ p)` using `p.width`/`p.height`; p.hp is not required),\n"
 	"   inspect with `rack_get_presentation`, control values with `rack_set_presentation_value`,\n"
 	"   and toggle the view with `rack_set_presentation_active` (or F5 in Rack).\n"
+	"   Build/edit interfaces visually with the Panel Designer tools (`rack_get_panel_design`,\n"
+	"   `rack_create_panel_design`, `rack_design_add_component`, `rack_design_add_macro`,\n"
+	"   `rack_design_add_binding`, `rack_design_add_view`, `rack_open_panel_designer`).\n"
 	"8. `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
 	"\n"
 	"## Safety\n"
@@ -328,6 +331,62 @@ static const ToolSpec kTools[] = {
 
 	{"rack_set_presentation_active", "Toggle presentation mode", "Show or hide the full-surface presentation view for the current root patch.",
 	 R"({"type":"object","properties":{"active":{"type":"boolean"}},"required":["active"],"additionalProperties":false})", false, false},
+	{"rack_get_panel_design", "Get panel design", "Return the WYSIWYG design model (JSON layout with views, components, macros and bindings) for the root presentation (default) or a group panel, together with generated source and build state.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"}},"additionalProperties":false})", true, false},
+
+	{"rack_set_panel_design", "Set panel design", "Replace a panel/presentation design with a full design JSON object or string. Validates, generates the AngelScript buildPanel source, stores it in the patch (undoable) and reloads the panel.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"design":{"oneOf":[{"type":"object"},{"type":"string"}]}},"required":["design"],"additionalProperties":false})", false, false},
+
+	{"rack_create_panel_design", "Create panel design", "Create a new empty editable design (default canvas size for presentation, panel HP for groups) and generate its script.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"additionalProperties":false})", false, false},
+
+	{"rack_design_add_component", "Add design component", "Add a component to the current design view. Kinds: knob, slider, button, toggle, label, led, meter, display, custom.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"view":{"type":"string"},"kind":{"type":"string","enum":["knob","slider","button","toggle","label","led","meter","display","custom"]},"name":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"}},"required":["kind"],"additionalProperties":false})", false, false},
+
+	{"rack_design_update_component", "Update design component", "Update fields of a component in the design (label, geometry, colors, value, macro binding, viewTarget, visible, enabled, horizontal); newName renames it.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_component", "Remove design component", "Remove a component from the design by name.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
+	{"rack_design_add_macro", "Add design macro", "Add a panel-level macro (virtual 0..1 control) to the design.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"value":{"type":"number","minimum":0,"maximum":1}},"additionalProperties":false})", false, false},
+
+	{"rack_design_update_macro", "Update design macro", "Update a macro name/value; newName renames it and updates component references.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"value":{"type":"number","minimum":0,"maximum":1}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_macro", "Remove design macro", "Remove a macro and clear component bindings to it.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
+	{"rack_design_add_binding", "Add design binding", "Add a parameter binding to a component or macro. Empty module + param uses bindParam (first module in scope); module query uses bind; moduleId uses bindId.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"owner":{"type":"string","enum":["component","macro"],"default":"component"},"name":{"type":"string"},"module":{"type":"string"},"moduleId":{"type":"integer"},"param":{"type":"string"},"min":{"type":"number"},"max":{"type":"number"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_update_binding", "Update design binding", "Update a binding by index on a component or macro.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"owner":{"type":"string","enum":["component","macro"],"default":"component"},"name":{"type":"string"},"index":{"type":"integer","minimum":0},"module":{"type":"string"},"moduleId":{"type":"integer"},"param":{"type":"string"},"min":{"type":"number"},"max":{"type":"number"}},"required":["name","index"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_binding", "Remove design binding", "Remove a binding by index from a component or macro.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"owner":{"type":"string","enum":["component","macro"],"default":"component"},"name":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["name","index"],"additionalProperties":false})", false, true},
+
+	{"rack_design_add_view", "Add design view", "Add a named view/page to the design (max 16).",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"additionalProperties":false})", false, false},
+
+	{"rack_design_rename_view", "Rename design view", "Rename a view and update component viewTarget references.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"}},"required":["name","newName"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_view", "Remove design view", "Remove a view (and its components); at least one view must remain.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
+	{"rack_design_update", "Update design panel", "Update panel design metadata: title, background, accent, hp (group panels), canvasWidth/canvasHeight (presentation reference size).",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"title":{"type":"string"},"background":{"type":"string"},"accent":{"type":"string"},"hp":{"type":"integer","minimum":1,"maximum":128},"canvasWidth":{"type":"number"},"canvasHeight":{"type":"number"}},"additionalProperties":false})", false, false},
+
+	{"rack_set_panel_view", "Set panel view", "Switch the active view/page of the presentation (default) or a group panel.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_open_panel_designer", "Open panel designer", "Open the WYSIWYG Panel Designer overlay for the presentation (default) or a group panel.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"}},"additionalProperties":false})", false, false},
+
+	{"rack_close_panel_designer", "Close panel designer", "Close the Panel Designer overlay.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
 
 	{"rack_list_scripts", "List scripts", "List user scripts, examples, and patch-attached scripts.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
@@ -444,6 +503,18 @@ static json_t* simpleDocCall(Document* doc, const std::string& method, json_t* a
 	if (!res)
 		return toolError(err);
 	return toolPayload(res);
+}
+
+
+static json_t* panelDesignOpCall(Document* doc, json_t* args, const char* op, json_t* opArgs) {
+	json_t* a = json_object();
+	copyArg(a, args, "target");
+	copyArg(a, args, "subpatchId");
+	json_object_set_new(a, "op", json_string(op));
+	json_object_set_new(a, "args", opArgs ? json_incref(opArgs) : json_object());
+	json_t* r = simpleDocCall(doc, "design.op", a);
+	json_decref(a);
+	return r;
 }
 
 
@@ -971,6 +1042,86 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* a = json_object();
 		copyArg(a, args, "active");
 		json_t* r = simpleDocCall(doc, "presentation.setActive", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_get_panel_design" || name == "rack_create_panel_design") {
+		json_t* a = json_object();
+		copyArg(a, args, "target");
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "name");
+		json_t* r = simpleDocCall(doc, name == "rack_get_panel_design" ? "design.get" : "design.create", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_set_panel_design") {
+		json_t* a = json_object();
+		copyArg(a, args, "target");
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "name");
+		copyArg(a, args, "design");
+		json_t* r = simpleDocCall(doc, "design.set", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_design_add_component" || name == "rack_design_update_component" || name == "rack_design_remove_component" ||
+	    name == "rack_design_add_macro" || name == "rack_design_update_macro" || name == "rack_design_remove_macro" ||
+	    name == "rack_design_add_view" || name == "rack_design_rename_view" || name == "rack_design_remove_view" ||
+	    name == "rack_design_update") {
+		const char* op = "updateComponent";
+		if (name == "rack_design_add_component") op = "addComponent";
+		else if (name == "rack_design_remove_component") op = "removeComponent";
+		else if (name == "rack_design_add_macro") op = "addMacro";
+		else if (name == "rack_design_update_macro") op = "updateMacro";
+		else if (name == "rack_design_remove_macro") op = "removeMacro";
+		else if (name == "rack_design_add_view") op = "addView";
+		else if (name == "rack_design_rename_view") op = "renameView";
+		else if (name == "rack_design_remove_view") op = "removeView";
+		else if (name == "rack_design_update") op = "update";
+		json_t* opArgs = json_object();
+		if (!args) args = NULL;
+		const char* const fields[] = {
+			"view", "kind", "name", "newName", "label", "x", "y", "w", "h", "radius", "fontSize", "value",
+			"color", "background", "macro", "viewTarget", "horizontal", "visible", "enabled",
+			"title", "accent", "hp", "canvasWidth", "canvasHeight"
+		};
+		for (const char* field : fields)
+			copyArg(opArgs, args, field);
+		json_t* r = panelDesignOpCall(doc, args, op, opArgs);
+		json_decref(opArgs);
+		return r;
+	}
+	if (name == "rack_design_add_binding" || name == "rack_design_update_binding" || name == "rack_design_remove_binding") {
+		const char* op = name == "rack_design_add_binding" ? "addBinding" :
+		                 (name == "rack_design_update_binding" ? "updateBinding" : "removeBinding");
+		json_t* opArgs = json_object();
+		std::string owner = args ? jsonStr(args, "owner", "component") : "component";
+		if (owner != "macro")
+			owner = "component";
+		json_object_set_new(opArgs, "target", json_string(owner.c_str()));
+		const char* const fields[] = {"name", "index", "module", "moduleId", "param", "min", "max"};
+		for (const char* field : fields)
+			copyArg(opArgs, args, field);
+		json_t* r = panelDesignOpCall(doc, args, op, opArgs);
+		json_decref(opArgs);
+		return r;
+	}
+	if (name == "rack_set_panel_view") {
+		json_t* a = json_object();
+		copyArg(a, args, "target");
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "name");
+		json_t* r = simpleDocCall(doc, "panels.setView", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_open_panel_designer" || name == "rack_close_panel_designer") {
+		json_t* a = json_object();
+		if (name == "rack_open_panel_designer") {
+			copyArg(a, args, "target");
+			copyArg(a, args, "subpatchId");
+		}
+		json_t* r = simpleDocCall(doc, name == "rack_open_panel_designer" ? "designer.open" : "designer.close", a);
 		json_decref(a);
 		return r;
 	}

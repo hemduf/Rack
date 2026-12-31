@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (62)
+## Tools (81)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -220,18 +220,47 @@ index.
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
+| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
 | `rack_set_presentation` | `script? source? name?` | Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines `buildPanel(Panel@ p)` and can use `p.width`/`p.height`; `p.hp` is not required. |
 | `rack_clear_presentation` | *(none)* | Remove the root patch presentation interface and exit presentation mode. |
 | `rack_set_presentation_value` | `name value:num` | Set a root presentation panel macro/component value (0..1) by name. |
 | `rack_get_presentation_value` | `name` | Get a root presentation panel macro/component value by name. |
 | `rack_set_presentation_active` | `active:bool` | Show or hide presentation mode for the current root patch (same as F5). |
-| `rack_list_scripts` | *(none)* | List user scripts, examples, and patch-attached scripts. |
+### Panel designer (WYSIWYG)
+
+All tools accept `target` (`"presentation"` default, or `"panel"` with
+`subpatchId`). Mutating tools validate and regenerate `panelSource` from the
+design model, store it in the patch (undoable) and reload the panel; results
+return the compact design without `source` (use `rack_get_panel_design` for
+source/build state). See [`panel-designer.md`](panel-designer.md).
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `error`. |
+| `rack_set_panel_design` | `design:object\|string name?` | Replace the full design JSON model (validates/generates script/undoable). |
+| `rack_create_panel_design` | `name?` | Create a new empty editable design for the target. |
+| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom). |
+| `rack_design_update_component` | `name newName?` + component fields | Update/rename a component (values, geometry, colors, macro, viewTarget, flags). |
+| `rack_design_remove_component` | `name` | Remove a component. |
+| `rack_design_add_macro` | `name? value?` | Add a panel macro (0..1). |
+| `rack_design_update_macro` | `name newName? value?` | Update/rename a macro (updates component references). |
+| `rack_design_remove_macro` | `name` | Remove a macro and clear component references. |
+| `rack_design_add_binding` | `owner? (component\|macro) name module? moduleId? param? min? max?` | Add a parameter binding (empty module = `bindParam`, `module` = `bind`, `moduleId` = `bindId`). |
+| `rack_design_update_binding` | `owner? name index module? moduleId? param? min? max?` | Update binding at index. |
+| `rack_design_remove_binding` | `owner? name index` | Remove binding at index. |
+| `rack_design_add_view` | `name?` | Add a named view/page (max 16). |
+| `rack_design_rename_view` | `name newName` | Rename view and update `viewTarget` references. |
+| `rack_design_remove_view` | `name` | Remove a view and its components (≥1 view remains). |
+| `rack_design_update` | `title? background? accent? hp? canvasWidth? canvasHeight?` | Update panel metadata/canvas size (canvas for presentation, HP for groups). |
+| `rack_set_panel_view` | `target? subpatchId? name` | Switch the active view/page of the presentation or group panel. |
+| `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. |
+| `rack_close_panel_designer` | *(none)* | Close the Panel Designer overlay. |
 
 ### Scripts and scripting API
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
+| `rack_list_scripts` | *(none)* | List user scripts, examples, and patch-attached scripts. |
 | `rack_read_script` | `name builtin:bool?` | Read a user script or bundled example. |
 | `rack_write_script` | `name source` | Create or overwrite a user script in the script library. |
 | `rack_delete_script` | `name` | Delete a user script. |
@@ -273,6 +302,16 @@ index.
   `p.hp`; `p.isPresentation` is true and `p.width`/`p.height` are the live
   full-surface size. It rebuilds on window resize; check `rack_get_presentation`
   (`has`, `built`, `active`, `width`, `height`, `error`).
+- Panel designer: `rack_get_panel_design` reports `hasDesign`, `design`,
+  `source`, `synced`, `built`, `designerActive`, `error`. `rack_set_panel_design`
+  accepts an object or JSON string; the `rack_design_*` tools apply one
+  validated operation at a time (they auto-create a default design on the
+  document `design.op` path, but calling `rack_create_panel_design` first is
+  clearest for MCP workflows). Components have unique names across views;
+  `macro` links to a macro, `viewTarget` switches views on click. Presentation
+  designs scale the `canvasWidth`×`canvasHeight` layout to the live surface;
+  group designs use `hp` width. Existing script-authored panels are not
+  modified until `rack_set_panel_design`/`rack_create_panel_design` is called.
 - `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
@@ -289,7 +328,7 @@ index.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (438 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (455 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -349,6 +388,12 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
    inline source) → `rack_get_presentation` (`built:true`) →
    `rack_set_presentation_value` → `rack_set_presentation_active(true)`.
    See [`presentation.md`](presentation.md).
+8. WYSIWYG panel designer: `rack_create_panel_design` →
+   `rack_design_add_component`/`_macro`/`_binding`/`_view` →
+   `rack_get_panel_design` (`built:true`, `synced:true`) →
+   `rack_set_panel_view` → `rack_set_presentation_active(true)` or
+   `rack_open_panel_designer`; use `target:"panel", subpatchId` for group
+   panels. See [`panel-designer.md`](panel-designer.md).
 
 ## Security model
 
@@ -382,9 +427,10 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (62), `resources/read`
-  `rack://api` (438), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
-  presentation get/set/value/active.
+- Direct TCP: auth, `initialize`, `tools/list` (81), `resources/read`
+  `rack://api` (455), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+  presentation get/set/value/active, panel designer get/create/component/
+  macro/binding/view/switch/open/close.
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,
   `resources/read rack://guide`, clean exit on stdin EOF.
 - UI: Settings toggle and `:mcp` console output; server stops/restarts and

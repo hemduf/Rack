@@ -7,7 +7,9 @@ AngelScript `Panel` / `Component` / `Macro` / `Canvas` foundations as
 rather than to a group, and fills the entire Rack viewport.
 
 - One presentation interface per root patch (stored in the patch JSON as
-  `"presentation": {name, source, values}`).
+  `"presentation": {name, source, values, design?}`). The optional `design`
+  string holds the WYSIWYG designer model; see
+  [`panel-designer.md`](panel-designer.md).
 - Full surface: `p.width` and `p.height` are the live window surface size
   (including menu/toolbar area); `p.isPresentation == true`.
 - Responsive: the panel script is rebuilt with the new `p.width`/`p.height`
@@ -17,6 +19,9 @@ rather than to a group, and fills the entire Rack viewport.
   and undo/rollback rules as group panels.
 - Presentation **active** state is a view toggle (not saved in the patch);
   F5 or the floating exit button returns to the normal Rack view.
+- Named views/pages are supported through `p.addView`/`p.setView`,
+  `Component.view`/`viewTarget` and `rack.setPresentationView(name)`; see
+  [Views and pages](#views-and-pages).
 
 Reference example: [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as)
 (responsive layout, macro, direct binding, custom Canvas scope).
@@ -30,6 +35,8 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
 - **Menu**: **View → Presentation mode**.
 - **Floating exit button**: drawn at the top-right of the presentation
   surface (`Exit (F5)`); clicking it leaves presentation mode.
+- **Edit pill**: next to the exit button (`Edit`), leaves presentation mode
+  and opens the WYSIWYG Panel Designer (`panelDesignerOpen(true, 0)`).
 - **Console**: `:presentation on`, `:presentation off`.
 - **AngelScript**: `rack.presentationActive = true/false`.
 - **MCP**: `rack_set_presentation_active({active: true|false})`.
@@ -66,10 +73,48 @@ point as group panels), then attach it to the root patch in any of these ways:
 - **MCP**: `rack_set_presentation({script?, source?, name?})`,
   `rack_get_presentation()`, `rack_clear_presentation()`,
   `rack_set_presentation_value`, `rack_get_presentation_value`,
-  `rack_set_presentation_active`.
+  `rack_set_presentation_active`; WYSIWYG tools in
+  [`panel-designer.md`](panel-designer.md): `rack_create_panel_design`,
+  `rack_design_add_component`/`..._macro`/`..._binding`/`..._view`,
+  `rack_set_panel_design`, `rack_get_panel_design`, `rack_set_panel_view`,
+  `rack_open_panel_designer`, `rack_close_panel_designer`.
 - Source size limit is **256 KB** (same `kMaxPanelSource`); changing the
   source clears saved values; setting the same source keeps values.
   Attaching/clearing is recorded in undo history (`rack_undo`/`rack_redo`).
+
+### Designing a presentation visually (WYSIWYG)
+
+Instead of writing AngelScript, the root presentation can be built and edited
+with the Panel Designer:
+
+- **UI**: press `F6`, click the toolbar pencil, choose **View → Panel
+  designer**, or open the presentation view and click **Edit**. The overlay
+  edits the presentation design with live preview, palette, inspector
+  (component/macros/views), drag/resize and undo/redo; `F5` previews directly
+  in presentation mode. See [`panel-designer.md`](panel-designer.md).
+- **Console**: `:designer [presentation|close]`.
+- **AngelScript / MCP**:
+
+  ```angelscript
+  rack.setPanelDesign(true, 0, designJson);       // full design model
+  string json = rack.getPanelDesign(true, 0);     // includes source/build state
+  rack.openPanelDesigner(true, 0);
+  rack.setPresentationView("Page 2");
+  ```
+
+  MCP: `rack_create_panel_design({target:"presentation"})` →
+  `rack_design_add_component` / `rack_design_add_macro` /
+  `rack_design_add_binding` / `rack_design_add_view` →
+  `rack_get_panel_design` (`built:true`, `synced:true`) →
+  `rack_set_presentation_active({active:true})`.
+- Presentation designs use `canvasWidth`/`canvasHeight` as a reference canvas;
+  the generated `buildPanel` scales the layout uniformly to fit the live
+  `p.width`/`p.height` and centers it (letterboxed if aspect ratios differ).
+  Place controls away from the top-right `Edit`/`Exit` pill area.
+- `panelValues`/`values` are preserved across design updates for names that
+  remain; design edits are undoable snapshot actions.
+- Existing script-authored presentations (source without `design`) are kept
+  intact; opening the designer prompts before replacing them.
 
 ### Panel contract
 
@@ -124,19 +169,28 @@ void buildPanel(Panel@ p) {
   value)` / MCP `rack_set_presentation_value` and read with
   `getPresentationValue` / `get_presentation`. `Subpatch.setMacro` is only for
   group panels.
+- **Views/pages**: declare with `p.addView(name)` (max 16, unique 1..64
+  chars), assign components with `Component.view` (the active build view) and
+  set `Component.viewTarget = "Other"` on buttons/toggles to switch after
+  click. Switch programmatically with `p.setView(name)` at runtime,
+  `rack.setPresentationView(name)` (AngelScript) or
+  `rack_set_panel_view({target:"presentation", name})` (MCP). `p.view`,
+  `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)` inspect views. Only the
+  active view is drawn/hit-tested/focused; switching resets focus/hover/drag.
 
 ## Group panels vs presentation panels
 
 | | Group custom panel | Root presentation panel |
 | --- | --- | --- |
-| Stored in | group `subpatch` (`panelSource`, `panelHp`, `panelValues`) | patch root JSON `presentation` (`name`, `source`, `values`) |
+| Stored in | group `subpatch` (`panelSource`, `panelHp`, `panelValues`, `panelDesign?`) | patch root JSON `presentation` (`name`, `source`, `values`, `design?`) |
 | Target | collapsed group proxy in Eurorack view | full Rack window surface |
 | Dimensions | fixed `hp * 15` x `340`, `p.hp` required (1..128) | dynamic `p.width` x `p.height`, `p.hp` ignored |
 | Rebuilds on | source/name change or reload | source/name change, reload, **window resize** |
 | Binding scope | group subtree modules | all modules in the patch |
 | Toggle | panel always visible on collapsed group | presentation mode (F5 / MCP / API) |
+| WYSIWYG designer | `:designer <id>`, right-click group → Edit in panel designer, `rack_open_panel_designer({target:"panel", subpatchId})` | `F6` / toolbar / `:designer` / Edit pill, `rack_open_panel_designer()` |
 | Attach API | `Subpatch.setPanel/ setPanelSource/ clearPanel` | `rack.setPresentation/ setPresentationSource/ clearPresentation` |
-| MCP tools | `rack_set_panel`, `rack_get_panel`, ... | `rack_set_presentation`, `rack_get_presentation`, ... |
+| MCP tools | `rack_set_panel`, `rack_get_panel`, `rack_set_panel_view`, design tools (`target:"panel"`) | `rack_set_presentation`, `rack_get_presentation`, `rack_set_panel_view`, design tools (`target:"presentation"`) |
 | `Panel.isPresentation` | `false` | `true` |
 
 ## Persistence and undo
@@ -148,14 +202,18 @@ void buildPanel(Panel@ p) {
     "presentation": {
       "name": "presentation.as",
       "source": "// AngelScript ...",
-      "values": { "Master": 0.25 }
+      "values": { "Master": 0.25 },
+      "design": "{\"version\":1,...}"
     }
   }
   ```
 
-  It persists in `.vcv`/Rack patches and VST3 state (Document patch JSON).
+  `design` is present only when the presentation is managed by the WYSIWYG
+  Panel Designer. It persists in `.vcv`/Rack patches and VST3 state (Document
+  patch JSON).
 - Changing/clearing the source pushes a snapshot history action; undo/redo
-  restores metadata, source and values and reloads the panel.
+  restores metadata, source, values and design and reloads the panel. Design
+  updates use the same snapshot action (`update presentation design`).
 - Control changes are `PanelValueAction` entries (undoable via console,
   Cmd+Z / `rack_undo`), same as group panels.
 - Loading a patch or clearing the presentation exits presentation mode.
@@ -165,7 +223,14 @@ void buildPanel(Panel@ p) {
 - Console shows `[presentation] <error>` messages and event errors.
 - `rack.presentationError`, `rack.hasPresentation`, `rack.presentationName`,
   `rack.presentationActive`; MCP `rack_get_presentation` returns `has`,
-  `built`, `active`, `name`, `source`, `values`, `width`, `height`, `error`.
+  `built`, `active`, `name`, `source`, `values`, `design?`, `width`, `height`,
+  `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
+  returns `hasDesign`, `design`, `source`, `synced`, `built`,
+  `designerActive`, `error`; `rack.setPanelDesign` / `getPanelDesign`,
+  `rack.openPanelDesigner` / `closePanelDesigner` (`rack.designerActive`).
+- Views: `rack_set_panel_view` / `rack.setPresentationView` return false (MCP
+  error) for unknown view names; check console `[presentation]` errors if a
+  generated design fails to build.
 - `rack_reload_panels` / `:presentation reload` rebuilds presentation and all
   group panels after editing source.
 - Common errors:
@@ -177,11 +242,16 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test now expects 62 tools and 438 API entries; use
+- MCP smoke test expects **81 tools** and **455 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →
   `rack_get_presentation_value` → `rack_set_presentation_active`.
+- WYSIWYG checks: `rack_create_panel_design` → add components/macro/binding/
+  views → `rack_get_panel_design` (`built:true`, `synced:true`) →
+  `rack_set_panel_view` → `rack_set_presentation_active(true)` → click a
+  `viewTarget` button or switch view again; save/load verifies `design` and
+  values survive. See [`panel-designer.md`](panel-designer.md).
 
 ## Limits and security
 

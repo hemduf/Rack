@@ -1,6 +1,6 @@
 ---
 name: rack-custom-panels
-description: "Design, attach and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches: buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, mouse/key/text/wheel events, persistence and undo. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, panel drawing with Canvas, or when a panel fails to build or its callbacks misbehave."
+description: "Design, attach and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches and root presentation interfaces: WYSIWYG Panel Designer (design JSON, macros, bindings, views/pages), buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, mouse/key/text/wheel events, persistence and undo. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, visual panel editing/designer, views/pages, panel drawing with Canvas, or when a panel fails to build or its callbacks misbehave."
 ---
 
 # Rack custom group panels
@@ -13,6 +13,8 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
 ## References
 
 - Full guide: [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md)
+  and WYSIWYG designer guide:
+  [`docs/agent/panel-designer.md`](../../docs/agent/panel-designer.md)
   (repository root `/Users/fabrizioduhem/Code/Rack`).
 - Complete API reference: [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md)
   — sections `Panel`, `Component`, `Macro`, `Canvas`, `MouseEvent`,
@@ -31,13 +33,28 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `:presentation on|off`; attach via `:presentation use|set <name>`,
   `rack.setPresentation("presentation.as")` / `rack.setPresentationSource`,
   or MCP `rack_set_presentation`.
+- WYSIWYG Panel Designer: open with `F6` / toolbar pencil / **View → Panel
+  designer** / `:designer [presentation|<id>|close]` / presentation **Edit**
+  pill / group right-click **Edit in panel designer** / AngelScript
+  `rack.openPanelDesigner(presentation, subpatchId)` / MCP
+  `rack_open_panel_designer`. Design model JSON is stored as `panelDesign`
+  (group) or `presentation.design`; `Rack.getPanelDesign`/`setPanelDesign`,
+  `Rack.setPresentationView`/`setPanelView`; views: `p.addView(name)`,
+  `p.setView(name)`, `Component.view`, `Component.viewTarget`.
 - MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
   `rack_set_panel_value`, `rack_get_panel_value`, `rack_set_panel_hp`,
   `rack_reload_panels`; presentation: `rack_get_presentation`,
   `rack_set_presentation`, `rack_clear_presentation`,
   `rack_set_presentation_value`, `rack_get_presentation_value`,
-  `rack_set_presentation_active`; API manifest `rack://api` and guide
-  `rack://guide`.
+  `rack_set_presentation_active`; designer: `rack_get_panel_design`,
+  `rack_set_panel_design`, `rack_create_panel_design`,
+  `rack_design_add_component`/`_update_component`/`_remove_component`,
+  `rack_design_add_macro`/`_update_macro`/`_remove_macro`,
+  `rack_design_add_binding`/`_update_binding`/`_remove_binding`,
+  `rack_design_add_view`/`_rename_view`/`_remove_view`, `rack_design_update`,
+  `rack_set_panel_view`, `rack_open_panel_designer`,
+  `rack_close_panel_designer` (81 tools total; API manifest 455 entries);
+  resources `rack://api` and guide `rack://guide`.
 
 ## Contract
 
@@ -64,9 +81,35 @@ void main() { /* optional: runs when the script is executed from the library */ 
 - Body coordinates: `p.width = hp * 15`, `p.height = 340` (3U minus the 40 px
   group header), origin top-left. Components use panel-local coordinates.
 - `buildPanel` runs once per instance with a 500 ms timeout; only
-  `Panel.add*`/`addMacro` are allowed inside it (`addKnob() can only be called
-  from buildPanel`). Limits: 256 components, 64 macros, 32 bindings per
-  component/macro, 256 KB source, names 1..64 chars, labels ≤256 chars.
+  `Panel.add*`/`addMacro`/`addView`/`setView` are allowed inside it
+  (`addKnob() can only be called from buildPanel`). Limits: 256 components,
+  64 macros, 32 bindings per component/macro, 16 views, 256 KB source, names
+  1..64 chars, labels ≤256 chars.
+- **Views/pages**: `p.addView(name)` declares a view during build; `p.setView`
+  activates a build or runtime view; components added while a view is active
+  belong to it (`Component.view`). `Component.viewTarget = "Name"` switches
+  view on built-in click after `onClick`. Runtime APIs: `p.view`/`viewCount`/
+  `viewAt`/`hasView`/`setView`, `rack.setPanelView(id, name)`,
+  `rack.setPresentationView(name)`, MCP `rack_set_panel_view`. Only active-view
+  components draw/receive input; switching resets focus/hover/drag. Panels
+  without views are unchanged.
+- **WYSIWYG designer**: for visual editing use the Panel Designer instead of
+  writing layout AngelScript — `rack_create_panel_design` (`target:"panel",
+  subpatchId` for groups; default `presentation`), add components/macros/
+  bindings/views with `rack_design_*` tools or the overlay (palette, live
+  canvas preview, inspector tabs Component/Macros/Views, drag/resize, arrow
+  nudge, Delete, `Cmd/Ctrl+Z`, `F5` preview, `F6` close). Design JSON
+  (`version:1`, `hp`/`canvasWidth`/`canvasHeight`, `macros[]`, `views[]` with
+  `components[]` and `bindings[]`) regenerates deterministic `buildPanel`
+  source; `rack_get_panel_design` reports `hasDesign`, `design`, `source`,
+  `synced`, `built`, `error`, `designerActive`. Updates preserve
+  `panelValues`/matching names and are undoable. Existing script-authored
+  panels without a design are never overwritten silently: the designer asks
+  **Create editable design** (undoable) or Cancel; `synced:false` means
+  `panelSource` diverged — next design edit regenerates it (warning shown).
+  Presentation designs scale their reference canvas uniformly to live
+  `p.width`/`p.height`; group designs use `hp`. Full details:
+  `docs/agent/panel-designer.md`.
 - Attach via UI (right-click group → **Custom Panel**), console
   (`rack.subpatch(id).setPanel("custom_panel.as")` or
   `setPanelSource("panel.as", source)`), or MCP `rack_set_panel`.
@@ -96,11 +139,11 @@ void main() { /* optional: runs when the script is executed from the library */ 
 
 Properties (property syntax accesses `get_`/`set_`): `name`, `label`, `kind`,
 `x`, `y`, `width`, `height`, `value`, `visible`, `enabled`, `color`,
-`background`, `hovered`, `pressed`, `dragging`, `macro`, `bindingCount`, and
-callbacks `onDraw`, `onMouse`, `onKey`, `onText`, `onWheel`, `onClick`,
-`onChange`. Setting `w.value` propagates to bindings/macros and is undoable;
-`visible=false` hides and disables hit-testing; `enabled=false` keeps visible
-but ignores built-in input.
+`background`, `hovered`, `pressed`, `dragging`, `macro`, `view`,
+`viewTarget`, `bindingCount`, and callbacks `onDraw`, `onMouse`, `onKey`,
+`onText`, `onWheel`, `onClick`, `onChange`. Setting `w.value` propagates to
+bindings/macros and is undoable; `visible=false` hides and disables
+hit-testing; `enabled=false` keeps visible but ignores built-in input.
 
 ### Parameter and macro bindings
 
@@ -193,15 +236,25 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   and rolls back mutations made in that callback. Value changes create
   `PanelValueAction` history entries (undoable via Console/Cmd+Z/MCP
   `rack_undo`/`rack_redo`).
-- Patch stores `panelSource`, `panelName`, `panelHp`, `panelValues`; on
+- Patch stores `panelSource`, `panelName`, `panelHp`, `panelValues`, and
+  optional `panelDesign` (compact design JSON string for WYSIWYG panels;
+  presentation uses `"presentation": {name, source, values, design?}`); on
   load/rebuild the source recompiles, values restore and macros apply to their
   bindings. Build failure leaves the group usable with a plain proxy and
-  reports the error; it does not corrupt the patch.
+  reports the error; it does not corrupt the patch. Copy/paste and patch
+  save/load preserve the design model and source; design updates are undoable
+  snapshot actions (`update panel design` / `update presentation design`).
 - Panels run unprivileged (no `rack.savePatch`, no script-file writes).
 - Debug: Script panel console shows `[panel <group>] <error>`; use
   `rack.subpatch(id).panelError`, `hasPanel`, `panelHp`, `panelName`; MCP
   `rack_get_panel` returns `built`, `hp`, `error`, source and values. After
   editing source call `rack_reload_panels` (or re-run `rack_set_panel`).
+  WYSIWYG: `rack_get_panel_design` returns `hasDesign`, `design`, `source`,
+  `synced`, `built`, `designerActive`, `error`; designer UI shows validation
+  errors in its bottom bar and keeps the last valid design; `synced:false`
+  warns that `panelSource` was edited externally; `built:false` exposes the
+  generated build error. Unknown view names make `rack_set_panel_view`/panel
+  `setView` fail or return false.
 - Common failures: missing/invalid `p.hp`; adding components outside
   `buildPanel`; duplicate component/macro names; empty/too-long names;
   syntax errors in callbacks; timeout in `buildPanel`/draw; binding to an

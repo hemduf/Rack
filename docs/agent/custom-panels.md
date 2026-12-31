@@ -10,6 +10,8 @@ Panel source is stored in the patch, so panels travel with a `.vcv`/Rack patch.
 Reference example: [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as).
 Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
 `Macro`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
+WYSIWYG editing (layout JSON, macros/bindings/views, live preview, generated
+script): [`panel-designer.md`](panel-designer.md).
 
 > **Root patch full-surface interfaces** use the same `Panel` API in
 > **presentation mode** (`p.isPresentation == true`, live `p.width`/`p.height`,
@@ -34,6 +36,16 @@ Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
   `rack_set_panel_hp`, `rack_set_panel_value`, `rack_get_panel_value`.
 - A panel is shown on the collapsed group proxy. It does not replace module
   panels inside the group; expanding the group shows its modules normally.
+- **WYSIWYG designer**: right-click the group → **Edit in panel designer**, or
+  console `:designer <subpatchId>`, AngelScript
+  `rack.openPanelDesigner(false, subpatchId)` / MCP
+  `rack_open_panel_designer({target:"panel", subpatchId})`. Granular design
+  tools (`rack_create_panel_design`, `rack_design_add_component`,
+  `rack_design_add_macro`, `rack_design_add_binding`, `rack_design_add_view`,
+  `rack_set_panel_design`, `rack_get_panel_design`, ...) accept
+  `{target:"panel", subpatchId}`. A group with a designer model stores
+  `panelDesign` alongside `panelSource`; existing script-authored panels are
+  prompted before replacement and never overwritten silently.
 
 ## Panel contract
 
@@ -53,7 +65,16 @@ void buildPanel(Panel@ p) {
   minus the 40 px group header); all component/panel coordinates are
   body-local (origin top-left).
 - `buildPanel` runs once per panel instance (timeout 500 ms, with rollback on
-  error). It may only add components/macros and configure the panel.
+  error). It may only add components/macros/views and configure the panel.
+- Named views/pages: call `p.addView(name)` (max 16, unique 1..64 chars), then
+  `p.setView(name)` before adding components for that view; `Component.view`
+  reflects/sets the active build view. At runtime only the active view is
+  drawn/hit-tested/focused; `Component.viewTarget = "ViewName"` switches after
+  a built-in click (after `onClick`). Runtime switch:
+  `p.setView(name)` / `Subpatch`-scoped `rack.setPanelView(subpatchId, name)` /
+  MCP `rack_set_panel_view({target:"panel", subpatchId, name})`. Inspect with
+  `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`. Panels without
+  views (and components with empty `view`) behave as before.
 - Limits: 256 components, 64 macros, 32 bindings per component/macro, 256 KB
   panel source (`kMaxPanelSource`), names 1..64 chars, labels up to 256
   chars. Adding components outside `buildPanel`
@@ -82,8 +103,8 @@ All `Panel.add*` methods return a `Component@` handle (or `NULL` on error).
 Component properties (AngelScript property syntax maps to `get_`/`set_`):
 `name`, `label`, `kind`, `x`, `y`, `width`, `height`, `value`, `visible`,
 `enabled`, `color`, `background`, `hovered`, `pressed`, `dragging`, `macro`,
-`bindingCount`, and callback names `onDraw`, `onMouse`, `onKey`, `onText`,
-`onWheel`, `onClick`, `onChange`.
+`view`, `viewTarget`, `bindingCount`, and callback names `onDraw`, `onMouse`,
+`onKey`, `onText`, `onWheel`, `onClick`, `onChange`.
 
 - Setting `w.value` from script propagates to bindings/macro and is undoable
   (when not inside `buildPanel`); `onChange` runs with the new value.
@@ -116,7 +137,9 @@ knob.bindMacro(tone);        // component mirrors/drives the macro
 ```
 
 - `Macro` API: `name`, `value`, `pressed`, `onChange`, `bind(...)`,
-  `bindId(...)`, `clearBindings()`, `bindingCount`.
+  `bindId(...)`, `clearBindings()`, `bindingCount`. The WYSIWYG designer
+  stores the same binding model as JSON (`module`/`moduleId`/`param`/`min`/
+  `max`, max 32 each) and links components via `macro`/`bindMacro`.
 - Up to 32 parameter bindings per macro/component. Multiple bindings are
   applied in order; `min`/`max` clamp the mapped scaled value.
 - Macro/component values persist per group (`info.panelValues`) and are
@@ -228,7 +251,9 @@ In the patch, a group stores:
 
 - `panelSource` (AngelScript source) and `panelName` (display/filename),
 - `panelHp` (stored width, 1..128; script `p.hp` determines built width),
-- `panelValues` (map of macro/component names → 0..1 value).
+- `panelValues` (map of macro/component names → 0..1 value),
+- `panelDesign` (optional compact JSON design model when edited in the
+  WYSIWYG Panel Designer; generated `panelSource` stays synchronized).
 
 On load/rebuild, source is recompiled, components/macros recreated, persisted
 values restored and applied to bound parameters. Scripts are unprivileged
@@ -245,7 +270,11 @@ the plain proxy.
   `hasPanel`, `panelHp`, `panelName`, `panelError` when a panel is attached.
 - MCP: `rack_get_panel({subpatchId})` returns metadata, source, values, build
   state (`built`, `hp`, `error`); `rack_set_panel_value` / `rack_get_panel_value`;
-  `rack_reload_panels` after editing source.
+  `rack_reload_panels` after editing source. WYSIWYG:
+  `rack_get_panel_design({target:"panel", subpatchId})` returns `hasDesign`,
+  `design`, `source`, `synced`, `built`, `designerActive`, `error`;
+  `rack_get_panel_design` / `rack_set_panel_design` and the `rack_design_*`
+  tools edit the design model; `rack_set_panel_view` switches pages.
 - Common build failures:
   - `Panel must specify its HP width with p.hp = N (1..128)` — set `p.hp`.
   - `addKnob() can only be called from buildPanel` — add components only in
@@ -256,3 +285,8 @@ the plain proxy.
     callbacks or `onTick` in a regular script.
 - After changing panel source inline through MCP, call `rack_reload_panels`
   or re-run `rack_set_panel` (which schedules a rebuild on the next UI step).
+- WYSIWYG panels: `synced:false` means `panelSource` was edited outside the
+  designer; the next design edit regenerates and overwrites it (the designer
+  warns). Invalid design operations fail with an error and keep the previous
+  stored design; `built:false` exposes the generated script build error. See
+  [`panel-designer.md`](panel-designer.md).

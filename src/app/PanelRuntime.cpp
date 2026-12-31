@@ -354,6 +354,7 @@ Component* Panel::addComponent(ComponentKind kind, const std::string& requestedN
 	c->owner = this;
 	c->id = nextComponentId++;
 	c->name = name;
+	c->view = activeView;
 	c->kind = kind;
 	c->label = label.size() > 256 ? label.substr(0, 256) : label;
 	c->x = (float) x;
@@ -411,9 +412,22 @@ bool Panel::removeComponent(const std::string& componentName) {
 }
 
 
+bool Panel::hasView(const std::string& viewName) const {
+	if (viewName.empty())
+		return false;
+	for (const std::string& v : views) {
+		if (v == viewName)
+			return true;
+	}
+	return false;
+}
+
+
 void Panel::clear() {
 	components.clear();
 	macros.clear();
+	views.clear();
+	activeView.clear();
 	nextComponentId = 1;
 	hp = 0;
 	presentation = false;
@@ -600,6 +614,48 @@ static Component* Panel_addCustom(Panel* self, const std::string& name, double x
 }
 
 
+static void Panel_addView(Panel* self, const std::string& name) {
+	if (!checkBuilding(self, "addView()"))
+		return;
+	if (name.empty() || name.size() > 64) {
+		scriptError("View name must be 1..64 characters");
+		return;
+	}
+	if (self->views.size() >= 16) {
+		scriptError("Panel view limit reached (16)");
+		return;
+	}
+	if (self->hasView(name)) {
+		scriptError("Duplicate view name: " + name);
+		return;
+	}
+	self->views.push_back(name);
+	if (self->activeView.empty())
+		self->activeView = name;
+}
+static bool Panel_setView(Panel* self, const std::string& name) {
+	if (self->views.empty()) {
+		if (self->building)
+			scriptError("setView() requires addView() first");
+		return false;
+	}
+	if (!self->hasView(name)) {
+		scriptError("Unknown panel view: " + name);
+		return false;
+	}
+	if (!self->building && self->manager)
+		return self->manager->setView(self->subpatchId, name);
+	self->activeView = name;
+	return true;
+}
+static std::string Panel_getView(const Panel* self) { return self->activeView; }
+static int Panel_getViewCount(const Panel* self) { return (int) self->views.size(); }
+static std::string Panel_viewAt(const Panel* self, int index) {
+	if (index < 0 || index >= (int) self->views.size())
+		return "";
+	return self->views[index];
+}
+static bool Panel_hasView(const Panel* self, const std::string& name) { return self->hasView(name); }
 static int Panel_getHp(const Panel* self) { return self->hp; }
 static void Panel_setHp(Panel* self, int hp) {
 	if (!checkBuilding(self, "Panel.hp"))
@@ -729,6 +785,18 @@ static void Component_setName(Component* self, const std::string& name) {
 static std::string Component_getKind(const Component* self) { return componentKindName(self->kind); }
 static std::string Component_getLabel(const Component* self) { return self->label; }
 static void Component_setLabel(Component* self, const std::string& label) { self->label = label.substr(0, 256); }
+static std::string Component_getView(const Component* self) { return self->view; }
+static void Component_setView(Component* self, const std::string& v) {
+	if (!self->owner || !checkBuilding(self->owner, "Component.view"))
+		return;
+	if (!v.empty() && !self->owner->hasView(v)) {
+		scriptError("Unknown panel view: " + v);
+		return;
+	}
+	self->view = v.substr(0, 64);
+}
+static std::string Component_getViewTarget(const Component* self) { return self->viewTarget; }
+static void Component_setViewTarget(Component* self, const std::string& v) { self->viewTarget = v.substr(0, 64); }
 static double Component_getX(const Component* self) { return self->x; }
 static void Component_setX(Component* self, double v) { if (checkFinite(v, "x")) self->x = (float) v; }
 static double Component_getY(const Component* self) { return self->y; }
@@ -1276,6 +1344,12 @@ void registerScriptApi(asIScriptEngine* engine) {
 	// Panel
 	PREG("Panel", "int get_hp() const", Panel_getHp);
 	PREG("Panel", "void set_hp(int hp)", Panel_setHp);
+	PREG("Panel", "void addView(const string &in name)", Panel_addView);
+	PREG("Panel", "bool setView(const string &in name)", Panel_setView);
+	PREG("Panel", "string get_view() const", Panel_getView);
+	PREG("Panel", "int get_viewCount() const", Panel_getViewCount);
+	PREG("Panel", "string viewAt(int index) const", Panel_viewAt);
+	PREG("Panel", "bool hasView(const string &in name) const", Panel_hasView);
 	PREG("Panel", "bool get_isPresentation() const", Panel_isPresentation);
 	PREG("Panel", "int64 get_subpatchId() const", Panel_getSubpatchId);
 	PREG("Panel", "double get_width() const", Panel_getWidth);
@@ -1319,6 +1393,10 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Component", "string get_kind() const", Component_getKind);
 	PREG("Component", "string get_label() const", Component_getLabel);
 	PREG("Component", "void set_label(const string &in label)", Component_setLabel);
+	PREG("Component", "string get_view() const", Component_getView);
+	PREG("Component", "void set_view(const string &in name)", Component_setView);
+	PREG("Component", "string get_viewTarget() const", Component_getViewTarget);
+	PREG("Component", "void set_viewTarget(const string &in name)", Component_setViewTarget);
 	PREG("Component", "double get_x() const", Component_getX);
 	PREG("Component", "void set_x(double x)", Component_setX);
 	PREG("Component", "double get_y() const", Component_getY);
@@ -1512,6 +1590,15 @@ static std::string formatPanelNumber(double v) {
 	char buf[48];
 	std::snprintf(buf, sizeof(buf), "%.3g", v);
 	return buf;
+}
+
+
+static bool componentInView(const Panel* p, const Component* c) {
+	if (!p || !c)
+		return false;
+	if (p->views.empty() || c->view.empty())
+		return true;
+	return c->view == p->activeView;
 }
 
 
@@ -1986,7 +2073,7 @@ struct Manager::Impl {
 			return NULL;
 		for (auto it = inst.panel->components.rbegin(); it != inst.panel->components.rend(); ++it) {
 			Component* c = it->get();
-			if (!c || c->removed || !c->visible)
+			if (!c || c->removed || !c->visible || !componentInView(inst.panel.get(), c))
 				continue;
 			if (componentContains(c, local))
 				return c;
@@ -2106,10 +2193,35 @@ struct Manager::Impl {
 		return ok && found;
 	}
 
+	bool switchView(Instance& inst, const std::string& view) {
+		Panel* p = inst.panel.get();
+		if (!p || !p->hasView(view))
+			return false;
+		p->activeView = view;
+		inst.hoveredId = -1;
+		inst.focusedComponentId = -1;
+		inst.pressedId = -1;
+		inst.dragId = -1;
+		inst.dragging = false;
+		inst.hasLastMouse = false;
+		for (auto& cp : p->components) {
+			Component* c = cp.get();
+			if (c) {
+				c->hovered = false;
+				c->pressed = false;
+				c->dragging = false;
+			}
+		}
+		return true;
+	}
+
 	void fireClick(Instance& inst, Component* comp) {
-		if (!comp || comp->onClick.empty())
+		if (!comp)
 			return;
-		callChange(inst, comp, comp->onClick, comp->value, false);
+		if (!comp->onClick.empty())
+			callChange(inst, comp, comp->onClick, comp->value, false);
+		if (!comp->viewTarget.empty())
+			switchView(inst, comp->viewTarget);
 	}
 
 	bool drawComponentCallback(Instance& inst, Component* comp, Canvas& canvas) {
@@ -2397,7 +2509,7 @@ struct Manager::Impl {
 		// Components
 		for (auto& cp : p->components) {
 			Component* c = cp.get();
-			if (!c || c->removed || !c->visible)
+			if (!c || c->removed || !c->visible || !componentInView(p, c))
 				continue;
 			bool drawn = false;
 			if (!c->onDraw.empty()) {
@@ -2981,6 +3093,8 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 	internal->interactionHadError = false;
 	internal->ensureOwnTransaction(*inst);
 	Component* comp = p->findComponentById(inst->focusedComponentId);
+	if (comp && !componentInView(p, comp))
+		comp = NULL;
 	if (comp && !comp->onKey.empty()) {
 		if (internal->callComponentKey(*inst, comp, comp->onKey, ev, false))
 			handled = true;
@@ -3073,6 +3187,8 @@ bool Manager::textEvent(int64_t subpatchId, uint32_t codepoint) {
 	internal->interactionHadError = false;
 	internal->ensureOwnTransaction(*inst);
 	Component* comp = p->findComponentById(inst->focusedComponentId);
+	if (comp && !componentInView(p, comp))
+		comp = NULL;
 	if (comp && !comp->onText.empty()) {
 		if (internal->callComponentText(*inst, comp, comp->onText, ev, false))
 			handled = true;
@@ -3111,6 +3227,16 @@ void Manager::clearFocus() {
 		if (pair.second)
 			pair.second->focusedComponentId = -1;
 	}
+}
+
+
+bool Manager::setView(int64_t subpatchId, const std::string& view) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst)
+		return false;
+	return internal->switchView(*inst, view);
 }
 
 

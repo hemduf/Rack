@@ -2,8 +2,10 @@
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/PanelRuntime.hpp>
+#include <app/PanelDesign.hpp>
 #include <app/McpServer.hpp>
 #include <app/PresentationView.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
@@ -451,6 +453,8 @@ static json_t* presentationToJson(const subpatch::Info& info) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
 	json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+	if (!info.panelDesign.empty())
+		json_object_set_new(obj, "design", json_stringn(info.panelDesign.data(), info.panelDesign.size()));
 	json_t* valsJ = json_object();
 	for (auto& vp : info.panelValues) {
 		if (!vp.first.empty() && vp.first.size() <= 128 && std::isfinite(vp.second))
@@ -477,6 +481,12 @@ static void presentationFromJson(subpatch::Info& info, json_t* obj) {
 		size_t len = json_string_length(sourceJ);
 		if (len > 0 && len <= 256u * 1024u)
 			info.panelSource.assign(json_string_value(sourceJ), len);
+	}
+	json_t* designJ = json_object_get(obj, "design");
+	if (designJ && json_is_string(designJ)) {
+		size_t len = json_string_length(designJ);
+		if (len > 0 && len <= 512u * 1024u)
+			info.panelDesign.assign(json_string_value(designJ), len);
 	}
 	json_t* valsJ = json_object_get(obj, "values");
 	if (valsJ && json_is_object(valsJ)) {
@@ -1783,6 +1793,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		json_t* beforeJ = subpatch::snapshot(sm);
 		if (it->second.panelSource != source) {
 			it->second.panelSource = source;
+			it->second.panelDesign.clear();
 			it->second.panelValues.clear();
 		}
 		it->second.panelName = name;
@@ -1805,6 +1816,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return succeed(subpatchJson(sm, it->second));
 		json_t* beforeJ = subpatch::snapshot(sm);
 		it->second.panelSource.clear();
+		it->second.panelDesign.clear();
 		it->second.panelName.clear();
 		it->second.panelHp = 8;
 		it->second.panelValues.clear();
@@ -2199,6 +2211,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		subpatch::Info before = internal->presentation;
 		if (internal->presentation.panelSource != source) {
 			internal->presentation.panelSource = source;
+			internal->presentation.panelDesign.clear();
 			internal->presentation.panelValues.clear();
 		}
 		internal->presentation.panelName = name;
@@ -2266,6 +2279,296 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (internal->panels)
 			internal->panels->reloadPanel(0);
 		return succeed(json_boolean(true));
+	}
+	if (method == "panels.setView") {
+		bool presentation = true;
+		int64_t id = 0;
+		if (args && json_object_get(args, "target")) {
+			std::string target = getString(args, "target", "presentation");
+			presentation = (target != "panel");
+		}
+		id = getInt(args, "subpatchId", getInt(args, "id", 0));
+		if (presentation)
+			id = 0;
+		std::string viewName;
+		if (!argString(args, "name", &viewName, true) && !argString(args, "view", &viewName, true))
+			return fail("panels.setView requires view");
+		if (!presentation && !sm.subpatches.count(id))
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		if (!internal->panels || !internal->panels->setView(presentation ? 0 : id, viewName))
+			return fail("Panel view not found: " + viewName);
+		return succeed(json_boolean(true));
+	}
+	if (method == "presentation.setView") {
+		std::string viewName;
+		if (!argString(args, "name", &viewName, true) && !argString(args, "view", &viewName, true))
+			return fail("presentation.setView requires view");
+		if (!internal->panels || !internal->panels->setView(0, viewName))
+			return fail("Presentation view not found: " + viewName);
+		return succeed(json_boolean(true));
+	}
+
+	// WYSIWYG panel/presentation design model API
+	auto designParseTarget = [&](json_t* a, bool* presentationOut, int64_t* idOut, subpatch::Info** infoOut) -> std::string {
+		std::string target = a ? getString(a, "target", "") : "";
+		bool presentation = !(target == "panel" || target == "subpatch" || target == "group");
+		int64_t id = getInt(a, "subpatchId", getInt(a, "id", 0));
+		if (presentation) {
+			id = 0;
+			if (presentationOut) *presentationOut = true;
+			if (idOut) *idOut = 0;
+			if (infoOut) *infoOut = &internal->presentation;
+			return "";
+		}
+		if (id <= 0)
+			return "Design target requires subpatchId";
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return string::f("Subpatch %lld not found", (long long) id);
+		if (presentationOut) *presentationOut = false;
+		if (idOut) *idOut = id;
+		if (infoOut) *infoOut = &it->second;
+		return "";
+	};
+	auto designBuildResult = [&](bool presentation, int64_t id, subpatch::Info* info, bool includeSource = true) -> json_t* {
+		json_t* obj = json_object();
+		json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
+		json_object_set_new(obj, "subpatchId", json_integer(id));
+		json_object_set_new(obj, "hasDesign", json_boolean(!info->panelDesign.empty()));
+		json_t* designJ = NULL;
+		if (!info->panelDesign.empty()) {
+			json_error_t jerr;
+			designJ = json_loads(info->panelDesign.c_str(), 0, &jerr);
+		}
+		bool synced = false;
+		if (designJ && json_is_object(designJ)) {
+			std::string generated = paneldesign::generateScript(designJ, presentation);
+			synced = generated == info->panelSource;
+		}
+		json_object_set_new(obj, "design", designJ ? json_incref(designJ) : json_null());
+		if (includeSource)
+			json_object_set_new(obj, "source", json_stringn(info->panelSource.data(), info->panelSource.size()));
+		json_object_set_new(obj, "name", json_string(info->panelName.c_str()));
+		json_object_set_new(obj, "hp", json_integer(info->panelHp));
+		json_object_set_new(obj, "synced", json_boolean(synced));
+		bool built = internal->panels && internal->panels->hasPanel(presentation ? 0 : id);
+		json_object_set_new(obj, "built", json_boolean(built));
+		json_object_set_new(obj, "designerActive", json_boolean(panelDesignerIsActive()));
+		if (internal->panels) {
+			std::string perr = internal->panels->panelError(presentation ? 0 : id);
+			if (!perr.empty())
+				json_object_set_new(obj, "error", json_string(perr.c_str()));
+		}
+		if (designJ)
+			json_decref(designJ);
+		return obj;
+	};
+	auto designApply = [&](bool presentation, int64_t id, subpatch::Info* info, json_t* design, const std::string& name,
+	                       std::string* errOut) -> bool {
+		int hpFallback = presentation ? 12 : info->panelHp;
+		if (!paneldesign::validate(design, presentation, hpFallback, errOut))
+			return false;
+		std::string source = paneldesign::generateScript(design, presentation);
+		if (source.empty()) {
+			if (errOut) *errOut = "Could not generate panel script";
+			return false;
+		}
+		std::string designStr = paneldesign::serialize(design);
+		if (presentation) {
+			PresentationSnapshotAction* act = NULL;
+			subpatch::Info before = *info;
+			if (APP && APP->history) {
+				act = new PresentationSnapshotAction;
+				act->doc = this;
+				act->before = before;
+				act->before.panelDesign = info->panelDesign;
+				act->name = "update presentation design";
+			}
+			if (name.size() > 256)
+				info->panelName = name.substr(0, 256);
+			else if (!name.empty())
+				info->panelName = name;
+			else if (info->panelName.empty())
+				info->panelName = "presentation.as";
+			info->panelSource = source;
+			info->panelDesign = designStr;
+			if (internal->panels)
+				internal->panels->reloadPanel(0);
+			if (act) {
+				act->after = *info;
+				APP->history->push(act);
+			}
+		}
+		else {
+			double hpVal = getNumber(design, "hp", (double) (info->panelHp > 0 ? info->panelHp : 12));
+			int hp = (int) std::lround(math::clamp((float) hpVal, 1.f, 128.f));
+			json_object_set_new(design, "hp", json_integer(hp));
+			source = paneldesign::generateScript(design, false);
+			designStr = paneldesign::serialize(design);
+			json_t* beforeJ = subpatch::snapshot(sm);
+			info->panelHp = hp;
+			if (info->panelName.empty())
+				info->panelName = "panel.as";
+			if (!name.empty() && name.size() <= 256)
+				info->panelName = name;
+			info->panelSource = source;
+			info->panelDesign = designStr;
+			subpatch::touch(sm);
+			if (internal->panels)
+				internal->panels->reloadPanel(id);
+			if (history::Action* snap = subpatch::makeSnapshotAction("update panel design", beforeJ))
+				APP->history->push(snap);
+		}
+		return true;
+	};
+	if (method == "design.get") {
+		bool presentation = true;
+		int64_t id = 0;
+		subpatch::Info* info = NULL;
+		std::string serr = designParseTarget(args, &presentation, &id, &info);
+		if (!serr.empty())
+			return fail(serr);
+		return succeed(designBuildResult(presentation, id, info));
+	}
+	if (method == "design.create") {
+		bool presentation = true;
+		int64_t id = 0;
+		subpatch::Info* info = NULL;
+		std::string serr = designParseTarget(args, &presentation, &id, &info);
+		if (!serr.empty())
+			return fail(serr);
+		double cw = 1024.0, ch = 720.0;
+		if (presentation && APP && APP->scene) {
+			cw = std::max(160.0, (double) APP->scene->box.size.x);
+			ch = std::max(120.0, (double) APP->scene->box.size.y);
+		}
+		int hp = presentation ? 12 : (info->panelHp > 0 ? info->panelHp : 12);
+		json_t* design = paneldesign::createDefault(presentation, hp, cw, ch);
+		std::string name = args ? getString(args, "name", "") : "";
+		std::string aerr;
+		bool ok = designApply(presentation, id, info, design, name, &aerr);
+		json_decref(design);
+		if (!ok)
+			return fail(aerr);
+		return succeed(designBuildResult(presentation, id, info, false));
+	}
+	if (method == "design.set") {
+		bool presentation = true;
+		int64_t id = 0;
+		subpatch::Info* info = NULL;
+		std::string serr = designParseTarget(args, &presentation, &id, &info);
+		if (!serr.empty())
+			return fail(serr);
+		json_t* designArg = args ? json_object_get(args, "design") : NULL;
+		if (!designArg && args)
+			designArg = json_object_get(args, "layout");
+		json_t* design = NULL;
+		if (designArg && json_is_string(designArg)) {
+			json_error_t jerr;
+			design = json_loads(json_string_value(designArg), 0, &jerr);
+			if (!design)
+				return fail(std::string("Invalid design JSON: ") + jerr.text);
+		}
+		else if (designArg && json_is_object(designArg)) {
+			design = json_deep_copy(designArg);
+		}
+		else {
+			return fail("design.set requires design object or JSON string");
+		}
+		// Default presentation canvas fields when omitted.
+		if (presentation) {
+			if (!json_object_get(design, "canvasWidth"))
+				json_object_set_new(design, "canvasWidth", json_real(1024.0));
+			if (!json_object_get(design, "canvasHeight"))
+				json_object_set_new(design, "canvasHeight", json_real(720.0));
+		}
+		std::string name = args ? getString(args, "name", "") : "";
+		std::string aerr;
+		bool ok = designApply(presentation, id, info, design, name, &aerr);
+		json_decref(design);
+		if (!ok)
+			return fail(aerr);
+		return succeed(designBuildResult(presentation, id, info, false));
+	}
+	if (method == "design.op") {
+		bool presentation = true;
+		int64_t id = 0;
+		subpatch::Info* info = NULL;
+		std::string serr = designParseTarget(args, &presentation, &id, &info);
+		if (!serr.empty())
+			return fail(serr);
+		std::string op;
+		if (!argString(args, "op", &op, true) || op.empty())
+			return fail("design.op requires op");
+		json_t* opArgs = args ? json_object_get(args, "args") : NULL;
+		json_t* design = NULL;
+		if (!info->panelDesign.empty()) {
+			json_error_t jerr;
+			design = json_loads(info->panelDesign.c_str(), 0, &jerr);
+		}
+		if (!design || !json_is_object(design)) {
+			// Create an empty design on first component/macro/view operation.
+			int hp = presentation ? 12 : (info->panelHp > 0 ? info->panelHp : 12);
+			double cw = 1024.0, ch = 720.0;
+			if (presentation && APP && APP->scene) {
+				cw = std::max(160.0, (double) APP->scene->box.size.x);
+				ch = std::max(120.0, (double) APP->scene->box.size.y);
+			}
+			design = paneldesign::createDefault(presentation, hp, cw, ch);
+		}
+		json_t* opRes = NULL;
+		std::string oerr;
+		bool okOp = paneldesign::applyOperation(design, presentation, info->panelHp > 0 ? info->panelHp : 12, op, opArgs ? opArgs : json_object(), &opRes, &oerr);
+		if (!okOp) {
+			json_decref(design);
+			if (opRes) json_decref(opRes);
+			return fail(oerr);
+		}
+		std::string aerr;
+		bool ok = designApply(presentation, id, info, design, getString(args, "name", ""), &aerr);
+		if (!ok) {
+			json_decref(design);
+			if (opRes) json_decref(opRes);
+			return fail(aerr);
+		}
+		json_t* result = designBuildResult(presentation, id, info, false);
+		if (opRes)
+			json_object_set_new(result, "result", opRes);
+		json_decref(design);
+		return succeed(result);
+	}
+	if (method == "designer.open") {
+		bool presentation = true;
+		int64_t id = 0;
+		std::string target = args ? getString(args, "target", "") : "";
+		if (target == "panel" || target == "subpatch" || target == "group") {
+			presentation = false;
+			id = getInt(args, "subpatchId", getInt(args, "id", 0));
+			if (id <= 0 || !sm.subpatches.count(id))
+				return fail(string::f("Subpatch %lld not found", (long long) id));
+		}
+		panelDesignerOpen(presentation, id);
+		json_t* obj = json_object();
+		json_object_set_new(obj, "active", json_boolean(panelDesignerIsActive()));
+		json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
+		json_object_set_new(obj, "subpatchId", json_integer(presentation ? 0 : id));
+		return succeed(obj);
+	}
+	if (method == "designer.close") {
+		panelDesignerClose();
+		return succeed(json_boolean(true));
+	}
+	if (method == "designer.get") {
+		json_t* obj = json_object();
+		bool presentation = true;
+		int64_t id = 0;
+		bool active = panelDesignerGetTarget(&presentation, &id);
+		json_object_set_new(obj, "active", json_boolean(active));
+		if (active) {
+			json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
+			json_object_set_new(obj, "subpatchId", json_integer(id));
+		}
+		return succeed(obj);
 	}
 	return fail("Unknown script API method: " + method);
 }

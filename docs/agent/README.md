@@ -5,11 +5,12 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 62 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (438 entries, 18 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 81 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (455 entries, 18 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
-| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, Canvas drawing, events, persistence, debug |
-| [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, persistence, AngelScript + MCP APIs |
+| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, events, persistence, debug |
+| [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
+| [`panel-designer.md`](panel-designer.md) | Panel Designer (WYSIWYG): design JSON model, components/macros/bindings/views, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 
 Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
@@ -57,6 +58,13 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
    `rack_set_presentation` (same `buildPanel(Panel@ p)`, use `p.width`/
    `p.height`, no `p.hp`), inspect with `rack_get_presentation`, toggle with
    `rack_set_presentation_active` or F5; see [`presentation.md`](presentation.md).
+7. **WYSIWYG panel designer**: design group panels or the root presentation
+   without writing AngelScript — open with F6 / toolbar / `:designer` /
+   `rack_open_panel_designer`, or build incrementally with
+   `rack_create_panel_design` → `rack_design_add_component` /
+   `rack_design_add_macro` / `rack_design_add_binding` / `rack_design_add_view`
+   → `rack_get_panel_design` (`built:true`, `synced:true`); switch pages with
+   `rack_set_panel_view`; see [`panel-designer.md`](panel-designer.md).
 
 ## Enabling / controlling the MCP server
 
@@ -75,8 +83,8 @@ Installable skills live in [`skills/`](../../skills/):
 - `skills/rack-scripting/SKILL.md` — write/run AngelScript against the
   document model, API discovery, limits/rollback, examples.
 - `skills/rack-custom-panels/SKILL.md` — design and debug custom group
-  panels and root presentation interfaces (components, bindings/macros,
-  Canvas, events, persistence).
+  panels and root presentation interfaces (WYSIWYG designer, components,
+  views, bindings/macros, Canvas, events, persistence).
 
 They reference the full docs above and the `rack://api` / `rack_call` tools.
 Install them by symlinking into your agent skills directory:

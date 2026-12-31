@@ -1,6 +1,6 @@
 ---
 name: rack-mcp
-description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, scripts), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
+description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode, scripts), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
 ---
 
 # Rack MCP
@@ -21,8 +21,10 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md`, panel guide `docs/agent/custom-panels.md` and
-presentation guide `docs/agent/presentation.md`.
+`docs/agent/scripting-api.md` (455 entries, 18 categories), panel guide
+`docs/agent/custom-panels.md`, presentation guide
+`docs/agent/presentation.md` and WYSIWYG designer guide
+`docs/agent/panel-designer.md`. The server exposes 81 tools.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 `rack://status`.
 
@@ -86,9 +88,21 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `rack_set_presentation_value` / `rack_get_presentation_value`, toggle view
    with `rack_set_presentation_active` (or F5 in Rack); `rack_reload_panels`
    rebuilds presentation too; see `docs/agent/presentation.md`.
-8. **Persistence/history**: `rack_save_patch` (current or given path),
+8. **WYSIWYG panel designer**: `rack_get_panel_design` /
+   `rack_create_panel_design` / `rack_set_panel_design` (full JSON object or
+   string), then granular `rack_design_add_component` / `_update_component` /
+   `_remove_component`, `rack_design_add_macro` / `_update_macro` /
+   `_remove_macro`, `rack_design_add_binding` / `_update_binding` /
+   `_remove_binding`, `rack_design_add_view` / `_rename_view` / `_remove_view`,
+   `rack_design_update` (panel metadata/HP/canvas). Target defaults to root
+   `presentation`; pass `target:"panel", subpatchId` for group panels. Verify
+   with `rack_get_panel_design` (`built:true`, `synced:true`, `error` absent),
+   switch pages with `rack_set_panel_view`, open/close the overlay with
+   `rack_open_panel_designer` / `rack_close_panel_designer`; see
+   `docs/agent/panel-designer.md`.
+9. **Persistence/history**: `rack_save_patch` (current or given path),
    `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
-9. **Script library**: `rack_list_scripts`, `rack_read_script` (with
+10. **Script library**: `rack_list_scripts`, `rack_read_script` (with
    `builtin:true` for examples), `rack_write_script`, `rack_copy_example_script`,
    `rack_rename_script`, `rack_delete_script`, `rack_attach_script` (`autorun`),
    `rack_detach_script`.
@@ -101,9 +115,14 @@ Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 - Work incrementally and verify results after mutations; report what changed.
 - Destructive tools: `rack_remove_module`, `rack_disconnect_cable`,
   `rack_disconnect_port`, `rack_ungroup_subpatch`,
-  `rack_remove_virtual_port`, `rack_clear_panel`, `rack_delete_script`,
-  `rack_detach_script`, `rack_load_patch`. Prefer undoable steps and confirm
-  with the user before loading/replacing a patch.
+  `rack_remove_virtual_port`, `rack_clear_panel`, `rack_clear_presentation`,
+  `rack_delete_script`, `rack_detach_script`, `rack_load_patch`,
+  `rack_design_remove_component`/`_remove_macro`/`_remove_view`,
+  `rack_set_panel_design`/`rack_create_panel_design` (replace an existing
+  design/source; script-authored panels are only replaced by explicit call).
+  Prefer undoable steps and confirm with the user before loading/replacing a
+  patch or replacing a hand-written panel/presentation. Design mutations are
+  undoable with `rack_undo`/`rack_redo`.
 - Never expose the token or port beyond the local machine; the server is
   loopback-only and token-authenticated. Do not try to bypass
   `privileged:false` with shell tricks; use explicit tools instead.
@@ -120,6 +139,8 @@ Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 | auth denied | stale `mcp.json` or wrong token — `:mcp restart` (new token per start) |
 | port busy | auto-increments; fixed ports use `RACK_MCP_PORT`; check `:mcp`/`rack://status` |
 | `rack_get_panel.built:false` | read `error`: missing `p.hp`, compile error, duplicate names, timeout |
+| `rack_get_panel_design` `built:false` / `synced:false` | read `error`/console `[panel]`/`[presentation]`; invalid generated script (duplicate names, missing view) or `panelSource` edited outside the designer — fix design in designer or design tool; `synced:false` regenerates on next design edit |
+| `rack_set_panel_view` error | view not defined in that panel/presentation; check `design.views[].name` / `p.addView` |
 | script `ok:false` | inspect `error`/`output`; transactional rollback occurred; check API in `rack://api` |
 
 Full tool table, resources, prompts, protocol and troubleshooting:

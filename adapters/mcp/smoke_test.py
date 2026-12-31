@@ -130,9 +130,13 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 62, f"tools/list returns 62 tools (got {len(tools)})")
+        check(len(tools) == 81, f"tools/list returns 81 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
-        check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel"} <= names, "expected core tools are present")
+        check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
+               "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
+               "rack_design_add_macro", "rack_design_add_binding", "rack_design_add_view",
+               "rack_set_panel_view", "rack_open_panel_designer", "rack_close_panel_designer"} <= names,
+              "expected core and panel designer tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
         check({"rack://patch", "rack://api", "rack://scripts", "rack://guide", "rack://status"} <= resources, "resources/list exposes expected URIs")
@@ -147,7 +151,7 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 438, f"rack://api manifest has 438 entries (got {len(api)})")
+        check(len(api) == 455, f"rack://api manifest has 455 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
 
         result, text = client.call("rack_get_patch")
@@ -159,6 +163,12 @@ def test_direct(discovery, wait):
         _, text = client.call("rack_get_presentation")
         presentation = json.loads(text)
         check(isinstance(presentation, dict) and "has" in presentation and "built" in presentation, "rack_get_presentation returns presentation state")
+        _, text = client.call("rack_get_panel_design", {"target": "presentation"})
+        design = json.loads(text)
+        check(isinstance(design, dict) and all(k in design for k in ("hasDesign", "design", "synced", "built", "designerActive")),
+              "rack_get_panel_design returns design state")
+        check(any(e.get("name") == "getPanelDesign" and e.get("category") == "Rack" for e in api),
+              "api manifest exposes designer methods")
         _, text = client.call("rack_list_script_api", {"query": "addModule", "limit": 5})
         entries = json.loads(text)
         check(isinstance(entries, list) and len(entries) >= 1, "rack_list_script_api filters the manifest")
@@ -214,7 +224,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 62, "bridge tools/list returns 62 tools")
+        check(len(tools) == 81, "bridge tools/list returns 81 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

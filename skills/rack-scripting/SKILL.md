@@ -1,6 +1,6 @@
 ---
 name: rack-scripting
-description: "Write, run and debug in-process AngelScript against a live VCV Rack 2.6.6 Document: modules/models/params/ports/cables, subpatches, virtual ports, script library and custom panels, using the complete API reference. Use when the user asks what a Rack script API can do, wants AngelScript examples, needs to automate a patch, attach an onTick script, inspect the API manifest, or debug script errors/timeouts/rollback."
+description: "Write, run and debug in-process AngelScript against a live VCV Rack 2.6.6 Document: modules/models/params/ports/cables, subpatches, virtual ports, script library, custom panels, root presentation mode and the WYSIWYG panel designer, using the complete API reference. Use when the user asks what a Rack script API can do, wants AngelScript examples, needs to automate a patch, attach an onTick script, inspect the API manifest, or debug script errors/timeouts/rollback."
 ---
 
 # Rack AngelScript scripting
@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (438 entries, 18 categories)**:
+- **Complete API reference (455 entries, 18 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -26,10 +26,15 @@ mutations.
   `hello.as`, `inspect_patch.as`, `build_voice.as`, `on_tick.as`,
   `custom_panel.as`, `presentation.as`.
 - Custom UI scripts: see the `rack-custom-panels` skill,
-  [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md) and
+  [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md),
   [`docs/agent/presentation.md`](../../docs/agent/presentation.md) (root patch
   presentation mode: `rack.setPresentation`, `rack.presentationActive`,
-  `Panel.isPresentation`, `p.width`/`p.height`).
+  `Panel.isPresentation`, `p.width`/`p.height`) and
+  [`docs/agent/panel-designer.md`](../../docs/agent/panel-designer.md)
+  (WYSIWYG design JSON, macros/bindings/views, generated panels:
+  `rack.getPanelDesign`, `rack.setPanelDesign`, `rack.openPanelDesigner`,
+  `rack.closePanelDesigner`, `rack.designerActive`,
+  `rack.setPresentationView`, `rack.setPanelView`).
 
 ## Runtime model and limits
 
@@ -75,6 +80,17 @@ math add-ons (`format`, `formatInt`, `parseInt`, `parseFloat`, `join`,
 `selected()`, `viewMode`/`set_viewMode(mode)`, `focusSubpatch(id)`,
 `focusRoot()`, `fitView()`, `patchPath`, `dirty`, `moduleCount`,
 `cableCount`, `savePatch([path])` (privileged), `connect(outPort,inPort)`.
+Presentation/design: `hasPresentation`, `presentationName`,
+`presentationActive`, `presentationError`, `setPresentation(name)`,
+`setPresentationSource(name, source)`, `clearPresentation()`,
+`setPresentationValue(name, value)`, `getPresentationValue(name)`,
+`setPresentationView(name)`, `setPanelView(subpatchId, name)`,
+`getPanelDesign(presentation=true, subpatchId=0)` (returns design JSON string),
+`setPanelDesign(presentation, subpatchId, designJson)` (validates/regenerates
+unprivileged panel source; no `rack.savePatch`), `openPanelDesigner`,
+`closePanelDesigner`, `get_designerActive`. Panel scripts add `Panel.addView`/
+`setView`/`view`/`viewCount`/`viewAt`/`hasView` and `Component.view`/
+`viewTarget`.
 
 **Module**: ids/names (`id`, `plugin`, `brand`, `slug`, `name`, `fullName`,
 `subpatchId`, `subpatchName`, `bypassed`, `x`, `y`, `hasNodalPos`, `nodalX`,
@@ -184,7 +200,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (438 entries, including
+the manifest has a signature and a description (455 entries, including
 operators).
 
 ## Running and debugging

@@ -4,6 +4,7 @@
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/PresentationView.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <widget/OpaqueWidget.hpp>
@@ -511,6 +512,19 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { presentationToggle(); },
 			std::function<bool()>(),
 			[]() { return presentationIsActive(); });
+
+		add("pencil",
+			[]() { return withShortcut(string::translate("Designer.title"), widget::getKeyCommandName(GLFW_KEY_F6)); },
+			[]() {
+				if (panelDesignerIsActive())
+					panelDesignerClose();
+				else {
+					presentationSetActive(false);
+					panelDesignerOpen(true, 0);
+				}
+			},
+			std::function<bool()>(),
+			[]() { return panelDesignerIsActive(); });
 
 		contentWidth = x;
 	}

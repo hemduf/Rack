@@ -1438,6 +1438,50 @@ ScriptPanel::ScriptPanel() {
 					json_decref(req);
 				}
 			}
+			else if (cmd == "designer") {
+				auto logLine = [&](const std::string& text, NVGcolor color) {
+					LogLine l; l.text = text; l.color = color; internal->log.push_back(l);
+				};
+				std::string sub = lowerStr(arg);
+				json_t* req = json_object();
+				json_t* res = NULL;
+				std::string derr;
+				bool ok = false;
+				if (sub.empty() || sub == "presentation" || sub == "open") {
+					json_object_set_new(req, "target", json_string("presentation"));
+					ok = doc && doc->dispatchCall("designer.open", req, true, &res, &derr);
+					if (ok)
+						logLine(tr("Script.designer.opened"), scriptPalette().success);
+					else
+						logLine(derr, theme::palette().danger);
+				}
+				else if (sub == "close" || sub == "off") {
+					ok = doc && doc->dispatchCall("designer.close", req, true, &res, &derr);
+					if (ok)
+						logLine(tr("Script.designer.closed"), scriptPalette().success);
+					else
+						logLine(derr, theme::palette().danger);
+				}
+				else {
+					bool numeric = !sub.empty();
+					for (char c : sub)
+						if (c < '0' || c > '9') { numeric = false; break; }
+					if (numeric) {
+						json_object_set_new(req, "target", json_string("panel"));
+						json_object_set_new(req, "subpatchId", json_integer(std::atoll(sub.c_str())));
+						ok = doc && doc->dispatchCall("designer.open", req, true, &res, &derr);
+						if (ok)
+							logLine(tr("Script.designer.opened"), scriptPalette().success);
+						else
+							logLine(derr, theme::palette().danger);
+					}
+					else {
+						logLine(tr("Script.designer.usage"), theme::palette().muted);
+					}
+				}
+				if (res) json_decref(res);
+				json_decref(req);
+			}
 			else if (cmd == "limits") {
 				LogLine l;
 				l.text = tr("Script.limits");
@@ -1499,7 +1543,7 @@ ScriptPanel::ScriptPanel() {
 		std::string token = text.substr(start, cur - start);
 		std::vector<std::string> candidates;
 		if (start == 0 && !text.empty() && text[0] == ':') {
-			static const char* metas[] = {"help", "clear", "models", "modules", "inspect", "scripts", "examples", "load", "save", "run", "reload", "attach", "detach", "api", "undo", "redo", "patch", "mcp", "presentation", "limits"};
+			static const char* metas[] = {"help", "clear", "models", "modules", "inspect", "scripts", "examples", "load", "save", "run", "reload", "attach", "detach", "api", "undo", "redo", "patch", "mcp", "presentation", "designer", "limits"};
 			for (const char* m : metas) {
 				if (std::strncmp(token.c_str(), m, token.size()) == 0)
 					candidates.push_back(std::string(":") + m);

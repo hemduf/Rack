@@ -11,6 +11,7 @@
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/PresentationView.hpp>
+#include <app/PanelDesigner.hpp>
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/Subpatch.hpp>
@@ -112,6 +113,7 @@ struct Scene::Internal {
 	widget::Widget* nodalView;
 	widget::Widget* subpatchNav;
 	widget::Widget* presentationView;
+	widget::Widget* designerView;
 	ViewSplitter* splitter;
 	float splitRatio = 0.5f;
 
@@ -171,6 +173,10 @@ Scene::Scene() {
 	internal->presentationView = createPresentationView();
 	internal->presentationView->hide();
 	addChild(internal->presentationView);
+
+	internal->designerView = createPanelDesignerView();
+	internal->designerView->hide();
+	addChild(internal->designerView);
 }
 
 
@@ -193,6 +199,13 @@ void Scene::step() {
 			internal->presentationView->show();
 		else
 			internal->presentationView->hide();
+	}
+	if (internal->designerView) {
+		internal->designerView->box = math::Rect(0.f, 0.f, box.size.x, box.size.y);
+		if (panelDesignerIsActive())
+			internal->designerView->show();
+		else
+			internal->designerView->hide();
 	}
 	bool fullscreen = APP->window->isFullScreen();
 	if (fullscreen) {
@@ -337,7 +350,19 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
 		// DEBUG("key %d '%c' scancode %d keyName '%s' mods %02x", e.key, e.key, e.scancode, e.keyName.c_str(), e.mods);
 		if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			if (panelDesignerIsActive())
+				panelDesignerClose();
 			presentationToggle();
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_F6)) {
+			if (panelDesignerIsActive())
+				panelDesignerClose();
+			else {
+				presentationSetActive(false);
+				panelDesignerOpen(true, 0);
+			}
 			e.consume(this);
 			return;
 		}
