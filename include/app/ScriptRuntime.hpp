@@ -6,10 +6,25 @@
 
 namespace rack {
 namespace app {
+
+namespace panel {
+struct Panel;
+struct Component;
+struct Canvas;
+struct PanelMouseEvent;
+struct PanelKeyEvent;
+struct PanelTextEvent;
+}
+
 namespace doc {
 
 
 struct Document;
+
+/** Lightweight value handle for a module (shared by scripting and panel bindings). */
+struct ScriptModule {
+	int64_t id = -1;
+};
 
 
 /** In-process AngelScript runtime. One instance per Document/Context.
@@ -35,6 +50,28 @@ struct ScriptRuntime {
 
 	/** Returns a new reference to the API manifest array, or NULL. */
 	json_t* apiManifest();
+
+	// Panel scripting callbacks (executed only on the UI thread, never while run() is active)
+	bool compilePanel(const std::string& source, const std::string& filename, const std::string& moduleName,
+	                  std::string* error);
+	void unloadModule(const std::string& moduleName);
+	bool callPanelBuild(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                    std::string* error, int timeoutMs);
+	bool callPanelDraw(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                   panel::Canvas* canvas, const std::string& callbackName, panel::Component* component,
+	                   bool* found, std::string* error, int timeoutMs);
+	bool callPanelMouse(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                    panel::Component* component, const std::string& callbackName,
+	                    panel::PanelMouseEvent* event, bool* found, bool* consumed, std::string* error, int timeoutMs);
+	bool callPanelKey(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                  panel::Component* component, const std::string& callbackName,
+	                  panel::PanelKeyEvent* event, bool* found, bool* consumed, std::string* error, int timeoutMs);
+	bool callPanelText(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                   panel::Component* component, const std::string& callbackName,
+	                   panel::PanelTextEvent* event, bool* found, bool* consumed, std::string* error, int timeoutMs);
+	bool callPanelChange(Document* document, const std::string& moduleName, panel::Panel* panel,
+	                     panel::Component* component, const std::string& callbackName, double value,
+	                     bool* found, std::string* error, int timeoutMs);
 };
 
 

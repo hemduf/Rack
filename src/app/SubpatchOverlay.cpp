@@ -1,4 +1,7 @@
 #include <app/SubpatchUI.hpp>
+#include <app/Document.hpp>
+#include <app/PanelRuntime.hpp>
+#include <app/ScriptRepository.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
@@ -152,6 +155,8 @@ struct EFrame {
 	int moduleCount = 0;
 	bool dimmed = false;
 	bool proxy = false;
+	bool hasPanel = false;
+	std::string panelName;
 	std::vector<EPort> ports;
 };
 
@@ -161,6 +166,13 @@ struct SubpatchOverlay : widget::Widget {
 	std::vector<EFrame> frames;
 	int hoveredJack = -1;
 	int64_t hoveredFrame = 0;
+
+	// Scripted custom panel interaction
+	int64_t pressedPanel = 0;
+	int64_t draggingPanel = 0;
+	int64_t hoveredPanel = 0;
+	math::Vec lastPanelMouse;
+	int64_t lastPanelMouseId = 0;
 
 	// Header drag
 	int64_t pressedHeader = 0;
@@ -242,6 +254,30 @@ struct SubpatchOverlay : widget::Widget {
 		Widget::step();
 	}
 
+	panel::Manager* panelManager() {
+		doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+		return doc ? doc->panels() : NULL;
+	}
+
+	math::Rect panelBodyRect(const EFrame& frame) {
+		return math::Rect(frame.rect.pos.x, frame.rect.pos.y + kProxyHeaderH, frame.rect.size.x, frame.rect.size.y - kProxyHeaderH);
+	}
+
+	EFrame* findCustomPanelAt(math::Vec pos) {
+		panel::Manager* pm = panelManager();
+		if (!pm)
+			return NULL;
+		for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+			if (!it->proxy)
+				continue;
+			if (!pm->hasPanel(it->id))
+				continue;
+			if (panelBodyRect(*it).contains(pos))
+				return &*it;
+		}
+		return NULL;
+	}
+
 	void updateFrames() {
 		frames.clear();
 		if (!rack || !APP || !APP->engine)
@@ -303,7 +339,19 @@ struct SubpatchOverlay : widget::Widget {
 				continue;
 			EFrame frame;
 			frame.id = id;
-			frame.info = it->second;
+			{
+				const subpatch::Info& info = it->second;
+				frame.info.id = info.id;
+				frame.info.name = info.name;
+				frame.info.parent = info.parent;
+				frame.info.color = info.color;
+				frame.info.collapsed = info.collapsed;
+				frame.info.nodalPos = info.nodalPos;
+				frame.info.widthUnits = info.widthUnits;
+				frame.info.heightUnits = info.heightUnits;
+				frame.hasPanel = !info.panelSource.empty();
+				frame.panelName = info.panelName;
+			}
 			frame.depth = (int) subpatch::pathToRoot(m, id).size();
 			frame.moduleCount = (int) subpatch::subtreeModules(m, id).size();
 			frame.dimmed = false;
@@ -330,10 +378,15 @@ struct SubpatchOverlay : widget::Widget {
 				}
 				if (!any)
 					continue;
-				float w = math::clamp(inMax + outMax + 64.f, 8.f * RACK_GRID_WIDTH, 420.f);
+				int customHp = 0;
+				if (panel::Manager* pm = panelManager())
+					customHp = pm->panelHp(id);
+				float w = customHp > 0
+					? (float) customHp * RACK_GRID_WIDTH
+					: math::clamp(inMax + outMax + 64.f, 8.f * RACK_GRID_WIDTH, 420.f);
 				frame.rect = math::Rect(math::Vec(bounds.pos.x, bounds.pos.y), math::Vec(w, RACK_GRID_HEIGHT));
 				frame.header = math::Rect(frame.rect.pos, math::Vec(frame.rect.size.x, kProxyHeaderH));
-				frame.collapseRect = math::Rect(frame.rect.pos.x + frame.rect.size.x - 28.f, frame.rect.pos.y + 10.f, 20.f, 20.f);
+				frame.collapseRect = math::Rect(frame.rect.pos.x + std::max(0.f, frame.rect.size.x - 28.f), frame.rect.pos.y + 10.f, 20.f, 20.f);
 			}
 			else {
 				math::Rect bounds;
@@ -465,10 +518,17 @@ struct SubpatchOverlay : widget::Widget {
 	}
 
 	EFrame* findHeader(math::Vec pos) {
+		panel::Manager* pm = panelManager();
 		for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
 			if (it->proxy) {
-				if (it->rect.contains(pos))
+				bool custom = pm && pm->hasPanel(it->id);
+				if (custom) {
+					if (it->header.contains(pos))
+						return &*it;
+				}
+				else if (it->rect.contains(pos)) {
 					return &*it;
+				}
 			}
 			else if (it->header.contains(pos)) {
 				return &*it;
@@ -628,6 +688,12 @@ struct SubpatchOverlay : widget::Widget {
 				nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 				nvgFillColor(vg, p.bg);
 				nvgFill(vg);
+				if (panel::Manager* pm = panelManager()) {
+					if (pm->hasPanel(frame.id)) {
+						math::Rect body(frame.rect.pos.x, frame.rect.pos.y + kProxyHeaderH, frame.rect.size.x, frame.rect.size.y - kProxyHeaderH);
+						pm->drawPanel(frame.id, vg, body, frame.dimmed ? 0.35f : 1.f);
+					}
+				}
 				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
 				nvgStrokeColor(vg, selected ? c : color::alpha(c, 0.75f));
 				nvgStroke(vg);
@@ -652,16 +718,21 @@ struct SubpatchOverlay : widget::Widget {
 				nvgStrokeColor(vg, p.border);
 				nvgStroke(vg);
 
-				nvgBeginPath(vg);
-				nvgCircle(vg, r.pos.x + 16.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 4.5f);
-				nvgFillColor(vg, c);
-				nvgFill(vg);
-				ui::drawIcon(vg, "folder-open", math::Vec(r.pos.x + 26.f, r.pos.y + kProxyHeaderH * 0.5f - 6.f), 14.f, color::alpha(p.text, 0.85f));
-				float nameMax = std::max(16.f, r.size.x - 112.f);
-				std::string name = overlayEllipsize(vg, frame.info.name, 12.f, true, nameMax);
-				overlayText(vg, name, r.pos.x + 46.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 12.f, true, p.text);
-				std::string count = string::f("%d", frame.moduleCount);
-				overlayText(vg, count, r.pos.x + r.size.x - 34.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				bool narrow = r.size.x < 130.f;
+				if (!narrow) {
+					nvgBeginPath(vg);
+					nvgCircle(vg, r.pos.x + 16.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 4.5f);
+					nvgFillColor(vg, c);
+					nvgFill(vg);
+					ui::drawIcon(vg, "folder-open", math::Vec(r.pos.x + 26.f, r.pos.y + kProxyHeaderH * 0.5f - 6.f), 14.f, color::alpha(p.text, 0.85f));
+				}
+				float nameMax = narrow ? std::max(8.f, r.size.x - 40.f) : std::max(16.f, r.size.x - 112.f);
+				std::string name = overlayEllipsize(vg, frame.info.name, narrow ? 9.f : 12.f, true, nameMax);
+				overlayText(vg, name, narrow ? r.pos.x + 8.f : r.pos.x + 46.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, narrow ? 9.f : 12.f, true, p.text);
+				if (!narrow) {
+					std::string count = string::f("%d", frame.moduleCount);
+					overlayText(vg, count, r.pos.x + r.size.x - 34.f, r.pos.y + kProxyHeaderH * 0.5f + 1.f, 10.f, false, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				}
 				ui::drawIcon(vg, "chevron-right", math::Vec(frame.collapseRect.pos.x + 3.f, frame.collapseRect.pos.y + 3.f), 14.f, p.muted);
 			}
 			else {
@@ -802,11 +873,71 @@ struct SubpatchOverlay : widget::Widget {
 	void onHover(const HoverEvent& e) override {
 		EPort* port = findJack(e.pos);
 		hoveredJack = port ? (int) port->vpId : -1;
+		panel::Manager* pm = panelManager();
+		if (pm) {
+			EFrame* pf = findCustomPanelAt(e.pos);
+			int64_t pid = pf ? pf->id : 0;
+			if (pid != hoveredPanel) {
+				if (hoveredPanel)
+					pm->leavePanel(hoveredPanel);
+				hoveredPanel = pid;
+				lastPanelMouseId = pid;
+				lastPanelMouse = e.pos;
+			}
+			if (pf) {
+				math::Vec delta = (lastPanelMouseId == pid) ? e.pos.minus(lastPanelMouse) : math::Vec(0.f, 0.f);
+				lastPanelMouse = e.pos;
+				lastPanelMouseId = pid;
+				pm->mouseHover(pid, e.pos.minus(panelBodyRect(*pf).pos), (APP && APP->window) ? APP->window->getMods() : 0, delta);
+			}
+		}
 		// Do not consume: rack modules and cables need hover events
 	}
 
 	void onLeave(const LeaveEvent& e) override {
 		hoveredJack = -1;
+		if (hoveredPanel) {
+			if (panel::Manager* pm = panelManager())
+				pm->leavePanel(hoveredPanel);
+			hoveredPanel = 0;
+			lastPanelMouseId = 0;
+		}
+	}
+
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		if (EFrame* pf = findCustomPanelAt(e.pos)) {
+			panel::Manager* pm = panelManager();
+			if (pm && pm->mouseWheel(pf->id, e.pos.minus(panelBodyRect(*pf).pos), e.scrollDelta,
+			                         (APP && APP->window) ? APP->window->getMods() : 0)) {
+				e.consume(this);
+				return;
+			}
+		}
+		Widget::onHoverScroll(e);
+	}
+
+	void onHoverKey(const HoverKeyEvent& e) override {
+		panel::Manager* pm = panelManager();
+		if (pm) {
+			int64_t fid = pm->focusedPanel();
+			if (fid != 0 && pm->keyEvent(fid, e.key, e.scancode, e.action, e.mods, e.keyName)) {
+				e.consume(this);
+				return;
+			}
+		}
+		Widget::onHoverKey(e);
+	}
+
+	void onHoverText(const HoverTextEvent& e) override {
+		panel::Manager* pm = panelManager();
+		if (pm) {
+			int64_t fid = pm->focusedPanel();
+			if (fid != 0 && pm->textEvent(fid, e.codepoint)) {
+				e.consume(this);
+				return;
+			}
+		}
+		Widget::onHoverText(e);
 	}
 
 	std::vector<PortWidget*> findPortTargets(math::Vec pos, engine::Port::Type type, CableWidget* excludeCable) {
@@ -1032,6 +1163,69 @@ struct SubpatchOverlay : widget::Widget {
 				}));
 			}
 		}));
+		bool hasPanel = frame->hasPanel;
+		menu->addChild(createSubmenuItem("Custom Panel", hasPanel ? frame->panelName : "", [id](ui::Menu* submenu) {
+			json_t* listJ = scriptrepo::list();
+			auto addScripts = [&](const char* key, const char* label) {
+				json_t* arr = listJ ? json_object_get(listJ, key) : NULL;
+				if (!arr || !json_is_array(arr) || json_array_size(arr) == 0)
+					return;
+				submenu->addChild(createMenuLabel(label));
+				size_t n = json_array_size(arr);
+				for (size_t i = 0; i < n; i++) {
+					json_t* e = json_array_get(arr, i);
+					if (!e || !json_is_object(e))
+						continue;
+					json_t* nameJ = json_object_get(e, "name");
+					if (!nameJ || !json_is_string(nameJ))
+						continue;
+					std::string name = json_string_value(nameJ);
+					submenu->addChild(createMenuItem(name, "", [id, name]() {
+						doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+						if (!doc)
+							return;
+						json_t* args = json_object();
+						json_object_set_new(args, "id", json_integer(id));
+						json_object_set_new(args, "script", json_string(name.c_str()));
+						json_t* res = NULL;
+						std::string err;
+						doc->dispatchCall("subpatches.setPanel", args, true, &res, &err);
+						json_decref(args);
+						if (res)
+							json_decref(res);
+					}));
+				}
+			};
+			addScripts("user", "User scripts");
+			addScripts("examples", "Examples");
+			if (listJ)
+				json_decref(listJ);
+		}));
+		if (hasPanel) {
+			menu->addChild(createMenuItem("Remove Custom Panel", "", [id]() {
+				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+				if (!doc)
+					return;
+				json_t* args = json_object();
+				json_object_set_new(args, "id", json_integer(id));
+				json_t* res = NULL;
+				std::string err;
+				doc->dispatchCall("subpatches.clearPanel", args, true, &res, &err);
+				json_decref(args);
+				if (res)
+					json_decref(res);
+			}));
+			menu->addChild(createMenuItem("Reload Panels", "", []() {
+				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+				if (!doc)
+					return;
+				json_t* res = NULL;
+				std::string err;
+				doc->dispatchCall("subpatches.reloadPanels", json_object(), true, &res, &err);
+				if (res)
+					json_decref(res);
+			}));
+		}
 		menu->addChild(new ui::MenuSeparator);
 		menu->addChild(createMenuItem(string::translate("RackWidget.copy"), "", [id]() {
 			subpatch::Manager& mm = subpatch::get();
@@ -1078,6 +1272,18 @@ struct SubpatchOverlay : widget::Widget {
 				}));
 				return;
 			}
+			if (EFrame* pf = findCustomPanelAt(pos)) {
+				e.consume(this);
+				panel::Manager* pm = panelManager();
+				if (pm && pm->mousePress(pf->id, pos.minus(panelBodyRect(*pf).pos), GLFW_MOUSE_BUTTON_RIGHT, e.mods)) {
+					pressedPanel = pf->id;
+					draggingPanel = 0;
+				}
+				else {
+					openFrameMenu(pf);
+				}
+				return;
+			}
 			if (EFrame* frame = findHeader(pos)) {
 				e.consume(this);
 				openFrameMenu(frame);
@@ -1094,6 +1300,17 @@ struct SubpatchOverlay : widget::Widget {
 				jackDragStarted = false;
 				return;
 			}
+			if (EFrame* pf = findCustomPanelAt(pos)) {
+				panel::Manager* pm = panelManager();
+				if (pm && pm->mousePress(pf->id, pos.minus(panelBodyRect(*pf).pos), GLFW_MOUSE_BUTTON_LEFT, e.mods)) {
+					e.consume(this);
+					pressedPanel = pf->id;
+					draggingPanel = 0;
+					return;
+				}
+			}
+			if (panel::Manager* pm = panelManager())
+				pm->clearFocus();
 			if (EFrame* frame = findHeader(pos)) {
 				e.consume(this);
 				subpatch::Manager& m = subpatch::get();
@@ -1119,6 +1336,10 @@ struct SubpatchOverlay : widget::Widget {
 				}
 				return;
 			}
+		}
+		if (e.action == GLFW_RELEASE && pressedPanel) {
+			e.consume(this);
+			return;
 		}
 		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			if (pressedHeader || pressedJack) {
@@ -1226,6 +1447,10 @@ struct SubpatchOverlay : widget::Widget {
 	}
 
 	void onDragStart(const DragStartEvent& e) override {
+		if (pressedPanel) {
+			draggingPanel = pressedPanel;
+			return;
+		}
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
 		if (pressedJack) {
@@ -1253,6 +1478,15 @@ struct SubpatchOverlay : widget::Widget {
 		if (!rack || !APP || !APP->scene)
 			return;
 		math::Vec local = rack->getMousePos();
+		if (draggingPanel) {
+			EFrame* f = frameById(draggingPanel);
+			panel::Manager* pm = panelManager();
+			if (f && pm) {
+				math::Vec plocal = local.minus(panelBodyRect(*f).pos);
+				pm->mouseMove(draggingPanel, plocal, (APP && APP->window) ? APP->window->getMods() : 0, math::Vec(0.f, 0.f));
+			}
+			return;
+		}
 		if (draggingHeader) {
 			math::Vec delta = local.minus(dragStartMouse);
 			math::Vec snapped(
@@ -1316,6 +1550,21 @@ struct SubpatchOverlay : widget::Widget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
+		if (draggingPanel || pressedPanel) {
+			if (rack && APP && APP->scene) {
+				int64_t pid = draggingPanel ? draggingPanel : pressedPanel;
+				EFrame* f = frameById(pid);
+				panel::Manager* pm = panelManager();
+				if (f && pm) {
+					math::Vec local = rack->getMousePos();
+					math::Vec plocal = local.minus(panelBodyRect(*f).pos);
+					pm->mouseRelease(pid, plocal, (APP && APP->window) ? APP->window->getMods() : 0);
+				}
+			}
+			draggingPanel = 0;
+			pressedPanel = 0;
+			return;
+		}
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
 		if (!rack || !APP || !APP->scene) {
@@ -1325,6 +1574,8 @@ struct SubpatchOverlay : widget::Widget {
 			dragStartPositions.clear();
 			draggingJack = 0;
 			pressedJack = 0;
+			pressedPanel = 0;
+			draggingPanel = 0;
 			return;
 		}
 		if (draggingJack) {

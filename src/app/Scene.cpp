@@ -11,6 +11,7 @@
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/Document.hpp>
+#include <app/PanelRuntime.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
 #include <app/Theme.hpp>
@@ -493,6 +494,17 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 				rack->deleteSelectionAction();
 				e.consume(this);
 			}
+		}
+	}
+
+	// Give a focused custom panel the first chance to consume arrow keys.
+	if ((e.action == GLFW_PRESS || e.action == GLFW_RELEASE) &&
+	    (e.key == GLFW_KEY_LEFT || e.key == GLFW_KEY_RIGHT || e.key == GLFW_KEY_UP || e.key == GLFW_KEY_DOWN)) {
+		panel::Manager* pm = (document) ? document->panels() : NULL;
+		if (pm && pm->focusedPanel() != 0) {
+			OpaqueWidget::onHoverKey(e);
+			if (e.isConsumed())
+				return;
 		}
 	}
 

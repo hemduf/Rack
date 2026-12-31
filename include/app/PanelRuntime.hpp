@@ -1,0 +1,263 @@
+#pragma once
+#include <app/common.hpp>
+#include <app/Subpatch.hpp>
+#include <jansson.h>
+#include <memory>
+#include <string>
+#include <vector>
+#include <map>
+
+
+struct NVGcontext;
+struct asIScriptEngine;
+
+
+namespace rack {
+namespace app {
+namespace doc {
+struct Document;
+}
+namespace panel {
+
+
+static const float kProxyHeaderHeight = 40.f;
+static const int kMinHp = 1;
+static const int kMaxHp = 128;
+static const int kMaxComponents = 256;
+static const int kMaxMacros = 64;
+static const int kMaxBindings = 32;
+static const int kMaxPanelSource = 256 * 1024;
+
+
+enum class ComponentKind {
+	Knob,
+	Slider,
+	Button,
+	Toggle,
+	Label,
+	Led,
+	Meter,
+	Display,
+	Custom,
+};
+
+
+struct Binding {
+	/** Module selector: full name, model name, slug, plugin:slug or numeric id. */
+	std::string moduleQuery;
+	/** Explicit module id when set by bindId(). */
+	int64_t moduleId = 0;
+	/** Parameter name, label or numeric index as string. */
+	std::string param;
+	/** Scaled parameter range mapped from the component/macro 0..1 value. */
+	double min = 0.0;
+	double max = 1.0;
+};
+
+
+struct Panel;
+struct Component;
+struct Macro;
+class Manager;
+
+
+struct Component {
+	Panel* owner = nullptr;
+	int id = 0;
+	std::string name;
+	std::string label;
+	ComponentKind kind = ComponentKind::Label;
+	float x = 0.f;
+	float y = 0.f;
+	float w = 0.f;
+	float h = 0.f;
+	float radius = 0.f;
+	float fontSize = 10.f;
+	bool horizontal = false;
+	bool visible = true;
+	bool enabled = true;
+	double value = 0.0;
+	std::string color;
+	std::string background;
+	std::string onDraw;
+	std::string onMouse;
+	std::string onKey;
+	std::string onText;
+	std::string onWheel;
+	std::string onClick;
+	std::string onChange;
+	std::string macroName;
+	std::vector<Binding> bindings;
+
+	// Runtime interaction state
+	bool hovered = false;
+	bool pressed = false;
+	bool dragging = false;
+	double dragStartValue = 0.0;
+	float dragStartX = 0.f;
+	float dragStartY = 0.f;
+	bool changedDuringDrag = false;
+};
+
+
+struct Macro {
+	Panel* owner = nullptr;
+	std::string name;
+	double value = 0.5;
+	std::vector<Binding> bindings;
+	std::string onChange;
+	bool pressed = false;
+};
+
+
+struct Panel {
+	int64_t subpatchId = 0;
+	int hp = 0;
+	std::string title;
+	std::string background;
+	std::string accent;
+	/** Optional callback names overriding onPanelDraw/onPanelMouse/onPanelKey/onPanelText. */
+	std::string onDraw;
+	std::string onMouse;
+	std::string onKey;
+	std::string onText;
+	std::vector<std::unique_ptr<Component>> components;
+	std::vector<std::unique_ptr<Macro>> macros;
+	int nextComponentId = 1;
+	bool building = false;
+	bool callbacksDisabled = false;
+	int callbackErrors = 0;
+	Manager* manager = nullptr;
+
+	Component* addComponent(ComponentKind kind, const std::string& name, const std::string& label,
+	                         float x, float y, float w, float h);
+	Component* findComponent(const std::string& name);
+	Component* findComponentById(int id);
+	Macro* addMacro(const std::string& name, double value);
+	Macro* findMacro(const std::string& name);
+	bool removeComponent(const std::string& name);
+	void clear();
+};
+
+
+/** Low-level NanoVG drawing context exposed to panel scripts. */
+struct Canvas {
+	NVGcontext* vg = NULL;
+	float width = 0.f;
+	float height = 0.f;
+	NVGpaint fillPaint;
+	NVGpaint strokePaint;
+	NVGcolor fillColor = nvgRGB(0xf0, 0xf0, 0xf0);
+	NVGcolor strokeColor = nvgRGB(0xf0, 0xf0, 0xf0);
+	bool fillSolid = true;
+	bool strokeSolid = true;
+	float strokeWidth = 1.f;
+	int textAlignH = 0; // 0 left, 1 center, 2 right
+	int textAlignV = 1; // 0 top, 1 middle, 2 bottom
+	int fontWeight = 0; // 0 regular, 1 semibold
+	float fontSize = 10.f;
+	int saveDepth = 0;
+	bool valid() const { return vg != NULL; }
+	void resetPaint();
+};
+
+
+struct PanelMouseEvent {
+	double x = 0.0;
+	double y = 0.0;
+	double panelX = 0.0;
+	double panelY = 0.0;
+	double dx = 0.0;
+	double dy = 0.0;
+	double scrollX = 0.0;
+	double scrollY = 0.0;
+	int button = 0;
+	int action = 0;
+	int mods = 0;
+	bool press = false;
+	bool release = false;
+	bool move = false;
+	bool dragging = false;
+	bool wheel = false;
+	bool doubleClick = false;
+	bool consumed = false;
+};
+
+
+struct PanelKeyEvent {
+	int key = 0;
+	int scancode = 0;
+	int action = 0;
+	int mods = 0;
+	bool press = false;
+	bool release = false;
+	bool repeat = false;
+	bool held = false;
+	std::string keyName;
+	bool consumed = false;
+};
+
+
+struct PanelTextEvent {
+	uint32_t codepoint = 0;
+	std::string text;
+	bool consumed = false;
+};
+
+
+/** Registers Panel/Component/Macro/Canvas/event types and panel helper functions. */
+void registerScriptApi(asIScriptEngine* engine);
+const char* componentKindName(ComponentKind kind);
+
+
+/** Owns the panel instances for a Document and dispatches drawing/input. */
+class Manager {
+public:
+	explicit Manager(doc::Document* document);
+	~Manager();
+
+	void step();
+	void clear();
+
+	/** Draws the custom panel body for a collapsed group proxy. */
+	bool drawPanel(int64_t subpatchId, NVGcontext* vg, const math::Rect& bodyRect, float dimAlpha);
+
+	/** Built panel HP, or 0 when the panel is absent or failed to build. */
+	int panelHp(int64_t subpatchId) const;
+	bool hasPanel(int64_t subpatchId) const;
+	std::string panelError(int64_t subpatchId) const;
+	Panel* panel(int64_t subpatchId);
+
+	// Input dispatch. Coordinates are relative to the panel body top-left.
+	bool mousePress(int64_t subpatchId, math::Vec local, int button, int mods);
+	bool mouseMove(int64_t subpatchId, math::Vec local, int mods, math::Vec delta);
+	bool mouseRelease(int64_t subpatchId, math::Vec local, int mods);
+	bool mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, int mods);
+	void mouseHover(int64_t subpatchId, math::Vec local, int mods, math::Vec delta);
+	void leavePanel(int64_t subpatchId);
+	bool keyEvent(int64_t subpatchId, int key, int scancode, int action, int mods, const std::string& keyName);
+	bool textEvent(int64_t subpatchId, uint32_t codepoint);
+
+	int64_t focusedPanel() const;
+	void clearFocus();
+
+	/** External value access used by the subpatch RPC/API. */
+	bool setExternalValue(int64_t subpatchId, const std::string& name, double value);
+	bool getExternalValue(int64_t subpatchId, const std::string& name, double* value) const;
+
+	/** Marks all panel scripts for rebuild on the next step. */
+	void invalidateAll();
+
+	/** Called by component/macro value setters. */
+	void componentValueChanged(Panel* panel, Component* component, bool user);
+	void macroValueChanged(Panel* panel, Macro* macro, bool user);
+
+private:
+	struct Impl;
+	Impl* internal;
+};
+
+
+} // namespace panel
+} // namespace app
+} // namespace rack

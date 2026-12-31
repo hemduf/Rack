@@ -1,6 +1,7 @@
 #include <app/Document.hpp>
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
+#include <app/PanelRuntime.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
@@ -78,6 +79,7 @@ static bool getBool(json_t* obj, const char* key, bool fallback = false) {
 
 struct Document::Internal {
 	ScriptRuntime* runtime = NULL;
+	panel::Manager* panels = NULL;
 	std::vector<ScriptAttachment> attached;
 	std::vector<std::string> eventMessages;
 	int frameCounter = 0;
@@ -88,10 +90,13 @@ struct Document::Internal {
 Document::Document() {
 	internal = new Internal;
 	internal->runtime = new ScriptRuntime();
+	internal->panels = new panel::Manager(this);
 }
 
 
 Document::~Document() {
+	if (internal->panels)
+		delete internal->panels;
 	if (internal->runtime)
 		delete internal->runtime;
 	delete internal;
@@ -106,6 +111,8 @@ Document* get() {
 
 
 void Document::step() {
+	if (internal->panels)
+		internal->panels->step();
 	if (!internal->runtime)
 		return;
 	internal->frameCounter++;
@@ -180,9 +187,26 @@ bool Document::runtimeReady() {
 
 
 void Document::resetRuntime() {
+	if (internal->panels)
+		internal->panels->clear();
 	if (internal->runtime)
 		internal->runtime->reset();
 	internal->eventErrors.clear();
+}
+
+
+ScriptRuntime* Document::scriptRuntime() {
+	return internal->runtime;
+}
+
+
+panel::Manager* Document::panels() {
+	return internal->panels;
+}
+
+
+void Document::pushEventMessage(const std::string& message) {
+	internal->eventMessages.push_back(message);
 }
 
 
@@ -376,6 +400,8 @@ void Document::patchToJson(json_t* rootJ) {
 
 void Document::patchFromJson(json_t* rootJ) {
 	clearAttachedScripts();
+	if (internal->panels)
+		internal->panels->clear();
 	if (!rootJ)
 		return;
 	json_t* arr = json_object_get(rootJ, "scripts");
@@ -810,6 +836,19 @@ static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& i
 	json_object_set_new(obj, "nodalPos", vecJson(info.nodalPos));
 	json_object_set_new(obj, "moduleCount", json_integer((json_int_t) subpatch::childModules(const_cast<subpatch::Manager&>(sm), info.id).size()));
 	json_object_set_new(obj, "childCount", json_integer((json_int_t) subpatch::childSubpatches(const_cast<subpatch::Manager&>(sm), info.id).size()));
+	bool hasPanel = !info.panelSource.empty();
+	json_object_set_new(obj, "hasPanel", json_boolean(hasPanel));
+	json_object_set_new(obj, "panelHp", json_integer(info.panelHp));
+	json_object_set_new(obj, "panelName", json_string(info.panelName.c_str()));
+	Document* currentDoc = get();
+	panel::Manager* pm = currentDoc ? currentDoc->panels() : NULL;
+	if (pm) {
+		std::string perr = pm->panelError(info.id);
+		if (!perr.empty())
+			json_object_set_new(obj, "panelError", json_string(perr.c_str()));
+		if (hasPanel)
+			json_object_set_new(obj, "panelBuilt", json_boolean(pm->hasPanel(info.id)));
+	}
 	return obj;
 }
 
@@ -1537,6 +1576,159 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		subpatch::moveItemsToSubpatch(sm, moduleIds, {}, subId);
 		if (history::Action* snap = subpatch::makeSnapshotAction("move modules to subpatch", beforeJ))
 			APP->history->push(snap);
+		return succeed(json_boolean(true));
+	}
+	if (method == "subpatches.setPanel") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("subpatches.setPanel requires id");
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		std::string name, script, source;
+		bool hasName = argString(args, "name", &name, false);
+		bool hasSource = args && json_object_get(args, "source") && json_is_string(json_object_get(args, "source"));
+		bool hasScript = argString(args, "script", &script, false) && !script.empty();
+		if (hasSource) {
+			source = getString(args, "source", "");
+		}
+		else if (hasScript) {
+			std::string rerr;
+			if (!scriptrepo::read(script, &source, false, &rerr)) {
+				std::string rerr2;
+				if (!scriptrepo::read(script, &source, true, &rerr2))
+					return fail("Cannot read panel script: " + rerr2);
+				if (!hasName)
+					name = scriptrepo::normalizeName(script);
+			}
+			else if (!hasName) {
+				name = scriptrepo::normalizeName(script);
+			}
+		}
+		else {
+			return fail("subpatches.setPanel requires source or script");
+		}
+		if (source.empty())
+			return fail("Panel script source is empty");
+		if (source.size() > 256u * 1024u)
+			return fail("Panel script source is too large (limit 256 KB)");
+		if (!hasName || name.empty())
+			name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
+		int hp = it->second.panelHp;
+		int64_t hpArg = 0;
+		if (args && json_object_get(args, "hp") && json_is_integer(json_object_get(args, "hp"))) {
+			hpArg = json_integer_value(json_object_get(args, "hp"));
+			if (hpArg < 1 || hpArg > 128)
+				return fail("Panel HP must be between 1 and 128");
+			hp = (int) hpArg;
+		}
+		json_t* beforeJ = subpatch::snapshot(sm);
+		if (it->second.panelSource != source) {
+			it->second.panelSource = source;
+			it->second.panelValues.clear();
+		}
+		it->second.panelName = name;
+		it->second.panelHp = hp;
+		subpatch::touch(sm);
+		if (history::Action* snap = subpatch::makeSnapshotAction("set custom panel", beforeJ))
+			APP->history->push(snap);
+		return succeed(subpatchJson(sm, sm.subpatches[id]));
+	}
+	if (method == "subpatches.clearPanel") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("subpatches.clearPanel requires id");
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		if (it->second.panelSource.empty() && it->second.panelValues.empty())
+			return succeed(subpatchJson(sm, it->second));
+		json_t* beforeJ = subpatch::snapshot(sm);
+		it->second.panelSource.clear();
+		it->second.panelName.clear();
+		it->second.panelHp = 8;
+		it->second.panelValues.clear();
+		subpatch::touch(sm);
+		if (history::Action* snap = subpatch::makeSnapshotAction("clear custom panel", beforeJ))
+			APP->history->push(snap);
+		return succeed(subpatchJson(sm, sm.subpatches[id]));
+	}
+	if (method == "subpatches.getPanel") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("subpatches.getPanel requires id");
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		const subpatch::Info& info = it->second;
+		json_t* obj = json_object();
+		json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
+		json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+		json_object_set_new(obj, "hp", json_integer(info.panelHp));
+		json_t* valsJ = json_object();
+		for (auto& vp : info.panelValues) {
+			if (vp.first.empty() || vp.first.size() > 128 || !std::isfinite(vp.second))
+				continue;
+			json_object_set_new(valsJ, vp.first.c_str(), json_real(vp.second));
+		}
+		json_object_set_new(obj, "values", valsJ);
+		if (internal->panels) {
+			std::string perr = internal->panels->panelError(id);
+			if (!perr.empty())
+				json_object_set_new(obj, "error", json_string(perr.c_str()));
+			json_object_set_new(obj, "built", json_boolean(internal->panels->hasPanel(id)));
+		}
+		return succeed(obj);
+	}
+	if (method == "subpatches.setPanelHp") {
+		int64_t id = 0, hp = 0;
+		if (!argInt(args, "id", &id) || !argInt(args, "hp", &hp))
+			return fail("subpatches.setPanelHp requires id and hp");
+		if (hp < 1 || hp > 128)
+			return fail("Panel HP must be between 1 and 128");
+		auto it = sm.subpatches.find(id);
+		if (it == sm.subpatches.end())
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		json_t* beforeJ = subpatch::snapshot(sm);
+		it->second.panelHp = (int) hp;
+		subpatch::touch(sm);
+		if (history::Action* snap = subpatch::makeSnapshotAction("set panel HP", beforeJ))
+			APP->history->push(snap);
+		return succeed(subpatchJson(sm, sm.subpatches[id]));
+	}
+	if (method == "subpatches.setPanelValue") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("subpatches.setPanelValue requires id");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty() || name.size() > 128)
+			return fail("subpatches.setPanelValue requires a valid name");
+		double value = 0.0;
+		if (!argNumber(args, "value", &value, true) || !std::isfinite(value))
+			return fail("subpatches.setPanelValue requires a finite value");
+		if (!sm.subpatches.count(id))
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		if (!internal->panels || !internal->panels->setExternalValue(id, name, value))
+			return fail("Cannot set panel value");
+		return succeed(json_boolean(true));
+	}
+	if (method == "subpatches.getPanelValue") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("subpatches.getPanelValue requires id");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty() || name.size() > 128)
+			return fail("subpatches.getPanelValue requires a valid name");
+		if (!sm.subpatches.count(id))
+			return fail(string::f("Subpatch %lld not found", (long long) id));
+		double value = 0.0;
+		if (!internal->panels || !internal->panels->getExternalValue(id, name, &value))
+			return fail("Panel value not found: " + name);
+		return succeed(json_real(value));
+	}
+	if (method == "subpatches.reloadPanels") {
+		if (internal->panels)
+			internal->panels->invalidateAll();
 		return succeed(json_boolean(true));
 	}
 	if (method == "virtualPorts.list") {

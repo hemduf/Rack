@@ -1,0 +1,2934 @@
+#include <app/PanelRuntime.hpp>
+#include <app/Document.hpp>
+#include <app/ScriptRuntime.hpp>
+#include <app/Subpatch.hpp>
+#include <app/Theme.hpp>
+#include <app/Scene.hpp>
+#include <app/RackWidget.hpp>
+#include <app/ModuleWidget.hpp>
+#include <context.hpp>
+#include <engine/Engine.hpp>
+#include <engine/Module.hpp>
+#include <engine/ParamQuantity.hpp>
+#include <history.hpp>
+#include <system.hpp>
+#include <color.hpp>
+#include <string.hpp>
+#include <asset.hpp>
+#include <settings.hpp>
+#include <ui/Icon.hpp>
+#include <window/Window.hpp>
+
+#include <angelscript.h>
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+
+namespace rack {
+namespace app {
+namespace panel {
+
+
+////////////////////
+// Helpers
+////////////////////
+
+
+static void scriptError(const std::string& msg) {
+	asIScriptContext* ctx = asGetActiveContext();
+	if (ctx)
+		ctx->SetException(msg.c_str(), false);
+}
+
+
+static bool checkBuilding(Panel* panel, const char* what) {
+	if (!panel)
+		return false;
+	if (!panel->building) {
+		scriptError(std::string(what) + " can only be called from buildPanel(Panel@ p)");
+		return false;
+	}
+	return true;
+}
+
+
+static bool finiteNumber(double v) {
+	return std::isfinite(v);
+}
+
+
+static double clamp01(double v) {
+	if (!(v > 0.0)) return 0.0;
+	if (v > 1.0) return 1.0;
+	return v;
+}
+
+
+static bool checkFinite(double v, const char* what) {
+	if (!finiteNumber(v)) {
+		scriptError(std::string(what) + " must be a finite number");
+		return false;
+	}
+	return true;
+}
+
+
+static std::string lowerStr(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+	return s;
+}
+
+
+static NVGcolor parseColor(const std::string& input, NVGcolor fallback) {
+	std::string s = input;
+	size_t a = s.find_first_not_of(" \t\r\n");
+	if (a == std::string::npos)
+		return fallback;
+	size_t b = s.find_last_not_of(" \t\r\n");
+	s = s.substr(a, b - a + 1);
+	std::string l = lowerStr(s);
+	if (l == "transparent" || l == "none")
+		return nvgRGBA(0, 0, 0, 0);
+	if (l == "white") return nvgRGB(0xff, 0xff, 0xff);
+	if (l == "black") return nvgRGB(0x00, 0x00, 0x00);
+	if (l == "red") return nvgRGB(0xff, 0x00, 0x00);
+	if (l == "green") return nvgRGB(0x00, 0xff, 0x00);
+	if (l == "blue") return nvgRGB(0x00, 0x00, 0xff);
+	if (l == "yellow") return nvgRGB(0xff, 0xff, 0x00);
+	if (l == "orange") return nvgRGB(0xff, 0xa5, 0x00);
+	if (l == "cyan") return nvgRGB(0x00, 0xff, 0xff);
+	if (l == "magenta") return nvgRGB(0xff, 0x00, 0xff);
+	if (l == "gray" || l == "grey") return nvgRGB(0x80, 0x80, 0x80);
+	if (!s.empty() && s[0] == '#') {
+		if (s.size() == 4) {
+			std::string expanded = "#";
+			for (int i = 1; i < 4; i++) {
+				expanded += s[i];
+				expanded += s[i];
+			}
+			s = expanded;
+		}
+		if (s.size() == 7 || s.size() == 9) {
+			bool ok = true;
+			for (size_t i = 1; i < s.size(); i++) {
+				if (!std::isxdigit((unsigned char) s[i])) {
+					ok = false;
+					break;
+				}
+			}
+			if (ok)
+				return color::fromHexString(s);
+		}
+	}
+	return fallback;
+}
+
+
+static std::string hexColor(NVGcolor c) {
+	return color::toHexString(c);
+}
+
+
+static std::string rgbaString(int r, int g, int b, int a) {
+	r = (int) math::clamp((float) r, 0.f, 255.f);
+	g = (int) math::clamp((float) g, 0.f, 255.f);
+	b = (int) math::clamp((float) b, 0.f, 255.f);
+	a = (int) math::clamp((float) a, 0.f, 255.f);
+	return string::f("#%02x%02x%02x%02x", r, g, b, a);
+}
+
+
+static NVGcontext* gPanelFontVg = NULL;
+static int gPanelFontRegular = -1;
+static int gPanelFontSemi = -1;
+
+
+static void ensurePanelFonts(NVGcontext* vg) {
+	if (!vg || !APP || !APP->window)
+		return;
+	if (vg == gPanelFontVg && gPanelFontRegular >= 0)
+		return;
+	gPanelFontVg = vg;
+	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
+	std::shared_ptr<window::Font> semi = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
+	gPanelFontRegular = regular ? regular->handle : -1;
+	gPanelFontSemi = semi ? semi->handle : -1;
+	if (gPanelFontSemi < 0)
+		gPanelFontSemi = gPanelFontRegular;
+}
+
+
+static void panelText(NVGcontext* vg, const std::string& text, float x, float y, float size, bool bold,
+                      NVGcolor color, int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
+	if (text.empty() || !vg)
+		return;
+	ensurePanelFonts(vg);
+	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	if (font < 0)
+		return;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextAlign(vg, align);
+	nvgFillColor(vg, color);
+	nvgText(vg, x, y, text.c_str(), NULL);
+}
+
+
+static float panelMeasureText(NVGcontext* vg, const std::string& text, float size, bool bold) {
+	if (text.empty() || !vg)
+		return 0.f;
+	ensurePanelFonts(vg);
+	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	if (font < 0)
+		return 0.f;
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	return nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+}
+
+
+static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, bool bold, float maxWidth) {
+	if (text.empty() || maxWidth <= 0.f)
+		return "";
+	if (panelMeasureText(vg, text, size, bold) <= maxWidth)
+		return text;
+	std::string s = text;
+	while (!s.empty() && panelMeasureText(vg, s + "…", size, bold) > maxWidth) {
+		unsigned char ch = (unsigned char) s.back();
+		s.pop_back();
+		if ((ch & 0xC0) == 0x80) {
+			while (!s.empty() && ((unsigned char) s.back() & 0xC0) == 0x80)
+				s.pop_back();
+		}
+	}
+	return s + "…";
+}
+
+
+static void applyFill(Canvas* c) {
+	if (!c || !c->vg)
+		return;
+	if (c->fillSolid)
+		nvgFillColor(c->vg, c->fillColor);
+	else
+		nvgFillPaint(c->vg, c->fillPaint);
+}
+
+
+static void applyStroke(Canvas* c, const std::string& color, double width) {
+	if (!c || !c->vg)
+		return;
+	if (!color.empty())
+		nvgStrokeColor(c->vg, parseColor(color, c->strokeColor));
+	else if (c->strokeSolid)
+		nvgStrokeColor(c->vg, c->strokeColor);
+	else
+		nvgStrokePaint(c->vg, c->strokePaint);
+	nvgStrokeWidth(c->vg, width > 0.0 ? (float) width : c->strokeWidth);
+}
+
+
+void Canvas::resetPaint() {
+	const theme::Palette p = theme::palette();
+	fillColor = p.text;
+	strokeColor = p.text;
+	fillSolid = true;
+	strokeSolid = true;
+	fillPaint = NVGpaint();
+	strokePaint = NVGpaint();
+	strokeWidth = 1.f;
+	textAlignH = 0;
+	textAlignV = 1;
+	fontWeight = 0;
+	fontSize = 10.f;
+	saveDepth = 0;
+}
+
+
+const char* componentKindName(ComponentKind kind) {
+	switch (kind) {
+		case ComponentKind::Knob: return "knob";
+		case ComponentKind::Slider: return "slider";
+		case ComponentKind::Button: return "button";
+		case ComponentKind::Toggle: return "toggle";
+		case ComponentKind::Label: return "label";
+		case ComponentKind::Led: return "led";
+		case ComponentKind::Meter: return "meter";
+		case ComponentKind::Display: return "display";
+		case ComponentKind::Custom: return "custom";
+	}
+	return "component";
+}
+
+
+static const char* kindPrefix(ComponentKind kind) {
+	switch (kind) {
+		case ComponentKind::Knob: return "knob";
+		case ComponentKind::Slider: return "slider";
+		case ComponentKind::Button: return "button";
+		case ComponentKind::Toggle: return "toggle";
+		case ComponentKind::Label: return "label";
+		case ComponentKind::Led: return "led";
+		case ComponentKind::Meter: return "meter";
+		case ComponentKind::Display: return "display";
+		case ComponentKind::Custom: return "custom";
+	}
+	return "component";
+}
+
+
+////////////////////
+// Panel model
+////////////////////
+
+
+Component* Panel::findComponent(const std::string& componentName) {
+	for (auto& c : components) {
+		if (c && c->name == componentName)
+			return c.get();
+	}
+	return NULL;
+}
+
+
+Component* Panel::findComponentById(int id) {
+	for (auto& c : components) {
+		if (c && c->id == id)
+			return c.get();
+	}
+	return NULL;
+}
+
+
+Macro* Panel::findMacro(const std::string& macroName) {
+	for (auto& m : macros) {
+		if (m && m->name == macroName)
+			return m.get();
+	}
+	return NULL;
+}
+
+
+Component* Panel::addComponent(ComponentKind kind, const std::string& requestedName, const std::string& label,
+                               float x, float y, float w, float h) {
+	if (!building)
+		return NULL;
+	if (components.size() >= (size_t) kMaxComponents) {
+		scriptError("Panel component limit reached (" + std::to_string(kMaxComponents) + ")");
+		return NULL;
+	}
+	std::string name = requestedName;
+	if (name.empty()) {
+		for (int i = nextComponentId; i < nextComponentId + 10000; i++) {
+			std::string candidate = std::string(kindPrefix(kind)) + std::to_string(i);
+			if (!findComponent(candidate)) {
+				name = candidate;
+				break;
+			}
+		}
+	}
+	if (name.empty() || name.size() > 64) {
+		scriptError("Component name must be 1..64 characters");
+		return NULL;
+	}
+	if (findComponent(name)) {
+		scriptError("Duplicate component name: " + name);
+		return NULL;
+	}
+	if (!finiteNumber(x) || !finiteNumber(y) || !finiteNumber(w) || !finiteNumber(h)) {
+		scriptError("Component geometry must be finite");
+		return NULL;
+	}
+	std::unique_ptr<Component> c(new Component());
+	c->owner = this;
+	c->id = nextComponentId++;
+	c->name = name;
+	c->kind = kind;
+	c->label = label.size() > 256 ? label.substr(0, 256) : label;
+	c->x = (float) x;
+	c->y = (float) y;
+	c->w = (float) w;
+	c->h = (float) h;
+	Component* ptr = c.get();
+	components.push_back(std::move(c));
+	return ptr;
+}
+
+
+Macro* Panel::addMacro(const std::string& macroName, double value) {
+	if (!building)
+		return NULL;
+	if (macros.size() >= (size_t) kMaxMacros) {
+		scriptError("Panel macro limit reached (" + std::to_string(kMaxMacros) + ")");
+		return NULL;
+	}
+	if (macroName.empty() || macroName.size() > 64) {
+		scriptError("Macro name must be 1..64 characters");
+		return NULL;
+	}
+	if (findMacro(macroName)) {
+		scriptError("Duplicate macro name: " + macroName);
+		return NULL;
+	}
+	if (!checkFinite(value, "Macro value"))
+		return NULL;
+	std::unique_ptr<Macro> m(new Macro());
+	m->owner = this;
+	m->name = macroName;
+	m->value = clamp01(value);
+	Macro* ptr = m.get();
+	macros.push_back(std::move(m));
+	return ptr;
+}
+
+
+bool Panel::removeComponent(const std::string& componentName) {
+	if (!building)
+		return false;
+	for (auto it = components.begin(); it != components.end(); ++it) {
+		if (*it && (*it)->name == componentName) {
+			components.erase(it);
+			return true;
+		}
+	}
+	return false;
+}
+
+
+void Panel::clear() {
+	components.clear();
+	macros.clear();
+	nextComponentId = 1;
+	hp = 0;
+	title.clear();
+	background.clear();
+	accent.clear();
+	onDraw.clear();
+	onMouse.clear();
+	onKey.clear();
+	onText.clear();
+}
+
+
+////////////////////
+// Panel bindings
+////////////////////
+
+
+static Component* Panel_addKnob(Panel* self, const std::string& label, double x, double y, double radius) {
+	if (!checkBuilding(self, "addKnob()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(radius, "radius"))
+		return NULL;
+	if (radius < 3.0 || radius > 200.0) {
+		scriptError("Knob radius must be between 3 and 200");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Knob, "", label, (float) x, (float) y, (float) (radius * 2.0), (float) (radius * 2.0));
+	if (c) {
+		c->radius = (float) radius;
+		c->fontSize = 8.5f;
+		c->value = 0.5;
+	}
+	return c;
+}
+
+
+static Component* Panel_addSlider(Panel* self, const std::string& label, double x, double y, double w, double h, bool horizontal) {
+	if (!checkBuilding(self, "addSlider()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Slider size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Slider, "", label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->horizontal = horizontal;
+		c->value = 0.5;
+		c->fontSize = 8.5f;
+	}
+	return c;
+}
+
+
+static Component* Panel_addButton(Panel* self, const std::string& label, double x, double y, double w, double h) {
+	if (!checkBuilding(self, "addButton()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Button size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Button, "", label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->fontSize = 9.f;
+		c->value = 0.0;
+	}
+	return c;
+}
+
+
+static Component* Panel_addToggle(Panel* self, const std::string& label, double x, double y, double w, double h) {
+	if (!checkBuilding(self, "addToggle()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Toggle size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Toggle, "", label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->fontSize = 9.f;
+		c->value = 0.0;
+	}
+	return c;
+}
+
+
+static Component* Panel_addLabel(Panel* self, const std::string& text, double x, double y, double size, const std::string& color) {
+	if (!checkBuilding(self, "addLabel()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(size, "size"))
+		return NULL;
+	if (size < 4.0 || size > 128.0) {
+		scriptError("Label size must be between 4 and 128");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Label, "", text, (float) x, (float) y, 0.f, 0.f);
+	if (c) {
+		c->fontSize = (float) size;
+		c->color = color;
+	}
+	return c;
+}
+
+
+static Component* Panel_addLed(Panel* self, const std::string& label, double x, double y, double radius, const std::string& color) {
+	if (!checkBuilding(self, "addLed()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(radius, "radius"))
+		return NULL;
+	if (radius < 2.0 || radius > 100.0) {
+		scriptError("LED radius must be between 2 and 100");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Led, "", label, (float) x, (float) y, (float) (radius * 2.0), (float) (radius * 2.0));
+	if (c) {
+		c->radius = (float) radius;
+		c->color = color;
+		c->fontSize = 8.f;
+		c->value = 0.0;
+	}
+	return c;
+}
+
+
+static Component* Panel_addMeter(Panel* self, const std::string& label, double x, double y, double w, double h, const std::string& color) {
+	if (!checkBuilding(self, "addMeter()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Meter size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Meter, "", label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->color = color;
+		c->fontSize = 8.f;
+		c->value = 0.0;
+	}
+	return c;
+}
+
+
+static Component* Panel_addDisplay(Panel* self, const std::string& label, double x, double y, double w, double h) {
+	if (!checkBuilding(self, "addDisplay()"))
+		return NULL;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Display size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Display, "", label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->fontSize = 9.f;
+		c->value = 0.0;
+	}
+	return c;
+}
+
+
+static Component* Panel_addCustom(Panel* self, const std::string& name, double x, double y, double w, double h) {
+	if (!checkBuilding(self, "addCustom()"))
+		return NULL;
+	if (name.empty() || name.size() > 64) {
+		scriptError("Custom component name must be 1..64 characters");
+		return NULL;
+	}
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Custom component size must be positive and at most 4096");
+		return NULL;
+	}
+	return self->addComponent(ComponentKind::Custom, name, "", (float) x, (float) y, (float) w, (float) h);
+}
+
+
+static int Panel_getHp(const Panel* self) { return self->hp; }
+static void Panel_setHp(Panel* self, int hp) {
+	if (!checkBuilding(self, "Panel.hp"))
+		return;
+	if (hp < kMinHp || hp > kMaxHp) {
+		scriptError("Panel HP must be between " + std::to_string(kMinHp) + " and " + std::to_string(kMaxHp));
+		return;
+	}
+	self->hp = hp;
+}
+static int64_t Panel_getSubpatchId(const Panel* self) { return self->subpatchId; }
+static double Panel_getWidth(const Panel* self) { return (double) self->hp * RACK_GRID_WIDTH; }
+static double Panel_getHeight(const Panel*) { return (double) (RACK_GRID_HEIGHT - kProxyHeaderHeight); }
+static std::string Panel_getTitle(const Panel* self) { return self->title; }
+static void Panel_setTitle(Panel* self, const std::string& title) { self->title = title.substr(0, 256); }
+static std::string Panel_getBackground(const Panel* self) { return self->background; }
+static void Panel_setBackground(Panel* self, const std::string& color) { self->background = color.substr(0, 64); }
+static std::string Panel_getAccent(const Panel* self) { return self->accent; }
+static void Panel_setAccent(Panel* self, const std::string& color) { self->accent = color.substr(0, 64); }
+static std::string Panel_getOnDraw(const Panel* self) { return self->onDraw; }
+static void Panel_setOnDraw(Panel* self, const std::string& name) { self->onDraw = name.substr(0, 128); }
+static std::string Panel_getOnMouse(const Panel* self) { return self->onMouse; }
+static void Panel_setOnMouse(Panel* self, const std::string& name) { self->onMouse = name.substr(0, 128); }
+static std::string Panel_getOnKey(const Panel* self) { return self->onKey; }
+static void Panel_setOnKey(Panel* self, const std::string& name) { self->onKey = name.substr(0, 128); }
+static std::string Panel_getOnText(const Panel* self) { return self->onText; }
+static void Panel_setOnText(Panel* self, const std::string& name) { self->onText = name.substr(0, 128); }
+static Component* Panel_getComponent(Panel* self, const std::string& name) { return self->findComponent(name); }
+static Component* Panel_componentAt(Panel* self, int index) {
+	if (index < 0 || index >= (int) self->components.size())
+		return NULL;
+	return self->components[index].get();
+}
+static int Panel_getComponentCount(const Panel* self) { return (int) self->components.size(); }
+static bool Panel_removeComponent(Panel* self, const std::string& name) {
+	if (!checkBuilding(self, "removeComponent()"))
+		return false;
+	return self->removeComponent(name);
+}
+static Macro* Panel_getMacro(Panel* self, const std::string& name) { return self->findMacro(name); }
+static Macro* Panel_macroAt(Panel* self, int index) {
+	if (index < 0 || index >= (int) self->macros.size())
+		return NULL;
+	return self->macros[index].get();
+}
+static int Panel_getMacroCount(const Panel* self) { return (int) self->macros.size(); }
+static Macro* Panel_addMacro(Panel* self, const std::string& name, double value) {
+	if (!checkBuilding(self, "addMacro()"))
+		return NULL;
+	return self->addMacro(name, value);
+}
+
+
+////////////////////
+// Component bindings
+////////////////////
+
+
+static bool addBindingInternal(Panel* owner, std::vector<Binding>& list, const std::string& query, int64_t moduleId,
+                               const std::string& param, double min, double max) {
+	if (!owner || !checkBuilding(owner, "bind()"))
+		return false;
+	if (list.size() >= (size_t) kMaxBindings) {
+		scriptError("Binding limit reached (" + std::to_string(kMaxBindings) + " per control)");
+		return false;
+	}
+	if (param.empty() || param.size() > 128) {
+		scriptError("Binding parameter name must be 1..128 characters");
+		return false;
+	}
+	if (!checkFinite(min, "min") || !checkFinite(max, "max"))
+		return false;
+	if (min < 0.0 || max > 1.0) {
+		scriptError("Binding range must be within 0..1 (scaled parameter range)");
+		return false;
+	}
+	Binding b;
+	b.moduleQuery = query.substr(0, 128);
+	b.moduleId = moduleId;
+	b.param = param;
+	b.min = min;
+	b.max = max;
+	list.push_back(b);
+	return true;
+}
+
+
+static bool bindModuleInternal(Panel* owner, std::vector<Binding>& list, int64_t moduleId, const std::string& param, double min, double max) {
+	if (moduleId <= 0) {
+		scriptError("bind() requires a valid module");
+		return false;
+	}
+	return addBindingInternal(owner, list, "", moduleId, param, min, max);
+}
+
+
+static int Component_getId(const Component* self) { return self->id; }
+static std::string Component_getName(const Component* self) { return self->name; }
+static void Component_setName(Component* self, const std::string& name) {
+	if (!self->owner || !checkBuilding(self->owner, "Component.name"))
+		return;
+	if (name.empty() || name.size() > 64) {
+		scriptError("Component name must be 1..64 characters");
+		return;
+	}
+	if (name != self->name && self->owner->findComponent(name)) {
+		scriptError("Duplicate component name: " + name);
+		return;
+	}
+	self->name = name;
+}
+static std::string Component_getKind(const Component* self) { return componentKindName(self->kind); }
+static std::string Component_getLabel(const Component* self) { return self->label; }
+static void Component_setLabel(Component* self, const std::string& label) { self->label = label.substr(0, 256); }
+static double Component_getX(const Component* self) { return self->x; }
+static void Component_setX(Component* self, double v) { if (checkFinite(v, "x")) self->x = (float) v; }
+static double Component_getY(const Component* self) { return self->y; }
+static void Component_setY(Component* self, double v) { if (checkFinite(v, "y")) self->y = (float) v; }
+static double Component_getWidth(const Component* self) { return self->w; }
+static void Component_setWidth(Component* self, double v) { if (checkFinite(v, "width")) self->w = (float) std::max(0.0, v); }
+static double Component_getHeight(const Component* self) { return self->h; }
+static void Component_setHeight(Component* self, double v) { if (checkFinite(v, "height")) self->h = (float) std::max(0.0, v); }
+static double Component_getValue(const Component* self) { return self->value; }
+static void Component_setValue(Component* self, double value) {
+	if (!checkFinite(value, "value"))
+		return;
+	value = clamp01(value);
+	if (self->value == value)
+		return;
+	self->value = value;
+	if (self->owner && !self->owner->building && self->owner->manager)
+		self->owner->manager->componentValueChanged(self->owner, self, true);
+}
+static bool Component_getVisible(const Component* self) { return self->visible; }
+static void Component_setVisible(Component* self, bool v) { self->visible = v; }
+static bool Component_getEnabled(const Component* self) { return self->enabled; }
+static void Component_setEnabled(Component* self, bool v) { self->enabled = v; }
+static std::string Component_getColor(const Component* self) { return self->color; }
+static void Component_setColor(Component* self, const std::string& c) { self->color = c.substr(0, 64); }
+static std::string Component_getBackground(const Component* self) { return self->background; }
+static void Component_setBackground(Component* self, const std::string& c) { self->background = c.substr(0, 64); }
+static std::string Component_getOnDraw(const Component* self) { return self->onDraw; }
+static void Component_setOnDraw(Component* self, const std::string& n) { self->onDraw = n.substr(0, 128); }
+static std::string Component_getOnMouse(const Component* self) { return self->onMouse; }
+static void Component_setOnMouse(Component* self, const std::string& n) { self->onMouse = n.substr(0, 128); }
+static std::string Component_getOnKey(const Component* self) { return self->onKey; }
+static void Component_setOnKey(Component* self, const std::string& n) { self->onKey = n.substr(0, 128); }
+static std::string Component_getOnText(const Component* self) { return self->onText; }
+static void Component_setOnText(Component* self, const std::string& n) { self->onText = n.substr(0, 128); }
+static std::string Component_getOnWheel(const Component* self) { return self->onWheel; }
+static void Component_setOnWheel(Component* self, const std::string& n) { self->onWheel = n.substr(0, 128); }
+static std::string Component_getOnClick(const Component* self) { return self->onClick; }
+static void Component_setOnClick(Component* self, const std::string& n) { self->onClick = n.substr(0, 128); }
+static std::string Component_getOnChange(const Component* self) { return self->onChange; }
+static void Component_setOnChange(Component* self, const std::string& n) { self->onChange = n.substr(0, 128); }
+static bool Component_getHovered(const Component* self) { return self->hovered; }
+static bool Component_getPressed(const Component* self) { return self->pressed; }
+static bool Component_getDragging(const Component* self) { return self->dragging; }
+static std::string Component_getMacro(const Component* self) { return self->macroName; }
+
+static void Component_bindModule(Component* self, const doc::ScriptModule& m, const std::string& param, double min, double max) {
+	if (m.id <= 0) {
+		scriptError("bind() requires a valid module");
+		return;
+	}
+	bindModuleInternal(self->owner, self->bindings, m.id, param, min, max);
+}
+static void Component_bindQuery(Component* self, const std::string& query, const std::string& param, double min, double max) {
+	addBindingInternal(self->owner, self->bindings, query, 0, param, min, max);
+}
+static void Component_bindId(Component* self, int64_t moduleId, const std::string& param, double min, double max) {
+	bindModuleInternal(self->owner, self->bindings, moduleId, param, min, max);
+}
+static void Component_bindParam(Component* self, const std::string& param, double min, double max) {
+	addBindingInternal(self->owner, self->bindings, "", 0, param, min, max);
+}
+static void Component_bindMacro(Component* self, Macro* m) {
+	if (!self->owner || !checkBuilding(self->owner, "bindMacro()"))
+		return;
+	if (!m) {
+		scriptError("bindMacro() requires a macro");
+		return;
+	}
+	if (m->owner != self->owner || !self->owner->findMacro(m->name)) {
+		scriptError("bindMacro() macro does not belong to this panel");
+		return;
+	}
+	self->macroName = m->name;
+}
+static void Component_clearBindings(Component* self) {
+	if (!self->owner || !checkBuilding(self->owner, "clearBindings()"))
+		return;
+	self->bindings.clear();
+	self->macroName.clear();
+}
+static int Component_getBindingCount(const Component* self) { return (int) self->bindings.size(); }
+
+
+////////////////////
+// Macro bindings
+////////////////////
+
+
+static std::string Macro_getName(const Macro* self) { return self->name; }
+static double Macro_getValue(const Macro* self) { return self->value; }
+static void Macro_setValue(Macro* self, double value) {
+	if (!checkFinite(value, "value"))
+		return;
+	value = clamp01(value);
+	if (self->value == value)
+		return;
+	self->value = value;
+	if (self->owner && !self->owner->building && self->owner->manager)
+		self->owner->manager->macroValueChanged(self->owner, self, true);
+}
+static bool Macro_getPressed(const Macro* self) { return self->pressed; }
+static std::string Macro_getOnChange(const Macro* self) { return self->onChange; }
+static void Macro_setOnChange(Macro* self, const std::string& n) { self->onChange = n.substr(0, 128); }
+static void Macro_bindModule(Macro* self, const doc::ScriptModule& m, const std::string& param, double min, double max) {
+	if (m.id <= 0) {
+		scriptError("bind() requires a valid module");
+		return;
+	}
+	bindModuleInternal(self->owner, self->bindings, m.id, param, min, max);
+}
+static void Macro_bindQuery(Macro* self, const std::string& query, const std::string& param, double min, double max) {
+	addBindingInternal(self->owner, self->bindings, query, 0, param, min, max);
+}
+static void Macro_bindId(Macro* self, int64_t moduleId, const std::string& param, double min, double max) {
+	bindModuleInternal(self->owner, self->bindings, moduleId, param, min, max);
+}
+static void Macro_clearBindings(Macro* self) {
+	if (!self->owner || !checkBuilding(self->owner, "clearBindings()"))
+		return;
+	self->bindings.clear();
+}
+static int Macro_getBindingCount(const Macro* self) { return (int) self->bindings.size(); }
+
+
+////////////////////
+// Canvas bindings
+////////////////////
+
+
+static double Canvas_getWidth(const Canvas* self) { return self->width; }
+static double Canvas_getHeight(const Canvas* self) { return self->height; }
+static void Canvas_save(Canvas* self) {
+	if (!self->valid())
+		return;
+	nvgSave(self->vg);
+	self->saveDepth++;
+}
+static void Canvas_restore(Canvas* self) {
+	if (!self->valid() || self->saveDepth <= 0)
+		return;
+	nvgRestore(self->vg);
+	self->saveDepth--;
+}
+static void Canvas_translate(Canvas* self, double x, double y) {
+	if (self->valid())
+		nvgTranslate(self->vg, (float) x, (float) y);
+}
+static void Canvas_rotate(Canvas* self, double rad) {
+	if (self->valid())
+		nvgRotate(self->vg, (float) rad);
+}
+static void Canvas_scale(Canvas* self, double sx, double sy) {
+	if (self->valid())
+		nvgScale(self->vg, (float) sx, (float) sy);
+}
+static void Canvas_alpha(Canvas* self, double a) {
+	if (self->valid())
+		nvgGlobalAlpha(self->vg, (float) clamp01(a));
+}
+static void Canvas_clipRect(Canvas* self, double x, double y, double w, double h) {
+	if (!self->valid())
+		return;
+	nvgScissor(self->vg, (float) x, (float) y, (float) w, (float) h);
+}
+static void Canvas_setFill(Canvas* self, const std::string& color) {
+	self->fillColor = parseColor(color, self->fillColor);
+	self->fillSolid = true;
+}
+static void Canvas_setStroke(Canvas* self, const std::string& color) {
+	self->strokeColor = parseColor(color, self->strokeColor);
+	self->strokeSolid = true;
+}
+static void Canvas_setStrokeWidth(Canvas* self, double w) {
+	if (checkFinite(w, "strokeWidth"))
+		self->strokeWidth = (float) std::max(0.0, w);
+}
+static void Canvas_setLineCap(Canvas* self, int cap) {
+	if (self->valid())
+		nvgLineCap(self->vg, cap);
+}
+static void Canvas_setLineJoin(Canvas* self, int join) {
+	if (self->valid())
+		nvgLineJoin(self->vg, join);
+}
+static void Canvas_setFillLinear(Canvas* self, double x0, double y0, double x1, double y1,
+                                 const std::string& c0, const std::string& c1) {
+	if (!self->valid())
+		return;
+	self->fillPaint = nvgLinearGradient(self->vg, (float) x0, (float) y0, (float) x1, (float) y1,
+	                                    parseColor(c0, self->fillColor), parseColor(c1, self->fillColor));
+	self->fillSolid = false;
+}
+static void Canvas_setStrokeLinear(Canvas* self, double x0, double y0, double x1, double y1,
+                                   const std::string& c0, const std::string& c1) {
+	if (!self->valid())
+		return;
+	self->strokePaint = nvgLinearGradient(self->vg, (float) x0, (float) y0, (float) x1, (float) y1,
+	                                      parseColor(c0, self->strokeColor), parseColor(c1, self->strokeColor));
+	self->strokeSolid = false;
+}
+static void Canvas_setFillRadial(Canvas* self, double cx, double cy, double r0, double r1,
+                                 const std::string& c0, const std::string& c1) {
+	if (!self->valid())
+		return;
+	self->fillPaint = nvgRadialGradient(self->vg, (float) cx, (float) cy, (float) r0, (float) r1,
+	                                    parseColor(c0, self->fillColor), parseColor(c1, self->fillColor));
+	self->fillSolid = false;
+}
+static void Canvas_setStrokeRadial(Canvas* self, double cx, double cy, double r0, double r1,
+                                   const std::string& c0, const std::string& c1) {
+	if (!self->valid())
+		return;
+	self->strokePaint = nvgRadialGradient(self->vg, (float) cx, (float) cy, (float) r0, (float) r1,
+	                                      parseColor(c0, self->strokeColor), parseColor(c1, self->strokeColor));
+	self->strokeSolid = false;
+}
+static void Canvas_fillRect(Canvas* self, double x, double y, double w, double h, const std::string& color) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgRect(self->vg, (float) x, (float) y, (float) w, (float) h);
+	if (!color.empty()) {
+		nvgFillColor(self->vg, parseColor(color, self->fillColor));
+		nvgFill(self->vg);
+	}
+	else {
+		applyFill(self);
+		nvgFill(self->vg);
+	}
+}
+static void Canvas_strokeRect(Canvas* self, double x, double y, double w, double h, const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgRect(self->vg, (float) x, (float) y, (float) w, (float) h);
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+static void Canvas_fillRoundRect(Canvas* self, double x, double y, double w, double h, double r, const std::string& color) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgRoundedRect(self->vg, (float) x, (float) y, (float) w, (float) h, (float) std::max(0.0, r));
+	if (!color.empty()) {
+		nvgFillColor(self->vg, parseColor(color, self->fillColor));
+		nvgFill(self->vg);
+	}
+	else {
+		applyFill(self);
+		nvgFill(self->vg);
+	}
+}
+static void Canvas_strokeRoundRect(Canvas* self, double x, double y, double w, double h, double r,
+                                   const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgRoundedRect(self->vg, (float) x, (float) y, (float) w, (float) h, (float) std::max(0.0, r));
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+static void Canvas_fillCircle(Canvas* self, double cx, double cy, double r, const std::string& color) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgCircle(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
+	if (!color.empty()) {
+		nvgFillColor(self->vg, parseColor(color, self->fillColor));
+		nvgFill(self->vg);
+	}
+	else {
+		applyFill(self);
+		nvgFill(self->vg);
+	}
+}
+static void Canvas_strokeCircle(Canvas* self, double cx, double cy, double r, const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgCircle(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r));
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+static void Canvas_line(Canvas* self, double x1, double y1, double x2, double y2, const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	nvgBeginPath(self->vg);
+	nvgMoveTo(self->vg, (float) x1, (float) y1);
+	nvgLineTo(self->vg, (float) x2, (float) y2);
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+static void Canvas_beginPath(Canvas* self) {
+	if (self->valid())
+		nvgBeginPath(self->vg);
+}
+static void Canvas_moveTo(Canvas* self, double x, double y) {
+	if (self->valid())
+		nvgMoveTo(self->vg, (float) x, (float) y);
+}
+static void Canvas_lineTo(Canvas* self, double x, double y) {
+	if (self->valid())
+		nvgLineTo(self->vg, (float) x, (float) y);
+}
+static void Canvas_quadTo(Canvas* self, double cx, double cy, double x, double y) {
+	if (self->valid())
+		nvgQuadTo(self->vg, (float) cx, (float) cy, (float) x, (float) y);
+}
+static void Canvas_cubicTo(Canvas* self, double c1x, double c1y, double c2x, double c2y, double x, double y) {
+	if (self->valid())
+		nvgBezierTo(self->vg, (float) c1x, (float) c1y, (float) c2x, (float) c2y, (float) x, (float) y);
+}
+static void Canvas_arc(Canvas* self, double cx, double cy, double r, double a0, double a1, int dir) {
+	if (self->valid())
+		nvgArc(self->vg, (float) cx, (float) cy, (float) std::max(0.0, r), (float) a0, (float) a1,
+		       dir >= 0 ? NVG_CW : NVG_CCW);
+}
+static void Canvas_closePath(Canvas* self) {
+	if (self->valid())
+		nvgClosePath(self->vg);
+}
+static void Canvas_fill(Canvas* self, const std::string& color) {
+	if (!self->valid())
+		return;
+	if (!color.empty()) {
+		nvgFillColor(self->vg, parseColor(color, self->fillColor));
+		nvgFill(self->vg);
+	}
+	else {
+		applyFill(self);
+		nvgFill(self->vg);
+	}
+}
+static void Canvas_stroke(Canvas* self, const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+static void Canvas_setTextAlign(Canvas* self, int h, int v) {
+	self->textAlignH = (int) math::clamp((float) h, 0.f, 2.f);
+	self->textAlignV = (int) math::clamp((float) v, 0.f, 2.f);
+}
+static void Canvas_setFontWeight(Canvas* self, int weight) {
+	self->fontWeight = weight >= 600 ? 1 : 0;
+}
+static void Canvas_text(Canvas* self, const std::string& text, double x, double y, double size,
+                        const std::string& color, int align) {
+	if (!self->valid())
+		return;
+	float fs = (float) (size > 0.0 ? size : self->fontSize);
+	int hAlign = align >= 0 ? (int) math::clamp((float) align, 0.f, 2.f) : self->textAlignH;
+	int vAlign = align >= 0 ? 1 : self->textAlignV;
+	int alignFlags = NVG_ALIGN_LEFT;
+	if (hAlign == 1) alignFlags = NVG_ALIGN_CENTER;
+	else if (hAlign == 2) alignFlags = NVG_ALIGN_RIGHT;
+	if (vAlign == 0) alignFlags |= NVG_ALIGN_TOP;
+	else if (vAlign == 2) alignFlags |= NVG_ALIGN_BOTTOM;
+	else alignFlags |= NVG_ALIGN_MIDDLE;
+	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
+	panelText(self->vg, text, (float) x, (float) y, fs, self->fontWeight != 0, c, alignFlags);
+}
+static double Canvas_textWidth(Canvas* self, const std::string& text, double size) {
+	if (!self->valid())
+		return 0.0;
+	float fs = (float) (size > 0.0 ? size : self->fontSize);
+	return (double) panelMeasureText(self->vg, text, fs, self->fontWeight != 0);
+}
+static double Canvas_textHeight(Canvas* self, double size) {
+	float fs = (float) (size > 0.0 ? size : self->fontSize);
+	return (double) (fs * 1.25f);
+}
+static void Canvas_icon(Canvas* self, const std::string& name, double x, double y, double size, const std::string& color) {
+	if (!self->valid())
+		return;
+	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
+	ui::drawIcon(self->vg, name, math::Vec((float) x, (float) y), (float) size, c);
+}
+static void Canvas_reset(Canvas* self) {
+	self->resetPaint();
+}
+
+
+////////////////////
+// Event bindings
+////////////////////
+
+
+static double Mouse_getX(const PanelMouseEvent* self) { return self->x; }
+static double Mouse_getY(const PanelMouseEvent* self) { return self->y; }
+static double Mouse_getPanelX(const PanelMouseEvent* self) { return self->panelX; }
+static double Mouse_getPanelY(const PanelMouseEvent* self) { return self->panelY; }
+static double Mouse_getDx(const PanelMouseEvent* self) { return self->dx; }
+static double Mouse_getDy(const PanelMouseEvent* self) { return self->dy; }
+static double Mouse_getScrollX(const PanelMouseEvent* self) { return self->scrollX; }
+static double Mouse_getScrollY(const PanelMouseEvent* self) { return self->scrollY; }
+static int Mouse_getButton(const PanelMouseEvent* self) { return self->button; }
+static int Mouse_getAction(const PanelMouseEvent* self) { return self->action; }
+static int Mouse_getMods(const PanelMouseEvent* self) { return self->mods; }
+static bool Mouse_getPress(const PanelMouseEvent* self) { return self->press; }
+static bool Mouse_getRelease(const PanelMouseEvent* self) { return self->release; }
+static bool Mouse_getMove(const PanelMouseEvent* self) { return self->move; }
+static bool Mouse_getDragging(const PanelMouseEvent* self) { return self->dragging; }
+static bool Mouse_getWheel(const PanelMouseEvent* self) { return self->wheel; }
+static bool Mouse_getDoubleClick(const PanelMouseEvent* self) { return self->doubleClick; }
+static bool Mouse_getConsumed(const PanelMouseEvent* self) { return self->consumed; }
+static void Mouse_setConsumed(PanelMouseEvent* self, bool v) { self->consumed = v; }
+
+static int Key_getKey(const PanelKeyEvent* self) { return self->key; }
+static int Key_getScancode(const PanelKeyEvent* self) { return self->scancode; }
+static int Key_getAction(const PanelKeyEvent* self) { return self->action; }
+static int Key_getMods(const PanelKeyEvent* self) { return self->mods; }
+static std::string Key_getKeyName(const PanelKeyEvent* self) { return self->keyName; }
+static bool Key_getPress(const PanelKeyEvent* self) { return self->press; }
+static bool Key_getRelease(const PanelKeyEvent* self) { return self->release; }
+static bool Key_getRepeat(const PanelKeyEvent* self) { return self->repeat; }
+static bool Key_getHeld(const PanelKeyEvent* self) { return self->held; }
+static bool Key_getConsumed(const PanelKeyEvent* self) { return self->consumed; }
+static void Key_setConsumed(PanelKeyEvent* self, bool v) { self->consumed = v; }
+
+static uint32_t Text_getCodepoint(const PanelTextEvent* self) { return self->codepoint; }
+static std::string Text_getText(const PanelTextEvent* self) { return self->text; }
+static bool Text_getConsumed(const PanelTextEvent* self) { return self->consumed; }
+static void Text_setConsumed(PanelTextEvent* self, bool v) { self->consumed = v; }
+
+
+////////////////////
+// Global panel functions
+////////////////////
+
+
+static std::string asRgba(int r, int g, int b, int a) {
+	return rgbaString(r, g, b, a);
+}
+static std::string asRgba3(int r, int g, int b) {
+	return rgbaString(r, g, b, 255);
+}
+static std::string asThemeColor(const std::string& name) {
+	const theme::Palette p = theme::palette();
+	std::string n = lowerStr(name);
+	if (n == "bg" || n == "background") return hexColor(p.bg);
+	if (n == "panel") return hexColor(p.panel);
+	if (n == "panelalt" || n == "panel-alt") return hexColor(p.panelAlt);
+	if (n == "header") return hexColor(p.header);
+	if (n == "control" || n == "controlbg") return hexColor(p.controlBg);
+	if (n == "controlhover") return hexColor(p.controlHover);
+	if (n == "border") return hexColor(p.border);
+	if (n == "borderstrong") return hexColor(p.borderStrong);
+	if (n == "separator") return hexColor(p.separator);
+	if (n == "text") return hexColor(p.text);
+	if (n == "muted") return hexColor(p.muted);
+	if (n == "accent") return hexColor(p.accent);
+	if (n == "accenttext") return hexColor(p.accentText);
+	if (n == "accentsoft") return hexColor(p.accentSoft);
+	if (n == "danger") return hexColor(p.danger);
+	if (n == "grid") return hexColor(p.grid);
+	return "#000000";
+}
+static int asKeyCode(const std::string& input) {
+	std::string n = lowerStr(input);
+	if (n.size() == 1) {
+		char c = n[0];
+		if (c >= 'a' && c <= 'z') return GLFW_KEY_A + (c - 'a');
+		if (c >= '0' && c <= '9') return GLFW_KEY_0 + (c - '0');
+		if (c == ' ') return GLFW_KEY_SPACE;
+		if (c == '-') return GLFW_KEY_MINUS;
+		if (c == '=') return GLFW_KEY_EQUAL;
+		if (c == '[') return GLFW_KEY_LEFT_BRACKET;
+		if (c == ']') return GLFW_KEY_RIGHT_BRACKET;
+		if (c == ';') return GLFW_KEY_SEMICOLON;
+		if (c == '\'') return GLFW_KEY_APOSTROPHE;
+		if (c == ',') return GLFW_KEY_COMMA;
+		if (c == '.') return GLFW_KEY_PERIOD;
+		if (c == '/') return GLFW_KEY_SLASH;
+		if (c == '\\') return GLFW_KEY_BACKSLASH;
+	}
+	if (n == "space") return GLFW_KEY_SPACE;
+	if (n == "enter" || n == "return") return GLFW_KEY_ENTER;
+	if (n == "escape" || n == "esc") return GLFW_KEY_ESCAPE;
+	if (n == "tab") return GLFW_KEY_TAB;
+	if (n == "backspace") return GLFW_KEY_BACKSPACE;
+	if (n == "delete" || n == "del") return GLFW_KEY_DELETE;
+	if (n == "insert") return GLFW_KEY_INSERT;
+	if (n == "left") return GLFW_KEY_LEFT;
+	if (n == "right") return GLFW_KEY_RIGHT;
+	if (n == "up") return GLFW_KEY_UP;
+	if (n == "down") return GLFW_KEY_DOWN;
+	if (n == "home") return GLFW_KEY_HOME;
+	if (n == "end") return GLFW_KEY_END;
+	if (n == "pageup") return GLFW_KEY_PAGE_UP;
+	if (n == "pagedown") return GLFW_KEY_PAGE_DOWN;
+	if (n == "shift") return GLFW_KEY_LEFT_SHIFT;
+	if (n == "ctrl" || n == "control") return GLFW_KEY_LEFT_CONTROL;
+	if (n == "alt" || n == "option") return GLFW_KEY_LEFT_ALT;
+	if (n == "cmd" || n == "command" || n == "super") return GLFW_KEY_LEFT_SUPER;
+	if (n.size() >= 2 && n[0] == 'f') {
+		int num = std::atoi(n.c_str() + 1);
+		if (num >= 1 && num <= 25)
+			return GLFW_KEY_F1 + (num - 1);
+	}
+	return 0;
+}
+static bool asHasShift(int mods) { return (mods & GLFW_MOD_SHIFT) != 0; }
+static bool asHasCtrl(int mods) { return (mods & RACK_MOD_CTRL) != 0; }
+static bool asHasAlt(int mods) { return (mods & GLFW_MOD_ALT) != 0; }
+
+
+////////////////////
+// Registration
+////////////////////
+
+
+static void checkReg(int r, const char* what) {
+	if (r < 0) {
+		std::fprintf(stderr, "rack: panel API registration failed (%s): %d\n", what, r);
+		std::exit(2);
+	}
+}
+
+
+#define PREG(T, DECL, FN) checkReg(engine->RegisterObjectMethod(T, DECL, asFUNCTION(FN), asCALL_CDECL_OBJFIRST), DECL)
+
+
+void registerScriptApi(asIScriptEngine* engine) {
+	checkReg(engine->RegisterObjectType("Panel", 0, asOBJ_REF | asOBJ_NOCOUNT), "Panel");
+	checkReg(engine->RegisterObjectType("Component", 0, asOBJ_REF | asOBJ_NOCOUNT), "Component");
+	checkReg(engine->RegisterObjectType("Macro", 0, asOBJ_REF | asOBJ_NOCOUNT), "Macro");
+	checkReg(engine->RegisterObjectType("Canvas", 0, asOBJ_REF | asOBJ_NOCOUNT), "Canvas");
+	checkReg(engine->RegisterObjectType("MouseEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "MouseEvent");
+	checkReg(engine->RegisterObjectType("KeyEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "KeyEvent");
+	checkReg(engine->RegisterObjectType("TextEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "TextEvent");
+
+	// Panel
+	PREG("Panel", "int get_hp() const", Panel_getHp);
+	PREG("Panel", "void set_hp(int hp)", Panel_setHp);
+	PREG("Panel", "int64 get_subpatchId() const", Panel_getSubpatchId);
+	PREG("Panel", "double get_width() const", Panel_getWidth);
+	PREG("Panel", "double get_height() const", Panel_getHeight);
+	PREG("Panel", "string get_title() const", Panel_getTitle);
+	PREG("Panel", "void set_title(const string &in title)", Panel_setTitle);
+	PREG("Panel", "string get_background() const", Panel_getBackground);
+	PREG("Panel", "void set_background(const string &in color)", Panel_setBackground);
+	PREG("Panel", "string get_accent() const", Panel_getAccent);
+	PREG("Panel", "void set_accent(const string &in color)", Panel_setAccent);
+	PREG("Panel", "string get_onDraw() const", Panel_getOnDraw);
+	PREG("Panel", "void set_onDraw(const string &in name)", Panel_setOnDraw);
+	PREG("Panel", "string get_onMouse() const", Panel_getOnMouse);
+	PREG("Panel", "void set_onMouse(const string &in name)", Panel_setOnMouse);
+	PREG("Panel", "string get_onKey() const", Panel_getOnKey);
+	PREG("Panel", "void set_onKey(const string &in name)", Panel_setOnKey);
+	PREG("Panel", "string get_onText() const", Panel_getOnText);
+	PREG("Panel", "void set_onText(const string &in name)", Panel_setOnText);
+	PREG("Panel", "Component@ addKnob(const string &in label, double x, double y, double radius = 14.0)", Panel_addKnob);
+	PREG("Panel", "Component@ addSlider(const string &in label, double x, double y, double w, double h, bool horizontal = false)", Panel_addSlider);
+	PREG("Panel", "Component@ addButton(const string &in label, double x, double y, double w, double h)", Panel_addButton);
+	PREG("Panel", "Component@ addToggle(const string &in label, double x, double y, double w, double h)", Panel_addToggle);
+	PREG("Panel", "Component@ addLabel(const string &in text, double x, double y, double size = 10.0, const string &in color = \"\")", Panel_addLabel);
+	PREG("Panel", "Component@ addLed(const string &in label, double x, double y, double radius = 5.0, const string &in color = \"\")", Panel_addLed);
+	PREG("Panel", "Component@ addMeter(const string &in label, double x, double y, double w, double h, const string &in color = \"\")", Panel_addMeter);
+	PREG("Panel", "Component@ addDisplay(const string &in label, double x, double y, double w, double h)", Panel_addDisplay);
+	PREG("Panel", "Component@ addCustom(const string &in name, double x, double y, double w, double h)", Panel_addCustom);
+	PREG("Panel", "Component@ component(const string &in name) const", Panel_getComponent);
+	PREG("Panel", "Component@ componentAt(int index) const", Panel_componentAt);
+	PREG("Panel", "int get_componentCount() const", Panel_getComponentCount);
+	PREG("Panel", "bool removeComponent(const string &in name)", Panel_removeComponent);
+	PREG("Panel", "Macro@ addMacro(const string &in name, double value = 0.5)", Panel_addMacro);
+	PREG("Panel", "Macro@ macro(const string &in name) const", Panel_getMacro);
+	PREG("Panel", "Macro@ macroAt(int index) const", Panel_macroAt);
+	PREG("Panel", "int get_macroCount() const", Panel_getMacroCount);
+
+	// Component
+	PREG("Component", "int get_id() const", Component_getId);
+	PREG("Component", "string get_name() const", Component_getName);
+	PREG("Component", "void set_name(const string &in name)", Component_setName);
+	PREG("Component", "string get_kind() const", Component_getKind);
+	PREG("Component", "string get_label() const", Component_getLabel);
+	PREG("Component", "void set_label(const string &in label)", Component_setLabel);
+	PREG("Component", "double get_x() const", Component_getX);
+	PREG("Component", "void set_x(double x)", Component_setX);
+	PREG("Component", "double get_y() const", Component_getY);
+	PREG("Component", "void set_y(double y)", Component_setY);
+	PREG("Component", "double get_width() const", Component_getWidth);
+	PREG("Component", "void set_width(double w)", Component_setWidth);
+	PREG("Component", "double get_height() const", Component_getHeight);
+	PREG("Component", "void set_height(double h)", Component_setHeight);
+	PREG("Component", "double get_value() const", Component_getValue);
+	PREG("Component", "void set_value(double value)", Component_setValue);
+	PREG("Component", "bool get_visible() const", Component_getVisible);
+	PREG("Component", "void set_visible(bool v)", Component_setVisible);
+	PREG("Component", "bool get_enabled() const", Component_getEnabled);
+	PREG("Component", "void set_enabled(bool v)", Component_setEnabled);
+	PREG("Component", "string get_color() const", Component_getColor);
+	PREG("Component", "void set_color(const string &in color)", Component_setColor);
+	PREG("Component", "string get_background() const", Component_getBackground);
+	PREG("Component", "void set_background(const string &in color)", Component_setBackground);
+	PREG("Component", "string get_onDraw() const", Component_getOnDraw);
+	PREG("Component", "void set_onDraw(const string &in name)", Component_setOnDraw);
+	PREG("Component", "string get_onMouse() const", Component_getOnMouse);
+	PREG("Component", "void set_onMouse(const string &in name)", Component_setOnMouse);
+	PREG("Component", "string get_onKey() const", Component_getOnKey);
+	PREG("Component", "void set_onKey(const string &in name)", Component_setOnKey);
+	PREG("Component", "string get_onText() const", Component_getOnText);
+	PREG("Component", "void set_onText(const string &in name)", Component_setOnText);
+	PREG("Component", "string get_onWheel() const", Component_getOnWheel);
+	PREG("Component", "void set_onWheel(const string &in name)", Component_setOnWheel);
+	PREG("Component", "string get_onClick() const", Component_getOnClick);
+	PREG("Component", "void set_onClick(const string &in name)", Component_setOnClick);
+	PREG("Component", "string get_onChange() const", Component_getOnChange);
+	PREG("Component", "void set_onChange(const string &in name)", Component_setOnChange);
+	PREG("Component", "bool get_hovered() const", Component_getHovered);
+	PREG("Component", "bool get_pressed() const", Component_getPressed);
+	PREG("Component", "bool get_dragging() const", Component_getDragging);
+	PREG("Component", "string get_macro() const", Component_getMacro);
+	PREG("Component", "void bind(const Module &in m, const string &in param, double min = 0.0, double max = 1.0)", Component_bindModule);
+	PREG("Component", "void bind(const string &in moduleQuery, const string &in param, double min = 0.0, double max = 1.0)", Component_bindQuery);
+	PREG("Component", "void bindId(int64 moduleId, const string &in param, double min = 0.0, double max = 1.0)", Component_bindId);
+	PREG("Component", "void bindParam(const string &in param, double min = 0.0, double max = 1.0)", Component_bindParam);
+	PREG("Component", "void bindMacro(Macro@ m)", Component_bindMacro);
+	PREG("Component", "void clearBindings()", Component_clearBindings);
+	PREG("Component", "int get_bindingCount() const", Component_getBindingCount);
+
+	// Macro
+	PREG("Macro", "string get_name() const", Macro_getName);
+	PREG("Macro", "double get_value() const", Macro_getValue);
+	PREG("Macro", "void set_value(double value)", Macro_setValue);
+	PREG("Macro", "bool get_pressed() const", Macro_getPressed);
+	PREG("Macro", "string get_onChange() const", Macro_getOnChange);
+	PREG("Macro", "void set_onChange(const string &in name)", Macro_setOnChange);
+	PREG("Macro", "void bind(const Module &in m, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindModule);
+	PREG("Macro", "void bind(const string &in moduleQuery, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindQuery);
+	PREG("Macro", "void bindId(int64 moduleId, const string &in param, double min = 0.0, double max = 1.0)", Macro_bindId);
+	PREG("Macro", "void clearBindings()", Macro_clearBindings);
+	PREG("Macro", "int get_bindingCount() const", Macro_getBindingCount);
+
+	// Canvas
+	PREG("Canvas", "double get_width() const", Canvas_getWidth);
+	PREG("Canvas", "double get_height() const", Canvas_getHeight);
+	PREG("Canvas", "void save()", Canvas_save);
+	PREG("Canvas", "void restore()", Canvas_restore);
+	PREG("Canvas", "void translate(double x, double y)", Canvas_translate);
+	PREG("Canvas", "void rotate(double radians)", Canvas_rotate);
+	PREG("Canvas", "void scale(double sx, double sy)", Canvas_scale);
+	PREG("Canvas", "void alpha(double a)", Canvas_alpha);
+	PREG("Canvas", "void clipRect(double x, double y, double w, double h)", Canvas_clipRect);
+	PREG("Canvas", "void setFill(const string &in color)", Canvas_setFill);
+	PREG("Canvas", "void setStroke(const string &in color)", Canvas_setStroke);
+	PREG("Canvas", "void setStrokeWidth(double width)", Canvas_setStrokeWidth);
+	PREG("Canvas", "void setLineCap(int cap)", Canvas_setLineCap);
+	PREG("Canvas", "void setLineJoin(int join)", Canvas_setLineJoin);
+	PREG("Canvas", "void setFillLinear(double x0, double y0, double x1, double y1, const string &in color0, const string &in color1)", Canvas_setFillLinear);
+	PREG("Canvas", "void setStrokeLinear(double x0, double y0, double x1, double y1, const string &in color0, const string &in color1)", Canvas_setStrokeLinear);
+	PREG("Canvas", "void setFillRadial(double cx, double cy, double r0, double r1, const string &in color0, const string &in color1)", Canvas_setFillRadial);
+	PREG("Canvas", "void setStrokeRadial(double cx, double cy, double r0, double r1, const string &in color0, const string &in color1)", Canvas_setStrokeRadial);
+	PREG("Canvas", "void fillRect(double x, double y, double w, double h, const string &in color = \"\")", Canvas_fillRect);
+	PREG("Canvas", "void strokeRect(double x, double y, double w, double h, const string &in color = \"\", double width = 0.0)", Canvas_strokeRect);
+	PREG("Canvas", "void fillRoundRect(double x, double y, double w, double h, double r, const string &in color = \"\")", Canvas_fillRoundRect);
+	PREG("Canvas", "void strokeRoundRect(double x, double y, double w, double h, double r, const string &in color = \"\", double width = 0.0)", Canvas_strokeRoundRect);
+	PREG("Canvas", "void fillCircle(double cx, double cy, double r, const string &in color = \"\")", Canvas_fillCircle);
+	PREG("Canvas", "void strokeCircle(double cx, double cy, double r, const string &in color = \"\", double width = 0.0)", Canvas_strokeCircle);
+	PREG("Canvas", "void line(double x1, double y1, double x2, double y2, const string &in color = \"\", double width = 0.0)", Canvas_line);
+	PREG("Canvas", "void beginPath()", Canvas_beginPath);
+	PREG("Canvas", "void moveTo(double x, double y)", Canvas_moveTo);
+	PREG("Canvas", "void lineTo(double x, double y)", Canvas_lineTo);
+	PREG("Canvas", "void quadTo(double cx, double cy, double x, double y)", Canvas_quadTo);
+	PREG("Canvas", "void cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)", Canvas_cubicTo);
+	PREG("Canvas", "void arc(double cx, double cy, double r, double a0, double a1, int dir = 1)", Canvas_arc);
+	PREG("Canvas", "void closePath()", Canvas_closePath);
+	PREG("Canvas", "void fill(const string &in color = \"\")", Canvas_fill);
+	PREG("Canvas", "void stroke(const string &in color = \"\", double width = 0.0)", Canvas_stroke);
+	PREG("Canvas", "void setTextAlign(int horizontal, int vertical)", Canvas_setTextAlign);
+	PREG("Canvas", "void setFontWeight(int weight)", Canvas_setFontWeight);
+	PREG("Canvas", "void text(const string &in text, double x, double y, double size = 10.0, const string &in color = \"\", int align = -1)", Canvas_text);
+	PREG("Canvas", "double textWidth(const string &in text, double size = 10.0)", Canvas_textWidth);
+	PREG("Canvas", "double textHeight(double size = 10.0)", Canvas_textHeight);
+	PREG("Canvas", "void icon(const string &in name, double x, double y, double size, const string &in color = \"\")", Canvas_icon);
+	PREG("Canvas", "void reset()", Canvas_reset);
+
+	// MouseEvent
+	PREG("MouseEvent", "double get_x() const", Mouse_getX);
+	PREG("MouseEvent", "double get_y() const", Mouse_getY);
+	PREG("MouseEvent", "double get_panelX() const", Mouse_getPanelX);
+	PREG("MouseEvent", "double get_panelY() const", Mouse_getPanelY);
+	PREG("MouseEvent", "double get_dx() const", Mouse_getDx);
+	PREG("MouseEvent", "double get_dy() const", Mouse_getDy);
+	PREG("MouseEvent", "double get_scrollX() const", Mouse_getScrollX);
+	PREG("MouseEvent", "double get_scrollY() const", Mouse_getScrollY);
+	PREG("MouseEvent", "int get_button() const", Mouse_getButton);
+	PREG("MouseEvent", "int get_action() const", Mouse_getAction);
+	PREG("MouseEvent", "int get_mods() const", Mouse_getMods);
+	PREG("MouseEvent", "bool get_press() const", Mouse_getPress);
+	PREG("MouseEvent", "bool get_release() const", Mouse_getRelease);
+	PREG("MouseEvent", "bool get_move() const", Mouse_getMove);
+	PREG("MouseEvent", "bool get_dragging() const", Mouse_getDragging);
+	PREG("MouseEvent", "bool get_wheel() const", Mouse_getWheel);
+	PREG("MouseEvent", "bool get_doubleClick() const", Mouse_getDoubleClick);
+	PREG("MouseEvent", "bool get_consumed() const", Mouse_getConsumed);
+	PREG("MouseEvent", "void set_consumed(bool consumed)", Mouse_setConsumed);
+
+	// KeyEvent
+	PREG("KeyEvent", "int get_key() const", Key_getKey);
+	PREG("KeyEvent", "int get_scancode() const", Key_getScancode);
+	PREG("KeyEvent", "int get_action() const", Key_getAction);
+	PREG("KeyEvent", "int get_mods() const", Key_getMods);
+	PREG("KeyEvent", "string get_keyName() const", Key_getKeyName);
+	PREG("KeyEvent", "bool get_press() const", Key_getPress);
+	PREG("KeyEvent", "bool get_release() const", Key_getRelease);
+	PREG("KeyEvent", "bool get_repeat() const", Key_getRepeat);
+	PREG("KeyEvent", "bool get_held() const", Key_getHeld);
+	PREG("KeyEvent", "bool get_consumed() const", Key_getConsumed);
+	PREG("KeyEvent", "void set_consumed(bool consumed)", Key_setConsumed);
+
+	// TextEvent
+	PREG("TextEvent", "uint get_codepoint() const", Text_getCodepoint);
+	PREG("TextEvent", "string get_text() const", Text_getText);
+	PREG("TextEvent", "bool get_consumed() const", Text_getConsumed);
+	PREG("TextEvent", "void set_consumed(bool consumed)", Text_setConsumed);
+
+	// Global functions
+	checkReg(engine->RegisterGlobalFunction("string rgba(int r, int g, int b, int a = 255)", asFUNCTION(asRgba), asCALL_CDECL), "rgba");
+	checkReg(engine->RegisterGlobalFunction("string rgba(int r, int g, int b)", asFUNCTION(asRgba3), asCALL_CDECL), "rgba");
+	checkReg(engine->RegisterGlobalFunction("string themeColor(const string &in name)", asFUNCTION(asThemeColor), asCALL_CDECL), "themeColor");
+	checkReg(engine->RegisterGlobalFunction("int keyCode(const string &in name)", asFUNCTION(asKeyCode), asCALL_CDECL), "keyCode");
+	checkReg(engine->RegisterGlobalFunction("bool hasShift(int mods)", asFUNCTION(asHasShift), asCALL_CDECL), "hasShift");
+	checkReg(engine->RegisterGlobalFunction("bool hasCtrl(int mods)", asFUNCTION(asHasCtrl), asCALL_CDECL), "hasCtrl");
+	checkReg(engine->RegisterGlobalFunction("bool hasAlt(int mods)", asFUNCTION(asHasAlt), asCALL_CDECL), "hasAlt");
+}
+
+
+////////////////////
+// Manager
+////////////////////
+
+
+static uint64_t panelHashSource(const std::string& s) {
+	uint64_t h = 1469598103934665603ull;
+	for (unsigned char c : s) {
+		h ^= c;
+		h *= 1099511628211ull;
+	}
+	return h;
+}
+
+
+static std::string formatPanelNumber(double v) {
+	char buf[48];
+	std::snprintf(buf, sizeof(buf), "%.3g", v);
+	return buf;
+}
+
+
+struct Manager::Impl {
+	struct Instance {
+		int64_t subpatchId = 0;
+		std::string source;
+		std::string moduleName;
+		std::unique_ptr<Panel> panel;
+		bool built = false;
+		std::string error;
+		int errorCount = 0;
+		int hoveredId = -1;
+		int pressedId = -1;
+		int dragId = -1;
+		int focusedComponentId = -1;
+		bool dragging = false;
+		bool ownTransaction = false;
+		int dragButton = 0;
+		math::Vec lastMouse;
+		bool hasLastMouse = false;
+		double lastClickTime = -INFINITY;
+		int lastClickId = -1;
+	};
+
+	doc::Document* doc = NULL;
+	Manager* manager = NULL;
+	std::map<int64_t, std::unique_ptr<Instance>> instances;
+	int64_t focusedPanelId = 0;
+	bool interactionActive = false;
+	int callbackDepth = 0;
+
+	Instance* findInstance(int64_t id) {
+		auto it = instances.find(id);
+		return it == instances.end() ? NULL : it->second.get();
+	}
+
+	Instance* findBuilt(int64_t id) {
+		Instance* inst = findInstance(id);
+		if (!inst || !inst->built || !inst->panel)
+			return NULL;
+		return inst;
+	}
+
+	subpatch::Info* findInfo(int64_t id) {
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(id);
+		return it == sm.subpatches.end() ? NULL : &it->second;
+	}
+
+	void recordError(Instance& inst, const std::string& msg) {
+		if (msg.empty())
+			return;
+		inst.errorCount++;
+		bool timeout = msg.find("timed out") != std::string::npos;
+		if (timeout)
+			inst.panel->callbacksDisabled = true;
+		if (inst.errorCount >= 3)
+			inst.panel->callbacksDisabled = true;
+		if (inst.errorCount == 1 || timeout || inst.panel->callbacksDisabled) {
+			std::string name;
+			if (subpatch::Info* info = findInfo(inst.subpatchId))
+				name = info->name;
+			std::string text = "[panel " + name + "] " + msg;
+			if (doc)
+				doc->pushEventMessage(text + "\n");
+			WARN("%s", text.c_str());
+		}
+	}
+
+	void destroyInstance(Instance& inst) {
+		if (inst.ownTransaction) {
+			if (APP && APP->history && APP->history->isTransactionActive())
+				APP->history->abortTransaction();
+			inst.ownTransaction = false;
+		}
+		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
+			doc->scriptRuntime()->unloadModule(inst.moduleName);
+		if (focusedPanelId == inst.subpatchId)
+			focusedPanelId = 0;
+	}
+
+	void ensureOwnTransaction(Instance& inst) {
+		if (!APP || !APP->history)
+			return;
+		if (APP->history->isTransactionActive())
+			return;
+		APP->history->beginTransaction("panel control");
+		inst.ownTransaction = true;
+	}
+
+	// Binding resolution
+	static int moduleMatchScore(engine::Module* m, const std::string& queryLower) {
+		if (!m || !m->model || queryLower.empty())
+			return 0;
+		std::string full = lowerStr(m->model->getFullName());
+		std::string name = lowerStr(m->model->name);
+		std::string slug = lowerStr(m->model->slug);
+		std::string plugin = m->model->plugin ? lowerStr(m->model->plugin->slug) : "";
+		std::string pluginSlug = plugin + ":" + slug;
+		if (full == queryLower || name == queryLower || slug == queryLower || pluginSlug == queryLower)
+			return 2;
+		if (plugin == queryLower)
+			return 1;
+		if (full.find(queryLower) != std::string::npos || name.find(queryLower) != std::string::npos ||
+		    slug.find(queryLower) != std::string::npos || pluginSlug.find(queryLower) != std::string::npos)
+			return 1;
+		return 0;
+	}
+
+	static int findParamIndex(engine::Module* m, const std::string& param) {
+		if (!m)
+			return -1;
+		std::string q = lowerStr(param);
+		if (q.empty())
+			return -1;
+		bool numeric = true;
+		for (char c : q) {
+			if (!std::isdigit((unsigned char) c)) {
+				numeric = false;
+				break;
+			}
+		}
+		if (numeric) {
+			int idx = std::atoi(q.c_str());
+			if (idx >= 0 && idx < (int) m->paramQuantities.size())
+				return idx;
+		}
+		for (size_t i = 0; i < m->paramQuantities.size(); i++) {
+			engine::ParamQuantity* pq = m->paramQuantities[i];
+			if (!pq)
+				continue;
+			if (lowerStr(pq->name) == q || lowerStr(pq->getLabel()) == q)
+				return (int) i;
+		}
+		for (size_t i = 0; i < m->paramQuantities.size(); i++) {
+			engine::ParamQuantity* pq = m->paramQuantities[i];
+			if (!pq)
+				continue;
+			if (lowerStr(pq->name).find(q) != std::string::npos || lowerStr(pq->getLabel()).find(q) != std::string::npos)
+				return (int) i;
+		}
+		return -1;
+	}
+
+	std::vector<engine::Module*> groupModules(int64_t subpatchId) {
+		std::vector<engine::Module*> out;
+		if (!APP || !APP->engine || !APP->scene || !APP->scene->rack)
+			return out;
+		subpatch::Manager& sm = subpatch::get();
+		std::vector<int64_t> ids = subpatch::subtreeModules(sm, subpatchId);
+		std::sort(ids.begin(), ids.end());
+		for (int64_t id : ids) {
+			ModuleWidget* mw = APP->scene->rack->getModule(id);
+			if (mw && mw->module)
+				out.push_back(mw->module);
+		}
+		return out;
+	}
+
+	bool resolveBinding(Panel* p, const Binding& b, engine::Module** modOut, int* paramOut) {
+		if (!APP || !APP->engine || !APP->scene || !APP->scene->rack || !p)
+			return false;
+		if (b.moduleId > 0) {
+			ModuleWidget* mw = APP->scene->rack->getModule(b.moduleId);
+			engine::Module* m = mw ? mw->module : APP->engine->getModule(b.moduleId);
+			if (!m)
+				return false;
+			int pid = findParamIndex(m, b.param);
+			if (pid < 0)
+				return false;
+			*modOut = m;
+			*paramOut = pid;
+			return true;
+		}
+		std::string q = lowerStr(b.moduleQuery);
+		std::vector<engine::Module*> mods = groupModules(p->subpatchId);
+		engine::Module* partial = NULL;
+		int partialParam = -1;
+		for (engine::Module* m : mods) {
+			int score = moduleMatchScore(m, q);
+			if (!q.empty() && score == 0)
+				continue;
+			int pid = findParamIndex(m, b.param);
+			if (pid < 0)
+				continue;
+			if (q.empty() || score >= 2) {
+				*modOut = m;
+				*paramOut = pid;
+				return true;
+			}
+			if (!partial) {
+				partial = m;
+				partialParam = pid;
+			}
+		}
+		if (partial) {
+			*modOut = partial;
+			*paramOut = partialParam;
+			return true;
+		}
+		return false;
+	}
+
+	bool readBinding(Panel* p, const Binding& b, double* valueOut) {
+		engine::Module* m = NULL;
+		int pid = -1;
+		if (!resolveBinding(p, b, &m, &pid) || !m || pid < 0 || pid >= (int) m->paramQuantities.size())
+			return false;
+		engine::ParamQuantity* pq = m->paramQuantities[pid];
+		if (!pq)
+			return false;
+		double scaled = pq->getScaledValue();
+		double range = b.max - b.min;
+		double v = std::fabs(range) < 1e-9 ? 0.0 : (scaled - b.min) / range;
+		*valueOut = clamp01(v);
+		return true;
+	}
+
+	bool applyBinding(Panel* p, const Binding& b, double value, bool withHistory) {
+		engine::Module* m = NULL;
+		int pid = -1;
+		if (!resolveBinding(p, b, &m, &pid) || !m || pid < 0 || pid >= (int) m->paramQuantities.size())
+			return false;
+		engine::ParamQuantity* pq = m->paramQuantities[pid];
+		if (!pq)
+			return false;
+		double scaled = clamp01(b.min + (b.max - b.min) * clamp01(value));
+		if (withHistory && doc) {
+			json_t* args = json_object();
+			json_object_set_new(args, "id", json_integer(m->id));
+			json_object_set_new(args, "param", json_integer(pid));
+			json_object_set_new(args, "scaled", json_real(scaled));
+			json_t* res = NULL;
+			std::string err;
+			doc->dispatchCall("modules.setParam", args, false, &res, &err);
+			json_decref(args);
+			if (res)
+				json_decref(res);
+			return err.empty();
+		}
+		double raw = pq->fromScaled((float) scaled);
+		raw = math::clampSafe(raw, pq->getMinValue(), pq->getMaxValue());
+		if (pq->snapEnabled)
+			raw = std::round(raw);
+		if (APP && APP->engine)
+			APP->engine->setParamValue(m, pid, (float) raw);
+		return true;
+	}
+
+	void syncValues(Instance& inst) {
+		if (!inst.built || !inst.panel)
+			return;
+		Panel* p = inst.panel.get();
+		for (auto& cp : p->components) {
+			Component* c = cp.get();
+			if (!c)
+				continue;
+			if (!c->macroName.empty()) {
+				Macro* m = p->findMacro(c->macroName);
+				if (m && c->value != m->value)
+					c->value = m->value;
+				continue;
+			}
+			if (!c->bindings.empty() && !c->dragging && !c->pressed) {
+				double v = 0.0;
+				if (readBinding(p, c->bindings.front(), &v) && std::fabs(c->value - v) > 1e-6)
+					c->value = v;
+			}
+		}
+	}
+
+	void buildInstance(subpatch::Info info) {
+		int64_t id = info.id;
+		std::unique_ptr<Instance> inst(new Instance());
+		inst->subpatchId = id;
+		inst->source = info.panelSource;
+		std::string err;
+		if (!doc) {
+			inst->error = "No document";
+			instances[id] = std::move(inst);
+			return;
+		}
+		std::string ensureErr;
+		if (!doc->ensureRuntime(&ensureErr)) {
+			inst->error = ensureErr.empty() ? "Script runtime unavailable" : ensureErr;
+			instances[id] = std::move(inst);
+			return;
+		}
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt) {
+			inst->error = "Script runtime unavailable";
+			instances[id] = std::move(inst);
+			return;
+		}
+		uint64_t h = panelHashSource(inst->source) ^ ((uint64_t) id * 0x9e3779b97f4a7c15ull);
+		inst->moduleName = "panel_" + std::to_string(id) + "_" + string::f("%llx", (unsigned long long) (h & 0x7fffffffffffffffULL));
+		std::string filename = info.panelName.empty() ? ("panel_" + std::to_string(id) + ".as") : info.panelName;
+		std::unique_ptr<Panel> panel(new Panel());
+		panel->subpatchId = id;
+		panel->manager = manager;
+		panel->building = true;
+		bool ok = rt->compilePanel(inst->source, filename, inst->moduleName, &err);
+		if (ok) {
+			ok = rt->callPanelBuild(doc, inst->moduleName, panel.get(), &err, 500);
+		}
+		panel->building = false;
+		if (ok && (panel->hp < kMinHp || panel->hp > kMaxHp)) {
+			err = "Panel must specify its HP width with p.hp = N (1..128)";
+			ok = false;
+		}
+		if (!ok) {
+			rt->unloadModule(inst->moduleName);
+			inst->moduleName.clear();
+			inst->error = err.empty() ? "Panel build failed" : err;
+			inst->built = false;
+			std::string text = "[panel " + info.name + "] " + inst->error;
+			doc->pushEventMessage(text + "\n");
+			WARN("%s", text.c_str());
+			instances[id] = std::move(inst);
+			return;
+		}
+		// Restore persisted macro/component values
+		std::vector<Macro*> savedMacros;
+		for (auto& mp : panel->macros) {
+			Macro* m = mp.get();
+			if (!m)
+				continue;
+			auto vit = info.panelValues.find(m->name);
+			if (vit != info.panelValues.end()) {
+				m->value = clamp01(vit->second);
+				savedMacros.push_back(m);
+			}
+			else if (!m->bindings.empty()) {
+				// Initialize an unsaved macro from the first bound parameter.
+				double v = 0.0;
+				if (readBinding(panel.get(), m->bindings.front(), &v))
+					m->value = v;
+			}
+		}
+		for (auto& cp : panel->components) {
+			Component* c = cp.get();
+			if (!c)
+				continue;
+			auto vit = info.panelValues.find(c->name);
+			if (vit != info.panelValues.end())
+				c->value = clamp01(vit->second);
+		}
+		inst->built = true;
+		inst->panel = std::move(panel);
+		// Apply restored macros to their bound parameters without pushing history.
+		for (Macro* m : savedMacros) {
+			for (const Binding& b : m->bindings)
+				applyBinding(inst->panel.get(), b, m->value, false);
+		}
+		// Keep persisted component values in sync for macro-bound components.
+		for (auto& cp : inst->panel->components) {
+			Component* c = cp.get();
+			if (c && !c->macroName.empty()) {
+				if (Macro* m = inst->panel->findMacro(c->macroName))
+					c->value = m->value;
+			}
+		}
+		if (subpatch::Info* liveInfo = findInfo(id)) {
+			if (liveInfo->panelHp != inst->panel->hp) {
+				liveInfo->panelHp = inst->panel->hp;
+				subpatch::touch(subpatch::get());
+			}
+		}
+		instances[id] = std::move(inst);
+	}
+
+	bool componentContains(const Component* c, math::Vec local) const {
+		if (!c)
+			return false;
+		float px = (float) local.x - c->x;
+		float py = (float) local.y - c->y;
+		if (px < 0.f || py < 0.f || px > c->w || py > c->h)
+			return false;
+		if (c->kind == ComponentKind::Knob && c->radius > 0.f) {
+			float dx = px - c->radius;
+			float dy = py - c->radius;
+			return dx * dx + dy * dy <= (c->radius + 2.f) * (c->radius + 2.f);
+		}
+		return true;
+	}
+
+	Component* componentAt(Instance& inst, math::Vec local) {
+		if (!inst.panel)
+			return NULL;
+		for (auto it = inst.panel->components.rbegin(); it != inst.panel->components.rend(); ++it) {
+			Component* c = it->get();
+			if (!c || !c->visible)
+				continue;
+			if (componentContains(c, local))
+				return c;
+		}
+		return NULL;
+	}
+
+	PanelMouseEvent makeMouseEvent(math::Vec local, int button, int action, int mods) {
+		PanelMouseEvent ev;
+		ev.panelX = local.x;
+		ev.panelY = local.y;
+		ev.x = local.x;
+		ev.y = local.y;
+		ev.button = button;
+		ev.action = action;
+		ev.mods = mods;
+		ev.press = (action == GLFW_PRESS);
+		ev.release = (action == GLFW_RELEASE);
+		return ev;
+	}
+
+	bool callComponentMouse(Instance& inst, Component* comp, const std::string& cb, PanelMouseEvent& ev, bool optional) {
+		if (!inst.panel || inst.panel->callbacksDisabled || cb.empty() || !doc)
+			return false;
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt)
+			return false;
+		bool found = false;
+		bool consumed = false;
+		std::string err;
+		callbackDepth++;
+		bool ok = rt->callPanelMouse(doc, inst.moduleName, inst.panel.get(), comp, cb, &ev, &found, &consumed, &err, 30);
+		callbackDepth--;
+		if (!err.empty()) {
+			recordError(inst, err);
+			return false;
+		}
+		if (!found) {
+			if (!optional)
+				recordError(inst, "Mouse callback not found: " + cb);
+			return false;
+		}
+		return ok && found && (consumed || ev.consumed);
+	}
+
+	bool callPanelMouse(Instance& inst, const std::string& cb, PanelMouseEvent& ev, bool optional) {
+		return callComponentMouse(inst, NULL, cb, ev, optional);
+	}
+
+	bool callComponentKey(Instance& inst, Component* comp, const std::string& cb, PanelKeyEvent& ev, bool optional) {
+		if (!inst.panel || inst.panel->callbacksDisabled || cb.empty() || !doc)
+			return false;
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt)
+			return false;
+		bool found = false;
+		bool consumed = false;
+		std::string err;
+		callbackDepth++;
+		bool ok = rt->callPanelKey(doc, inst.moduleName, inst.panel.get(), comp, cb, &ev, &found, &consumed, &err, 30);
+		callbackDepth--;
+		if (!err.empty()) {
+			recordError(inst, err);
+			return false;
+		}
+		if (!found) {
+			if (!optional)
+				recordError(inst, "Key callback not found: " + cb);
+			return false;
+		}
+		return ok && found && (consumed || ev.consumed);
+	}
+
+	bool callComponentText(Instance& inst, Component* comp, const std::string& cb, PanelTextEvent& ev, bool optional) {
+		if (!inst.panel || inst.panel->callbacksDisabled || cb.empty() || !doc)
+			return false;
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt)
+			return false;
+		bool found = false;
+		bool consumed = false;
+		std::string err;
+		callbackDepth++;
+		bool ok = rt->callPanelText(doc, inst.moduleName, inst.panel.get(), comp, cb, &ev, &found, &consumed, &err, 30);
+		callbackDepth--;
+		if (!err.empty()) {
+			recordError(inst, err);
+			return false;
+		}
+		if (!found) {
+			if (!optional)
+				recordError(inst, "Text callback not found: " + cb);
+			return false;
+		}
+		return ok && found && (consumed || ev.consumed);
+	}
+
+	bool callChange(Instance& inst, Component* comp, const std::string& cb, double value, bool optional) {
+		if (!inst.panel || inst.panel->callbacksDisabled || cb.empty() || !doc)
+			return false;
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt)
+			return false;
+		bool found = false;
+		std::string err;
+		callbackDepth++;
+		bool ok = rt->callPanelChange(doc, inst.moduleName, inst.panel.get(), comp, cb, value, &found, &err, 30);
+		callbackDepth--;
+		if (!err.empty()) {
+			recordError(inst, err);
+			return false;
+		}
+		if (!found && !optional) {
+			recordError(inst, "Change callback not found: " + cb);
+			return false;
+		}
+		return ok && found;
+	}
+
+	void fireClick(Instance& inst, Component* comp) {
+		if (!comp || comp->onClick.empty())
+			return;
+		callChange(inst, comp, comp->onClick, comp->value, false);
+	}
+
+	bool drawComponentCallback(Instance& inst, Component* comp, Canvas& canvas) {
+		if (!inst.panel || inst.panel->callbacksDisabled || comp->onDraw.empty() || !doc)
+			return false;
+		doc::ScriptRuntime* rt = doc->scriptRuntime();
+		if (!rt)
+			return false;
+		bool found = false;
+		std::string err;
+		callbackDepth++;
+		bool ok = rt->callPanelDraw(doc, inst.moduleName, inst.panel.get(), &canvas, comp->onDraw, comp, &found, &err, 12);
+		callbackDepth--;
+		if (!err.empty()) {
+			recordError(inst, err);
+			return false;
+		}
+		if (!found) {
+			recordError(inst, "Draw callback not found: " + comp->onDraw);
+			return false;
+		}
+		return ok;
+	}
+
+	void drawBuiltinComponent(Canvas& canvas, Panel* p, Component* c, const theme::Palette& pal) {
+		NVGcontext* vg = canvas.vg;
+		if (!vg)
+			return;
+		NVGcolor accent = c->color.empty() ? pal.accent : parseColor(c->color, pal.accent);
+		NVGcolor bg = c->background.empty() ? pal.controlBg : parseColor(c->background, pal.controlBg);
+		NVGcolor text = pal.text;
+		NVGcolor muted = pal.muted;
+		float x = c->x, y = c->y, w = c->w, h = c->h;
+		switch (c->kind) {
+			case ComponentKind::Knob: {
+				float r = c->radius > 0.f ? c->radius : std::min(w, h) * 0.5f;
+				float cx = x + w * 0.5f;
+				float cy = y + h * 0.5f;
+				float start = -2.35619449f;
+				float span = 4.71238898f;
+				nvgBeginPath(vg);
+				nvgCircle(vg, cx, cy + 1.f, r + 1.5f);
+				nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, 0.20f));
+				nvgFill(vg);
+				nvgBeginPath(vg);
+				nvgCircle(vg, cx, cy, r * 0.72f);
+				nvgFillColor(vg, c->dragging ? pal.controlHover : (c->hovered ? pal.controlHover : bg));
+				nvgFill(vg);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, (c->hovered || c->dragging) ? accent : pal.borderStrong);
+				nvgStroke(vg);
+				nvgLineCap(vg, NVG_ROUND);
+				nvgBeginPath(vg);
+				nvgArc(vg, cx, cy, r * 0.86f, start, start + span, NVG_CW);
+				nvgStrokeWidth(vg, 2.f);
+				nvgStrokeColor(vg, pal.border);
+				nvgStroke(vg);
+				if (c->value > 0.001) {
+					nvgBeginPath(vg);
+					nvgArc(vg, cx, cy, r * 0.86f, start, start + span * (float) c->value, NVG_CW);
+					nvgStrokeWidth(vg, 2.2f);
+					nvgStrokeColor(vg, accent);
+					nvgStroke(vg);
+				}
+				float ang = start + span * (float) c->value;
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, cx + std::cos(ang) * r * 0.24f, cy + std::sin(ang) * r * 0.24f);
+				nvgLineTo(vg, cx + std::cos(ang) * r * 0.60f, cy + std::sin(ang) * r * 0.60f);
+				nvgStrokeWidth(vg, 2.f);
+				nvgStrokeColor(vg, c->hovered || c->dragging ? text : accent);
+				nvgStroke(vg);
+				if (!c->label.empty()) {
+					std::string label = ellipsizeText(vg, c->label, c->fontSize, false, std::max(w + 24.f, 30.f));
+					panelText(vg, label, cx, y + h + 8.f, c->fontSize, false, muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Slider: {
+				float trackR = std::min(w, h) * 0.25f;
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, x, y, w, h, trackR);
+				nvgFillColor(vg, pal.bg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, pal.border);
+				nvgStroke(vg);
+				if (c->horizontal) {
+					float fw = std::max(0.f, (w - 4.f) * (float) c->value);
+					if (fw > 0.5f) {
+						nvgBeginPath(vg);
+						nvgRoundedRect(vg, x + 2.f, y + 2.f, fw, std::max(0.f, h - 4.f), std::max(0.f, trackR - 1.f));
+						nvgFillColor(vg, accent);
+						nvgFill(vg);
+					}
+					float tx = x + 3.f + std::max(0.f, w - 6.f) * (float) c->value;
+					nvgBeginPath(vg);
+					nvgCircle(vg, tx, y + h * 0.5f, std::max(2.f, h * 0.32f));
+					nvgFillColor(vg, c->hovered || c->dragging ? text : pal.panel);
+					nvgFill(vg);
+					nvgStrokeWidth(vg, 1.f);
+					nvgStrokeColor(vg, accent);
+					nvgStroke(vg);
+				}
+				else {
+					float fh = std::max(0.f, (h - 4.f) * (float) c->value);
+					if (fh > 0.5f) {
+						nvgBeginPath(vg);
+						nvgRoundedRect(vg, x + 2.f, y + h - 2.f - fh, std::max(0.f, w - 4.f), fh, std::max(0.f, trackR - 1.f));
+						nvgFillColor(vg, accent);
+						nvgFill(vg);
+					}
+					float ty = y + h - 3.f - std::max(0.f, h - 6.f) * (float) c->value;
+					nvgBeginPath(vg);
+					nvgCircle(vg, x + w * 0.5f, ty, std::max(2.f, w * 0.32f));
+					nvgFillColor(vg, c->hovered || c->dragging ? text : pal.panel);
+					nvgFill(vg);
+					nvgStrokeWidth(vg, 1.f);
+					nvgStrokeColor(vg, accent);
+					nvgStroke(vg);
+				}
+				if (!c->label.empty()) {
+					std::string label = ellipsizeText(vg, c->label, c->fontSize, false, std::max(w + 20.f, 30.f));
+					panelText(vg, label, x + w * 0.5f, y + h + 8.f, c->fontSize, false, muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Button:
+			case ComponentKind::Toggle: {
+				bool on = c->value > 0.5;
+				bool active = c->kind == ComponentKind::Button ? (c->pressed || on) : on;
+				NVGcolor fill = active ? color::alpha(accent, 0.85f) : (c->hovered ? pal.controlHover : bg);
+				NVGcolor border = active ? accent : (c->hovered ? pal.borderStrong : pal.border);
+				float r = std::min(4.f, std::min(w, h) * 0.25f);
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, x, y, w, h, r);
+				nvgFillColor(vg, fill);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, c->hovered || active ? 1.3f : 1.f);
+				nvgStrokeColor(vg, border);
+				nvgStroke(vg);
+				if (!c->label.empty()) {
+					std::string label = ellipsizeText(vg, c->label, c->fontSize, true, std::max(4.f, w - 6.f));
+					NVGcolor tc = active ? pal.accentText : text;
+					panelText(vg, label, x + w * 0.5f, y + h * 0.5f + 0.5f, c->fontSize, true, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Label: {
+				NVGcolor col = c->color.empty() ? text : parseColor(c->color, text);
+				panelText(vg, c->label, x, y, c->fontSize, false, col, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+				break;
+			}
+			case ComponentKind::Led: {
+				float r = c->radius > 0.f ? c->radius : std::min(w, h) * 0.5f;
+				float cx = x + w * 0.5f;
+				float cy = y + h * 0.5f;
+				nvgBeginPath(vg);
+				nvgCircle(vg, cx, cy, r);
+				nvgFillColor(vg, pal.bg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, pal.border);
+				nvgStroke(vg);
+				if (c->value > 0.005) {
+					nvgBeginPath(vg);
+					nvgCircle(vg, cx, cy, r * 0.72f);
+					nvgFillColor(vg, color::alpha(accent, (float) clamp01(c->value)));
+					nvgFill(vg);
+					nvgBeginPath(vg);
+					nvgCircle(vg, cx, cy, r + 2.f);
+					nvgStrokeWidth(vg, 1.5f);
+					nvgStrokeColor(vg, color::alpha(accent, 0.35f * (float) c->value));
+					nvgStroke(vg);
+				}
+				if (!c->label.empty()) {
+					std::string label = ellipsizeText(vg, c->label, c->fontSize, false, 60.f);
+					panelText(vg, label, cx, y + h + 7.f, c->fontSize, false, muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Meter: {
+				float r = std::min(3.f, std::min(w, h) * 0.2f);
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, x, y, w, h, r);
+				nvgFillColor(vg, pal.bg);
+				nvgFill(vg);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, pal.border);
+				nvgStroke(vg);
+				float fh = std::max(0.f, (h - 4.f) * (float) clamp01(c->value));
+				if (fh > 0.5f) {
+					nvgBeginPath(vg);
+					nvgRoundedRect(vg, x + 2.f, y + h - 2.f - fh, std::max(0.f, w - 4.f), fh, std::max(0.f, r - 1.f));
+					nvgFillColor(vg, accent);
+					nvgFill(vg);
+				}
+				if (!c->label.empty()) {
+					std::string label = ellipsizeText(vg, c->label, c->fontSize, false, std::max(w + 20.f, 30.f));
+					panelText(vg, label, x + w * 0.5f, y + h + 7.f, c->fontSize, false, muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Display: {
+				float r = std::min(4.f, std::min(w, h) * 0.25f);
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, x, y, w, h, r);
+				nvgFillColor(vg, color::lerp(pal.bg, pal.text, 0.04f));
+				nvgFill(vg);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, pal.border);
+				nvgStroke(vg);
+				std::string valueText;
+				if (!c->bindings.empty()) {
+					engine::Module* m = NULL;
+					int pid = -1;
+					if (resolveBinding(p, c->bindings.front(), &m, &pid) && m && pid >= 0 && pid < (int) m->paramQuantities.size() && m->paramQuantities[pid]) {
+						engine::ParamQuantity* pq = m->paramQuantities[pid];
+						valueText = pq->getDisplayValueString() + pq->getUnit();
+					}
+				}
+				if (valueText.empty())
+					valueText = formatPanelNumber(c->value);
+				if (!c->label.empty()) {
+					panelText(vg, c->label, x + 5.f, y + 7.f, std::max(6.5f, c->fontSize - 2.f), false, muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+					valueText = ellipsizeText(vg, valueText, c->fontSize + 1.f, true, std::max(4.f, w - 10.f));
+					panelText(vg, valueText, x + w - 5.f, y + h * 0.58f, c->fontSize + 1.f, true, accent, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+				}
+				else {
+					valueText = ellipsizeText(vg, valueText, c->fontSize + 1.f, true, std::max(4.f, w - 10.f));
+					panelText(vg, valueText, x + w * 0.5f, y + h * 0.5f + 0.5f, c->fontSize + 1.f, true, accent, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				}
+				break;
+			}
+			case ComponentKind::Custom: {
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, x, y, w, h, 3.f);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, color::alpha(muted, 0.45f));
+				nvgStroke(vg);
+				if (!c->name.empty())
+					panelText(vg, c->name, x + w * 0.5f, y + h * 0.5f, 8.f, false, color::alpha(muted, 0.7f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				break;
+			}
+		}
+	}
+
+	void drawPanel(Instance& inst, NVGcontext* vg, const math::Rect& bodyRect, float dimAlpha) {
+		Panel* p = inst.panel.get();
+		if (!p || !vg)
+			return;
+		const theme::Palette pal = theme::palette();
+		Canvas canvas;
+		canvas.vg = vg;
+		canvas.width = bodyRect.size.x;
+		canvas.height = bodyRect.size.y;
+		canvas.resetPaint();
+		nvgSave(vg);
+		nvgTranslate(vg, bodyRect.pos.x, bodyRect.pos.y);
+		nvgScissor(vg, 0.f, 0.f, bodyRect.size.x, bodyRect.size.y);
+		// Default panel background
+		NVGcolor bg = p->background.empty() ? pal.panel : parseColor(p->background, pal.panel);
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, bodyRect.size.x, bodyRect.size.y);
+		nvgFillColor(vg, bg);
+		nvgFill(vg);
+		// Optional panel-level background/extra drawing
+		if (!p->callbacksDisabled && doc && doc->scriptRuntime()) {
+			std::string cb = p->onDraw.empty() ? "onPanelDraw" : p->onDraw;
+			bool optional = p->onDraw.empty();
+			bool found = false;
+			std::string err;
+			callbackDepth++;
+			bool ok = doc->scriptRuntime()->callPanelDraw(doc, inst.moduleName, p, &canvas, cb, NULL, &found, &err, 10);
+			callbackDepth--;
+			if (!err.empty())
+				recordError(inst, err);
+			else if (!found && !optional)
+				recordError(inst, "Draw callback not found: " + cb);
+			(void) ok;
+			while (canvas.saveDepth > 0) {
+				nvgRestore(vg);
+				canvas.saveDepth--;
+			}
+		}
+		// Components
+		for (auto& cp : p->components) {
+			Component* c = cp.get();
+			if (!c || !c->visible)
+				continue;
+			bool drawn = false;
+			if (!c->onDraw.empty()) {
+				Canvas cc;
+				cc.vg = vg;
+				cc.width = c->w;
+				cc.height = c->h;
+				cc.resetPaint();
+				// Draw callback coordinates are relative to the component box.
+				nvgSave(vg);
+				nvgTranslate(vg, c->x, c->y);
+				nvgScissor(vg, 0.f, 0.f, std::max(1.f, c->w), std::max(1.f, c->h));
+				drawn = drawComponentCallback(inst, c, cc);
+				while (cc.saveDepth > 0) {
+					nvgRestore(vg);
+					cc.saveDepth--;
+				}
+				nvgRestore(vg);
+			}
+			if (!drawn)
+				drawBuiltinComponent(canvas, p, c, pal);
+		}
+		nvgRestore(vg);
+	}
+
+};
+
+
+Manager::Manager(doc::Document* document) {
+	internal = new Impl;
+	internal->doc = document;
+	internal->manager = this;
+}
+
+
+Manager::~Manager() {
+	clear();
+	delete internal;
+}
+
+
+void Manager::clear() {
+	if (!internal)
+		return;
+	for (auto& pair : internal->instances)
+		internal->destroyInstance(*pair.second);
+	internal->instances.clear();
+	internal->focusedPanelId = 0;
+	internal->interactionActive = false;
+	internal->callbackDepth = 0;
+}
+
+
+void Manager::invalidateAll() {
+	clear();
+}
+
+
+void Manager::step() {
+	if (!internal || !internal->doc || !APP)
+		return;
+	subpatch::Manager& sm = subpatch::get();
+	// Remove instances for deleted groups or groups without a panel script.
+	for (auto it = internal->instances.begin(); it != internal->instances.end();) {
+		auto sit = sm.subpatches.find(it->first);
+		if (sit == sm.subpatches.end() || sit->second.panelSource.empty()) {
+			internal->destroyInstance(*it->second);
+			it = internal->instances.erase(it);
+		}
+		else {
+			++it;
+		}
+	}
+	// Build new or changed panels. Collect ids/copies first so a panel callback
+	// cannot invalidate the subpatch map while we iterate it.
+	std::vector<int64_t> panelIds;
+	for (auto& pair : sm.subpatches) {
+		if (!pair.second.panelSource.empty())
+			panelIds.push_back(pair.first);
+	}
+	for (int64_t pid : panelIds) {
+		auto sit = sm.subpatches.find(pid);
+		if (sit == sm.subpatches.end() || sit->second.panelSource.empty())
+			continue;
+		subpatch::Info infoCopy = sit->second;
+		Impl::Instance* inst = internal->findInstance(pid);
+		if (!inst || inst->source != infoCopy.panelSource) {
+			if (inst) {
+				internal->destroyInstance(*inst);
+				internal->instances.erase(pid);
+			}
+			internal->buildInstance(infoCopy);
+		}
+	}
+	// Keep bound values in sync with live parameters.
+	for (auto& pair : internal->instances) {
+		if (pair.second->built)
+			internal->syncValues(*pair.second);
+	}
+	if (internal->focusedPanelId != 0 && !internal->findBuilt(internal->focusedPanelId))
+		internal->focusedPanelId = 0;
+}
+
+
+bool Manager::drawPanel(int64_t subpatchId, NVGcontext* vg, const math::Rect& bodyRect, float dimAlpha) {
+	if (!internal || !vg)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst)
+		return false;
+	nvgSave(vg);
+	nvgGlobalAlpha(vg, dimAlpha);
+	internal->drawPanel(*inst, vg, bodyRect, dimAlpha);
+	nvgRestore(vg);
+	return true;
+}
+
+
+int Manager::panelHp(int64_t subpatchId) const {
+	if (!internal)
+		return 0;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	return inst && inst->panel ? inst->panel->hp : 0;
+}
+
+
+bool Manager::hasPanel(int64_t subpatchId) const {
+	return panelHp(subpatchId) > 0;
+}
+
+
+std::string Manager::panelError(int64_t subpatchId) const {
+	if (!internal)
+		return "";
+	Impl::Instance* inst = internal->findInstance(subpatchId);
+	return inst ? inst->error : "";
+}
+
+
+Panel* Manager::panel(int64_t subpatchId) {
+	if (!internal)
+		return NULL;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	return inst ? inst->panel.get() : NULL;
+}
+
+
+bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mods) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return false;
+	Panel* p = inst->panel.get();
+	internal->interactionActive = true;
+	Component* comp = internal->componentAt(*inst, local);
+	int compId = comp ? comp->id : -1;
+	bool handled = false;
+	PanelMouseEvent ev = internal->makeMouseEvent(local, button, GLFW_PRESS, mods);
+	ev.press = true;
+	double now = system::getTime();
+	bool doubleClick = (button == GLFW_MOUSE_BUTTON_LEFT && comp && compId == inst->lastClickId &&
+	                    now - inst->lastClickTime < 0.35);
+	if (button == GLFW_MOUSE_BUTTON_LEFT) {
+		inst->lastClickTime = now;
+		inst->lastClickId = compId;
+	}
+	ev.doubleClick = doubleClick;
+	if (comp && !comp->onMouse.empty()) {
+		ev.x = local.x - comp->x;
+		ev.y = local.y - comp->y;
+		if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
+			handled = true;
+	}
+	if (!handled && comp && comp->enabled && comp->visible && button == GLFW_MOUSE_BUTTON_LEFT) {
+		if (doubleClick && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+			comp->value = 0.5;
+			componentValueChanged(p, comp, true);
+			handled = true;
+		}
+		else if (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) {
+			comp->pressed = true;
+			comp->dragging = true;
+			comp->dragStartValue = comp->value;
+			comp->dragStartX = (float) local.x;
+			comp->dragStartY = (float) local.y;
+			comp->changedDuringDrag = false;
+			inst->pressedId = comp->id;
+			inst->dragId = comp->id;
+			inst->dragging = true;
+			inst->dragButton = button;
+			inst->lastMouse = local;
+			inst->hasLastMouse = true;
+			handled = true;
+		}
+		else if (comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle) {
+			comp->pressed = true;
+			inst->pressedId = comp->id;
+			inst->dragId = comp->id;
+			inst->dragging = true;
+			inst->dragButton = button;
+			inst->lastMouse = local;
+			inst->hasLastMouse = true;
+			if (comp->kind == ComponentKind::Button)
+				comp->value = 1.0;
+			handled = true;
+		}
+	}
+	if (!handled) {
+		ev.x = local.x;
+		ev.y = local.y;
+		std::string cb = p->onMouse.empty() ? "onPanelMouse" : p->onMouse;
+		if (internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty()))
+			handled = true;
+	}
+	if (handled) {
+		internal->focusedPanelId = subpatchId;
+		inst->focusedComponentId = compId;
+		if (comp && compId >= 0 && inst->dragId != compId && comp->kind == ComponentKind::Custom) {
+			comp->pressed = true;
+			inst->pressedId = compId;
+			inst->dragId = compId;
+			inst->dragging = true;
+			inst->dragButton = button;
+			inst->lastMouse = local;
+			inst->hasLastMouse = true;
+		}
+		internal->ensureOwnTransaction(*inst);
+		return true;
+	}
+	internal->interactionActive = false;
+	return false;
+}
+
+
+bool Manager::mouseMove(int64_t subpatchId, math::Vec local, int mods, math::Vec delta) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel || !inst->dragging)
+		return false;
+	Panel* p = inst->panel.get();
+	Component* comp = p->findComponentById(inst->dragId);
+	math::Vec d = delta;
+	if (inst->hasLastMouse)
+		d = local.minus(inst->lastMouse);
+	inst->lastMouse = local;
+	inst->hasLastMouse = true;
+	PanelMouseEvent ev = internal->makeMouseEvent(local, inst->dragButton, RACK_HELD, mods);
+	ev.move = true;
+	ev.dragging = true;
+	ev.dx = d.x;
+	ev.dy = d.y;
+	bool handled = false;
+	if (comp) {
+		if (!comp->onMouse.empty()) {
+			ev.x = local.x - comp->x;
+			ev.y = local.y - comp->y;
+			if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
+				handled = true;
+		}
+		if (!handled && comp->enabled && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+			double factor = (mods & GLFW_MOD_SHIFT) ? 0.2 : 1.0;
+			double newVal = comp->value;
+			if (comp->kind == ComponentKind::Knob) {
+				newVal = comp->dragStartValue + ((comp->dragStartY - local.y) / 150.0) * factor;
+			}
+			else if (comp->horizontal) {
+				newVal = comp->dragStartValue + ((local.x - comp->dragStartX) / std::max(1.f, comp->w)) * factor;
+			}
+			else {
+				newVal = comp->dragStartValue + ((comp->dragStartY - local.y) / std::max(1.f, comp->h)) * factor;
+			}
+			newVal = clamp01(newVal);
+			if (newVal != comp->value) {
+				comp->value = newVal;
+				componentValueChanged(p, comp, true);
+			}
+			handled = true;
+		}
+		else if (!handled && (comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle)) {
+			handled = true;
+		}
+	}
+	return handled;
+}
+
+
+bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return false;
+	Panel* p = inst->panel.get();
+	bool hadCapture = inst->dragging || inst->pressedId >= 0;
+	Component* comp = p->findComponentById(inst->pressedId >= 0 ? inst->pressedId : inst->dragId);
+	PanelMouseEvent ev = internal->makeMouseEvent(local, inst->dragButton, GLFW_RELEASE, mods);
+	ev.release = true;
+	bool handled = false;
+	if (comp) {
+		if (!comp->onMouse.empty()) {
+			ev.x = local.x - comp->x;
+			ev.y = local.y - comp->y;
+			if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
+				handled = true;
+		}
+		if (!handled && comp->kind == ComponentKind::Button && comp->pressed) {
+			bool inside = internal->componentContains(comp, local);
+			if (inside)
+				internal->fireClick(*inst, comp);
+			comp->value = 0.0;
+			handled = true;
+		}
+		else if (!handled && comp->kind == ComponentKind::Toggle && comp->pressed) {
+			bool inside = internal->componentContains(comp, local);
+			if (inside) {
+				comp->value = comp->value > 0.5 ? 0.0 : 1.0;
+				componentValueChanged(p, comp, true);
+				internal->fireClick(*inst, comp);
+			}
+			handled = true;
+		}
+		else if (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) {
+			if (comp->pressed)
+				handled = true;
+		}
+		comp->pressed = false;
+		comp->dragging = false;
+	}
+	if (!handled) {
+		ev.x = local.x;
+		ev.y = local.y;
+		std::string cb = p->onMouse.empty() ? "onPanelMouse" : p->onMouse;
+		if (internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty()))
+			handled = true;
+	}
+	inst->pressedId = -1;
+	inst->dragId = -1;
+	inst->dragging = false;
+	inst->hasLastMouse = false;
+	internal->interactionActive = false;
+	if (inst->ownTransaction) {
+		if (APP && APP->history)
+			APP->history->commitTransaction();
+		inst->ownTransaction = false;
+	}
+	return handled || hadCapture;
+}
+
+
+bool Manager::mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, int mods) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return false;
+	Panel* p = inst->panel.get();
+	Component* comp = internal->componentAt(*inst, local);
+	PanelMouseEvent ev = internal->makeMouseEvent(local, -1, RACK_HELD, mods);
+	ev.wheel = true;
+	ev.scrollX = delta.x;
+	ev.scrollY = delta.y;
+	bool handled = false;
+	if (comp) {
+		std::string cb = !comp->onWheel.empty() ? comp->onWheel : comp->onMouse;
+		if (!cb.empty()) {
+			ev.x = local.x - comp->x;
+			ev.y = local.y - comp->y;
+			if (internal->callComponentMouse(*inst, comp, cb, ev, false))
+				handled = true;
+		}
+		if (!handled && comp->enabled && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+			double d = delta.y != 0.0 ? delta.y : delta.x;
+			double step = d * 0.03 * ((mods & GLFW_MOD_SHIFT) ? 0.2 : 1.0);
+			double newVal = clamp01(comp->value + step);
+			if (newVal != comp->value) {
+				comp->value = newVal;
+				componentValueChanged(p, comp, true);
+			}
+			handled = true;
+		}
+	}
+	if (!handled) {
+		ev.x = local.x;
+		ev.y = local.y;
+		std::string cb = p->onMouse.empty() ? "onPanelMouse" : p->onMouse;
+		if (internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty()))
+			handled = true;
+	}
+	return handled;
+}
+
+
+void Manager::mouseHover(int64_t subpatchId, math::Vec local, int mods, math::Vec delta) {
+	if (!internal)
+		return;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel || inst->dragging)
+		return;
+	Panel* p = inst->panel.get();
+	Component* comp = internal->componentAt(*inst, local);
+	int newHover = comp ? comp->id : -1;
+	if (newHover != inst->hoveredId) {
+		if (Component* old = p->findComponentById(inst->hoveredId))
+			old->hovered = false;
+		inst->hoveredId = newHover;
+		if (comp)
+			comp->hovered = true;
+	}
+	if (!comp && inst->hoveredId >= 0)
+		inst->hoveredId = -1;
+	PanelMouseEvent ev = internal->makeMouseEvent(local, -1, RACK_HELD, mods);
+	ev.move = true;
+	ev.dx = delta.x;
+	ev.dy = delta.y;
+	bool consumed = false;
+	if (comp && !comp->onMouse.empty()) {
+		ev.x = local.x - comp->x;
+		ev.y = local.y - comp->y;
+		consumed = internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false);
+	}
+	if (!consumed) {
+		ev.x = local.x;
+		ev.y = local.y;
+		std::string cb = p->onMouse.empty() ? "onPanelMouse" : p->onMouse;
+		internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty());
+	}
+}
+
+
+void Manager::leavePanel(int64_t subpatchId) {
+	if (!internal)
+		return;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return;
+	if (Component* old = inst->panel->findComponentById(inst->hoveredId))
+		old->hovered = false;
+	inst->hoveredId = -1;
+}
+
+
+bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, int mods, const std::string& keyName) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return false;
+	Panel* p = inst->panel.get();
+	PanelKeyEvent ev;
+	ev.key = key;
+	ev.scancode = scancode;
+	ev.action = action;
+	ev.mods = mods;
+	ev.keyName = keyName;
+	ev.press = action == GLFW_PRESS;
+	ev.release = action == GLFW_RELEASE;
+	ev.repeat = action == GLFW_REPEAT;
+	ev.held = action == RACK_HELD;
+	bool handled = false;
+	Component* comp = p->findComponentById(inst->focusedComponentId);
+	if (comp && !comp->onKey.empty()) {
+		if (internal->callComponentKey(*inst, comp, comp->onKey, ev, false))
+			handled = true;
+	}
+	if (!handled) {
+		std::string cb = p->onKey.empty() ? "onPanelKey" : p->onKey;
+		if (internal->callComponentKey(*inst, NULL, cb, ev, p->onKey.empty()))
+			handled = true;
+	}
+	if (!handled && comp && comp->enabled) {
+		if ((comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) &&
+		    (action == GLFW_PRESS || action == GLFW_REPEAT)) {
+			double d = 0.0;
+			if (key == GLFW_KEY_LEFT || key == GLFW_KEY_DOWN) d = -0.02;
+			else if (key == GLFW_KEY_RIGHT || key == GLFW_KEY_UP) d = 0.02;
+			if (d != 0.0) {
+				double factor = (mods & GLFW_MOD_SHIFT) ? 0.2 : 1.0;
+				double nv = clamp01(comp->value + d * factor);
+				if (nv != comp->value) {
+					comp->value = nv;
+					componentValueChanged(p, comp, true);
+				}
+				handled = true;
+			}
+		}
+		else if ((comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle) &&
+		         (key == GLFW_KEY_SPACE || key == GLFW_KEY_ENTER) && action == GLFW_PRESS) {
+			if (comp->kind == ComponentKind::Toggle) {
+				comp->value = comp->value > 0.5 ? 0.0 : 1.0;
+				componentValueChanged(p, comp, true);
+			}
+			internal->fireClick(*inst, comp);
+			handled = true;
+		}
+	}
+	return handled;
+}
+
+
+static std::string utf8FromCodepoint(uint32_t cp) {
+	std::string out;
+	if (cp <= 0x7F) {
+		out.push_back((char) cp);
+	}
+	else if (cp <= 0x7FF) {
+		out.push_back((char) (0xC0 | (cp >> 6)));
+		out.push_back((char) (0x80 | (cp & 0x3F)));
+	}
+	else if (cp <= 0xFFFF) {
+		out.push_back((char) (0xE0 | (cp >> 12)));
+		out.push_back((char) (0x80 | ((cp >> 6) & 0x3F)));
+		out.push_back((char) (0x80 | (cp & 0x3F)));
+	}
+	else if (cp <= 0x10FFFF) {
+		out.push_back((char) (0xF0 | (cp >> 18)));
+		out.push_back((char) (0x80 | ((cp >> 12) & 0x3F)));
+		out.push_back((char) (0x80 | ((cp >> 6) & 0x3F)));
+		out.push_back((char) (0x80 | (cp & 0x3F)));
+	}
+	return out;
+}
+
+
+bool Manager::textEvent(int64_t subpatchId, uint32_t codepoint) {
+	if (!internal)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(subpatchId);
+	if (!inst || !inst->panel)
+		return false;
+	Panel* p = inst->panel.get();
+	PanelTextEvent ev;
+	ev.codepoint = codepoint;
+	ev.text = utf8FromCodepoint(codepoint);
+	bool handled = false;
+	Component* comp = p->findComponentById(inst->focusedComponentId);
+	if (comp && !comp->onText.empty()) {
+		if (internal->callComponentText(*inst, comp, comp->onText, ev, false))
+			handled = true;
+	}
+	if (!handled) {
+		std::string cb = p->onText.empty() ? "onPanelText" : p->onText;
+		if (internal->callComponentText(*inst, NULL, cb, ev, p->onText.empty()))
+			handled = true;
+	}
+	return handled;
+}
+
+
+int64_t Manager::focusedPanel() const {
+	return internal ? internal->focusedPanelId : 0;
+}
+
+
+void Manager::clearFocus() {
+	if (!internal)
+		return;
+	internal->focusedPanelId = 0;
+	for (auto& pair : internal->instances) {
+		if (pair.second)
+			pair.second->focusedComponentId = -1;
+	}
+}
+
+
+bool Manager::setExternalValue(int64_t subpatchId, const std::string& name, double value) {
+	if (!internal || !std::isfinite(value))
+		return false;
+	subpatch::Info* info = internal->findInfo(subpatchId);
+	if (!info)
+		return false;
+	value = clamp01(value);
+	info->panelValues[name] = value;
+	if (Impl::Instance* inst = internal->findBuilt(subpatchId)) {
+		Panel* p = inst->panel.get();
+		if (Macro* m = p->findMacro(name)) {
+			m->value = value;
+			macroValueChanged(p, m, false);
+			return true;
+		}
+		if (Component* c = p->findComponent(name)) {
+			c->value = value;
+			componentValueChanged(p, c, false);
+			return true;
+		}
+	}
+	return true;
+}
+
+
+bool Manager::getExternalValue(int64_t subpatchId, const std::string& name, double* valueOut) const {
+	if (!internal)
+		return false;
+	if (Impl::Instance* inst = internal->findBuilt(subpatchId)) {
+		Panel* p = inst->panel.get();
+		if (Macro* m = p->findMacro(name)) {
+			if (valueOut) *valueOut = m->value;
+			return true;
+		}
+		if (Component* c = p->findComponent(name)) {
+			if (valueOut) *valueOut = c->value;
+			return true;
+		}
+	}
+	subpatch::Manager& sm = subpatch::get();
+	auto sit = sm.subpatches.find(subpatchId);
+	if (sit != sm.subpatches.end()) {
+		auto vit = sit->second.panelValues.find(name);
+		if (vit != sit->second.panelValues.end()) {
+			if (valueOut) *valueOut = vit->second;
+			return true;
+		}
+	}
+	return false;
+}
+
+
+void Manager::componentValueChanged(Panel* p, Component* c, bool user) {
+	if (!internal || !p || !c)
+		return;
+	Impl::Instance* inst = internal->findInstance(p->subpatchId);
+	if (!inst || !inst->built || inst->panel.get() != p)
+		return;
+	double v = clamp01(c->value);
+	c->value = v;
+	if (!c->macroName.empty()) {
+		if (Macro* m = p->findMacro(c->macroName)) {
+			if (m->value != v) {
+				m->value = v;
+				macroValueChanged(p, m, user);
+			}
+		}
+	}
+	bool withHistory = internal->interactionActive || (APP && APP->history && APP->history->isTransactionActive());
+	if (withHistory)
+		internal->ensureOwnTransaction(*inst);
+	for (const Binding& b : c->bindings)
+		internal->applyBinding(p, b, v, withHistory);
+	if (subpatch::Info* info = internal->findInfo(p->subpatchId))
+		info->panelValues[c->name] = v;
+	if (user && !p->building && internal->callbackDepth == 0 && !c->onChange.empty())
+		internal->callChange(*inst, c, c->onChange, v, false);
+}
+
+
+void Manager::macroValueChanged(Panel* p, Macro* m, bool user) {
+	if (!internal || !p || !m)
+		return;
+	Impl::Instance* inst = internal->findInstance(p->subpatchId);
+	if (!inst || !inst->built || inst->panel.get() != p)
+		return;
+	double v = clamp01(m->value);
+	m->value = v;
+	bool withHistory = internal->interactionActive || (APP && APP->history && APP->history->isTransactionActive());
+	if (withHistory)
+		internal->ensureOwnTransaction(*inst);
+	for (const Binding& b : m->bindings)
+		internal->applyBinding(p, b, v, withHistory);
+	for (auto& cp : p->components) {
+		Component* c = cp.get();
+		if (c && c->macroName == m->name)
+			c->value = v;
+	}
+	if (subpatch::Info* info = internal->findInfo(p->subpatchId))
+		info->panelValues[m->name] = v;
+	if (user && !p->building && internal->callbackDepth == 0 && !m->onChange.empty())
+		internal->callChange(*inst, NULL, m->onChange, v, false);
+}
+
+
+} // namespace panel
+} // namespace app
+} // namespace rack

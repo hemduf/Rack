@@ -1,5 +1,7 @@
 #include <map>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <queue>
 #include <functional>
 
@@ -620,6 +622,33 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 				info.widthUnits = (int) math::clamp(json_integer_value(wJ), 4, 16);
 			if (hJ)
 				info.heightUnits = (int) math::clamp(json_integer_value(hJ), 2, 16);
+			json_t* panelNameJ = json_object_get(subJ, "panelName");
+			if (panelNameJ && json_is_string(panelNameJ))
+				info.panelName = json_string_value(panelNameJ);
+			json_t* panelSourceJ = json_object_get(subJ, "panelSource");
+			if (panelSourceJ && json_is_string(panelSourceJ)) {
+				size_t len = json_string_length(panelSourceJ);
+				if (len > 0 && len <= 256u * 1024u)
+					info.panelSource.assign(json_string_value(panelSourceJ), len);
+			}
+			json_t* panelHpJ = json_object_get(subJ, "panelHp");
+			if (panelHpJ && json_is_integer(panelHpJ))
+				info.panelHp = (int) math::clamp(json_integer_value(panelHpJ), 1, 128);
+			json_t* panelValuesJ = json_object_get(subJ, "panelValues");
+			if (panelValuesJ && json_is_object(panelValuesJ)) {
+				const char* key;
+				json_t* value;
+				int count = 0;
+				json_object_foreach(panelValuesJ, key, value) {
+					if (++count > 512)
+						break;
+					if (!key || !*key || std::strlen(key) > 128 || !json_is_number(value))
+						continue;
+					double v = json_number_value(value);
+					if (std::isfinite(v))
+						info.panelValues[key] = (double) math::clamp((float) v, 0.f, 1.f);
+				}
+			}
 			sm.subpatches[newId] = info;
 		}
 		int64_t defaultParent = sm.subpatches.count(sm.focus) ? sm.focus : 0;
@@ -1317,6 +1346,19 @@ json_t* RackWidget::selectionToJson(bool cables) {
 			json_object_set_new(subJ, "nodalPos", json_pack("[f, f]", info.nodalPos.x, info.nodalPos.y));
 			json_object_set_new(subJ, "widthUnits", json_integer(info.widthUnits));
 			json_object_set_new(subJ, "heightUnits", json_integer(info.heightUnits));
+			if (!info.panelSource.empty()) {
+				json_object_set_new(subJ, "panelName", json_string(info.panelName.c_str()));
+				json_object_set_new(subJ, "panelSource", json_stringn(info.panelSource.data(), info.panelSource.size()));
+				json_object_set_new(subJ, "panelHp", json_integer(info.panelHp));
+				if (!info.panelValues.empty()) {
+					json_t* valsJ = json_object();
+					for (auto& vp : info.panelValues) {
+						if (!vp.first.empty() && vp.first.size() <= 128 && std::isfinite(vp.second))
+							json_object_set_new(valsJ, vp.first.c_str(), json_real(vp.second));
+					}
+					json_object_set_new(subJ, "panelValues", valsJ);
+				}
+			}
 			json_t* modsJ = json_array();
 			for (int64_t moduleId : subpatch::subtreeModules(sm, sid))
 				json_array_append_new(modsJ, json_integer(moduleId));

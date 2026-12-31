@@ -7,7 +7,13 @@
 
 namespace rack {
 namespace app {
+
+namespace panel { class Manager; }
+
 namespace doc {
+
+
+struct ScriptRuntime;
 
 
 struct ScriptAttachment {
@@ -67,6 +73,11 @@ struct Document {
 	bool ensureRuntime(std::string* error);
 	bool runtimeReady();
 	void resetRuntime();
+	ScriptRuntime* scriptRuntime();
+
+	// Scripted custom group panels
+	panel::Manager* panels();
+	void pushEventMessage(const std::string& message);
 };
 
 

@@ -1281,8 +1281,15 @@ void ScriptPanel::refreshApi() {
 		if (c == "ModelInfo") return 7;
 		if (c == "ScriptInfo") return 8;
 		if (c == "Scripts") return 9;
-		if (c == "Global") return 10;
-		return 11;
+		if (c == "Panel") return 10;
+		if (c == "Component") return 11;
+		if (c == "Macro") return 12;
+		if (c == "Canvas") return 13;
+		if (c == "MouseEvent") return 14;
+		if (c == "KeyEvent") return 15;
+		if (c == "TextEvent") return 16;
+		if (c == "Global") return 17;
+		return 18;
 	};
 	std::stable_sort(internal->api.begin(), internal->api.end(), [&](const ApiItem& a, const ApiItem& b) {
 		int ra = catRank(a.category), rb = catRank(b.category);
@@ -1428,6 +1435,30 @@ void ScriptPanel::toggle() {
 
 
 void ScriptPanel::step() {
+	if (isVisible()) {
+		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+		if (doc) {
+			std::string msgs;
+			if (doc->consumeEventMessages(&msgs) && !msgs.empty()) {
+				// Split into lines for the console log.
+				size_t start = 0;
+				while (start < msgs.size()) {
+					size_t end = msgs.find('\n', start);
+					if (end == std::string::npos)
+						end = msgs.size();
+					std::string line = msgs.substr(start, end - start);
+					if (!line.empty()) {
+						LogLine l;
+						l.text = line;
+						l.color = scriptPalette().muted;
+						internal->log.push_back(l);
+					}
+					start = end + 1;
+				}
+				internal->logScroll = 0;
+			}
+		}
+	}
 	// Layout child widgets according to tab
 	const float headerH = 30.f;
 	float x = 8.f;

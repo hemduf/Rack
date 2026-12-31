@@ -27,6 +27,12 @@ struct Info {
 	math::Vec nodalPos = math::Vec(0.f, 0.f);
 	int widthUnits = 8;
 	int heightUnits = 4;
+
+	// Optional scripted custom panel (collapsed group proxy in the Rack view)
+	std::string panelName;
+	std::string panelSource;
+	int panelHp = 8;
+	std::map<std::string, double> panelValues;
 };
 
 
