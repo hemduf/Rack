@@ -134,6 +134,16 @@ struct ParamChange : ModuleAction {
 };
 
 
+struct CableAutoPort {
+	int64_t id = 0;
+	int64_t subpatchId = 0;
+	int64_t moduleId = 0;
+	int portId = 0;
+	bool isInput = true;
+	std::string name;
+};
+
+
 struct CableAdd : Action {
 	int64_t cableId = -1;
 	int64_t inputModuleId = -1;
@@ -141,6 +151,8 @@ struct CableAdd : Action {
 	int64_t outputModuleId = -1;
 	int outputId = -1;
 	NVGcolor color = color::BLACK_TRANSPARENT;
+	/** Subpatch boundary virtual ports auto-created with this cable. */
+	std::vector<CableAutoPort> autoPorts;
 	void setCable(app::CableWidget* cw);
 	bool isCable(app::CableWidget* cw) const;
 	void undo() override;

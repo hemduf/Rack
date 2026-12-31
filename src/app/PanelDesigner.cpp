@@ -4,6 +4,14 @@
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/PanelDesign.hpp>
+#include <app/PanelAssets.hpp>
+#include <app/RackWidget.hpp>
+#include <app/ModuleWidget.hpp>
+#include <engine/Module.hpp>
+#include <engine/ParamQuantity.hpp>
+#include <helpers.hpp>
+#include <ui/MenuSeparator.hpp>
+#include <osdialog.h>
 #include <app/Subpatch.hpp>
 #include <app/Theme.hpp>
 #include <context.hpp>
@@ -140,6 +148,138 @@ static NVGcolor alpha(NVGcolor c, float a) {
 }
 
 
+// Local Figma-like dark chrome palette: neutral greys, blue accent, white text.
+// Independent from the Rack theme so the editor keeps its Figma look everywhere.
+namespace figma {
+static const NVGcolor canvas = nvgRGB(0x1e, 0x1e, 0x1e);
+static const NVGcolor panel = nvgRGB(0x2c, 0x2c, 0x2c);
+static const NVGcolor panelAlt = nvgRGB(0x25, 0x25, 0x25);
+static const NVGcolor field = nvgRGB(0x38, 0x38, 0x38);
+static const NVGcolor fieldHover = nvgRGB(0x47, 0x47, 0x47);
+static const NVGcolor border = nvgRGB(0x44, 0x44, 0x44);
+static const NVGcolor separator = nvgRGB(0x3a, 0x3a, 0x3a);
+static const NVGcolor text = nvgRGB(0xff, 0xff, 0xff);
+static const NVGcolor secondary = nvgRGB(0xb3, 0xb3, 0xb3);
+static const NVGcolor muted = nvgRGB(0x80, 0x80, 0x80);
+static const NVGcolor accent = nvgRGB(0x0d, 0x99, 0xff);
+static const NVGcolor accentHover = nvgRGB(0x0c, 0x87, 0xe0);
+static const NVGcolor accentText = nvgRGB(0xff, 0xff, 0xff);
+static const NVGcolor danger = nvgRGB(0xf2, 0x48, 0x22);
+static const NVGcolor warning = nvgRGB(0xff, 0xcd, 0x29);
+} // namespace figma
+
+
+// Small vector glyphs used by the floating component toolbar.
+static void drawKindGlyph(NVGcontext* vg, const std::string& kind, math::Vec c, float s, NVGcolor color) {
+	nvgSave(vg);
+	nvgStrokeColor(vg, color);
+	nvgFillColor(vg, color);
+	nvgStrokeWidth(vg, 1.4f);
+	nvgLineCap(vg, NVG_ROUND);
+	if (kind == "knob") {
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x, c.y, s * 0.42f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x, c.y);
+		nvgLineTo(vg, c.x, c.y - s * 0.32f);
+		nvgStroke(vg);
+	}
+	else if (kind == "slider") {
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x, c.y - s * 0.45f);
+		nvgLineTo(vg, c.x, c.y + s * 0.45f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.26f, c.y - s * 0.12f, s * 0.52f, s * 0.24f, 2.f);
+		nvgFill(vg);
+	}
+	else if (kind == "button") {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.42f, c.y - s * 0.24f, s * 0.84f, s * 0.48f, 2.5f);
+		nvgStroke(vg);
+	}
+	else if (kind == "toggle") {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.44f, c.y - s * 0.22f, s * 0.88f, s * 0.44f, s * 0.22f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x + s * 0.2f, c.y, s * 0.12f);
+		nvgFill(vg);
+	}
+	else if (kind == "label") {
+		ensureFonts(vg);
+		int font = fontHandle(2);
+		if (font >= 0) {
+			nvgFontFaceId(vg, font);
+			nvgFontSize(vg, s * 1.05f);
+			nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			nvgText(vg, c.x, c.y + 0.5f, "T", NULL);
+		}
+	}
+	else if (kind == "led") {
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x, c.y, s * 0.3f);
+		nvgFill(vg);
+	}
+	else if (kind == "meter") {
+		for (int i = 0; i < 3; i++) {
+			float h = s * (0.28f + 0.14f * i);
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, c.x - s * 0.36f + i * s * 0.28f, c.y + s * 0.38f - h, s * 0.16f, h, 1.f);
+			nvgFill(vg);
+		}
+	}
+	else if (kind == "display") {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.42f, c.y - s * 0.28f, s * 0.84f, s * 0.56f, 2.f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.24f, c.y);
+		nvgLineTo(vg, c.x + s * 0.24f, c.y);
+		nvgStroke(vg);
+	}
+	else if (kind == "custom") {
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.14f, c.y - s * 0.3f);
+		nvgLineTo(vg, c.x - s * 0.38f, c.y);
+		nvgLineTo(vg, c.x - s * 0.14f, c.y + s * 0.3f);
+		nvgMoveTo(vg, c.x + s * 0.14f, c.y - s * 0.3f);
+		nvgLineTo(vg, c.x + s * 0.38f, c.y);
+		nvgLineTo(vg, c.x + s * 0.14f, c.y + s * 0.3f);
+		nvgStroke(vg);
+	}
+	else if (kind == "image") {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, c.x - s * 0.42f, c.y - s * 0.36f, s * 0.84f, s * 0.72f, 2.f);
+		nvgStroke(vg);
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x - s * 0.16f, c.y - s * 0.12f, s * 0.09f);
+		nvgFill(vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, c.x - s * 0.32f, c.y + s * 0.26f);
+		nvgLineTo(vg, c.x - s * 0.04f, c.y - s * 0.02f);
+		nvgLineTo(vg, c.x + s * 0.14f, c.y + s * 0.14f);
+		nvgLineTo(vg, c.x + s * 0.26f, c.y + s * 0.04f);
+		nvgLineTo(vg, c.x + s * 0.36f, c.y + s * 0.24f);
+		nvgStroke(vg);
+	}
+	else if (kind == "filmstrip") {
+		for (int i = 0; i < 3; i++) {
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, c.x - s * 0.44f + i * s * 0.16f, c.y - s * 0.34f, s * 0.3f, s * 0.68f, 1.5f);
+			nvgStroke(vg);
+		}
+	}
+	else {
+		nvgBeginPath(vg);
+		nvgCircle(vg, c.x, c.y, s * 0.3f);
+		nvgStroke(vg);
+	}
+	nvgRestore(vg);
+}
+
+
 static void drawRoundRect(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcolor fill,
                           NVGcolor stroke = nvgRGBA(0, 0, 0, 0), float strokeW = 1.f) {
 	if (w <= 0.f || h <= 0.f)
@@ -225,6 +365,61 @@ struct DesignField : ui::TextField {
 		cursor = selection = (int) text.size();
 	}
 
+	void draw(const DrawArgs& args) override {
+		NVGcontext* vg = args.vg;
+		bool focused = APP && APP->event && APP->event->selectedWidget == this;
+		bool hovered = APP && APP->event && APP->event->hoveredWidget == this;
+		NVGcolor bg = hovered ? figma::fieldHover : figma::field;
+		drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 4.f, bg,
+			focused ? figma::accent : nvgRGBA(0, 0, 0, 0), focused ? 1.f : 0.f);
+		nvgSave(vg);
+		nvgIntersectScissor(vg, 1.5f, 1.f, std::max(1.f, box.size.x - 3.f), std::max(1.f, box.size.y - 2.f));
+		ensureFonts(vg);
+		int font = fontHandle(0);
+		float fs = 11.f;
+		float tx = 7.f;
+		float ty = box.size.y * 0.5f + 0.5f;
+		if (font >= 0) {
+			nvgFontFaceId(vg, font);
+			nvgFontSize(vg, fs);
+			nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			int begin = std::max(0, std::min((int) text.size(), std::min(cursor, selection)));
+			int end = std::max(0, std::min((int) text.size(), std::max(cursor, selection)));
+			float fullW = text.empty() ? 0.f : nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+			float cursorW = text.substr(0, std::max(0, std::min((int) text.size(), cursor))).empty()
+				? 0.f : nvgTextBounds(vg, 0.f, 0.f, text.substr(0, cursor).c_str(), NULL, NULL);
+			float maxW = std::max(1.f, box.size.x - 14.f);
+			float scroll = 0.f;
+			if (focused && cursorW > maxW)
+				scroll = cursorW - maxW;
+			if (scroll > std::max(0.f, fullW - maxW))
+				scroll = std::max(0.f, fullW - maxW);
+			if (begin != end) {
+				float bx = tx + nvgTextBounds(vg, 0.f, 0.f, text.substr(0, begin).c_str(), NULL, NULL) - scroll;
+				float ex = tx + nvgTextBounds(vg, 0.f, 0.f, text.substr(0, end).c_str(), NULL, NULL) - scroll;
+				nvgBeginPath(vg);
+				nvgRect(vg, bx, 4.f, ex - bx, box.size.y - 8.f);
+				nvgFillColor(vg, alpha(figma::accent, 0.4f));
+				nvgFill(vg);
+			}
+			if (!text.empty()) {
+				nvgFillColor(vg, figma::text);
+				nvgText(vg, tx - scroll, ty, text.c_str(), NULL);
+			}
+			else if (!placeholder.empty()) {
+				nvgFillColor(vg, figma::muted);
+				nvgText(vg, tx, ty, placeholder.c_str(), NULL);
+			}
+			if (focused) {
+				nvgBeginPath(vg);
+				nvgRect(vg, tx + cursorW - scroll, 4.f, 1.2f, box.size.y - 8.f);
+				nvgFillColor(vg, figma::accent);
+				nvgFill(vg);
+			}
+		}
+		nvgRestore(vg);
+	}
+
 	void commit() {
 		if (text == committed)
 			return;
@@ -266,6 +461,12 @@ struct UiButton {
 	bool active = false;
 	bool checked = false;
 	int style = 0; // 0 normal, 1 primary, 2 checkbox, 3 danger, 4 tab, 5 icon-only
+	bool inspector = false;
+	std::string swatchColor;
+	std::string dragType; // "component", "macro"
+	std::string dragValue;
+	std::string tooltip;
+	std::string glyph; // custom vector glyph (component kinds)
 };
 
 
@@ -277,14 +478,58 @@ struct UiLabel {
 	int style = 0; // 0 normal, 1 muted, 2 accent, 3 danger, 4 title, 5 warning
 	int align = 0; // 0 left, 1 center, 2 right
 	int weight = 0;
+	bool inspector = false;
 };
 
 
-static const char* kKinds[] = {"knob", "slider", "button", "toggle", "label", "led", "meter", "display", "custom"};
+struct SourceRow {
+	int kind = 0; // 1 patch parameter, 2 layer, 3 macro drop helper
+	math::Rect rect;
+	std::string text;
+	std::string subtext;
+	int64_t moduleId = 0;
+	std::string moduleQuery;
+	std::string moduleName;
+	std::string paramName;
+	std::string paramLabel;
+	std::string layerName;
+	int index = 0;
+};
+
+
+struct ViewCard {
+	math::Rect rect;
+	int index = 0;
+	std::string name;
+};
+
+
+struct DropZone {
+	int kind = 0; // 1 macro row, 2 new macro
+	math::Rect rect;
+	std::string name;
+};
+
+
+struct ModuleOption {
+	struct ParamOption {
+		int index = 0;
+		std::string name;
+		std::string label;
+		std::string display;
+	};
+	int64_t id = 0;
+	std::string fullName;
+	std::string query;
+	std::vector<ParamOption> params;
+};
+
+
+static const char* kKinds[] = {"knob", "slider", "button", "toggle", "label", "led", "meter", "display", "custom", "image", "filmstrip"};
 static const char* kKindKeys[] = {
 	"Designer.kind.knob", "Designer.kind.slider", "Designer.kind.button", "Designer.kind.toggle",
 	"Designer.kind.label", "Designer.kind.led", "Designer.kind.meter", "Designer.kind.display",
-	"Designer.kind.custom"
+	"Designer.kind.custom", "Designer.kind.image", "Designer.kind.filmstrip"
 };
 
 
@@ -309,6 +554,32 @@ struct DesignerWidget : widget::OpaqueWidget {
 	std::string selectedComp;
 	int selectedMacro = -1;
 	int inspectorTab = 0; // 0 Component, 1 Macros, 2 Views
+	int leftTab = 0; // 0 Components, 1 Patch, 2 Layers
+	bool overviewMode = false;
+	float inspectorScroll = 0.f;
+	bool cullingInspector = false;
+	float cullTop = 0.f, cullBottom = 0.f;
+	float inspectorContentMaxY = 0.f;
+	int patchScroll = 0;
+	int viewStripScroll = 0;
+
+	// Drag source state (palette / patch parameters / macros / views / layers)
+	int sourceDragKind = 0; // 1 component type, 2 patch param, 3 macro, 4 view, 5 layer
+	bool sourceDragCandidate = false;
+	bool sourceDragActive = false;
+	math::Vec sourceDragStart;
+	math::Vec sourceDragPos;
+	std::string srcCompKind;
+	int64_t srcModuleId = 0;
+	std::string srcModuleQuery;
+	std::string srcParamName;
+	std::string srcParamLabel;
+	std::string srcMacroName;
+	std::string srcViewName;
+	std::string srcLayerName;
+	int srcIndex = -1;
+	int pressedSourceRow = -1;
+	int pressedViewCardIndex = -1;
 
 	bool dragging = false;
 	bool dragChanged = false;
@@ -325,10 +596,17 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	// layout cached by rebuildUi
 	float lastBoxW = 0.f, lastBoxH = 0.f;
-	float topH = 44.f, paletteW = 150.f, inspectorW = 310.f, hintH = 22.f;
+	float topH = 40.f, paletteW = 248.f, inspectorW = 272.f, hintH = 22.f;
 	math::Rect paletteRect;
 	math::Rect inspectorRect;
 	math::Rect viewportRect;
+	math::Rect viewsRect;
+	// floating component toolbar (draggable by its grip/background)
+	math::Rect toolbarRect;
+	float toolbarDx = 0.f, toolbarDy = 0.f;
+	bool toolbarDragging = false;
+	math::Vec toolbarDragStart;
+	float toolbarDragDx0 = 0.f, toolbarDragDy0 = 0.f;
 	// mapping computed in draw
 	double targetW = 1024.0, targetH = 720.0;
 	double ds = 1.0, dox = 0.0, doy = 0.0, designW = 1024.0, designH = 720.0;
@@ -337,6 +615,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 	std::vector<DesignField*> fields;
 	std::vector<UiButton> buttons;
 	std::vector<UiLabel> labels;
+	std::vector<SourceRow> sourceRows;
+	std::vector<ViewCard> viewCards;
+	std::vector<ViewCard> overviewCards;
+	std::vector<DropZone> dropZones;
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -443,6 +725,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 		removeFields();
 		buttons.clear();
 		labels.clear();
+		sourceRows.clear();
+		viewCards.clear();
+		overviewCards.clear();
+		dropZones.clear();
 	}
 
 	void loadFromStored() {
@@ -461,6 +747,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 		selectedComp.clear();
 		selectedMacro = -1;
 		dragging = false;
+		dragChanged = false;
+		sourceDragCandidate = false;
+		sourceDragActive = false;
+		sourceDragKind = 0;
+		pressedButton = -1;
+		pressedSourceRow = -1;
+		pressedViewCardIndex = -1;
 		if (!info->panelDesign.empty()) {
 			json_error_t jerr;
 			json_t* parsed = json_loads(info->panelDesign.c_str(), 0, &jerr);
@@ -675,11 +968,32 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	// ---- UI building ----
+	bool cullInspectorRect(float y, float h, bool strict) const {
+		if (!cullingInspector)
+			return false;
+		if (strict)
+			return y < cullTop - 0.5f || y + h > cullBottom + 0.5f;
+		return y + h <= cullTop || y >= cullBottom;
+	}
+
 	void addButton(UiButton b) {
+		if (cullInspectorRect(b.rect.pos.y, b.rect.size.y, false))
+			return;
+		if (cullingInspector) {
+			b.inspector = true;
+			inspectorContentMaxY = std::max(inspectorContentMaxY, b.rect.pos.y + b.rect.size.y);
+		}
 		buttons.push_back(std::move(b));
 	}
 
 	void addLabel(const std::string& text, float x, float y, float size = 10.f, int style = 0, int align = 0, int weight = 0) {
+		if (cullingInspector) {
+			float top = y - size * 0.7f;
+			float bottom = y + size * 0.7f;
+			if (bottom <= cullTop || top >= cullBottom)
+				return;
+			inspectorContentMaxY = std::max(inspectorContentMaxY, bottom);
+		}
 		UiLabel l;
 		l.text = text;
 		l.x = x;
@@ -688,11 +1002,17 @@ struct DesignerWidget : widget::OpaqueWidget {
 		l.style = style;
 		l.align = align;
 		l.weight = weight;
+		l.inspector = cullingInspector;
 		labels.push_back(std::move(l));
 	}
 
 	DesignField* addFieldAt(math::Rect r, const std::string& value, const std::string& placeholder,
 	                        std::function<void(const std::string&)> commit) {
+		if (cullInspectorRect(r.pos.y, r.size.y, true))
+			return NULL;
+		if (cullingInspector) {
+			inspectorContentMaxY = std::max(inspectorContentMaxY, r.pos.y + r.size.y);
+		}
 		DesignField* f = new DesignField;
 		f->box.pos = r.pos;
 		f->box.size = r.size;
@@ -719,100 +1039,56 @@ struct DesignerWidget : widget::OpaqueWidget {
 		addLabel(tr("Designer.bindings"), x, y + 10.f, 9.5f, 1, 0, 1);
 		if (allowAdd) {
 			UiButton add;
-			float bw = std::max(60.f, measureText(APP->window->vg, tr("Designer.addBinding"), 9.f, 1) + 18.f);
+			float bw = std::max(70.f, measureText(APP->window->vg, tr("Designer.addBinding"), 9.f, 1) + 18.f);
 			add.rect = math::Rect(x + totalW - bw, y, bw, 20.f);
 			add.text = tr("Designer.addBinding");
 			add.style = 1;
 			add.onClick = [this, target, owner]() {
-				json_t* args = json_object();
-				json_object_set_new(args, "target", json_string(target.c_str()));
-				json_object_set_new(args, "name", json_string(owner.c_str()));
-				json_object_set_new(args, "module", json_string(""));
-				json_object_set_new(args, "param", json_string(""));
-				json_object_set_new(args, "min", json_real(0.0));
-				json_object_set_new(args, "max", json_real(1.0));
-				runOp("addBinding", args, NULL, true);
-				json_decref(args);
+				openParamPicker(target, owner, -1, true);
 			};
 			addButton(std::move(add));
 		}
-		y += 24.f;
+		y += 25.f;
 		json_t* bindings = ownerJ ? json_object_get(ownerJ, "bindings") : NULL;
 		if (!bindings || !json_is_array(bindings))
 			return;
-		float gap = 3.f;
-		float modW = 80.f, parW = 80.f, minW = 42.f, maxW = 42.f, delW = 20.f;
-		float total = modW + gap + parW + gap + minW + gap + maxW + gap + delW;
-		if (total > totalW) {
-			float scale = totalW / total;
-			modW *= scale;
-			parW *= scale;
-			minW *= scale;
-			maxW *= scale;
-			delW *= scale;
-			gap *= scale;
-		}
 		size_t i;
 		json_t* b;
 		json_array_foreach(bindings, i, b) {
-			if (y > box.size.y - 50.f)
-				break;
-			float bx = x;
+			if (!json_is_object(b))
+				continue;
 			int index = (int) i;
 			std::string targetCopy = target;
 			std::string ownerCopy = owner;
-			addFieldAt(math::Rect(bx, y, modW, 22.f), getStr(b, "module"), tr("Designer.module"),
-			           [this, targetCopy, ownerCopy, index](const std::string& text) {
-				           if (!design) return;
-				           json_t* args = json_object();
-				           json_object_set_new(args, "target", json_string(targetCopy.c_str()));
-				           json_object_set_new(args, "name", json_string(ownerCopy.c_str()));
-				           json_object_set_new(args, "index", json_integer(index));
-				           json_object_set_new(args, "module", json_string(text.c_str()));
-				           runOp("updateBinding", args);
-				           json_decref(args);
-			           });
+			float gap = 3.f;
+			float delW = 22.f;
+			float avail = std::max(120.f, totalW - delW - gap * 3.f);
+			float modW = avail * 0.30f;
+			float parW = avail * 0.42f;
+			float rangeW = avail * 0.28f;
+			float bx = x;
+			UiButton modBtn;
+			modBtn.rect = math::Rect(bx, y, modW, 22.f);
+			std::string modText = bindingModuleText(b);
+			modBtn.text = modText.empty() ? tr("Designer.pickModule") : modText;
+			modBtn.onClick = [this, targetCopy, ownerCopy, index]() { openParamPicker(targetCopy, ownerCopy, index, false); };
+			addButton(std::move(modBtn));
 			bx += modW + gap;
-			addFieldAt(math::Rect(bx, y, parW, 22.f), getStr(b, "param"), tr("Designer.param"),
-			           [this, targetCopy, ownerCopy, index](const std::string& text) {
-				           if (!design) return;
-				           json_t* args = json_object();
-				           json_object_set_new(args, "target", json_string(targetCopy.c_str()));
-				           json_object_set_new(args, "name", json_string(ownerCopy.c_str()));
-				           json_object_set_new(args, "index", json_integer(index));
-				           json_object_set_new(args, "param", json_string(text.c_str()));
-				           runOp("updateBinding", args);
-				           json_decref(args);
-			           });
+			UiButton parBtn;
+			parBtn.rect = math::Rect(bx, y, parW, 22.f);
+			std::string parText = bindingParamText(b);
+			parBtn.text = parText.empty() ? tr("Designer.pickParam") : parText;
+			parBtn.onClick = [this, targetCopy, ownerCopy, index]() { openParamPicker(targetCopy, ownerCopy, index, false); };
+			addButton(std::move(parBtn));
 			bx += parW + gap;
-			addFieldAt(math::Rect(bx, y, minW, 22.f), fmtNum(getNum(b, "min", 0.0)), tr("Designer.min"),
-			           [this, targetCopy, ownerCopy, index](const std::string& text) {
-				           bool ok = false;
-				           double v = parseNum(text, &ok);
-				           if (!ok) { lastError = tr("Designer.invalidNumber"); lastErrorSource = "field"; pendingRebuild = true; return; }
-				           json_t* args = json_object();
-				           json_object_set_new(args, "target", json_string(targetCopy.c_str()));
-				           json_object_set_new(args, "name", json_string(ownerCopy.c_str()));
-				           json_object_set_new(args, "index", json_integer(index));
-				           json_object_set_new(args, "min", json_real(v));
-				           runOp("updateBinding", args);
-				           json_decref(args);
-			           });
-			bx += minW + gap;
-			addFieldAt(math::Rect(bx, y, maxW, 22.f), fmtNum(getNum(b, "max", 1.0)), tr("Designer.max"),
-			           [this, targetCopy, ownerCopy, index](const std::string& text) {
-				           bool ok = false;
-				           double v = parseNum(text, &ok);
-				           if (!ok) { lastError = tr("Designer.invalidNumber"); lastErrorSource = "field"; pendingRebuild = true; return; }
-				           json_t* args = json_object();
-				           json_object_set_new(args, "target", json_string(targetCopy.c_str()));
-				           json_object_set_new(args, "name", json_string(ownerCopy.c_str()));
-				           json_object_set_new(args, "index", json_integer(index));
-				           json_object_set_new(args, "max", json_real(v));
-				           runOp("updateBinding", args);
-				           json_decref(args);
-			           });
-			bx += maxW + gap;
+			UiButton rangeBtn;
+			rangeBtn.rect = math::Rect(bx, y, rangeW, 22.f);
+			double mn = getNum(b, "min", 0.0);
+			double mx = getNum(b, "max", 1.0);
+			rangeBtn.text = std::to_string((int) std::lround(mn * 100.0)) + "–" + std::to_string((int) std::lround(mx * 100.0)) + "%";
+			rangeBtn.onClick = [this, targetCopy, ownerCopy, index, mn, mx]() { openRangePicker(targetCopy, ownerCopy, index, mn, mx); };
+			addButton(std::move(rangeBtn));
+			bx += rangeW + gap;
 			UiButton del;
 			del.rect = math::Rect(bx, y, delW, 22.f);
 			del.icon = "x";
@@ -825,10 +1101,1047 @@ struct DesignerWidget : widget::OpaqueWidget {
 				json_object_set_new(args, "index", json_integer(index));
 				runOp("removeBinding", args, NULL, true);
 				json_decref(args);
+				pendingRebuild = true;
 			};
 			addButton(std::move(del));
-			y += 26.f;
+			y += 27.f;
 		}
+		y += 2.f;
+	}
+
+	static std::string sanitizeName(const std::string& raw, const std::string& fallback) {
+		std::string out;
+		for (unsigned char c : raw) {
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+				out.push_back((char) c);
+			else if (c == ' ' || c == '-' || c == '_')
+				out.push_back('_');
+			if (out.size() >= 24)
+				break;
+		}
+		if (out.empty())
+			out = fallback;
+		return out;
+	}
+
+	bool designComponentNameExists(const std::string& name) {
+		if (!design)
+			return false;
+		json_t* views = json_object_get(design, "views");
+		if (!views || !json_is_array(views))
+			return false;
+		size_t vi, ci;
+		json_t* v;
+		json_t* c;
+		json_array_foreach(views, vi, v) {
+			json_t* comps = json_is_object(v) ? json_object_get(v, "components") : NULL;
+			if (!comps || !json_is_array(comps))
+				continue;
+			json_array_foreach(comps, ci, c) {
+				if (json_is_object(c) && getStr(c, "name") == name)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	std::string uniqueComponentName(const std::string& prefix) {
+		std::string base = prefix.empty() ? "comp" : prefix;
+		for (int i = 1; i < 10000; i++) {
+			std::string name = base + std::to_string(i);
+			if (name.size() > 64)
+				name.resize(64);
+			if (!designComponentNameExists(name))
+				return name;
+		}
+		return "comp";
+	}
+
+	bool designNameExists(const char* arrayKey, const std::string& name) {
+		if (!design)
+			return false;
+		json_t* arr = json_object_get(design, arrayKey);
+		if (!arr || !json_is_array(arr))
+			return false;
+		size_t i;
+		json_t* e;
+		json_array_foreach(arr, i, e) {
+			if (json_is_object(e) && getStr(e, "name") == name)
+				return true;
+		}
+		return false;
+	}
+
+	std::string uniqueMacroName() {
+		for (int i = 1; i < 10000; i++) {
+			std::string name = "Macro" + std::to_string(i);
+			if (!designNameExists("macros", name))
+				return name;
+		}
+		return "Macro";
+	}
+
+	std::string uniqueViewName(const std::string& prefix = "Page ") {
+		for (int i = 1; i < 10000; i++) {
+			std::string name = prefix + std::to_string(i);
+			if (!designNameExists("views", name))
+				return name;
+		}
+		return "Page";
+	}
+
+	std::string uniqueAssetId() {
+		for (int i = 1; i < 10000; i++) {
+			std::string id = "asset" + std::to_string(i);
+			bool exists = false;
+			if (design) {
+				json_t* assets = json_object_get(design, "assets");
+				if (assets && json_is_array(assets)) {
+					size_t ai;
+					json_t* a;
+					json_array_foreach(assets, ai, a) {
+						if (json_is_object(a) && getStr(a, "id") == id) {
+							exists = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!exists)
+				return id;
+		}
+		return "asset";
+	}
+
+	std::vector<ModuleOption> collectModuleOptions() const {
+		std::vector<ModuleOption> out;
+		if (!APP || !APP->scene || !APP->scene->rack)
+			return out;
+		std::set<int64_t> scope;
+		if (!presentation) {
+			std::vector<int64_t> ids = subpatch::subtreeModules(subpatch::get(), subpatchId);
+			scope.insert(ids.begin(), ids.end());
+		}
+		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
+			if (!mw || !mw->module)
+				continue;
+			engine::Module* m = mw->module;
+			if (!presentation && !scope.count(m->id))
+				continue;
+			ModuleOption mo;
+			mo.id = m->id;
+			mo.fullName = m->model ? m->model->getFullName() : ("Module " + std::to_string((long long) m->id));
+			mo.query = mo.fullName;
+			for (int pi = 0; pi < (int) m->paramQuantities.size(); pi++) {
+				engine::ParamQuantity* pq = m->paramQuantities[pi];
+				if (!pq)
+					continue;
+				ModuleOption::ParamOption po;
+				po.index = pi;
+				po.name = pq->name.empty() ? ("param" + std::to_string(pi)) : pq->name;
+				std::string pl = pq->getLabel();
+				po.label = pl.empty() ? po.name : pl;
+				std::string disp = pq->getDisplayValueString();
+				std::string unit = pq->getUnit();
+				if (!unit.empty() && disp.find(unit) == std::string::npos)
+					disp += unit;
+				po.display = disp;
+				mo.params.push_back(po);
+			}
+			out.push_back(std::move(mo));
+		}
+		return out;
+	}
+
+	engine::Module* findModuleForBinding(json_t* b) const {
+		if (!b || !APP || !APP->engine)
+			return NULL;
+		int64_t id = (int64_t) getNum(b, "moduleId", 0.0);
+		if (id > 0)
+			return APP->engine->getModule(id);
+		std::string q = getStr(b, "module");
+		if (q.empty())
+			return NULL;
+		std::string ql = string::lowercase(q);
+		std::vector<ModuleOption> mods = collectModuleOptions();
+		for (const ModuleOption& mo : mods) {
+			if (string::lowercase(mo.fullName) == ql || mo.query == q)
+				return APP->engine->getModule(mo.id);
+		}
+		return NULL;
+	}
+
+	engine::ParamQuantity* findParamForBinding(engine::Module* m, const std::string& param) const {
+		if (!m)
+			return NULL;
+		std::string pl = string::lowercase(param);
+		for (int i = 0; i < (int) m->paramQuantities.size(); i++) {
+			engine::ParamQuantity* pq = m->paramQuantities[i];
+			if (!pq)
+				continue;
+			if (string::lowercase(pq->name) == pl || string::lowercase(pq->getLabel()) == pl)
+				return pq;
+		}
+		return NULL;
+	}
+
+	std::string bindingModuleText(json_t* b) const {
+		engine::Module* m = findModuleForBinding(b);
+		if (m && m->model) {
+			std::string name = m->model->name.empty() ? m->model->getFullName() : m->model->name;
+			return name;
+		}
+		return getStr(b, "module");
+	}
+
+	std::string bindingParamText(json_t* b) const {
+		engine::Module* m = findModuleForBinding(b);
+		std::string p = getStr(b, "param");
+		if (m) {
+			if (engine::ParamQuantity* pq = findParamForBinding(m, p)) {
+				std::string label = pq->getLabel();
+				if (label.empty()) label = pq->name;
+				return label;
+			}
+		}
+		return p;
+	}
+
+	double gridSnap(double v, int mods = 0) const {
+		double g = std::max(2, settings::designerGridSize);
+		int m = mods;
+		if (!mods && APP && APP->window)
+			m = APP->window->getMods();
+		bool freeMove = (m & GLFW_MOD_ALT) != 0;
+		if (settings::designerSnapGrid && !freeMove)
+			return std::round(v / g) * g;
+		return std::round(v);
+	}
+
+	bool runBatch(const std::vector<std::pair<std::string, json_t*>>& ops) {
+		if (!design)
+			return false;
+		json_t* backup = json_deep_copy(design);
+		std::string err;
+		bool ok = true;
+		int hpFallback = presentation ? 12 : (targetInfo() ? targetInfo()->panelHp : 12);
+		for (const auto& op : ops) {
+			json_t* res = NULL;
+			if (!paneldesign::applyOperation(design, presentation, hpFallback, op.first, op.second, &res, &err)) {
+				ok = false;
+				if (res)
+					json_decref(res);
+				break;
+			}
+			if (res)
+				json_decref(res);
+		}
+		for (const auto& op : ops) {
+			if (op.second)
+				json_decref(op.second);
+		}
+		if (!ok) {
+			if (backup) {
+				json_object_clear(design);
+				const char* key;
+				json_t* value;
+				json_object_foreach(backup, key, value)
+					json_object_set(design, key, value);
+				json_decref(backup);
+			}
+			lastError = err.empty() ? "Invalid design operation" : err;
+			lastErrorSource = "design.op";
+			pendingRebuild = true;
+			return false;
+		}
+		if (backup)
+			json_decref(backup);
+		applyLocalDesign(true);
+		return true;
+	}
+
+	void openParamPicker(const std::string& target, const std::string& ownerName, int index, bool addNew) {
+		std::vector<ModuleOption> mods = collectModuleOptions();
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.pickParam")));
+		if (mods.empty()) {
+			menu->addChild(createMenuItem(tr("Designer.noModules"), "", []() {}, true));
+			return;
+		}
+		for (const ModuleOption& mo : mods) {
+			menu->addChild(createSubmenuItem(mo.fullName, "", [this, mo, target, ownerName, index, addNew](ui::Menu* sub) {
+				if (mo.params.empty()) {
+					sub->addChild(createMenuItem(tr("Designer.noParams"), "", []() {}, true));
+					return;
+				}
+				for (const ModuleOption::ParamOption& po : mo.params) {
+					sub->addChild(createMenuItem(po.label + "  [" + po.name + "]", po.display,
+						[this, target, ownerName, index, addNew, mo, po]() {
+							json_t* args = json_object();
+							json_object_set_new(args, "target", json_string(target.c_str()));
+							json_object_set_new(args, "name", json_string(ownerName.c_str()));
+							if (addNew) {
+								json_object_set_new(args, "module", json_string(mo.query.c_str()));
+								json_object_set_new(args, "moduleId", json_integer(mo.id));
+								json_object_set_new(args, "param", json_string(po.name.c_str()));
+								json_object_set_new(args, "min", json_real(0.0));
+								json_object_set_new(args, "max", json_real(1.0));
+								runOp("addBinding", args);
+							}
+							else {
+								json_object_set_new(args, "index", json_integer(index));
+								json_object_set_new(args, "module", json_string(mo.query.c_str()));
+								json_object_set_new(args, "moduleId", json_integer(mo.id));
+								json_object_set_new(args, "param", json_string(po.name.c_str()));
+								runOp("updateBinding", args);
+							}
+							json_decref(args);
+							pendingRebuild = true;
+						}));
+				}
+			}));
+		}
+	}
+
+	void openMacroPicker(const std::string& compName) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.macro")));
+		menu->addChild(createMenuItem(tr("Designer.none"), "", [this, compName]() {
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(compName.c_str()));
+			json_object_set_new(args, "macro", json_string(""));
+			runOp("updateComponent", args);
+			json_decref(args);
+			pendingRebuild = true;
+		}));
+		json_t* macros = design ? json_object_get(design, "macros") : NULL;
+		json_t* selComp = selectedCompJson();
+		std::string currentMacro = selComp ? getStr(selComp, "macro") : "";
+		if (macros && json_is_array(macros)) {
+			size_t i;
+			json_t* m;
+			json_array_foreach(macros, i, m) {
+				if (!json_is_object(m))
+					continue;
+				std::string name = getStr(m, "name");
+				if (name.empty())
+					continue;
+				bool selected = currentMacro == name;
+				menu->addChild(createMenuItem((selected ? "✓ " : "   ") + name, "", [this, compName, name]() {
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(compName.c_str()));
+					json_object_set_new(args, "macro", json_string(name.c_str()));
+					runOp("updateComponent", args);
+					json_decref(args);
+					pendingRebuild = true;
+				}));
+			}
+		}
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(tr("Designer.newMacro") + "…", "", [this, compName]() {
+			std::string newName = uniqueMacroName();
+			json_t* addArgs = json_object();
+			json_object_set_new(addArgs, "name", json_string(newName.c_str()));
+			json_object_set_new(addArgs, "value", json_real(0.5));
+			json_t* updArgs = json_object();
+			json_object_set_new(updArgs, "name", json_string(compName.c_str()));
+			json_object_set_new(updArgs, "macro", json_string(newName.c_str()));
+			runBatch({{"addMacro", addArgs}, {"updateComponent", updArgs}});
+			pendingRebuild = true;
+		}));
+	}
+
+	void openViewTargetPicker(const std::string& compName) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.viewTarget")));
+		menu->addChild(createMenuItem(tr("Designer.none"), "", [this, compName]() {
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(compName.c_str()));
+			json_object_set_new(args, "viewTarget", json_string(""));
+			runOp("updateComponent", args);
+			json_decref(args);
+			pendingRebuild = true;
+		}));
+		json_t* views = design ? json_object_get(design, "views") : NULL;
+		json_t* selComp = selectedCompJson();
+		std::string current = selComp ? getStr(selComp, "viewTarget") : "";
+		if (views && json_is_array(views)) {
+			size_t i;
+			json_t* v;
+			json_array_foreach(views, i, v) {
+				if (!json_is_object(v))
+					continue;
+				std::string name = getStr(v, "name");
+				if (name.empty())
+					continue;
+				bool selected = current == name;
+				menu->addChild(createMenuItem((selected ? "✓ " : "   ") + name, "", [this, compName, name]() {
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(compName.c_str()));
+					json_object_set_new(args, "viewTarget", json_string(name.c_str()));
+					runOp("updateComponent", args);
+					json_decref(args);
+					pendingRebuild = true;
+				}));
+			}
+		}
+	}
+
+	void openColorPicker(bool panelMeta, const std::string& key, const std::string& compName) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.color")));
+		struct Swatch { const char* name; const char* hex; };
+		static const Swatch swatches[] = {
+			{"Accent", "#4f8cff"}, {"Blue", "#3b82f6"}, {"Cyan", "#22d3ee"}, {"Green", "#22c55e"},
+			{"Yellow", "#eab308"}, {"Orange", "#f97316"}, {"Red", "#ef4444"}, {"Pink", "#ec4899"},
+			{"Purple", "#a855f7"}, {"White", "#ffffff"}, {"Gray", "#9ca3af"}, {"Dark", "#1b1e26"},
+			{"Black", "#000000"},
+		};
+		menu->addChild(createMenuItem(tr("Designer.default"), "", [this, panelMeta, key, compName]() {
+			json_t* args = json_object();
+			if (panelMeta) {
+				json_object_set_new(args, key.c_str(), json_string(""));
+				runOp("update", args);
+			}
+			else {
+				json_object_set_new(args, "name", json_string(compName.c_str()));
+				json_object_set_new(args, key.c_str(), json_string(""));
+				runOp("updateComponent", args);
+			}
+			json_decref(args);
+			pendingRebuild = true;
+		}));
+		for (const Swatch& sw : swatches) {
+			std::string label = std::string(sw.name) + "  " + sw.hex;
+			std::string hex = sw.hex;
+			menu->addChild(createMenuItem(label, "", [this, panelMeta, key, compName, hex]() {
+				json_t* args = json_object();
+				if (panelMeta) {
+					json_object_set_new(args, key.c_str(), json_string(hex.c_str()));
+					runOp("update", args);
+				}
+				else {
+					json_object_set_new(args, "name", json_string(compName.c_str()));
+					json_object_set_new(args, key.c_str(), json_string(hex.c_str()));
+					runOp("updateComponent", args);
+				}
+				json_decref(args);
+				pendingRebuild = true;
+			}));
+		}
+	}
+
+	void openRangePicker(const std::string& target, const std::string& ownerName, int index, double minV, double maxV) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.range")));
+		struct Preset { const char* key; double mn, mx; };
+		Preset presets[] = {{"0–100%", 0.0, 1.0}, {"0–50%", 0.0, 0.5}, {"50–100%", 0.5, 1.0}, {"0–75%", 0.0, 0.75}, {"25–100%", 0.25, 1.0}};
+		for (const Preset& p : presets) {
+			bool active = std::fabs(minV - p.mn) < 0.001 && std::fabs(maxV - p.mx) < 0.001;
+			menu->addChild(createMenuItem((active ? "✓ " : "   ") + std::string(p.key), "", [this, target, ownerName, index, p]() {
+				json_t* args = json_object();
+				json_object_set_new(args, "target", json_string(target.c_str()));
+				json_object_set_new(args, "name", json_string(ownerName.c_str()));
+				json_object_set_new(args, "index", json_integer(index));
+				json_object_set_new(args, "min", json_real(p.mn));
+				json_object_set_new(args, "max", json_real(p.mx));
+				runOp("updateBinding", args);
+				json_decref(args);
+				pendingRebuild = true;
+			}));
+		}
+		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuItem(tr("Designer.invertRange"), "", [this, target, ownerName, index, minV, maxV]() {
+			json_t* args = json_object();
+			json_object_set_new(args, "target", json_string(target.c_str()));
+			json_object_set_new(args, "name", json_string(ownerName.c_str()));
+			json_object_set_new(args, "index", json_integer(index));
+			json_object_set_new(args, "min", json_real(maxV));
+			json_object_set_new(args, "max", json_real(minV));
+			runOp("updateBinding", args);
+			json_decref(args);
+			pendingRebuild = true;
+		}));
+	}
+
+	void openChoicePicker(const char* labelKey, const std::vector<std::pair<std::string, std::string>>& choices,
+	                      const std::string& current, std::function<void(const std::string&)> onPick) {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr(labelKey)));
+		for (const auto& ch : choices) {
+			bool active = ch.second == current;
+			menu->addChild(createMenuItem((active ? "✓ " : "   ") + ch.first, "", [onPick, ch]() {
+				onPick(ch.second);
+			}));
+		}
+	}
+
+	void openFitPicker(const std::string& compName, const std::string& current) {
+		openChoicePicker("Designer.fit", {{"Stretch", "stretch"}, {"Contain", "contain"}, {"Cover", "cover"}}, current,
+			[this, compName](const std::string& value) {
+				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(compName.c_str()));
+				json_object_set_new(args, "fit", json_string(value.c_str()));
+				runOp("updateComponent", args);
+				json_decref(args);
+				pendingRebuild = true;
+			});
+	}
+
+	void openBehaviorPicker(const std::string& compName, const std::string& current) {
+		openChoicePicker("Designer.behavior",
+			{{"Static", "static"}, {"Knob", "knob"}, {"Slider", "slider"}, {"Toggle", "toggle"}, {"Button", "button"}},
+			current, [this, compName](const std::string& value) {
+				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(compName.c_str()));
+				json_object_set_new(args, "behavior", json_string(value.c_str()));
+				runOp("updateComponent", args);
+				json_decref(args);
+				pendingRebuild = true;
+			});
+	}
+
+	void openAssetPicker(const std::string& compName) {
+		std::vector<std::pair<std::string, std::string>> choices;
+		if (design) {
+			json_t* assets = json_object_get(design, "assets");
+			if (assets && json_is_array(assets)) {
+				size_t i;
+				json_t* a;
+				json_array_foreach(assets, i, a) {
+					if (!json_is_object(a))
+						continue;
+					std::string id = getStr(a, "id");
+					std::string name = getStr(a, "name", id);
+					if (!id.empty())
+						choices.push_back({name + " (" + id + ")", id});
+				}
+			}
+		}
+		if (choices.empty())
+			choices.push_back({"(aucune image)", ""});
+		openChoicePicker("Designer.asset", choices, "", [this, compName](const std::string& id) {
+			if (id.empty())
+				return;
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(compName.c_str()));
+			json_object_set_new(args, "asset", json_string(id.c_str()));
+			runOp("updateComponent", args);
+			json_decref(args);
+			pendingRebuild = true;
+		});
+	}
+
+	void openMoveViewPicker(const std::string& compName) {
+		std::vector<std::pair<std::string, std::string>> choices;
+		if (design) {
+			json_t* views = json_object_get(design, "views");
+			if (views && json_is_array(views)) {
+				size_t i;
+				json_t* v;
+				json_array_foreach(views, i, v) {
+					if (json_is_object(v))
+						choices.push_back({getStr(v, "name"), getStr(v, "name")});
+				}
+			}
+		}
+		openChoicePicker("Designer.moveToView", choices, "", [this, compName](const std::string& viewName) {
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(compName.c_str()));
+			json_object_set_new(args, "view", json_string(viewName.c_str()));
+			runOp("moveComponent", args);
+			json_decref(args);
+			pendingRebuild = true;
+		});
+	}
+
+	void openGridSizeMenu() {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(tr("Designer.gridSize")));
+		int sizes[] = {4, 8, 10, 16, 32};
+		for (int size : sizes) {
+			bool active = settings::designerGridSize == size;
+			menu->addChild(createMenuItem((active ? "✓ " : "   ") + std::to_string(size) + " px", "", [size]() {
+				settings::designerGridSize = size;
+				settings::save();
+			}));
+		}
+	}
+
+	void openImportImageMenu(const std::string& fileName, const std::vector<uint8_t>& bytes,
+	                         const std::string& format, int width, int height) {
+		std::vector<uint8_t> data = bytes;
+		std::string encoded = panelassets::base64Encode(data.data(), data.size());
+		std::string assetId = uniqueAssetId();
+		int frames = 1;
+		if (height > 0 && width > height && width % height == 0) {
+			int n = width / height;
+			if (n >= 2 && n <= 256)
+				frames = n;
+		}
+		auto createWith = [this, assetId, fileName, format, width, height, encoded, frames](const std::string& kind,
+		                                                                                   const std::string& behavior) {
+			json_t* addAssetArgs = json_object();
+			json_object_set_new(addAssetArgs, "id", json_string(assetId.c_str()));
+			json_object_set_new(addAssetArgs, "name", json_string(fileName.c_str()));
+			json_object_set_new(addAssetArgs, "format", json_string(format.c_str()));
+			json_object_set_new(addAssetArgs, "width", json_real(width));
+			json_object_set_new(addAssetArgs, "height", json_real(height));
+			json_object_set_new(addAssetArgs, "data", json_string(encoded.c_str()));
+			double cw = presentation ? getNum(design, "canvasWidth", 1024.0) : getNum(design, "hp", 12) * 15.0;
+			double ch = presentation ? getNum(design, "canvasHeight", 720.0) : 340.0;
+			double w = kind == "filmstrip" ? std::min(64.0, std::max(24.0, cw * 0.1)) : std::min(160.0, cw * 0.3);
+			double h = kind == "filmstrip" ? w : w * (double) height / std::max(1, width);
+			double x = gridSnap((cw - w) * 0.5);
+			double y = gridSnap((ch - h) * 0.5);
+			std::string name = uniqueComponentName(kind == "filmstrip" ? "strip" : "image");
+			json_t* addCompArgs = json_object();
+			json_object_set_new(addCompArgs, "kind", json_string(kind.c_str()));
+			json_object_set_new(addCompArgs, "name", json_string(name.c_str()));
+			json_object_set_new(addCompArgs, "view", json_string(currentViewName().c_str()));
+			json_object_set_new(addCompArgs, "x", json_real(x));
+			json_object_set_new(addCompArgs, "y", json_real(y));
+			json_object_set_new(addCompArgs, "w", json_real(w));
+			json_object_set_new(addCompArgs, "h", json_real(h));
+			json_object_set_new(addCompArgs, "asset", json_string(assetId.c_str()));
+			if (kind == "filmstrip") {
+				json_object_set_new(addCompArgs, "label", json_string(behavior == "knob" ? "Knob" : (behavior == "slider" ? "Slider" : (behavior == "toggle" ? "Toggle" : ""))));
+				json_object_set_new(addCompArgs, "frames", json_integer(frames));
+				json_object_set_new(addCompArgs, "columns", json_integer(frames));
+				json_object_set_new(addCompArgs, "rows", json_integer(1));
+				json_object_set_new(addCompArgs, "behavior", json_string(behavior.c_str()));
+			}
+			if (runBatch({{"addAsset", addAssetArgs}, {"addComponent", addCompArgs}})) {
+				selectedComp = name;
+				inspectorTab = 0;
+			}
+			pendingRebuild = true;
+		};
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(fileName));
+		menu->addChild(createMenuItem(tr("Designer.importStatic"), "", [createWith]() { createWith("image", "static"); }));
+		if (frames > 1) {
+			std::string f = std::to_string(frames);
+			menu->addChild(createMenuItem(tr("Designer.importKnob") + " (" + f + ")", "", [createWith]() { createWith("filmstrip", "knob"); }));
+			menu->addChild(createMenuItem(tr("Designer.importSlider") + " (" + f + ")", "", [createWith]() { createWith("filmstrip", "slider"); }));
+			menu->addChild(createMenuItem(tr("Designer.importToggle") + " (" + f + ")", "", [createWith]() { createWith("filmstrip", "toggle"); }));
+		}
+		else {
+			menu->addChild(createMenuItem(tr("Designer.importFilmstrip") + " (1)", "", [createWith]() { createWith("filmstrip", "static"); }));
+		}
+	}
+
+	void openImportImageDialog() {
+		static const char FILTERS[] = "Images (.png .jpg .jpeg .bmp .gif):png;jpg;jpeg;bmp;gif";
+		osdialog_filters* filters = osdialog_filters_parse(FILTERS);
+		char* pathC = osdialog_file(OSDIALOG_OPEN, asset::user("").c_str(), NULL, filters);
+		if (filters)
+			osdialog_filters_free(filters);
+		if (!pathC)
+			return;
+		std::string path = pathC;
+		std::free(pathC);
+		std::vector<uint8_t> bytes;
+		try {
+			bytes = system::readFile(path);
+		}
+		catch (Exception& e) {
+			lastError = e.what();
+			pendingRebuild = true;
+			return;
+		}
+		if (bytes.empty() || bytes.size() > 2 * 1024 * 1024) {
+			lastError = "Image file is empty or larger than 2 MB";
+			pendingRebuild = true;
+			return;
+		}
+		std::string format;
+		int width = 0, height = 0;
+		if (!panelassets::imageInfo(bytes, &format, &width, &height) || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+			lastError = "Unsupported image format (use PNG, JPEG, BMP or GIF)";
+			pendingRebuild = true;
+			return;
+		}
+		std::string fileName = system::getFilename(path);
+		openImportImageMenu(fileName, bytes, format, width, height);
+	}
+
+	void addStepperRow(float labelX, float y, float labelW, float fieldW, const char* labelKey, double value,
+	                   double step, double minV, double maxV, std::function<void(double)> onSet) {
+		addLabel(tr(labelKey), labelX, y + 11.f, 9.5f, 1, 0, 1);
+		float bx = labelX + labelW;
+		UiButton minus;
+		minus.rect = math::Rect(bx, y, 24.f, 22.f);
+		minus.text = "−";
+		minus.onClick = [value, step, minV, maxV, onSet]() {
+			onSet(std::max(minV, std::min(maxV, value - step)));
+		};
+		addButton(std::move(minus));
+		float midX = bx + 26.f;
+		float midW = std::max(20.f, fieldW - 54.f);
+		addLabel(fmtNum(value), midX + midW * 0.5f, y + 11.f, 10.f, 0, 1, 1);
+		UiButton plus;
+		plus.rect = math::Rect(bx + fieldW - 24.f, y, 24.f, 22.f);
+		plus.text = "+";
+		plus.onClick = [value, step, minV, maxV, onSet]() {
+			onSet(std::max(minV, std::min(maxV, value + step)));
+		};
+		addButton(std::move(plus));
+	}
+
+	void addColorRow(float labelX, float y, float labelW, float fieldW, const char* labelKey, const std::string& value,
+	                 std::function<void()> onClick) {
+		addLabel(tr(labelKey), labelX, y + 11.f, 9.5f, 1, 0, 1);
+		UiButton b;
+		b.rect = math::Rect(labelX + labelW, y, fieldW, 22.f);
+		b.text = value.empty() ? tr("Designer.default") : value;
+		b.swatchColor = value;
+		b.onClick = onClick;
+		addButton(std::move(b));
+	}
+
+	void addPickerRow(float labelX, float y, float labelW, float fieldW, const char* labelKey, const std::string& text,
+	                  std::function<void()> onClick, const std::string& icon = "") {
+		addLabel(tr(labelKey), labelX, y + 11.f, 9.5f, 1, 0, 1);
+		UiButton b;
+		b.rect = math::Rect(labelX + labelW, y, fieldW, 22.f);
+		b.text = text;
+		b.icon = icon;
+		b.onClick = onClick;
+		addButton(std::move(b));
+	}
+
+	json_t* componentAtLogical(double lx, double ly) {
+		json_t* comps = currentComponents();
+		if (!comps || !json_is_array(comps))
+			return NULL;
+		for (int i = (int) json_array_size(comps) - 1; i >= 0; i--) {
+			json_t* c = json_array_get(comps, (size_t) i);
+			if (getBoolVal(c, "locked", false) || !getBoolVal(c, "visible", true))
+				continue;
+			double cx, cy, cw, ch;
+			componentBounds(c, &cx, &cy, &cw, &ch);
+			if (lx >= cx && ly >= cy && lx <= cx + cw && ly <= cy + ch)
+				return c;
+		}
+		return NULL;
+	}
+
+	bool viewCardAt(math::Vec pos, int* indexOut, bool overview) {
+		std::vector<ViewCard>& cards = overview ? overviewCards : viewCards;
+		for (const ViewCard& vc : cards) {
+			if (vc.rect.contains(pos)) {
+				if (indexOut)
+					*indexOut = vc.index;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	DropZone* dropZoneAt(math::Vec pos) {
+		for (size_t i = 0; i < dropZones.size(); i++) {
+			if (dropZones[i].rect.contains(pos))
+				return &dropZones[i];
+		}
+		return NULL;
+	}
+
+	SourceRow* layerRowAt(math::Vec pos) {
+		for (size_t i = 0; i < sourceRows.size(); i++) {
+			if (sourceRows[i].kind == 2 && sourceRows[i].rect.contains(pos))
+				return &sourceRows[i];
+		}
+		return NULL;
+	}
+
+	bool beginSourceDragFromButton(const UiButton& b, math::Vec pos) {
+		if (b.dragType.empty())
+			return false;
+		sourceDragCandidate = true;
+		sourceDragActive = false;
+		sourceDragStart = pos;
+		sourceDragPos = pos;
+		if (b.dragType == "component") {
+			sourceDragKind = 1;
+			srcCompKind = b.dragValue;
+		}
+		else if (b.dragType == "macro") {
+			sourceDragKind = 3;
+			srcMacroName = b.dragValue;
+		}
+		return true;
+	}
+
+	bool beginSourceDragFromRow(const SourceRow& row, math::Vec pos) {
+		sourceDragCandidate = true;
+		sourceDragActive = false;
+		sourceDragStart = pos;
+		sourceDragPos = pos;
+		if (row.kind == 1) {
+			sourceDragKind = 2;
+			srcModuleId = row.moduleId;
+			srcModuleQuery = row.moduleQuery;
+			srcParamName = row.paramName;
+			srcParamLabel = row.paramLabel;
+		}
+		else if (row.kind == 2) {
+			sourceDragKind = 5;
+			srcLayerName = row.layerName;
+			srcIndex = row.index;
+		}
+		return true;
+	}
+
+	bool createParamKnobInView(const std::string& viewName, double x, double y) {
+		std::string base = sanitizeName(srcParamLabel.empty() ? srcParamName : srcParamLabel, "knob");
+		std::string name = uniqueComponentName(base);
+		json_t* addArgs = json_object();
+		json_object_set_new(addArgs, "kind", json_string("knob"));
+		json_object_set_new(addArgs, "name", json_string(name.c_str()));
+		json_object_set_new(addArgs, "label", json_string((srcParamLabel.empty() ? srcParamName : srcParamLabel).c_str()));
+		json_object_set_new(addArgs, "view", json_string(viewName.c_str()));
+		json_object_set_new(addArgs, "x", json_real(gridSnap(x)));
+		json_object_set_new(addArgs, "y", json_real(gridSnap(y)));
+		json_object_set_new(addArgs, "w", json_real(56));
+		json_object_set_new(addArgs, "h", json_real(56));
+		json_object_set_new(addArgs, "radius", json_real(28));
+		json_t* bindArgs = json_object();
+		json_object_set_new(bindArgs, "target", json_string("component"));
+		json_object_set_new(bindArgs, "name", json_string(name.c_str()));
+		json_object_set_new(bindArgs, "module", json_string(srcModuleQuery.c_str()));
+		json_object_set_new(bindArgs, "moduleId", json_integer(srcModuleId));
+		json_object_set_new(bindArgs, "param", json_string(srcParamName.c_str()));
+		json_object_set_new(bindArgs, "min", json_real(0.0));
+		json_object_set_new(bindArgs, "max", json_real(1.0));
+		if (!runBatch({{"addComponent", addArgs}, {"addBinding", bindArgs}}))
+			return false;
+		selectedComp = name;
+		inspectorTab = 0;
+		return true;
+	}
+
+	bool createComponentAt(const std::string& viewName, double x, double y) {
+		std::string kind = srcCompKind.empty() ? "knob" : srcCompKind;
+		std::string name = uniqueComponentName(kind);
+		json_t* args = json_object();
+		json_object_set_new(args, "kind", json_string(kind.c_str()));
+		json_object_set_new(args, "name", json_string(name.c_str()));
+		json_object_set_new(args, "view", json_string(viewName.c_str()));
+		json_object_set_new(args, "x", json_real(gridSnap(x)));
+		json_object_set_new(args, "y", json_real(gridSnap(y)));
+		if (kind == "knob") {
+			json_object_set_new(args, "w", json_real(48));
+			json_object_set_new(args, "h", json_real(48));
+			json_object_set_new(args, "radius", json_real(24));
+		}
+		else if (kind == "led") {
+			json_object_set_new(args, "w", json_real(16));
+			json_object_set_new(args, "h", json_real(16));
+		}
+		else if (kind == "label") {
+			json_object_set_new(args, "label", json_string("Label"));
+			json_object_set_new(args, "fontSize", json_real(16));
+		}
+		else if (kind == "slider") {
+			json_object_set_new(args, "w", json_real(24));
+			json_object_set_new(args, "h", json_real(100));
+		}
+		else if (kind == "button" || kind == "toggle") {
+			json_object_set_new(args, "w", json_real(90));
+			json_object_set_new(args, "h", json_real(28));
+			json_object_set_new(args, "label", json_string(kind == "button" ? "Button" : "Toggle"));
+		}
+		else if (kind == "meter") {
+			json_object_set_new(args, "w", json_real(18));
+			json_object_set_new(args, "h", json_real(90));
+		}
+		else if (kind == "display") {
+			json_object_set_new(args, "w", json_real(120));
+			json_object_set_new(args, "h", json_real(30));
+		}
+		else if (kind == "custom") {
+			json_object_set_new(args, "w", json_real(140));
+			json_object_set_new(args, "h", json_real(80));
+		}
+		bool ok = runOp("addComponent", args);
+		json_decref(args);
+		if (ok) {
+			selectedComp = name;
+			inspectorTab = 0;
+		}
+		return ok;
+	}
+
+	bool createNavButtonAt(double x, double y) {
+		std::string name = uniqueComponentName("nav");
+		json_t* args = json_object();
+		json_object_set_new(args, "kind", json_string("button"));
+		json_object_set_new(args, "name", json_string(name.c_str()));
+		json_object_set_new(args, "label", json_string(srcViewName.c_str()));
+		json_object_set_new(args, "view", json_string(currentViewName().c_str()));
+		json_object_set_new(args, "viewTarget", json_string(srcViewName.c_str()));
+		json_object_set_new(args, "x", json_real(gridSnap(x)));
+		json_object_set_new(args, "y", json_real(gridSnap(y)));
+		json_object_set_new(args, "w", json_real(110));
+		json_object_set_new(args, "h", json_real(30));
+		bool ok = runOp("addComponent", args);
+		json_decref(args);
+		if (!ok)
+			return false;
+		selectedComp = name;
+		inspectorTab = 0;
+		return true;
+	}
+
+	bool executeDrop(math::Vec pos) {
+		if (!design)
+			return false;
+		int viewIndex = -1;
+		bool onViewCard = viewCardAt(pos, &viewIndex, false) || viewCardAt(pos, &viewIndex, true);
+		std::string targetViewName;
+		if (onViewCard) {
+			json_t* views = json_object_get(design, "views");
+			if (views && json_is_array(views) && viewIndex >= 0 && viewIndex < (int) json_array_size(views))
+				targetViewName = getStr(json_array_get(views, (size_t) viewIndex), "name");
+		}
+		DropZone* dz = onViewCard ? NULL : dropZoneAt(pos);
+		SourceRow* layerRow = (sourceDragKind == 5) ? layerRowAt(pos) : NULL;
+		json_t* targetComp = NULL;
+		double lx = 0.0, ly = 0.0;
+		bool onCanvas = viewportRect.contains(pos) && !overviewMode;
+		if (onCanvas) {
+			math::Vec logical = localToLogical(pos);
+			lx = logical.x;
+			ly = logical.y;
+			targetComp = componentAtLogical(lx, ly);
+		}
+		bool ok = false;
+		if (sourceDragKind == 1) {
+			std::string vn = onViewCard ? targetViewName : currentViewName();
+			double cx = onCanvas ? lx : designW * 0.5 - 24.0;
+			double cy = onCanvas ? ly : designH * 0.5 - 24.0;
+			if (onCanvas || onViewCard)
+				ok = createComponentAt(vn, cx, cy);
+		}
+		else if (sourceDragKind == 2) {
+			if (dz) {
+				if (dz->kind == 2) {
+					std::string macroName = uniqueMacroName();
+					json_t* addMacroArgs = json_object();
+					json_object_set_new(addMacroArgs, "name", json_string(macroName.c_str()));
+					json_object_set_new(addMacroArgs, "value", json_real(0.5));
+					json_t* bindArgs = json_object();
+					json_object_set_new(bindArgs, "target", json_string("macro"));
+					json_object_set_new(bindArgs, "name", json_string(macroName.c_str()));
+					json_object_set_new(bindArgs, "module", json_string(srcModuleQuery.c_str()));
+					json_object_set_new(bindArgs, "moduleId", json_integer(srcModuleId));
+					json_object_set_new(bindArgs, "param", json_string(srcParamName.c_str()));
+					json_object_set_new(bindArgs, "min", json_real(0.0));
+					json_object_set_new(bindArgs, "max", json_real(1.0));
+					ok = runBatch({{"addMacro", addMacroArgs}, {"addBinding", bindArgs}});
+				}
+				else if (dz->kind == 1) {
+					json_t* args = json_object();
+					json_object_set_new(args, "target", json_string("macro"));
+					json_object_set_new(args, "name", json_string(dz->name.c_str()));
+					json_object_set_new(args, "module", json_string(srcModuleQuery.c_str()));
+					json_object_set_new(args, "moduleId", json_integer(srcModuleId));
+					json_object_set_new(args, "param", json_string(srcParamName.c_str()));
+					json_object_set_new(args, "min", json_real(0.0));
+					json_object_set_new(args, "max", json_real(1.0));
+					ok = runOp("addBinding", args);
+					json_decref(args);
+				}
+			}
+			else if (targetComp && onCanvas) {
+				std::string compName = getStr(targetComp, "name");
+				json_t* args = json_object();
+				json_object_set_new(args, "target", json_string("component"));
+				json_object_set_new(args, "name", json_string(compName.c_str()));
+				json_object_set_new(args, "module", json_string(srcModuleQuery.c_str()));
+				json_object_set_new(args, "moduleId", json_integer(srcModuleId));
+				json_object_set_new(args, "param", json_string(srcParamName.c_str()));
+				json_object_set_new(args, "min", json_real(0.0));
+				json_object_set_new(args, "max", json_real(1.0));
+				ok = runOp("addBinding", args);
+				json_decref(args);
+				if (ok) {
+					selectedComp = compName;
+					inspectorTab = 0;
+				}
+			}
+			else if (onCanvas || onViewCard) {
+				std::string vn = onViewCard ? targetViewName : currentViewName();
+				double cx = onCanvas ? lx - 28.0 : designW * 0.5 - 28.0;
+				double cy = onCanvas ? ly - 28.0 : designH * 0.5 - 28.0;
+				ok = createParamKnobInView(vn, cx, cy);
+			}
+		}
+		else if (sourceDragKind == 3) {
+			if (targetComp) {
+				std::string compName = getStr(targetComp, "name");
+				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(compName.c_str()));
+				json_object_set_new(args, "macro", json_string(srcMacroName.c_str()));
+				ok = runOp("updateComponent", args);
+				json_decref(args);
+				if (ok) {
+					selectedComp = compName;
+					inspectorTab = 0;
+				}
+			}
+		}
+		else if (sourceDragKind == 4) {
+			if (targetComp) {
+				std::string kind = getStr(targetComp, "kind");
+				if (kind == "button" || kind == "toggle" || (kind == "filmstrip" && (getStr(targetComp, "behavior") == "button" || getStr(targetComp, "behavior") == "toggle"))) {
+					std::string compName = getStr(targetComp, "name");
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(compName.c_str()));
+					json_object_set_new(args, "viewTarget", json_string(srcViewName.c_str()));
+					ok = runOp("updateComponent", args);
+					json_decref(args);
+					if (ok) {
+						selectedComp = compName;
+						inspectorTab = 0;
+					}
+				}
+			}
+			else if (onCanvas) {
+				ok = createNavButtonAt(lx - 55.0, ly - 15.0);
+			}
+		}
+		else if (sourceDragKind == 5) {
+			if (layerRow) {
+				int count = currentComponents() && json_is_array(currentComponents()) ? (int) json_array_size(currentComponents()) : 0;
+				int targetArrayIndex = std::max(0, std::min(count - 1, count - 1 - layerRow->index));
+				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(srcLayerName.c_str()));
+				json_object_set_new(args, "view", json_string(currentViewName().c_str()));
+				json_object_set_new(args, "index", json_integer(targetArrayIndex));
+				ok = runOp("moveLayer", args);
+				json_decref(args);
+			}
+		}
+		return ok;
+	}
+
+	void finishSourceDrag() {
+		if (!sourceDragActive) {
+			sourceDragCandidate = false;
+			sourceDragKind = 0;
+			return;
+		}
+		bool ok = executeDrop(sourceDragPos);
+		if (!ok)
+			lastError = tr("Designer.dropNoTarget");
+		pendingRebuild = true;
+		sourceDragActive = false;
+		sourceDragCandidate = false;
+		sourceDragKind = 0;
+		pressedButton = -1;
+		pressedSourceRow = -1;
 	}
 
 	void rebuildUi() {
@@ -840,30 +2153,34 @@ struct DesignerWidget : widget::OpaqueWidget {
 		float W = box.size.x, H = box.size.y;
 		lastBoxW = W;
 		lastBoxH = H;
-		paletteRect = math::Rect(8.f, topH + 8.f, paletteW, std::max(40.f, H - topH - 8.f - hintH - 8.f));
-		inspectorRect = math::Rect(W - inspectorW - 8.f, topH + 8.f, inspectorW, std::max(40.f, H - topH - 8.f - hintH - 8.f));
-		float canvasX = paletteRect.pos.x + paletteRect.size.x + 8.f;
-		float canvasW = std::max(80.f, inspectorRect.pos.x - canvasX - 8.f);
-		viewportRect = math::Rect(canvasX, topH + 8.f, canvasW, std::max(40.f, H - topH - 8.f - hintH - 8.f));
+		// Figma-like chrome: full-height left sidebar (Pages + Layers/Patch), full-height right inspector, center canvas.
+		paletteRect = math::Rect(0.f, topH, paletteW, std::max(60.f, H - topH));
+		inspectorRect = math::Rect(W - inspectorW, topH, inspectorW, std::max(60.f, H - topH));
+		float centerX = paletteW;
+		float centerW = std::max(120.f, W - paletteW - inspectorW);
+		viewportRect = math::Rect(centerX + 10.f, topH + 10.f, std::max(60.f, centerW - 20.f),
+			std::max(60.f, H - topH - 10.f - hintH - 8.f));
 
 		// Top bar buttons (right to left): Close, Preview, Redo, Undo
 		if (!promptReplace) {
 			float bx = W - 8.f;
-			auto addTop = [&](const char* key, const char* icon, std::function<void()> fn, int style = 0) {
+			auto addTop = [&](const char* key, const char* icon, std::function<void()> fn, int style = 0, bool iconOnly = false) {
 				std::string label = tr(key);
-				float tw = measureText(vg, label, 10.5f, 1);
-				float bw = std::max(44.f, tw + (icon && *icon ? 38.f : 22.f));
+				float tw = measureText(vg, label, 11.f, 1);
+				float bw = iconOnly ? 28.f : std::max(52.f, tw + (icon && *icon ? 34.f : 18.f));
 				bx -= bw;
 				UiButton b;
-				b.rect = math::Rect(bx, 9.f, bw, 26.f);
-				b.text = label;
+				b.rect = math::Rect(bx, 7.f, bw, 26.f);
+				b.text = iconOnly ? "" : label;
 				b.icon = icon ? icon : "";
 				b.style = style;
 				b.onClick = fn;
+				if (iconOnly)
+					b.tooltip = label;
 				addButton(std::move(b));
-				bx -= 6.f;
+				bx -= 4.f;
 			};
-			addTop("Designer.close", "x", [this]() { closeSelf(); });
+			addTop("Designer.close", "x", [this]() { closeSelf(); }, 5, true);
 			addTop("Designer.preview", "play", [this]() {
 				if (design && !applyLocalDesign())
 					return;
@@ -875,14 +2192,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 					panelDesignerClose();
 				}
 			}, 1);
-			addTop("Designer.redo", "redo-2", [this]() {
+			addTop("Designer.redo", "redo-2", []() {
 				if (APP && APP->history)
 					APP->history->redo();
-			});
-			addTop("Designer.undo", "undo-2", [this]() {
+			}, 5, true);
+			addTop("Designer.undo", "undo-2", []() {
 				if (APP && APP->history)
 					APP->history->undo();
-			});
+			}, 5, true);
 		}
 
 		if (promptReplace) {
@@ -928,228 +2245,519 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		}
 
-		// Palette
-		addLabel(tr("Designer.palette"), paletteRect.pos.x + 10.f, paletteRect.pos.y + 16.f, 10.f, 1, 0, 1);
-		float py = paletteRect.pos.y + 32.f;
-		for (size_t i = 0; i < sizeof(kKinds) / sizeof(kKinds[0]); i++) {
-			if (py + 26.f > paletteRect.pos.y + paletteRect.size.y - 4.f)
-				break;
-			std::string kind = kKinds[i];
-			UiButton b;
-			b.rect = math::Rect(paletteRect.pos.x + 8.f, py, paletteRect.size.x - 16.f, 26.f);
-			b.text = tr(kKindKeys[i]);
-			b.style = 0;
-			b.onClick = [this, kind]() {
-				if (!design)
-					return;
-				std::string viewName = currentViewName();
-				json_t* args = json_object();
-				json_object_set_new(args, "kind", json_string(kind.c_str()));
-				json_object_set_new(args, "view", json_string(viewName.c_str()));
-				json_t* res = NULL;
-				if (runOp("addComponent", args, &res, true)) {
-					if (res && json_is_object(res)) {
-						json_t* comp = json_object_get(res, "component");
-						std::string name = getStr(comp, "name");
-						if (!name.empty())
-							selectedComp = name;
-					}
-					inspectorTab = 0;
-				}
-				if (res)
-					json_decref(res);
-				json_decref(args);
-				pendingRebuild = true;
-			};
-			addButton(std::move(b));
-			py += 30.f;
+		// Pages panel (top of left sidebar, Figma-style)
+		json_t* viewsJ = design ? json_object_get(design, "views") : NULL;
+		int viewCount = viewsJ && json_is_array(viewsJ) ? (int) json_array_size(viewsJ) : 0;
+		float pagesMax = std::max(86.f, std::min(340.f, H * 0.38f));
+		float pageRowH = 26.f;
+		if (viewCount > 0)
+			pageRowH = std::max(20.f, std::min(28.f, (pagesMax - 36.f) / viewCount - 2.f));
+		float pagesH = 36.f + std::max(1, viewCount) * (pageRowH + 2.f) + 2.f;
+		viewsRect = math::Rect(0.f, topH, paletteW, pagesH);
+
+		UiButton plusV;
+		plusV.rect = math::Rect(paletteW - 30.f, topH + 6.f, 22.f, 22.f);
+		plusV.icon = "plus";
+		plusV.style = 5;
+		plusV.tooltip = tr("Designer.addView");
+		plusV.onClick = [this]() {
+			std::string name = uniqueViewName();
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(name.c_str()));
+			json_t* res = NULL;
+			if (runOp("addView", args, &res, true)) {
+				json_t* views = design ? json_object_get(design, "views") : NULL;
+				if (views && json_is_array(views))
+					editView = (int) json_array_size(views) - 1;
+				selectedComp.clear();
+			}
+			if (res) json_decref(res);
+			json_decref(args);
+			pendingRebuild = true;
+		};
+		addButton(std::move(plusV));
+		UiButton ovBtn;
+		ovBtn.rect = math::Rect(plusV.rect.pos.x - 26.f, topH + 6.f, 22.f, 22.f);
+		ovBtn.icon = "layout-grid";
+		ovBtn.style = 5;
+		ovBtn.active = overviewMode;
+		ovBtn.tooltip = tr("Designer.tab.views");
+		ovBtn.onClick = [this]() { overviewMode = !overviewMode; pendingRebuild = true; };
+		addButton(std::move(ovBtn));
+		if (viewCount > 0) {
+			for (int i = 0; i < viewCount; i++) {
+				json_t* vJ = json_array_get(viewsJ, (size_t) i);
+				ViewCard vc;
+				vc.rect = math::Rect(8.f, topH + 34.f + i * (pageRowH + 2.f), paletteW - 16.f, pageRowH);
+				vc.index = i;
+				vc.name = getStr(vJ, "name");
+				viewCards.push_back(vc);
+			}
 		}
 
-		// Inspector tabs
+		// Left sidebar tabs: Layers / Patch (components live in the floating toolbar)
+		float px = 12.f;
+		float pw = paletteW - 24.f;
+		float ty = viewsRect.pos.y + viewsRect.size.y + 4.f;
+		const int leftTabs[2] = {2, 1};
+		const char* leftKeys[2] = {"Designer.tabLayers", "Designer.tabPatch"};
+		float ltabW = pw * 0.5f;
+		for (int i = 0; i < 2; i++) {
+			UiButton b;
+			b.rect = math::Rect(px + i * ltabW, ty, ltabW, 26.f);
+			b.text = tr(leftKeys[i]);
+			b.style = 4;
+			b.active = leftTab == leftTabs[i];
+			int tabIndex = leftTabs[i];
+			b.onClick = [this, tabIndex]() { leftTab = tabIndex; patchScroll = 0; pendingRebuild = true; };
+			addButton(std::move(b));
+		}
+		float contentY = ty + 32.f;
+		float contentBottom = paletteRect.pos.y + paletteRect.size.y - 8.f;
+		float leftMaxY = contentY;
+		if (leftTab == 1) {
+			std::vector<ModuleOption> mods = collectModuleOptions();
+			float y = contentY - (float) patchScroll;
+			if (mods.empty()) {
+				addLabel(tr("Designer.noModules"), paletteRect.pos.x + paletteRect.size.x * 0.5f, contentY + 20.f, 10.f, 1, 1, 1);
+			}
+			for (const ModuleOption& mo : mods) {
+				if (y + 18.f >= contentY - 10.f && y <= contentBottom + 10.f)
+					addLabel(ellipsizeText(vg, mo.fullName, 10.f, pw, 1), px, y + 10.f, 10.f, 0, 0, 2);
+				y += 22.f;
+				for (const ModuleOption::ParamOption& po : mo.params) {
+					if (y + 22.f >= contentY - 4.f && y <= contentBottom + 4.f) {
+						SourceRow row;
+						row.kind = 1;
+						row.rect = math::Rect(px, y, pw, 22.f);
+						row.text = po.label;
+						row.subtext = po.display;
+						row.moduleId = mo.id;
+						row.moduleQuery = mo.query;
+						row.moduleName = mo.fullName;
+						row.paramName = po.name;
+						row.paramLabel = po.label;
+						sourceRows.push_back(row);
+					}
+					y += 24.f;
+				}
+				y += 6.f;
+			}
+			leftMaxY = y + patchScroll;
+			int maxScroll = (int) std::max(0.f, leftMaxY - contentBottom + 12.f);
+			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
+		}
+		else {
+			// Layers list (topmost first)
+			json_t* comps = currentComponents();
+			int n = comps && json_is_array(comps) ? (int) json_array_size(comps) : 0;
+			float y = contentY - (float) patchScroll;
+			if (n == 0) {
+				addLabel(tr("Designer.noSelection"), paletteRect.pos.x + paletteRect.size.x * 0.5f, contentY + 20.f, 10.f, 1, 1, 1);
+			}
+			int topIndex = 0;
+			for (int i = n - 1; i >= 0; i--, topIndex++) {
+				json_t* c = json_array_get(comps, (size_t) i);
+				if (!json_is_object(c))
+					continue;
+				if (y + 24.f >= contentY - 4.f && y <= contentBottom + 4.f) {
+					SourceRow row;
+					row.kind = 2;
+					row.rect = math::Rect(px, y, pw - 44.f, 24.f);
+					std::string nm = getStr(c, "name");
+					std::string lb = getStr(c, "label");
+					row.text = lb.empty() ? nm : lb;
+					row.subtext = getStr(c, "kind");
+					row.layerName = nm;
+					row.index = topIndex;
+					sourceRows.push_back(row);
+					bool visible = getBoolVal(c, "visible", true);
+					bool locked = getBoolVal(c, "locked", false);
+					UiButton eye;
+					eye.rect = math::Rect(px + pw - 40.f, y + 2.f, 18.f, 20.f);
+					eye.icon = visible ? "eye" : "eye";
+					eye.style = 5;
+					eye.active = !visible;
+					eye.onClick = [this, nm, visible]() {
+						json_t* args = json_object();
+						json_object_set_new(args, "name", json_string(nm.c_str()));
+						json_object_set_new(args, "visible", json_boolean(!visible));
+						runOp("updateComponent", args, NULL, true);
+						json_decref(args);
+						pendingRebuild = true;
+					};
+					addButton(std::move(eye));
+					UiButton lock;
+					lock.rect = math::Rect(px + pw - 20.f, y + 2.f, 18.f, 20.f);
+					lock.icon = "lock";
+					lock.style = 5;
+					lock.active = locked;
+					lock.onClick = [this, nm, locked]() {
+						json_t* args = json_object();
+						json_object_set_new(args, "name", json_string(nm.c_str()));
+						json_object_set_new(args, "locked", json_boolean(!locked));
+						runOp("updateComponent", args, NULL, true);
+						json_decref(args);
+						pendingRebuild = true;
+					};
+					addButton(std::move(lock));
+				}
+				y += 26.f;
+			}
+			leftMaxY = y + patchScroll;
+			int maxScroll = (int) std::max(0.f, leftMaxY - contentBottom + 12.f);
+			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
+		}
+
+		// Floating component toolbar (bottom-center of canvas, draggable by grip/background)
+		{
+			const float btnS = 26.f, gap = 2.f, pad = 6.f, grip = 12.f, sep = 7.f, tbH = 36.f;
+			const int kindCount = (int) (sizeof(kKinds) / sizeof(kKinds[0]));
+			float tbW = pad * 2.f + grip + kindCount * (btnS + gap) + sep + btnS;
+			float tbX = viewportRect.pos.x + (viewportRect.size.x - tbW) * 0.5f + toolbarDx;
+			float tbY = viewportRect.pos.y + viewportRect.size.y - tbH - 12.f + toolbarDy;
+			tbX = std::max(viewportRect.pos.x + 4.f, std::min(viewportRect.pos.x + viewportRect.size.x - tbW - 4.f, tbX));
+			tbY = std::max(viewportRect.pos.y + 4.f, std::min(viewportRect.pos.y + viewportRect.size.y - tbH - 4.f, tbY));
+			toolbarRect = math::Rect(tbX, tbY, tbW, tbH);
+			float bx0 = tbX + pad + grip;
+			for (int i = 0; i < kindCount; i++) {
+				std::string kind = kKinds[i];
+				UiButton b;
+				b.rect = math::Rect(bx0 + i * (btnS + gap), tbY + (tbH - btnS) * 0.5f, btnS, btnS);
+				b.style = 5;
+				b.glyph = kind;
+				b.tooltip = tr(kKindKeys[i]);
+				b.dragType = "component";
+				b.dragValue = kind;
+				b.onClick = [this, kind]() {
+					if (kind == "image" || kind == "filmstrip") {
+						openImportImageDialog();
+						return;
+					}
+					srcCompKind = kind;
+					double cx = designW * 0.5 - 24.0;
+					double cy = designH * 0.5 - 24.0;
+					createComponentAt(currentViewName(), cx, cy);
+					srcCompKind.clear();
+					pendingRebuild = true;
+				};
+				addButton(std::move(b));
+			}
+			UiButton imp;
+			imp.rect = math::Rect(bx0 + kindCount * (btnS + gap) + sep, tbY + (tbH - btnS) * 0.5f, btnS, btnS);
+			imp.style = 5;
+			imp.icon = "image";
+			imp.tooltip = tr("Designer.importImage");
+			imp.onClick = [this]() { openImportImageDialog(); };
+			addButton(std::move(imp));
+		}
+
+		// Grid / snap chips (floating top-left of canvas)
+		{
+			float by = viewportRect.pos.y + 8.f;
+			float bx = viewportRect.pos.x + 8.f;
+			UiButton gb;
+			gb.rect = math::Rect(bx, by, 46.f, 22.f);
+			gb.text = tr("Designer.grid");
+			gb.style = 7;
+			gb.active = settings::designerShowGrid;
+			gb.onClick = [this]() {
+				settings::designerShowGrid = !settings::designerShowGrid;
+				settings::save();
+				pendingRebuild = true;
+			};
+			addButton(std::move(gb));
+			UiButton sb;
+			sb.rect = math::Rect(bx + 50.f, by, 46.f, 22.f);
+			sb.text = tr("Designer.snap");
+			sb.style = 7;
+			sb.active = settings::designerSnapGrid;
+			sb.onClick = [this]() {
+				settings::designerSnapGrid = !settings::designerSnapGrid;
+				settings::save();
+				pendingRebuild = true;
+			};
+			addButton(std::move(sb));
+			UiButton gz;
+			gz.rect = math::Rect(bx + 100.f, by, 40.f, 22.f);
+			gz.text = std::to_string(settings::designerGridSize) + "px";
+			gz.style = 7;
+			gz.onClick = [this]() { openGridSizeMenu(); };
+			addButton(std::move(gz));
+		}
+
+		// Inspector tabs (underline tabs)
 		float ix = inspectorRect.pos.x;
 		float iy = inspectorRect.pos.y;
-		float labelInset = 12.f;
-		float fieldX = ix + 98.f;
-		float fieldW = inspectorRect.size.x - 110.f;
-		float contentTop = iy + 42.f;
-		float tabW = (inspectorRect.size.x - 16.f) / 3.f;
+		float labelInset = 14.f;
+		float labelW = 96.f;
+		float fieldX = ix + labelInset + labelW;
+		float fieldW = inspectorRect.size.x - labelInset * 2.f - labelW;
+		float contentTop = iy + 46.f - inspectorScroll;
+		float tabW = inspectorRect.size.x / 3.f;
 		const char* tabKeys[3] = {"Designer.tab.component", "Designer.tab.macros", "Designer.tab.views"};
 		for (int i = 0; i < 3; i++) {
 			UiButton b;
-			b.rect = math::Rect(ix + 8.f + i * tabW, iy + 8.f, tabW - 4.f, 26.f);
+			b.rect = math::Rect(ix + i * tabW, iy + 2.f, tabW, 30.f);
 			b.text = tr(tabKeys[i]);
 			b.style = 4;
 			b.active = inspectorTab == i;
 			b.onClick = [this, i]() {
 				inspectorTab = i;
+				inspectorScroll = 0.f;
 				pendingRebuild = true;
 			};
 			addButton(std::move(b));
 		}
 
+		cullTop = iy + 34.f;
+		cullBottom = inspectorRect.pos.y + inspectorRect.size.y - 50.f;
+		cullingInspector = true;
+		inspectorContentMaxY = cullTop;
+		struct CullReset {
+			bool* flag;
+			~CullReset() { *flag = false; }
+		} cullReset{&cullingInspector};
+		auto addCompCheck = [&](float& yy, float lx, float lw, const char* labelKey, const char* key, bool checked, const std::string& compName) {
+			UiButton b;
+			float tw = measureText(vg, tr(labelKey), 9.5f, 1);
+			b.rect = math::Rect(lx, yy, std::min(lw, tw + 28.f), 20.f);
+			b.text = tr(labelKey);
+			b.style = 2;
+			b.checked = checked;
+			std::string compNameCopy = compName;
+			std::string keyCopy = key;
+			b.onClick = [this, compNameCopy, keyCopy, checked]() {
+				if (!design) return;
+				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(compNameCopy.c_str()));
+				json_object_set_new(args, keyCopy.c_str(), json_boolean(!checked));
+				runOp("updateComponent", args, NULL, true);
+				json_decref(args);
+			};
+			addButton(std::move(b));
+			yy += 24.f;
+		};
+		auto addMetaStr = [&](float& yy, const char* labelKey, const char* key, const std::string& value) {
+			addLabel(tr(labelKey), ix + labelInset, yy + 11.f, 9.5f, 1, 0, 1);
+			std::string keyCopy = key;
+			addFieldAt(math::Rect(fieldX, yy, fieldW, 22.f), value, "",
+			           [this, keyCopy](const std::string& text) {
+				           json_t* args = json_object();
+				           json_object_set_new(args, keyCopy.c_str(), json_string(text.c_str()));
+				           runOp("update", args);
+				           json_decref(args);
+			           });
+			yy += 28.f;
+		};
+		auto setCompNum = [this](const std::string& compName, const char* key, double v) {
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(compName.c_str()));
+			if (std::strcmp(key, "radius") == 0)
+				json_object_set_new(args, "radius", json_real(v));
+			else if (std::strcmp(key, "value") == 0)
+				json_object_set_new(args, "value", json_real(std::max(0.0, std::min(1.0, v))));
+			else if (std::strcmp(key, "opacity") == 0)
+				json_object_set_new(args, "opacity", json_real(std::max(0.0, std::min(1.0, v))));
+			else
+				json_object_set_new(args, key, json_real(v));
+			runOp("updateComponent", args, NULL, true);
+			json_decref(args);
+			pendingRebuild = true;
+		};
+		auto setMacroVal = [this](const std::string& macroName, double v) {
+			json_t* args = json_object();
+			json_object_set_new(args, "name", json_string(macroName.c_str()));
+			json_object_set_new(args, "value", json_real(std::max(0.0, std::min(1.0, v))));
+			runOp("updateMacro", args);
+			json_decref(args);
+			pendingRebuild = true;
+		};
+
+		auto addSection = [&](float& yy, const char* key) {
+			if (yy > contentTop)
+				yy += 8.f;
+			addLabel(tr(key), ix + labelInset, yy + 10.f, 11.f, 6, 0, 2);
+			yy += 28.f;
+		};
+
 		if (inspectorTab == 0) {
 			json_t* comp = selectedCompJson();
 			if (!comp) {
-				// Panel-level metadata when nothing is selected
 				float my = contentTop;
-				auto addMetaStr = [&](float& yy, const char* labelKey, const char* key, const std::string& value, const std::string& placeholder = "") {
-					addLabel(tr(labelKey), ix + labelInset, yy + 11.f, 9.5f, 1, 0, 1);
-					std::string keyCopy = key;
-					addFieldAt(math::Rect(fieldX, yy, fieldW, 22.f), value, placeholder,
-					           [this, keyCopy](const std::string& text) {
-						           json_t* args = json_object();
-						           json_object_set_new(args, keyCopy.c_str(), json_string(text.c_str()));
-						           runOp("update", args);
-						           json_decref(args);
-					           });
-					yy += 28.f;
-				};
-				auto addMetaNum = [&](float& yy, const char* labelKey, const char* key, double value, bool structural) {
-					addLabel(tr(labelKey), ix + labelInset, yy + 11.f, 9.5f, 1, 0, 1);
-					std::string keyCopy = key;
-					addFieldAt(math::Rect(fieldX, yy, fieldW, 22.f), fmtNum(value), "",
-					           [this, keyCopy, structural](const std::string& text) {
-						           bool ok = false;
-						           double v = parseNum(text, &ok);
-						           if (!ok) { lastError = tr("Designer.invalidNumber"); lastErrorSource = "field"; pendingRebuild = true; return; }
-						           json_t* args = json_object();
-						           if (keyCopy == "hp") {
-							           double r = std::round(v);
-							           json_object_set_new(args, "hp", json_integer((json_int_t) r));
-						           }
-						           else {
-							           json_object_set_new(args, keyCopy.c_str(), json_real(v));
-						           }
-						           runOp("update", args, NULL, structural);
-						           json_decref(args);
-					           });
-					yy += 28.f;
-				};
+				addSection(my, "Designer.secLayout");
 				addMetaStr(my, "Designer.panelTitle", "title", getStr(design, "title"));
-				addMetaStr(my, "Designer.background", "background", getStr(design, "background"), "#RRGGBB");
-				addMetaStr(my, "Designer.accent", "accent", getStr(design, "accent"), "#RRGGBB");
+				addColorRow(ix + labelInset, my, labelW, fieldW, "Designer.background", getStr(design, "background"),
+					[this]() { openColorPicker(true, "background", ""); });
+				my += 28.f;
+				addColorRow(ix + labelInset, my, labelW, fieldW, "Designer.accent", getStr(design, "accent"),
+					[this]() { openColorPicker(true, "accent", ""); });
+				my += 28.f;
 				if (presentation) {
-					addMetaNum(my, "Designer.canvasWidth", "canvasWidth", getNum(design, "canvasWidth", 1024.0), true);
-					addMetaNum(my, "Designer.canvasHeight", "canvasHeight", getNum(design, "canvasHeight", 720.0), true);
+					addStepperRow(ix + labelInset, my, labelW, fieldW, "Designer.canvasWidth", getNum(design, "canvasWidth", 1024.0), 16.0, 160.0, 8192.0,
+						[this](double v) {
+							json_t* args = json_object();
+							json_object_set_new(args, "canvasWidth", json_real(v));
+							runOp("update", args, NULL, true);
+							json_decref(args);
+							pendingRebuild = true;
+						});
+					my += 28.f;
+					addStepperRow(ix + labelInset, my, labelW, fieldW, "Designer.canvasHeight", getNum(design, "canvasHeight", 720.0), 16.0, 120.0, 8192.0,
+						[this](double v) {
+							json_t* args = json_object();
+							json_object_set_new(args, "canvasHeight", json_real(v));
+							runOp("update", args, NULL, true);
+							json_decref(args);
+							pendingRebuild = true;
+						});
+					my += 28.f;
 				}
 				else {
-					addMetaNum(my, "Designer.hpWidth", "hp", getNum(design, "hp", 12), true);
+					addStepperRow(ix + labelInset, my, labelW, fieldW, "Designer.hpWidth", getNum(design, "hp", 12), 1.0, 1.0, 128.0,
+						[this](double v) {
+							json_t* args = json_object();
+							json_object_set_new(args, "hp", json_integer((json_int_t) std::lround(v)));
+							runOp("update", args, NULL, true);
+							json_decref(args);
+							pendingRebuild = true;
+						});
+					my += 28.f;
 				}
-				addLabel(tr("Designer.noSelection"), ix + inspectorRect.size.x * 0.5f, my + 24.f, 10.f, 1, 1, 1);
+				addLabel(tr("Designer.noSelection"), ix + inspectorRect.size.x * 0.5f, my + 20.f, 10.f, 1, 1, 1);
 				return;
 			}
 			std::string compName = getStr(comp, "name");
 			std::string kind = getStr(comp, "kind");
-			// helper to bind a component string field
-			auto addCompStrField = [&](float& y, const char* labelKey, const char* key, const std::string& value, const std::string& placeholder = "") {
-				addLabel(tr(labelKey), ix + labelInset, y + 11.f, 9.5f, 1, 0, 1);
-				std::string compNameCopy = compName;
-				std::string keyCopy = key;
-				addFieldAt(math::Rect(fieldX, y, fieldW, 22.f), value, placeholder,
-				           [this, compNameCopy, keyCopy](const std::string& text) {
-					           if (!design) return;
-					           json_t* args = json_object();
-					           json_object_set_new(args, "name", json_string(compNameCopy.c_str()));
-					           json_object_set_new(args, keyCopy.c_str(), json_string(text.c_str()));
-					           runOp("updateComponent", args);
-					           json_decref(args);
-				           });
-				y += 28.f;
-			};
-			auto addCompNumField = [&](float& y, const char* labelKey, const char* key, double value) {
-				addLabel(tr(labelKey), ix + labelInset, y + 11.f, 9.5f, 1, 0, 1);
-				std::string compNameCopy = compName;
-				std::string keyCopy = key;
-				addFieldAt(math::Rect(fieldX, y, fieldW, 22.f), fmtNum(value), "",
-				           [this, compNameCopy, keyCopy](const std::string& text) {
-					           bool ok = false;
-					           double v = parseNum(text, &ok);
-					           if (!ok) { lastError = tr("Designer.invalidNumber"); lastErrorSource = "field"; pendingRebuild = true; return; }
-					           if (!design) return;
-					           json_t* args = json_object();
-					           json_object_set_new(args, "name", json_string(compNameCopy.c_str()));
-					           if (keyCopy == "radius") {
-						           json_object_set_new(args, "radius", json_real(v));
-					           }
-					           else if (keyCopy == "fontSize") {
-						           json_object_set_new(args, "fontSize", json_real(v));
-					           }
-					           else if (keyCopy == "value") {
-						           json_object_set_new(args, "value", json_real(std::max(0.0, std::min(1.0, v))));
-					           }
-					           else {
-						           json_object_set_new(args, keyCopy.c_str(), json_real(v));
-					           }
-					           runOp("updateComponent", args);
-					           json_decref(args);
-				           });
-				y += 28.f;
-			};
 			float y = contentTop;
-			addCompStrField(y, "Designer.label", "label", getStr(comp, "label"));
-			addCompNumField(y, "Designer.x", "x", getNum(comp, "x", 0.0));
-			addCompNumField(y, "Designer.y", "y", getNum(comp, "y", 0.0));
+
+			// Layout section: text, position, size, radius/font size
+			addSection(y, "Designer.secLayout");
+			addLabel(tr("Designer.label"), ix + labelInset, y + 11.f, 10.f, 1, 0, 1);
+			addFieldAt(math::Rect(fieldX, y, fieldW, 22.f), getStr(comp, "label"), "",
+			           [this, compName](const std::string& text) {
+				           if (!design) return;
+				           json_t* args = json_object();
+				           json_object_set_new(args, "name", json_string(compName.c_str()));
+				           json_object_set_new(args, "label", json_string(text.c_str()));
+				           runOp("updateComponent", args);
+				           json_decref(args);
+				           });
+			y += 28.f;
+			addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.x", getNum(comp, "x", 0.0), 1.0, -100000.0, 100000.0,
+				[setCompNum, compName](double v) { setCompNum(compName, "x", v); });
+			y += 28.f;
+			addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.y", getNum(comp, "y", 0.0), 1.0, -100000.0, 100000.0,
+				[setCompNum, compName](double v) { setCompNum(compName, "y", v); });
+			y += 28.f;
 			if (kind == "knob" || kind == "led") {
 				double r = std::min(getNum(comp, "w", 20.0), getNum(comp, "h", 20.0)) * 0.5;
-				addCompNumField(y, "Designer.radius", "radius", r);
+				addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.radius", r, 1.0, kind == "knob" ? 3.0 : 2.0, kind == "knob" ? 200.0 : 100.0,
+					[setCompNum, compName](double v) { setCompNum(compName, "radius", v); });
+				y += 28.f;
 			}
 			else if (kind == "label") {
-				addCompNumField(y, "Designer.fontSize", "fontSize", getNum(comp, "fontSize", 11.0));
+				addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.fontSize", getNum(comp, "fontSize", 11.0), 1.0, 4.0, 128.0,
+					[setCompNum, compName](double v) { setCompNum(compName, "fontSize", v); });
+				y += 28.f;
 			}
 			else {
-				addCompNumField(y, "Designer.width", "w", getNum(comp, "w", 20.0));
-				addCompNumField(y, "Designer.height", "h", getNum(comp, "h", 20.0));
+				addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.width", getNum(comp, "w", 20.0), 1.0, 1.0, 4096.0,
+					[setCompNum, compName](double v) { setCompNum(compName, "w", v); });
+				y += 28.f;
+				addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.height", getNum(comp, "h", 20.0), 1.0, 1.0, 4096.0,
+					[setCompNum, compName](double v) { setCompNum(compName, "h", v); });
+				y += 28.f;
 			}
+
+			// Appearance section: value, colors, image/filmstrip fields
 			if (kind != "label") {
-				addCompNumField(y, "Designer.value", "value", getNum(comp, "value", 0.5));
+				addSection(y, "Designer.secAppearance");
+				if (kind != "image") {
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.value", getNum(comp, "value", 0.5), 0.05, 0.0, 1.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "value", v); });
+					y += 28.f;
+				}
+				if (kind != "meter" && kind != "led" && kind != "image" && kind != "filmstrip") {
+					addColorRow(ix + labelInset, y, labelW, fieldW, "Designer.color", getStr(comp, "color"),
+						[this, compName]() { openColorPicker(false, "color", compName); });
+					y += 28.f;
+				}
+				if (kind != "led" && kind != "image" && kind != "filmstrip") {
+					addColorRow(ix + labelInset, y, labelW, fieldW, "Designer.background", getStr(comp, "background"),
+						[this, compName]() { openColorPicker(false, "background", compName); });
+					y += 28.f;
+				}
+				if (kind == "image" || kind == "filmstrip") {
+					addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.asset", getStr(comp, "asset"),
+						[this, compName]() { openAssetPicker(compName); }, "image");
+					y += 28.f;
+					std::string fitStr = getStr(comp, "fit", "stretch");
+					addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.fit", fitStr,
+						[this, compName, fitStr]() { openFitPicker(compName, fitStr); });
+					y += 28.f;
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.opacity", getNum(comp, "opacity", 1.0), 0.1, 0.0, 1.0,
+						[setCompNum, compName](double v) { setCompNum(compName, "opacity", v); });
+					y += 28.f;
+					if (kind == "filmstrip") {
+						std::string behavior = getStr(comp, "behavior", "static");
+						addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.behavior", behavior,
+							[this, compName, behavior]() { openBehaviorPicker(compName, behavior); });
+						y += 28.f;
+						addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.frames", getNum(comp, "frames", 1), 1.0, 1.0, 256.0,
+							[setCompNum, compName](double v) { setCompNum(compName, "frames", v); });
+						y += 28.f;
+						addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.columns", getNum(comp, "columns", 1), 1.0, 1.0, 256.0,
+							[setCompNum, compName](double v) { setCompNum(compName, "columns", v); });
+						y += 28.f;
+						addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.rows", getNum(comp, "rows", 1), 1.0, 1.0, 256.0,
+							[setCompNum, compName](double v) { setCompNum(compName, "rows", v); });
+						y += 28.f;
+						addCompCheck(y, ix + labelInset, fieldW, "Designer.invert", "invert", getBoolVal(comp, "invert", false), compName);
+					}
+				}
 			}
-			if (kind != "label" && kind != "meter" && kind != "led") {
-				addCompStrField(y, "Designer.color", "color", getStr(comp, "color"), "#RRGGBB");
+
+			// Interaction section: visibility, flags, macro/view targets
+			addSection(y, "Designer.secInteraction");
+			if (kind == "image" || kind == "filmstrip") {
+				addCompCheck(y, ix + labelInset, fieldW, "Designer.visible", "visible", getBoolVal(comp, "visible", true), compName);
+				addCompCheck(y, ix + labelInset, fieldW, "Designer.locked", "locked", getBoolVal(comp, "locked", false), compName);
 			}
-			if (kind != "label" && kind != "led") {
-				addCompStrField(y, "Designer.background", "background", getStr(comp, "background"), "#RRGGBB");
+			else {
+				addCompCheck(y, ix + labelInset, fieldW, "Designer.visible", "visible", getBoolVal(comp, "visible", true), compName);
+				addCompCheck(y, ix + labelInset, fieldW, "Designer.enabled", "enabled", getBoolVal(comp, "enabled", true), compName);
+				addCompCheck(y, ix + labelInset, fieldW, "Designer.locked", "locked", getBoolVal(comp, "locked", false), compName);
+				if (kind == "slider")
+					addCompCheck(y, ix + labelInset, fieldW, "Designer.horizontal", "horizontal", getBoolVal(comp, "horizontal", false), compName);
 			}
-			if (kind != "label" && kind != "custom") {
-				addCompStrField(y, "Designer.macro", "macro", getStr(comp, "macro"), tr("Designer.none"));
+			if (kind != "label" && kind != "custom" && kind != "image") {
+				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.macro", getStr(comp, "macro").empty() ? tr("Designer.none") : getStr(comp, "macro"),
+					[this, compName]() { openMacroPicker(compName); }, "chevron-down");
+				y += 28.f;
 			}
-			if (kind == "button" || kind == "toggle") {
-				addCompStrField(y, "Designer.viewTarget", "viewTarget", getStr(comp, "viewTarget"), tr("Designer.none"));
+			if (kind == "button" || kind == "toggle" || (kind == "filmstrip" && (getStr(comp, "behavior") == "button" || getStr(comp, "behavior") == "toggle"))) {
+				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.viewTarget", getStr(comp, "viewTarget").empty() ? tr("Designer.none") : getStr(comp, "viewTarget"),
+					[this, compName]() { openViewTargetPicker(compName); }, "chevron-down");
+				y += 28.f;
 			}
-			// Checkboxes
-			auto addCompCheck = [&](float& yy, const char* labelKey, const char* key, bool checked) {
-				if (yy + 22.f > inspectorRect.pos.y + inspectorRect.size.y - 10.f)
-					return;
-				UiButton b;
-				float tw = measureText(vg, tr(labelKey), 9.5f, 1);
-				b.rect = math::Rect(ix + labelInset, yy, std::min(fieldW, tw + 28.f), 20.f);
-				b.text = tr(labelKey);
-				b.style = 2;
-				b.checked = checked;
-				std::string compNameCopy = compName;
-				std::string keyCopy = key;
-				b.onClick = [this, compNameCopy, keyCopy, checked]() {
-					if (!design) return;
-					json_t* args = json_object();
-					json_object_set_new(args, "name", json_string(compNameCopy.c_str()));
-					json_object_set_new(args, keyCopy.c_str(), json_boolean(!checked));
-					runOp("updateComponent", args, NULL, true);
-					json_decref(args);
-				};
-				addButton(std::move(b));
-				yy += 24.f;
-			};
-			addCompCheck(y, "Designer.visible", "visible", getBoolVal(comp, "visible", true));
-			addCompCheck(y, "Designer.enabled", "enabled", getBoolVal(comp, "enabled", true));
-			if (kind == "slider")
-				addCompCheck(y, "Designer.horizontal", "horizontal", getBoolVal(comp, "horizontal", false));
-			if (kind != "label" && kind != "custom") {
-				y += 2.f;
-				addBindingRows(ix + labelInset, y, inspectorRect.size.x - 24.f, "component", compName, comp, true);
+			if (kind != "label" && kind != "custom" && kind != "image") {
+				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.moveToView", currentViewName(),
+					[this, compName]() { openMoveViewPicker(compName); }, "chevron-down");
+				y += 28.f;
 			}
-			// Delete component button at bottom
-			float delY = inspectorRect.pos.y + inspectorRect.size.y - 32.f;
+
+			// Bindings section
+			if (kind != "label" && kind != "custom" && kind != "image") {
+				addSection(y, "Designer.secBindings");
+				addBindingRows(ix + labelInset, y, inspectorRect.size.x - 28.f, "component", compName, comp, true);
+			}
+			// Delete component button pinned at bottom (not culled)
+			bool prevCull = cullingInspector;
+			cullingInspector = false;
+			float delY = inspectorRect.pos.y + inspectorRect.size.y - 40.f;
 			UiButton del;
-			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 24.f, 24.f);
+			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 28.f, 26.f);
 			del.text = tr("Designer.deleteComponent");
 			del.style = 3;
 			del.onClick = [this, compName]() {
@@ -1160,6 +2768,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				selectedComp.clear();
 			};
 			addButton(std::move(del));
+			cullingInspector = prevCull;
 			return;
 		}
 
@@ -1174,36 +2783,44 @@ struct DesignerWidget : widget::OpaqueWidget {
 				json_t* args = json_object();
 				json_t* res = NULL;
 				if (runOp("addMacro", args, &res, true)) {
-					if (res) {
-						json_t* m = json_object_get(res, "macro");
-						std::string name = getStr(m, "name");
-						json_t* macros2 = macrosArray();
-						if (macros2) {
-							selectedMacro = (int) json_array_size(macros2) - 1;
-						}
-						(void) name;
-					}
+					json_t* macros2 = macrosArray();
+					if (macros2)
+						selectedMacro = (int) json_array_size(macros2) - 1;
 				}
 				if (res) json_decref(res);
 				json_decref(args);
+				pendingRebuild = true;
 			};
-			addButton(std::move(addM));
+			addButton(addM);
+			DropZone dzNew;
+			dzNew.kind = 2;
+			dzNew.rect = addM.rect;
+			dropZones.push_back(dzNew);
 			y += 30.f;
 			int count = macros && json_is_array(macros) ? (int) json_array_size(macros) : 0;
 			if (count == 0) {
-				addLabel(tr("Designer.noMacros"), ix + inspectorRect.size.x * 0.5f, y + 16.f, 10.f, 1, 1, 1);
-				y += 30.f;
+				addLabel(tr("Designer.dropNewMacro"), ix + inspectorRect.size.x * 0.5f, y + 14.f, 9.5f, 1, 1, 1);
+				y += 28.f;
 			}
-			int show = std::min(count, 8);
-			for (int i = 0; i < show; i++) {
+			for (int i = 0; i < count; i++) {
 				json_t* m = json_array_get(macros, (size_t) i);
+				if (!json_is_object(m))
+					continue;
+				std::string name = getStr(m, "name");
 				UiButton b;
 				b.rect = math::Rect(ix + labelInset, y, inspectorRect.size.x - 24.f, 22.f);
-				b.text = getStr(m, "name") + "   " + fmtNum(getNum(m, "value", 0.5));
-				b.style = 4;
+				b.text = name + "   " + fmtNum(getNum(m, "value", 0.5));
+				b.style = 8;
 				b.active = selectedMacro == i;
+				b.dragType = "macro";
+				b.dragValue = name;
 				b.onClick = [this, i]() { selectedMacro = i; pendingRebuild = true; };
 				addButton(std::move(b));
+				DropZone dz;
+				dz.kind = 1;
+				dz.rect = math::Rect(ix + labelInset, y, inspectorRect.size.x - 24.f, 22.f);
+				dz.name = name;
+				dropZones.push_back(dz);
 				y += 25.f;
 			}
 			if (selectedMacro >= count)
@@ -1216,7 +2833,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			addLabel(tr("Designer.macroName"), ix + labelInset, y + 11.f, 9.5f, 1, 0, 1);
 			addFieldAt(math::Rect(fieldX, y, fieldW, 22.f), macroName, tr("Designer.macroName"),
 			           [this, macroName](const std::string& text) {
-				           if (!design) return;
+				           if (!design || text.empty()) return;
 				           json_t* args = json_object();
 				           json_object_set_new(args, "name", json_string(macroName.c_str()));
 				           json_object_set_new(args, "newName", json_string(text.c_str()));
@@ -1224,24 +2841,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 				           json_decref(args);
 			           });
 			y += 28.f;
-			addLabel(tr("Designer.macroValue"), ix + labelInset, y + 11.f, 9.5f, 1, 0, 1);
-			addFieldAt(math::Rect(fieldX, y, fieldW, 22.f), fmtNum(getNum(m, "value", 0.5)), "",
-			           [this, macroName](const std::string& text) {
-				           bool ok = false;
-				           double v = parseNum(text, &ok);
-				           if (!ok) { lastError = tr("Designer.invalidNumber"); lastErrorSource = "field"; pendingRebuild = true; return; }
-				           if (!design) return;
-				           json_t* args = json_object();
-				           json_object_set_new(args, "name", json_string(macroName.c_str()));
-				           json_object_set_new(args, "value", json_real(std::max(0.0, std::min(1.0, v))));
-				           runOp("updateMacro", args);
-				           json_decref(args);
-			           });
+			addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.macroValue", getNum(m, "value", 0.5), 0.05, 0.0, 1.0,
+				[setMacroVal, macroName](double v) { setMacroVal(macroName, v); });
 			y += 28.f;
 			addBindingRows(ix + labelInset, y, inspectorRect.size.x - 24.f, "macro", macroName, m, true);
-			float delY = inspectorRect.pos.y + inspectorRect.size.y - 32.f;
+			bool prevCull = cullingInspector;
+			cullingInspector = false;
+			float delY = inspectorRect.pos.y + inspectorRect.size.y - 40.f;
 			UiButton del;
-			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 24.f, 24.f);
+			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 28.f, 26.f);
 			del.text = tr("Designer.deleteMacro");
 			del.style = 3;
 			del.onClick = [this, macroName]() {
@@ -1252,6 +2860,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				json_decref(args);
 			};
 			addButton(std::move(del));
+			cullingInspector = prevCull;
 			return;
 		}
 
@@ -1263,7 +2872,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 			addV.text = tr("Designer.addView");
 			addV.style = 1;
 			addV.onClick = [this]() {
+				std::string name = uniqueViewName();
 				json_t* args = json_object();
+				json_object_set_new(args, "name", json_string(name.c_str()));
 				json_t* res = NULL;
 				if (runOp("addView", args, &res, true)) {
 					json_t* views = design ? json_object_get(design, "views") : NULL;
@@ -1273,17 +2884,18 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				if (res) json_decref(res);
 				json_decref(args);
+				pendingRebuild = true;
 			};
 			addButton(std::move(addV));
 			y += 30.f;
 			json_t* views = design ? json_object_get(design, "views") : NULL;
 			int vcount = views && json_is_array(views) ? (int) json_array_size(views) : 0;
-			for (int i = 0; i < vcount && i < 9; i++) {
+			for (int i = 0; i < vcount; i++) {
 				json_t* v = json_array_get(views, (size_t) i);
 				UiButton b;
 				b.rect = math::Rect(ix + labelInset, y, inspectorRect.size.x - 24.f, 22.f);
 				b.text = getStr(v, "name");
-				b.style = 4;
+				b.style = 8;
 				b.active = editView == i;
 				b.onClick = [this, i]() {
 					editView = i;
@@ -1308,10 +2920,70 @@ struct DesignerWidget : widget::OpaqueWidget {
 					           json_decref(args);
 				           });
 				y += 28.f;
+				UiButton dup;
+				dup.rect = math::Rect(ix + labelInset, y, (inspectorRect.size.x - 28.f) * 0.5f, 24.f);
+				dup.text = tr("Designer.duplicateView");
+				dup.style = 1;
+				dup.onClick = [this, viewName]() {
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(viewName.c_str()));
+					json_t* res = NULL;
+					if (runOp("duplicateView", args, &res, true)) {
+						json_t* views2 = design ? json_object_get(design, "views") : NULL;
+						if (views2 && json_is_array(views2))
+							editView = (int) json_array_size(views2) - 1;
+						selectedComp.clear();
+					}
+					if (res) json_decref(res);
+					json_decref(args);
+					pendingRebuild = true;
+				};
+				addButton(std::move(dup));
+				UiButton up;
+				up.rect = math::Rect(dup.rect.pos.x + dup.rect.size.x + 4.f, y, (inspectorRect.size.x - 28.f) * 0.25f, 24.f);
+				up.icon = "chevron-down";
+				up.style = 5;
+				up.text = "";
+				up.onClick = [this, viewName]() {
+					json_t* views2 = design ? json_object_get(design, "views") : NULL;
+					int idx = editView;
+					if (!views2 || !json_is_array(views2) || idx <= 0)
+						return;
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(viewName.c_str()));
+					json_object_set_new(args, "index", json_integer(idx - 1));
+					runOp("moveView", args, NULL, true);
+					json_decref(args);
+					editView = idx - 1;
+					pendingRebuild = true;
+				};
+				addButton(std::move(up));
+				UiButton down;
+				down.rect = math::Rect(up.rect.pos.x + up.rect.size.x + 4.f, y, (inspectorRect.size.x - 28.f) * 0.25f, 24.f);
+				down.icon = "chevron-right";
+				down.style = 5;
+				down.text = "";
+				down.onClick = [this, viewName]() {
+					json_t* views2 = design ? json_object_get(design, "views") : NULL;
+					int idx = editView;
+					if (!views2 || !json_is_array(views2) || idx < 0 || idx + 1 >= (int) json_array_size(views2))
+						return;
+					json_t* args = json_object();
+					json_object_set_new(args, "name", json_string(viewName.c_str()));
+					json_object_set_new(args, "index", json_integer(idx + 1));
+					runOp("moveView", args, NULL, true);
+					json_decref(args);
+					editView = idx + 1;
+					pendingRebuild = true;
+				};
+				addButton(std::move(down));
+				y += 30.f;
 			}
-			float delY = inspectorRect.pos.y + inspectorRect.size.y - 32.f;
+			bool prevCull = cullingInspector;
+			cullingInspector = false;
+			float delY = inspectorRect.pos.y + inspectorRect.size.y - 40.f;
 			UiButton del;
-			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 24.f, 24.f);
+			del.rect = math::Rect(ix + labelInset, delY, inspectorRect.size.x - 28.f, 26.f);
 			del.text = tr("Designer.deleteView");
 			del.style = 3;
 			del.enabled = vcount > 1;
@@ -1329,8 +3001,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 					selectedComp.clear();
 				}
 				json_decref(args);
+				pendingRebuild = true;
 			};
 			addButton(std::move(del));
+			cullingInspector = prevCull;
 		}
 	}
 
@@ -1353,68 +3027,357 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void drawButton(NVGcontext* vg, const UiButton& b, bool hovered) {
-		const theme::Palette pal = theme::palette();
-		NVGcolor bg = pal.controlBg;
-		NVGcolor border = pal.border;
-		NVGcolor fg = pal.text;
-		if (!b.enabled) {
-			bg = alpha(pal.controlBg, 0.35f);
-			border = alpha(pal.border, 0.5f);
-			fg = alpha(pal.muted, 0.5f);
-		}
-		else if (b.style == 1) {
-			bg = alpha(pal.accent, 0.22f);
-			border = alpha(pal.accent, 0.7f);
-			fg = pal.accent;
+		float x = b.rect.pos.x, y = b.rect.pos.y, w = b.rect.size.x, h = b.rect.size.y;
+		float r = 5.f;
+		NVGcolor fg = figma::text;
+		NVGcolor bg = figma::field;
+		NVGcolor stroke = nvgRGBA(0, 0, 0, 0);
+		float strokeW = 0.f;
+		bool drawBg = true;
+		int align = 0; // 0 center, 1 left
+		int textWeight = 0;
+		if (!b.enabled)
+			fg = alpha(figma::muted, 0.45f);
+		if (b.style == 1) {
+			bg = !b.enabled ? alpha(figma::accent, 0.35f) : (hovered ? figma::accentHover : figma::accent);
+			fg = b.enabled ? figma::accentText : alpha(figma::accentText, 0.55f);
+			textWeight = 1;
 		}
 		else if (b.style == 2) {
-			bg = b.checked ? alpha(pal.accent, 0.2f) : alpha(pal.controlBg, 0.6f);
-			border = b.checked ? alpha(pal.accent, 0.7f) : pal.border;
-			fg = b.checked ? pal.accent : pal.text;
-		}
-		else if (b.style == 3) {
-			bg = hovered ? alpha(pal.danger, 0.25f) : alpha(pal.controlBg, 0.6f);
-			border = alpha(pal.danger, 0.55f);
-			fg = pal.danger;
-		}
-		else if (b.style == 4) {
-			bg = b.active ? alpha(pal.accent, 0.18f) : (hovered ? pal.controlHover : alpha(pal.controlBg, 0.55f));
-			border = b.active ? alpha(pal.accent, 0.65f) : pal.border;
-			fg = b.active ? pal.accent : pal.text;
-		}
-		else {
-			bg = hovered ? pal.controlHover : alpha(pal.controlBg, 0.7f);
-			border = pal.border;
-		}
-		drawRoundRect(vg, b.rect.pos.x, b.rect.pos.y, b.rect.size.x, b.rect.size.y, 4.f, bg, border, 1.f);
-		if (b.style == 2 && b.checked) {
-			float cbx = b.rect.pos.x + 6.f;
-			float cby = b.rect.pos.y + b.rect.size.y * 0.5f - 5.f;
-			drawRoundRect(vg, cbx, cby, 10.f, 10.f, 2.f, b.checked ? pal.accent : pal.controlBg, pal.border, 1.f);
-			ui::drawIcon(vg, "check", math::Vec(cbx + 1.f, cby + 1.f), 8.f, pal.accentText);
-			drawText(vg, ellipsizeText(vg, b.text, 9.5f, b.rect.size.x - 24.f, 1), b.rect.pos.x + 20.f, b.rect.pos.y + b.rect.size.y * 0.5f + 0.5f, 9.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			fg = b.enabled ? figma::text : alpha(figma::muted, 0.5f);
+			drawRoundRect(vg, x + 1.f, y + h * 0.5f - 6.f, 12.f, 12.f, 3.f,
+				b.checked ? figma::accent : (hovered ? figma::fieldHover : figma::field),
+				b.checked ? figma::accent : figma::border, 1.f);
+			if (b.checked)
+				ui::drawIcon(vg, "check", math::Vec(x + 2.5f, y + h * 0.5f - 4.5f), 9.f, figma::accentText);
+			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 20.f, 0), x + 19.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
 			return;
 		}
-		if (b.style == 2) {
-			float cbx = b.rect.pos.x + 6.f;
-			float cby = b.rect.pos.y + b.rect.size.y * 0.5f - 5.f;
-			drawRoundRect(vg, cbx, cby, 10.f, 10.f, 2.f, pal.controlBg, pal.border, 1.f);
-			drawText(vg, ellipsizeText(vg, b.text, 9.5f, b.rect.size.x - 24.f, 1), b.rect.pos.x + 20.f, b.rect.pos.y + b.rect.size.y * 0.5f + 0.5f, 9.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		else if (b.style == 3) {
+			bg = hovered ? alpha(figma::danger, 0.22f) : figma::field;
+			fg = b.enabled ? figma::danger : alpha(figma::danger, 0.45f);
+		}
+		else if (b.style == 4) {
+			// Underline tab (Figma style)
+			fg = b.active ? figma::text : (hovered ? figma::text : figma::secondary);
+			if (hovered && !b.active)
+				drawRoundRect(vg, x + 2.f, y + 2.f, w - 4.f, h - 4.f, 4.f, alpha(figma::field, 0.55f));
+			if (b.active)
+				drawRoundRect(vg, x + w * 0.5f - std::min(28.f, w * 0.35f), y + h - 2.5f, std::min(56.f, w * 0.7f), 2.f, 1.f, figma::text);
+			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 8.f, b.active ? 1 : 0), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
+				NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, b.active ? 1 : 0);
+			return;
+		}
+		else if (b.style == 5) {
+			if (b.active || hovered)
+				drawRoundRect(vg, x, y, w, h, r, b.active ? alpha(figma::accent, 0.22f) : alpha(figma::field, hovered ? 0.9f : 0.5f));
+			fg = !b.enabled ? alpha(figma::muted, 0.4f) : (b.active ? figma::accent : figma::text);
+			if (!b.glyph.empty()) {
+				drawKindGlyph(vg, b.glyph, math::Vec(x + w * 0.5f, y + h * 0.5f), std::min(w, h) * 0.74f, fg);
+				return;
+			}
+			if (!b.icon.empty()) {
+				if (b.text.empty()) {
+					float isz = std::min(16.f, std::min(w, h) - 8.f);
+					ui::drawIcon(vg, b.icon, math::Vec(x + (w - isz) * 0.5f, y + (h - isz) * 0.5f), isz, fg);
+					return;
+				}
+			}
+			else {
+				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 4.f, 1), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
+					NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+				return;
+			}
+		}
+		else if (b.style == 7) {
+			bg = b.active ? figma::accent : (hovered ? figma::fieldHover : alpha(figma::panel, 0.92f));
+			fg = b.active ? figma::accentText : figma::secondary;
+			if (!b.active) {
+				stroke = figma::border;
+				strokeW = 1.f;
+			}
+		}
+		else if (b.style == 8) {
+			bg = b.active ? alpha(figma::accent, 0.22f) : (hovered ? alpha(figma::field, 0.8f) : nvgRGBA(0, 0, 0, 0));
+			fg = (b.active || hovered) ? figma::text : figma::secondary;
+			align = 1;
+			textWeight = b.active ? 1 : 0;
+		}
+		else {
+			bg = !b.enabled ? alpha(figma::field, 0.4f) : (hovered ? figma::fieldHover : figma::field);
+		}
+		if (drawBg)
+			drawRoundRect(vg, x, y, w, h, r, bg, stroke, strokeW);
+		if (!b.swatchColor.empty()) {
+			NVGcolor sw = nvgRGB(128, 128, 128);
+			if (b.swatchColor[0] == '#')
+				sw = color::fromHexString(b.swatchColor);
+			drawRoundRect(vg, x + 5.f, y + (h - 14.f) * 0.5f, 14.f, 14.f, 3.f, sw, figma::border, 1.f);
+			drawText(vg, ellipsizeText(vg, b.text, 10.f, w - 30.f, 1), x + 25.f, y + h * 0.5f + 0.5f, 10.f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			return;
 		}
 		if (!b.icon.empty()) {
-			ui::drawIcon(vg, b.icon, math::Vec(b.rect.pos.x + 7.f, b.rect.pos.y + (b.rect.size.y - 12.f) * 0.5f), 12.f, fg);
-			drawText(vg, ellipsizeText(vg, b.text, 9.5f, b.rect.size.x - 30.f, 1), b.rect.pos.x + 23.f, b.rect.pos.y + b.rect.size.y * 0.5f + 0.5f, 9.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			if (b.text.empty()) {
+				float isz = std::min(16.f, std::min(w, h) - 8.f);
+				ui::drawIcon(vg, b.icon, math::Vec(x + (w - isz) * 0.5f, y + (h - isz) * 0.5f), isz, fg);
+				return;
+			}
+			float tw = measureText(vg, b.text, 10.5f, 1);
+			float combo = 12.f + 5.f + tw;
+			float sx = x + std::max(6.f, (w - combo) * 0.5f);
+			ui::drawIcon(vg, b.icon, math::Vec(sx, y + (h - 12.f) * 0.5f), 12.f, fg);
+			drawText(vg, b.text, sx + 17.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			return;
 		}
-		else {
-			drawText(vg, ellipsizeText(vg, b.text, 9.5f, b.rect.size.x - 8.f, 1), b.rect.pos.x + b.rect.size.x * 0.5f, b.rect.pos.y + b.rect.size.y * 0.5f + 0.5f, 9.5f, fg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+		if (align == 1)
+			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 14.f, textWeight), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, textWeight);
+		else
+			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 8.f, textWeight), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, textWeight);
+	}
+
+	void drawViewPreview(NVGcontext* vg, math::Rect r, json_t* view, bool active) {
+		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, figma::canvas, active ? figma::accent : figma::border, active ? 1.5f : 1.f);
+		if (!view || !json_is_object(view))
+			return;
+		double cw = presentation ? getNum(design, "canvasWidth", 1024.0) : std::max(1.0, getNum(design, "hp", 12) * 15.0);
+		double ch = presentation ? getNum(design, "canvasHeight", 720.0) : 340.0;
+		double pad = 3.0;
+		double sc = std::min((r.size.x - pad * 2.0) / cw, (r.size.y - pad * 2.0) / ch);
+		if (sc <= 0.0)
+			return;
+		double ox = r.pos.x + (r.size.x - cw * sc) * 0.5;
+		double oy = r.pos.y + (r.size.y - ch * sc) * 0.5;
+		nvgSave(vg);
+		nvgIntersectScissor(vg, r.pos.x + 1.f, r.pos.y + 1.f, std::max(1.f, r.size.x - 2.f), std::max(1.f, r.size.y - 2.f));
+		json_t* comps = json_object_get(view, "components");
+		if (comps && json_is_array(comps)) {
+			size_t i;
+			json_t* c;
+			json_array_foreach(comps, i, c) {
+				if (!json_is_object(c) || !getBoolVal(c, "visible", true))
+					continue;
+				double x = ox + getNum(c, "x", 0) * sc;
+				double y = oy + getNum(c, "y", 0) * sc;
+				double w = getNum(c, "w", 0) * sc;
+				double h = getNum(c, "h", 0) * sc;
+				std::string kind = getStr(c, "kind");
+				NVGcolor col = alpha(figma::accent, 0.85f);
+				if (kind == "label") {
+					double fs = getNum(c, "fontSize", 10.0) * sc;
+					drawRoundRect(vg, x, y, std::max(4.0, getStr(c, "label").size() * fs * 0.5), std::max(1.5, fs * 0.6), 1.f, alpha(figma::secondary, 0.7f));
+				}
+				else if (kind == "knob" || kind == "led") {
+					double rad = std::max(1.5, std::min(w, h) * 0.5);
+					nvgBeginPath(vg);
+					nvgCircle(vg, x + rad, y + rad, rad);
+					nvgFillColor(vg, col);
+					nvgFill(vg);
+				}
+				else if (kind == "button" || kind == "toggle") {
+					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.5f, alpha(figma::fieldHover, 0.9f), alpha(figma::border, 0.9f), 1.f);
+				}
+				else if (kind == "image" || kind == "filmstrip") {
+					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f, alpha(figma::secondary, kind == "image" ? 0.35f : 0.55f));
+				}
+				else {
+					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f, alpha(figma::field, 0.9f), alpha(figma::border, 0.9f), 1.f);
+				}
+			}
+		}
+		nvgRestore(vg);
+	}
+
+	void drawViewsStrip(NVGcontext* vg) {
+		// Pages panel in the left sidebar (Figma-style page list with thumbnails)
+		drawText(vg, tr("Designer.pages"), 12.f, viewsRect.pos.y + 17.f, 10.5f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.f, viewsRect.pos.y + viewsRect.size.y + 1.f);
+		nvgLineTo(vg, paletteW, viewsRect.pos.y + viewsRect.size.y + 1.f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, figma::separator);
+		nvgStroke(vg);
+		json_t* views = design ? json_object_get(design, "views") : NULL;
+		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
+		for (const ViewCard& vc : viewCards) {
+			json_t* vJ = (views && json_is_array(views) && vc.index < (int) json_array_size(views)) ? json_array_get(views, (size_t) vc.index) : NULL;
+			bool active = editView == vc.index;
+			bool hovered = vc.rect.contains(mouse);
+			math::Rect r = vc.rect;
+			if (active || hovered)
+				drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 4.f, active ? alpha(figma::accent, 0.20f) : alpha(figma::field, 0.55f));
+			float th = std::max(8.f, r.size.y - 8.f);
+			float tw = std::max(12.f, std::min(r.size.x * 0.42f, th * 1.35f));
+			math::Rect pr(r.pos.x + 4.f, r.pos.y + (r.size.y - th) * 0.5f, tw, th);
+			drawViewPreview(vg, pr, vJ, active);
+			std::string nm = ellipsizeText(vg, vc.name, 10.5f, r.size.x - tw - 14.f, active ? 1 : 0);
+			drawText(vg, nm, pr.pos.x + pr.size.x + 6.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f,
+				active ? figma::accent : figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 1 : 0);
+		}
+	}
+
+	void drawOverview(NVGcontext* vg) {
+		overviewCards.clear();
+		drawRoundRect(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y, 8.f, figma::canvas, nvgRGB(0x2e, 0x2e, 0x2e), 1.f);
+		json_t* views = design ? json_object_get(design, "views") : NULL;
+		int count = views && json_is_array(views) ? (int) json_array_size(views) : 0;
+		if (count == 0)
+			return;
+		float gap = 10.f;
+		int cols = std::max(1, (int) std::floor(viewportRect.size.x / 200.f));
+		cols = std::min(cols, count);
+		int rows = (count + cols - 1) / cols;
+		float cardW = (viewportRect.size.x - gap * (cols + 1)) / cols;
+		float cardH = std::min(175.f, (viewportRect.size.y - gap * (rows + 1)) / std::max(1, rows));
+		cardH = std::max(84.f, cardH);
+		nvgSave(vg);
+		nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
+		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
+		for (int i = 0; i < count; i++) {
+			int col = i % cols;
+			int row = i / cols;
+			math::Rect r(viewportRect.pos.x + gap + col * (cardW + gap), viewportRect.pos.y + gap + row * (cardH + gap), cardW, cardH);
+			ViewCard vc;
+			vc.rect = r;
+			vc.index = i;
+			vc.name = getStr(json_array_get(views, (size_t) i), "name");
+			overviewCards.push_back(vc);
+			bool active = editView == i;
+			bool hovered = r.contains(mouse);
+			drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 6.f, hovered ? figma::field : figma::panel,
+				active ? figma::accent : figma::border, active ? 1.5f : 1.f);
+			math::Rect preview(r.pos.x + 6.f, r.pos.y + 6.f, r.size.x - 12.f, r.size.y - 28.f);
+			json_t* vJ = json_array_get(views, (size_t) i);
+			drawViewPreview(vg, preview, vJ, active);
+			drawText(vg, ellipsizeText(vg, vc.name, 10.5f, r.size.x - 34.f, 1), r.pos.x + 7.f, r.pos.y + r.size.y - 12.f, 10.5f,
+				active ? figma::accent : figma::text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			int ccount = 0;
+			json_t* comps = json_object_get(vJ, "components");
+			if (comps && json_is_array(comps))
+				ccount = (int) json_array_size(comps);
+			drawText(vg, std::to_string(ccount), r.pos.x + r.size.x - 7.f, r.pos.y + r.size.y - 12.f, 9.f, figma::muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 0);
+		}
+		nvgRestore(vg);
+	}
+
+	void drawSourceRows(NVGcontext* vg) {
+		for (const SourceRow& row : sourceRows) {
+			bool selected = row.kind == 2 && selectedComp == row.layerName;
+			bool dropTarget = sourceDragKind == 2 && row.kind == 1 && row.rect.contains(sourceDragPos);
+			float x = row.rect.pos.x, y = row.rect.pos.y, w = row.rect.size.x, h = row.rect.size.y;
+			if (row.kind == 1) {
+				drawRoundRect(vg, x, y, w, h, 4.f, dropTarget ? alpha(figma::accent, 0.20f) : alpha(figma::field, 0.55f),
+					dropTarget ? figma::accent : nvgRGBA(0, 0, 0, 0), dropTarget ? 1.f : 0.f);
+				float textW = w - 12.f;
+				drawText(vg, ellipsizeText(vg, row.text, 10.f, textW, 1), x + 7.f, y + 8.f, 10.f, figma::text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, row.subtext, 8.f, textW, 0), x + 7.f, y + 17.f, 8.f, figma::muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
+			}
+			else {
+				if (selected || dropTarget)
+					drawRoundRect(vg, x - 4.f, y, w + 44.f, h, 4.f, selected ? alpha(figma::accent, 0.22f) : alpha(figma::accent, 0.12f));
+				// layer kind glyph + name
+				drawKindGlyph(vg, row.subtext, math::Vec(x + 9.f, y + h * 0.5f), 15.f, selected ? figma::accent : figma::secondary);
+				drawText(vg, ellipsizeText(vg, row.text, 10.5f, std::max(20.f, w - 22.f), selected ? 1 : 0), x + 22.f, y + h * 0.5f + 0.5f, 10.5f,
+					selected ? figma::text : figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, selected ? 1 : 0);
+			}
+		}
+	}
+
+	void drawGridOverlay(NVGcontext* vg) {
+		if (!settings::designerShowGrid || !design || promptReplace || scriptAuthored)
+			return;
+		double g = std::max(2, settings::designerGridSize);
+		double localStep = g * ds * viewScale;
+		int mult = 1;
+		while (localStep * mult < 5.0 && mult < 1024)
+			mult *= 2;
+		double step = g * mult;
+		nvgSave(vg);
+		nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
+		for (double x = 0.0; x <= designW + 0.001; x += step) {
+			math::Vec a = logicalToLocal(x, 0.0);
+			math::Vec b = logicalToLocal(x, designH);
+			bool major = ((int) std::lround(x / g)) % 4 == 0;
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, a.x, a.y);
+			nvgLineTo(vg, b.x, b.y);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, major ? nvgRGBAf(1.f, 1.f, 1.f, 0.09f) : nvgRGBAf(1.f, 1.f, 1.f, 0.04f));
+			nvgStroke(vg);
+		}
+		for (double y = 0.0; y <= designH + 0.001; y += step) {
+			math::Vec a = logicalToLocal(0.0, y);
+			math::Vec b = logicalToLocal(designW, y);
+			bool major = ((int) std::lround(y / g)) % 4 == 0;
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, a.x, a.y);
+			nvgLineTo(vg, b.x, b.y);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, major ? nvgRGBAf(1.f, 1.f, 1.f, 0.09f) : nvgRGBAf(1.f, 1.f, 1.f, 0.04f));
+			nvgStroke(vg);
+		}
+		nvgRestore(vg);
+	}
+
+	void drawDragGhost(NVGcontext* vg) {
+		if (!sourceDragActive)
+			return;
+		// Highlight target
+		bool hasRect = false;
+		math::Rect hr;
+		int vIdx = -1;
+		if (viewCardAt(sourceDragPos, &vIdx, false)) {
+			for (const ViewCard& vc : viewCards) {
+				if (vc.index == vIdx) {
+					hr = vc.rect;
+					hasRect = true;
+					break;
+				}
+			}
+		}
+		else if (viewCardAt(sourceDragPos, &vIdx, true)) {
+			for (const ViewCard& vc : overviewCards) {
+				if (vc.index == vIdx) {
+					hr = vc.rect;
+					hasRect = true;
+					break;
+				}
+			}
+		}
+		else if (DropZone* dz = dropZoneAt(sourceDragPos)) {
+			hr = dz->rect;
+			hasRect = true;
+		}
+		else if (viewportRect.contains(sourceDragPos) && !overviewMode) {
+			math::Vec logical = localToLogical(sourceDragPos);
+			if (json_t* comp = componentAtLogical(logical.x, logical.y)) {
+				double cx, cy, cw, ch;
+				componentBounds(comp, &cx, &cy, &cw, &ch);
+				hr = logicalRectToLocal(cx, cy, cw, ch);
+				hasRect = true;
+			}
+		}
+		if (hasRect) {
+			drawRoundRect(vg, hr.pos.x - 2.f, hr.pos.y - 2.f, hr.size.x + 4.f, hr.size.y + 4.f, 4.f, alpha(figma::accent, 0.12f), figma::accent, 2.f);
+		}
+		std::string ghost = "";
+		if (sourceDragKind == 1) ghost = srcCompKind;
+		else if (sourceDragKind == 2) ghost = srcParamLabel.empty() ? srcParamName : srcParamLabel;
+		else if (sourceDragKind == 3) ghost = "Macro: " + srcMacroName;
+		else if (sourceDragKind == 4) ghost = "Page: " + srcViewName;
+		else if (sourceDragKind == 5) ghost = "Layer: " + srcLayerName;
+		if (!ghost.empty()) {
+			float tw = measureText(vg, ghost, 10.5f, 1);
+			float w = std::min(220.f, tw + 20.f);
+			float x = std::min(viewportRect.pos.x + viewportRect.size.x - w - 4.f, std::max(4.f, sourceDragPos.x + 12.f));
+			float y = std::min(box.size.y - 30.f, std::max(topH + 4.f, sourceDragPos.y + 12.f));
+			drawRoundRect(vg, x, y, w, 24.f, 5.f, figma::accent, nvgRGBA(0, 0, 0, 0), 0.f);
+			drawText(vg, ellipsizeText(vg, ghost, 10.5f, w - 12.f, 1), x + 9.f, y + 12.5f, 10.5f, figma::accentText, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
 	}
 
 	void drawCanvas(NVGcontext* vg) {
-		const theme::Palette pal = theme::palette();
-		drawRoundRect(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y, 4.f,
-		              nvgRGB(11, 13, 17), nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
+		drawRoundRect(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y, 8.f,
+			figma::canvas, nvgRGB(0x2e, 0x2e, 0x2e), 1.f);
 		updateMapping();
 		// Keep runtime preview on the edit view.
 		panel::Manager* pm = panelManager();
@@ -1425,6 +3388,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 					pm->setView(presentation ? 0 : subpatchId, viewName);
 			}
 		}
+		// Soft Figma-like drop shadow behind the artboard
+		if (design) {
+			math::Vec a = logicalToLocal(0.0, 0.0);
+			math::Vec b = logicalToLocal(designW, designH);
+			for (int i = 4; i >= 1; i--) {
+				float e = (float) i * 3.f;
+				drawRoundRect(vg, a.x - e, a.y - e + 3.f, (b.x - a.x) + e * 2.f, (b.y - a.y) + e * 2.f, 4.f, nvgRGBA(0, 0, 0, 16));
+			}
+		}
 		nvgSave(vg);
 		nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
 		nvgTranslate(vg, (float) viewOffX, (float) viewOffY);
@@ -1433,45 +3405,54 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (!built) {
 			nvgBeginPath(vg);
 			nvgRect(vg, 0.f, 0.f, (float) targetW, (float) targetH);
-			nvgFillColor(vg, pal.panel);
+			nvgFillColor(vg, figma::panel);
 			nvgFill(vg);
 		}
 		nvgRestore(vg);
 		// Design logical bounds outline for presentation letterboxing
-		if (design && presentation && !promptReplace) {
+		if (design && !promptReplace) {
 			math::Vec a = logicalToLocal(0.0, 0.0);
 			math::Vec b = logicalToLocal(designW, designH);
 			nvgBeginPath(vg);
 			nvgRect(vg, a.x, a.y, b.x - a.x, b.y - a.y);
 			nvgStrokeWidth(vg, 1.f);
-			nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.10f));
+			nvgStrokeColor(vg, nvgRGBAf(1.f, 1.f, 1.f, 0.08f));
 			nvgStroke(vg);
 		}
+		drawGridOverlay(vg);
 		if (!built && !promptReplace && !scriptAuthored) {
 			std::string err = pm ? pm->panelError(presentation ? 0 : subpatchId) : "";
 			if (!err.empty())
-				drawText(vg, ellipsizeText(vg, err, 10.f, viewportRect.size.x - 24.f, 1), viewportRect.pos.x + 12.f, viewportRect.pos.y + 16.f, 10.f, pal.danger, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, err, 10.f, viewportRect.size.x - 24.f, 1), viewportRect.pos.x + 12.f, viewportRect.pos.y + 16.f, 10.f, figma::danger, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
-		// Selection overlay
+		// Selection / hover overlay
 		if (!promptReplace && !scriptAuthored && design) {
+			math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 			json_t* comp = selectedCompJson();
-			math::Rect sel;
-			bool hasSel = false;
+			json_t* hoverComp = NULL;
+			if (!comp && !dragging && !sourceDragActive && viewportRect.contains(mouse) && !overviewMode) {
+				math::Vec l = localToLogical(mouse);
+				hoverComp = componentAtLogical(l.x, l.y);
+			}
+			if (hoverComp) {
+				double hx, hy, hw, hh;
+				componentBounds(hoverComp, &hx, &hy, &hw, &hh);
+				math::Rect hr = logicalRectToLocal(hx, hy, hw, hh);
+				drawRoundRect(vg, hr.pos.x, hr.pos.y, hr.size.x, hr.size.y, 1.f, nvgRGBA(0, 0, 0, 0), alpha(figma::accent, 0.85f), 1.f);
+			}
 			if (comp) {
 				double cx, cy, cw, ch;
 				componentBounds(comp, &cx, &cy, &cw, &ch);
-				sel = logicalRectToLocal(cx, cy, cw, ch);
-				hasSel = true;
+				math::Rect sel = logicalRectToLocal(cx, cy, cw, ch);
+				drawRoundRect(vg, sel.pos.x, sel.pos.y, sel.size.x, sel.size.y, 0.f, alpha(figma::accent, 0.06f));
 				nvgBeginPath(vg);
 				nvgRect(vg, sel.pos.x, sel.pos.y, sel.size.x, sel.size.y);
-				nvgFillColor(vg, nvgRGBAf(0.31f, 0.55f, 1.f, 0.10f));
-				nvgFill(vg);
 				nvgStrokeWidth(vg, 1.5f);
-				nvgStrokeColor(vg, pal.accent);
+				nvgStrokeColor(vg, figma::accent);
 				nvgStroke(vg);
 				std::string kind = getStr(comp, "kind");
 				if (kind != "label") {
-					float hs = 4.f;
+					float hs = 3.5f;
 					math::Vec corners[4] = {
 						math::Vec(sel.pos.x, sel.pos.y),
 						math::Vec(sel.pos.x + sel.size.x, sel.pos.y),
@@ -1479,30 +3460,35 @@ struct DesignerWidget : widget::OpaqueWidget {
 						math::Vec(sel.pos.x + sel.size.x, sel.pos.y + sel.size.y),
 					};
 					for (int i = 0; i < 4; i++) {
-						drawRoundRect(vg, corners[i].x - hs, corners[i].y - hs, hs * 2.f, hs * 2.f, 2.f, pal.accent, pal.accentText, 1.f);
+						drawRoundRect(vg, corners[i].x - hs, corners[i].y - hs, hs * 2.f, hs * 2.f, 2.f, figma::text, figma::accent, 1.5f);
 					}
 				}
+				// Blue name tag above the selection (Figma-style)
 				std::string nm = getStr(comp, "name");
 				if (!nm.empty()) {
-					float tw = measureText(vg, nm, 8.5f, 1);
-					float tx = sel.pos.x;
-					float ty = std::max(viewportRect.pos.y + 2.f, sel.pos.y - 16.f);
-					drawRoundRect(vg, tx - 2.f, ty - 7.f, std::min(tw + 8.f, viewportRect.size.x - 4.f), 14.f, 3.f, nvgRGBAf(0.f, 0.f, 0.f, 0.65f));
-					drawText(vg, nm, tx + 2.f, ty, 8.5f, nvgRGB(255, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+					std::string nmTxt = ellipsizeText(vg, nm, 9.f, 140.f, 1);
+					float tw = measureText(vg, nmTxt, 9.f, 1);
+					float tx = std::max(viewportRect.pos.x + 3.f, sel.pos.x);
+					float ty = std::max(viewportRect.pos.y + 3.f, sel.pos.y - 19.f);
+					drawRoundRect(vg, tx, ty, tw + 10.f, 16.f, 3.f, figma::accent);
+					drawText(vg, nmTxt, tx + 5.f, ty + 8.5f, 9.f, figma::accentText, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				}
+				// Blue dimensions tag below the selection
+				{
+					std::string dimTxt = fmtNum(cw) + " × " + fmtNum(ch);
+					float tw = measureText(vg, dimTxt, 9.f, 1);
+					float tx = sel.pos.x + (sel.size.x - (tw + 10.f)) * 0.5f;
+					tx = std::max(viewportRect.pos.x + 3.f, std::min(viewportRect.pos.x + viewportRect.size.x - tw - 13.f, tx));
+					float ty = std::min(viewportRect.pos.y + viewportRect.size.y - 19.f, sel.pos.y + sel.size.y + 5.f);
+					drawRoundRect(vg, tx, ty, tw + 10.f, 16.f, 3.f, figma::accent);
+					drawText(vg, dimTxt, tx + 5.f, ty + 8.5f, 9.f, figma::accentText, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 				}
 			}
 			if (dragging && comp) {
 				double cx, cy, cw, ch;
 				componentBounds(comp, &cx, &cy, &cw, &ch);
 				math::Rect r = logicalRectToLocal(cx, cy, cw, ch);
-				nvgBeginPath(vg);
-				nvgRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y);
-				nvgFillColor(vg, nvgRGBAf(0.31f, 0.55f, 1.f, 0.16f));
-				nvgFill(vg);
-				nvgStrokeWidth(vg, 1.f);
-				nvgStrokeColor(vg, alpha(pal.accent, 0.9f));
-				nvgStroke(vg);
-				(void) hasSel;
+				drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 0.f, alpha(figma::accent, 0.14f));
 			}
 		}
 	}
@@ -1510,30 +3496,42 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void draw(const DrawArgs& args) override {
 		NVGcontext* vg = args.vg;
 		ensureFonts(vg);
-		const theme::Palette pal = theme::palette();
+		float W = box.size.x, H = box.size.y;
 		// Backdrop
-		drawRoundRect(vg, 0.f, 0.f, box.size.x, box.size.y, 0.f, pal.bg);
+		drawRoundRect(vg, 0.f, 0.f, W, H, 0.f, figma::canvas);
 		// Top bar
-		drawRoundRect(vg, 0.f, 0.f, box.size.x, topH, 0.f, pal.header);
-		nvgBeginPath(vg);
-		nvgMoveTo(vg, 0.f, topH - 0.5f);
-		nvgLineTo(vg, box.size.x, topH - 0.5f);
-		nvgStrokeWidth(vg, 1.f);
-		nvgStrokeColor(vg, pal.separator);
-		nvgStroke(vg);
-		ui::drawIcon(vg, "pencil", math::Vec(12.f, 15.f), 14.f, pal.accent);
-		drawText(vg, tr("Designer.title"), 32.f, topH * 0.5f + 0.5f, 13.f, pal.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2);
-		float titleW = measureText(vg, tr("Designer.title"), 13.f, 2);
+		drawRoundRect(vg, 0.f, 0.f, W, topH, 0.f, figma::panel);
+		drawRoundRect(vg, 0.f, topH - 1.f, W, 1.f, 0.f, figma::separator);
+		ui::drawIcon(vg, "pencil", math::Vec(14.f, 12.f), 15.f, figma::accent);
+		drawText(vg, tr("Designer.title"), 35.f, topH * 0.5f + 0.5f, 12.5f, figma::text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2);
+		float titleW = measureText(vg, tr("Designer.title"), 12.5f, 2);
 		std::string targetText = presentation ? tr("Designer.targetPresentation") : string::f(tr("Designer.targetGroup").c_str(), panelName.empty() ? std::to_string((long long) subpatchId).c_str() : panelName.c_str());
-		drawText(vg, ellipsizeText(vg, targetText, 10.f, 260.f, 1), 32.f + titleW + 14.f, topH * 0.5f + 0.5f, 10.f, pal.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
-		// Sidebars
-		drawRoundRect(vg, paletteRect.pos.x, paletteRect.pos.y, paletteRect.size.x, paletteRect.size.y, 4.f, pal.panel, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
-		drawRoundRect(vg, inspectorRect.pos.x, inspectorRect.pos.y, inspectorRect.size.x, inspectorRect.size.y, 4.f, pal.panel, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
-		// Canvas area (only if not prompt)
-		if (!promptReplace && design && !scriptAuthored)
-			drawCanvas(vg);
+		{
+			std::string tgt = ellipsizeText(vg, targetText, 10.f, 300.f, 1);
+			float tw = measureText(vg, tgt, 10.f, 1);
+			float tx = 35.f + titleW + 14.f;
+			drawRoundRect(vg, tx, 10.f, tw + 18.f, 20.f, 5.f, figma::field);
+			drawText(vg, tgt, tx + 9.f, topH * 0.5f + 0.5f, 10.f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		}
+		// Left sidebar + right inspector (full height, neutral Figma chrome)
+		drawRoundRect(vg, 0.f, topH, paletteW, H - topH, 0.f, figma::panel);
+		drawRoundRect(vg, paletteW - 1.f, topH, 1.f, H - topH, 0.f, figma::separator);
+		drawRoundRect(vg, W - inspectorW, topH, inspectorW, H - topH, 0.f, figma::panel);
+		drawRoundRect(vg, W - inspectorW, topH, 1.f, H - topH, 0.f, figma::separator);
+		if (!promptReplace) {
+			drawViewsStrip(vg);
+			// Inspector separators (under tabs, above pinned footer)
+			drawRoundRect(vg, W - inspectorW, topH + 34.f, inspectorW, 1.f, 0.f, figma::separator);
+			drawRoundRect(vg, W - inspectorW, H - 48.f, inspectorW, 1.f, 0.f, figma::separator);
+		}
+		// Canvas area
+		if (!promptReplace && design && !scriptAuthored) {
+			if (overviewMode)
+				drawOverview(vg);
+			else
+				drawCanvas(vg);
+		}
 		else if (scriptAuthored) {
-			// runtime preview behind prompt
 			panel::Manager* pm = panelManager();
 			updateMapping();
 			nvgSave(vg);
@@ -1545,46 +3543,101 @@ struct DesignerWidget : widget::OpaqueWidget {
 			nvgRestore(vg);
 		}
 		if (promptReplace) {
-			nvgBeginPath(vg);
-			nvgRect(vg, 0.f, topH, box.size.x, box.size.y - topH);
-			nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, 0.45f));
-			nvgFill(vg);
-			float cw = std::min(560.f, box.size.x - 80.f);
+			drawRoundRect(vg, 0.f, topH, W, H - topH, 0.f, nvgRGBA(0, 0, 0, 120));
+			float cw = std::min(560.f, W - 80.f);
 			float ch = 190.f;
-			float cx = (box.size.x - cw) * 0.5f;
-			float cy = std::max(topH + 20.f, (box.size.y - ch) * 0.5f - 20.f);
-			drawRoundRect(vg, cx, cy, cw, ch, 8.f, pal.panel, alpha(pal.border, 0.9f), 1.f);
+			float cx = (W - cw) * 0.5f;
+			float cy = std::max(topH + 20.f, (H - ch) * 0.5f - 20.f);
+			drawRoundRect(vg, cx, cy, cw, ch, 10.f, figma::panel, figma::border, 1.f);
 		}
-		// Labels
-		for (const UiLabel& l : labels) {
-			NVGcolor color = pal.text;
-			if (l.style == 1) color = pal.muted;
-			else if (l.style == 2) color = pal.accent;
-			else if (l.style == 3) color = pal.danger;
-			else if (l.style == 4) color = pal.text;
-			else if (l.style == 5) color = nvgRGB(0xff, 0xd7, 0x14);
+		// Floating component toolbar
+		if (!promptReplace && toolbarRect.size.x > 0.f) {
+			drawRoundRect(vg, toolbarRect.pos.x, toolbarRect.pos.y + 2.f, toolbarRect.size.x, toolbarRect.size.y, 8.f, nvgRGBA(0, 0, 0, 70));
+			drawRoundRect(vg, toolbarRect.pos.x, toolbarRect.pos.y, toolbarRect.size.x, toolbarRect.size.y, 8.f, figma::panel, figma::border, 1.f);
+			// grip dots
+			float gx = toolbarRect.pos.x + 12.f;
+			float gy = toolbarRect.pos.y + toolbarRect.size.y * 0.5f;
+			for (int col = 0; col < 2; col++)
+				for (int row = -1; row <= 1; row++)
+					drawRoundRect(vg, gx + col * 4.f - 1.f, gy + row * 4.f - 1.f, 2.f, 2.f, 1.f, figma::muted);
+			// separator before import glyph (last button)
+			for (const UiButton& b : buttons) {
+				if (b.style == 5 && b.icon == "image" && !b.glyph.empty() == false && b.tooltip == tr("Designer.importImage")) {
+					drawRoundRect(vg, b.rect.pos.x - 5.f, toolbarRect.pos.y + 9.f, 1.f, toolbarRect.size.y - 18.f, 0.f, figma::separator);
+					break;
+				}
+			}
+		}
+		drawSourceRows(vg);
+		auto drawLabelItem = [&](const UiLabel& l) {
+			NVGcolor color = figma::text;
+			int weight = l.weight;
+			if (l.style == 1) color = figma::secondary;
+			else if (l.style == 2) color = figma::accent;
+			else if (l.style == 3) color = figma::danger;
+			else if (l.style == 4) color = figma::text;
+			else if (l.style == 5) color = figma::warning;
+			else if (l.style == 6) { color = figma::text; weight = 2; }
 			int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE;
 			if (l.align == 1) align = NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE;
 			else if (l.align == 2) align = NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE;
-			drawText(vg, l.text, l.x, l.y, l.size, color, align, l.weight);
+			drawText(vg, l.text, l.x, l.y, l.size, color, align, weight);
+		};
+		for (const UiLabel& l : labels) {
+			if (!l.inspector)
+				drawLabelItem(l);
 		}
-		// Bottom hint / status
-		std::string hint = tr("Designer.hint");
-		if (!lastError.empty()) {
-			drawText(vg, ellipsizeText(vg, lastError, 9.f, box.size.x - 24.f, 1), 12.f, box.size.y - hintH * 0.5f, 9.f, pal.danger, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
-		}
-		else if (design && !synced && !scriptAuthored) {
-			drawText(vg, ellipsizeText(vg, tr("Designer.scriptModified"), 9.f, box.size.x - 24.f, 1), 12.f, box.size.y - hintH * 0.5f, 9.f, nvgRGB(0xff, 0xd7, 0x14), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
-		}
-		else {
-			drawText(vg, ellipsizeText(vg, hint, 8.5f, box.size.x - 24.f, 0), 12.f, box.size.y - hintH * 0.5f, 8.5f, alpha(pal.muted, 0.8f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
-		}
-		// Buttons
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
+		std::string tooltipText;
+		math::Rect tooltipAnchor;
 		for (const UiButton& b : buttons) {
-			bool hovered = b.enabled && b.rect.contains(mouse);
-			drawButton(vg, b, hovered);
+			if (b.inspector)
+				continue;
+			bool hov = b.enabled && b.rect.contains(mouse);
+			drawButton(vg, b, hov);
+			if (hov && !b.tooltip.empty() && !sourceDragActive && !dragging) {
+				tooltipText = b.tooltip;
+				tooltipAnchor = b.rect;
+			}
 		}
+		if (cullBottom > cullTop) {
+			nvgSave(vg);
+			nvgScissor(vg, inspectorRect.pos.x, cullTop, inspectorRect.size.x, std::max(1.f, cullBottom - cullTop));
+			for (const UiLabel& l : labels) {
+				if (l.inspector)
+					drawLabelItem(l);
+			}
+			for (const UiButton& b : buttons) {
+				if (b.inspector)
+					drawButton(vg, b, b.enabled && b.rect.contains(mouse));
+			}
+			nvgRestore(vg);
+		}
+		if (!tooltipText.empty()) {
+			float tw = measureText(vg, tooltipText, 10.f, 1);
+			float w = tw + 16.f, h = 22.f;
+			float x = tooltipAnchor.pos.x + (tooltipAnchor.size.x - w) * 0.5f;
+			x = std::max(4.f, std::min(W - w - 4.f, x));
+			float y = tooltipAnchor.pos.y - h - 7.f;
+			if (y < topH + 2.f)
+				y = tooltipAnchor.pos.y + tooltipAnchor.size.y + 7.f;
+			drawRoundRect(vg, x, y, w, h, 5.f, nvgRGB(0x10, 0x10, 0x10), figma::border, 1.f);
+			drawText(vg, tooltipText, x + w * 0.5f, y + h * 0.5f + 0.5f, 10.f, figma::text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+		}
+		// Bottom hint / status (centered under the canvas)
+		{
+			float hintX = paletteW + 16.f;
+			float hintW = std::max(40.f, W - inspectorW - paletteW - 32.f);
+			float hintY = H - hintH * 0.5f;
+			std::string hint = tr("Designer.hint");
+			if (!lastError.empty())
+				drawText(vg, ellipsizeText(vg, lastError, 9.f, hintW, 1), hintX + hintW * 0.5f, hintY, 9.f, figma::danger, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+			else if (design && !synced && !scriptAuthored)
+				drawText(vg, ellipsizeText(vg, tr("Designer.scriptModified"), 9.f, hintW, 1), hintX + hintW * 0.5f, hintY, 9.f, figma::warning, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+			else
+				drawText(vg, ellipsizeText(vg, hint, 9.f, hintW, 0), hintX + hintW * 0.5f, hintY, 9.f, figma::muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 0);
+		}
+		drawDragGhost(vg);
 		Widget::draw(args);
 	}
 
@@ -1646,12 +3699,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 		std::string kind = getStr(comp, "kind");
 		double dx = (double) logical.x - dragStartLogical.x;
 		double dy = (double) logical.y - dragStartLogical.y;
-		// Snap to 1px; snap to 4px when near integer? Keep rounded integer (or 8 with shift)
+		// Snap to the configured grid; hold Alt/Option for free placement.
 		int mods = (APP && APP->window) ? APP->window->getMods() : 0;
-		bool snap8 = (mods & GLFW_MOD_SHIFT) != 0;
-		auto snap = [&](double v) {
-			return snap8 ? std::round(v / 8.0) * 8.0 : std::round(v);
-		};
+		auto snap = [&](double v) { return gridSnap(v, mods); };
 		if (dragMode == 0) {
 			double nx = snap(dragOrigX + dx);
 			double ny = snap(dragOrigY + dy);
@@ -1737,15 +3787,58 @@ struct DesignerWidget : widget::OpaqueWidget {
 			if (APP && APP->event)
 				APP->event->setSelectedWidget(this);
 			pressedButton = -1;
+			pressedSourceRow = -1;
+			pressedViewCardIndex = -1;
 			for (int i = (int) buttons.size() - 1; i >= 0; i--) {
 				const UiButton& b = buttons[i];
 				if (b.enabled && b.rect.contains(e.pos)) {
+					if (!b.dragType.empty())
+						beginSourceDragFromButton(b, e.pos);
 					pressedButton = i;
 					e.consume(this);
 					return;
 				}
 			}
+			if (!promptReplace && toolbarRect.contains(e.pos)) {
+				// Drag anywhere on the floating toolbar (grip/background) to move it.
+				toolbarDragging = true;
+				toolbarDragStart = e.pos;
+				toolbarDragDx0 = toolbarDx;
+				toolbarDragDy0 = toolbarDy;
+				e.consume(this);
+				return;
+			}
 			if (promptReplace || scriptAuthored || !design) {
+				e.consume(this);
+				return;
+			}
+			// View strip cards (draggable view chips)
+			int viewIndex = -1;
+			bool inStrip = viewCardAt(e.pos, &viewIndex, false);
+			bool inOverview = !inStrip && overviewMode && viewCardAt(e.pos, &viewIndex, true);
+			if (inStrip || inOverview) {
+				json_t* views = design ? json_object_get(design, "views") : NULL;
+				if (views && json_is_array(views) && viewIndex >= 0 && viewIndex < (int) json_array_size(views)) {
+					sourceDragCandidate = true;
+					sourceDragActive = false;
+					sourceDragStart = sourceDragPos = e.pos;
+					sourceDragKind = 4;
+					srcViewName = getStr(json_array_get(views, (size_t) viewIndex), "name");
+					pressedViewCardIndex = viewIndex;
+					e.consume(this);
+					return;
+				}
+			}
+			// Patch parameter rows / layer rows
+			for (int i = (int) sourceRows.size() - 1; i >= 0; i--) {
+				if (sourceRows[i].rect.contains(e.pos)) {
+					beginSourceDragFromRow(sourceRows[i], e.pos);
+					pressedSourceRow = i;
+					e.consume(this);
+					return;
+				}
+			}
+			if (overviewMode) {
 				e.consume(this);
 				return;
 			}
@@ -1753,7 +3846,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				math::Vec logical = localToLogical(e.pos);
 				json_t* comp = selectedCompJson();
 				// Check handles first
-				if (comp) {
+				if (comp && !getBoolVal(comp, "locked", false)) {
 					double x, y, w, h;
 					componentBounds(comp, &x, &y, &w, &h);
 					std::string kind = getStr(comp, "kind");
@@ -1784,11 +3877,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 				if (comps && json_is_array(comps)) {
 					for (int i = (int) json_array_size(comps) - 1; i >= 0; i--) {
 						json_t* c = json_array_get(comps, (size_t) i);
+						if (getBoolVal(c, "locked", false))
+							continue;
 						double cx, cy, cw, ch;
 						componentBounds(c, &cx, &cy, &cw, &ch);
 						if (logical.x >= cx && logical.y >= cy && logical.x <= cx + cw && logical.y <= cy + ch) {
 							selectedComp = getStr(c, "name");
 							inspectorTab = 0;
+							inspectorScroll = 0.f;
 							pendingRebuild = true;
 							beginDrag(0, logical, c);
 							e.consume(this);
@@ -1803,15 +3899,67 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 		}
 		else if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			toolbarDragging = false;
+			if (sourceDragActive) {
+				// Release is delivered before DragEnd; execute the drop here from the last drag position.
+				finishSourceDrag();
+				e.consume(this);
+				return;
+			}
+			bool clickedSource = sourceDragCandidate;
+			sourceDragCandidate = false;
+			if (clickedSource) {
+				int buttonIdx = pressedButton;
+				int viewIdx = pressedViewCardIndex;
+				int rowIdx = pressedSourceRow;
+				int dragKind = sourceDragKind;
+				pressedButton = -1;
+				pressedSourceRow = -1;
+				pressedViewCardIndex = -1;
+				sourceDragKind = 0;
+				if (buttonIdx >= 0 && buttonIdx < (int) buttons.size() && buttons[buttonIdx].enabled) {
+					std::function<void()> fn = buttons[buttonIdx].onClick;
+					if (fn) fn();
+				}
+				else if (viewIdx >= 0) {
+					editView = viewIdx;
+					if (overviewMode)
+						overviewMode = false;
+					selectedComp.clear();
+					pendingRebuild = true;
+				}
+				else if (rowIdx >= 0 && rowIdx < (int) sourceRows.size() && dragKind != 5) {
+					const SourceRow row = sourceRows[rowIdx];
+					if (row.kind == 1) {
+						srcModuleId = row.moduleId;
+						srcModuleQuery = row.moduleQuery;
+						srcParamName = row.paramName;
+						srcParamLabel = row.paramLabel;
+						createParamKnobInView(currentViewName(), designW * 0.5 - 28.0, designH * 0.5 - 28.0);
+					}
+					else if (row.kind == 2) {
+						selectedComp = row.layerName;
+						inspectorTab = 0;
+						inspectorScroll = 0.f;
+						pendingRebuild = true;
+					}
+				}
+				else if (rowIdx >= 0 && rowIdx < (int) sourceRows.size() && dragKind == 5) {
+					selectedComp = sourceRows[rowIdx].layerName;
+					inspectorTab = 0;
+					pendingRebuild = true;
+				}
+				e.consume(this);
+				return;
+			}
 			int idx = pressedButton;
 			pressedButton = -1;
+			pressedSourceRow = -1;
+			pressedViewCardIndex = -1;
 			if (idx >= 0) {
 				if (idx < (int) buttons.size() && buttons[idx].enabled) {
 					std::function<void()> fn = buttons[idx].onClick;
-					if (fn) {
-						// Copy out before invoking: the callback may rebuild the UI.
-						fn();
-					}
+					if (fn) fn();
 				}
 				e.consume(this);
 				return;
@@ -1826,12 +3974,49 @@ struct DesignerWidget : widget::OpaqueWidget {
 		e.consume(this);
 	}
 
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		math::Vec pos = e.pos;
+		if (inspectorRect.contains(pos)) {
+			inspectorScroll += (float) e.scrollDelta.y * 28.f;
+			inspectorScroll = std::max(0.f, std::min(800.f, inspectorScroll));
+			pendingRebuild = true;
+			e.consume(this);
+			return;
+		}
+		float leftContentY = viewsRect.pos.y + viewsRect.size.y + 38.f;
+		if (paletteRect.contains(pos) && pos.y >= leftContentY) {
+			patchScroll = std::max(0, patchScroll + (int) std::lround(e.scrollDelta.y * 28.0));
+			pendingRebuild = true;
+			e.consume(this);
+			return;
+		}
+		e.consume(this);
+	}
+
 	void onDragStart(const DragStartEvent& e) override {
-		if (dragging)
+		if (dragging || sourceDragCandidate || sourceDragActive)
 			e.consume(this);
 	}
 
 	void onDragHover(const DragHoverEvent& e) override {
+		if (toolbarDragging) {
+			toolbarDx = toolbarDragDx0 + (e.pos.x - toolbarDragStart.x);
+			toolbarDy = toolbarDragDy0 + (e.pos.y - toolbarDragStart.y);
+			pendingRebuild = true;
+			e.consume(this);
+			return;
+		}
+		if (sourceDragCandidate) {
+			sourceDragPos = e.pos;
+			if (!sourceDragActive) {
+				float dx = e.pos.x - sourceDragStart.x;
+				float dy = e.pos.y - sourceDragStart.y;
+				if (dx * dx + dy * dy > 16.f)
+					sourceDragActive = true;
+			}
+			e.consume(this);
+			return;
+		}
 		if (dragging) {
 			updateDrag(localToLogical(e.pos));
 			e.consume(this);
@@ -1841,6 +4026,22 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
+		if (toolbarDragging) {
+			toolbarDragging = false;
+			e.consume(this);
+			return;
+		}
+		if (sourceDragActive) {
+			finishSourceDrag();
+			e.consume(this);
+			return;
+		}
+		if (sourceDragCandidate) {
+			sourceDragCandidate = false;
+			sourceDragKind = 0;
+			e.consume(this);
+			return;
+		}
 		if (dragging) {
 			finishDrag();
 			e.consume(this);
@@ -1919,10 +4120,25 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
-		if (e.isKeyCommand(GLFW_KEY_LEFT)) { nudgeSelected(-(e.mods & GLFW_MOD_SHIFT ? 8.0 : 1.0), 0.0); e.consume(this); return; }
-		if (e.isKeyCommand(GLFW_KEY_RIGHT)) { nudgeSelected(e.mods & GLFW_MOD_SHIFT ? 8.0 : 1.0, 0.0); e.consume(this); return; }
-		if (e.isKeyCommand(GLFW_KEY_UP)) { nudgeSelected(0.0, e.mods & GLFW_MOD_SHIFT ? -8.0 : -1.0); e.consume(this); return; }
-		if (e.isKeyCommand(GLFW_KEY_DOWN)) { nudgeSelected(0.0, e.mods & GLFW_MOD_SHIFT ? 8.0 : 1.0); e.consume(this); return; }
+		if (pressed && e.isKeyCommand(GLFW_KEY_G)) {
+			settings::designerShowGrid = !settings::designerShowGrid;
+			settings::save();
+			pendingRebuild = true;
+			e.consume(this);
+			return;
+		}
+		auto nudgeStep = [&]() {
+			if (e.mods & (RACK_MOD_CTRL | GLFW_MOD_CONTROL))
+				return (double) std::max(2, settings::designerGridSize);
+			if (e.mods & GLFW_MOD_SHIFT)
+				return 8.0;
+			return 1.0;
+		};
+		double ns = nudgeStep();
+		if (e.isKeyCommand(GLFW_KEY_LEFT)) { nudgeSelected(-ns, 0.0); e.consume(this); return; }
+		if (e.isKeyCommand(GLFW_KEY_RIGHT)) { nudgeSelected(ns, 0.0); e.consume(this); return; }
+		if (e.isKeyCommand(GLFW_KEY_UP)) { nudgeSelected(0.0, -ns); e.consume(this); return; }
+		if (e.isKeyCommand(GLFW_KEY_DOWN)) { nudgeSelected(0.0, ns); e.consume(this); return; }
 		if (pressed && e.isKeyCommand(GLFW_KEY_ESCAPE)) {
 			if (!selectedComp.empty()) {
 				selectedComp.clear();
@@ -1987,8 +4203,22 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 	w->selectedComp.clear();
 	w->selectedMacro = -1;
 	w->inspectorTab = 0;
+	w->leftTab = 2;
+	w->overviewMode = false;
+	w->toolbarDx = 0.f;
+	w->toolbarDy = 0.f;
+	w->toolbarDragging = false;
+	w->inspectorScroll = 0.f;
+	w->patchScroll = 0;
 	w->lastError.clear();
 	w->dragging = false;
+	w->dragChanged = false;
+	w->sourceDragCandidate = false;
+	w->sourceDragActive = false;
+	w->sourceDragKind = 0;
+	w->pressedButton = -1;
+	w->pressedSourceRow = -1;
+	w->pressedViewCardIndex = -1;
 	gDesignerActive = true;
 	w->show();
 	w->loadFromStored();

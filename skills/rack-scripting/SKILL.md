@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (455 entries, 18 categories)**:
+- **Complete API reference (473 entries, 18 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -200,7 +200,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (455 entries, including
+the manifest has a signature and a description (473 entries, including
 operators).
 
 ## Running and debugging

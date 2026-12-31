@@ -510,7 +510,16 @@ public:
 		}
 		instance_->prepareBlock(frames);
 
-		// Host parameter automation.
+		// Collect sample-accurate automation, MIDI-controller and MIDI events.
+		struct ScheduledEvent {
+			int offset = 0;
+			int kind = 0; // 0 = automation slot, 1 = MIDI message
+			ParamID tag = 0;
+			double value = 0.0;
+			rack::midi::Message message;
+		};
+		std::vector<ScheduledEvent> events;
+		int maxOffset = std::max(0, frames - 1);
 		if (IParameterChanges* changes = data.inputParameterChanges) {
 			int32 count = changes->getParameterCount();
 			for (int32 i = 0; i < count; i++) {
@@ -522,39 +531,53 @@ public:
 				if (points <= 0)
 					continue;
 				if (tag < static_cast<ParamID>(kAutomationSlotCount)) {
-					int32 offset = 0;
-					ParamValue value = 0.0;
-					if (queue->getPoint(points - 1, offset, value) == kResultTrue) {
-						if (Parameter* parameter = getParameterObject(tag))
-							parameter->setNormalized(value);
-						instance_->surface().setNormalized(static_cast<int>(tag), value);
+					for (int32 p = 0; p < points; p++) {
+						int32 offset = 0;
+						ParamValue value = 0.0;
+						if (queue->getPoint(p, offset, value) != kResultTrue)
+							continue;
+						ScheduledEvent ev;
+						ev.offset = std::clamp(offset, 0, maxOffset);
+						ev.kind = 0;
+						ev.tag = tag;
+						ev.value = value;
+						events.push_back(std::move(ev));
 					}
 				}
 				else if (isMidiParam(tag)) {
 					for (int32 p = 0; p < points; p++) {
 						int32 offset = 0;
 						ParamValue value = 0.0;
-						if (queue->getPoint(p, offset, value) == kResultTrue) {
-							rack::midi::Message message;
-							midiParamMessage(tag, value, &message);
-							if (!message.bytes.empty())
-								instance_->injectMidi(message, offset);
-						}
+						if (queue->getPoint(p, offset, value) != kResultTrue)
+							continue;
+						ScheduledEvent ev;
+						ev.offset = std::clamp(offset, 0, maxOffset);
+						ev.kind = 1;
+						ev.tag = tag;
+						ev.value = value;
+						midiParamMessage(tag, value, &ev.message);
+						if (!ev.message.bytes.empty())
+							events.push_back(std::move(ev));
 					}
 				}
 			}
 		}
 
 		// Host MIDI events.
-		if (IEventList* events = data.inputEvents) {
-			int32 count = events->getEventCount();
+		if (IEventList* eventsList = data.inputEvents) {
+			int32 count = eventsList->getEventCount();
 			for (int32 i = 0; i < count; i++) {
 				Event event{};
-				if (events->getEvent(i, event) != kResultOk || event.busIndex != 0)
+				if (eventsList->getEvent(i, event) != kResultOk || event.busIndex != 0)
 					continue;
 				rack::midi::Message message;
-				if (eventToMidi(event, &message))
-					instance_->injectMidi(message, event.sampleOffset);
+				if (!eventToMidi(event, &message))
+					continue;
+				ScheduledEvent ev;
+				ev.offset = std::clamp(static_cast<int>(event.sampleOffset), 0, maxOffset);
+				ev.kind = 1;
+				ev.message = std::move(message);
+				events.push_back(std::move(ev));
 			}
 		}
 
@@ -577,7 +600,35 @@ public:
 			}
 		}
 
-		instance_->runAudio(frames);
+		// Render the block in sub-ranges so automation and MIDI land on their exact sample offset.
+		std::stable_sort(events.begin(), events.end(), [](const ScheduledEvent& a, const ScheduledEvent& b) {
+			return a.offset < b.offset;
+		});
+		auto applyEvent = [&](const ScheduledEvent& ev) {
+			if (ev.kind == 0) {
+				if (Parameter* parameter = getParameterObject(ev.tag))
+					parameter->setNormalized(ev.value);
+				instance_->surface().setNormalized(static_cast<int>(ev.tag), ev.value);
+			}
+			else if (!ev.message.bytes.empty()) {
+				instance_->injectMidi(ev.message, ev.offset);
+			}
+		};
+		int cursor = 0;
+		size_t ei = 0;
+		while (ei < events.size()) {
+			int offset = events[ei].offset;
+			if (offset > cursor) {
+				instance_->runAudioRange(cursor, offset - cursor);
+				cursor = offset;
+			}
+			while (ei < events.size() && events[ei].offset == offset) {
+				applyEvent(events[ei]);
+				ei++;
+			}
+		}
+		if (cursor < frames)
+			instance_->runAudioRange(cursor, frames - cursor);
 
 		if (data.numOutputs > 0 && data.outputs) {
 			AudioBusBuffers& bus = data.outputs[0];
@@ -838,7 +889,10 @@ public:
 
 	//--- IPlugView creation / EditorHost
 	IPlugView* PLUGIN_API createView(FIDString name) override {
-		if (!instance_ || !name || std::strcmp(name, ViewType::kEditor) != 0)
+		if (!name || std::strcmp(name, ViewType::kEditor) != 0)
+			return nullptr;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+		if (!instance_)
 			return nullptr;
 		return createEditorView(this);
 	}

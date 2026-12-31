@@ -99,11 +99,16 @@ void deleteSubpatchTree(Manager& m, int64_t subpatchId);
 void moveItemsToSubpatch(Manager& m, const std::vector<int64_t>& moduleIds,
                          const std::vector<int64_t>& subpatchIds, int64_t parentId);
 void autoCreateBoundaryPorts(Manager& m, int64_t subpatchId);
-void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable);
+/** Ensures a virtual port exists at every subpatch boundary crossed by `cable`.
+ * Newly created virtual port ids are appended to `createdOut` when provided.
+ */
+void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable, std::vector<int64_t>* createdOut = NULL);
 void pruneInvalidPorts(Manager& m);
 void moveSubtreeNodal(Manager& m, RackWidget* rack, int64_t subpatchId, math::Vec delta);
 
 VirtualPort* addVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput, const std::string& name = "");
+/** Restores an auto-created virtual port with its original id (used by cable redo). */
+VirtualPort* addVirtualPortWithId(Manager& m, int64_t id, int64_t subpatchId, int64_t moduleId, int portId, bool isInput, const std::string& name);
 void removeVirtualPort(Manager& m, int64_t virtualPortId);
 bool virtualPortContains(const VirtualPort& vp, int64_t moduleId, int portId);
 VirtualPort* findVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, int portId, bool isInput);

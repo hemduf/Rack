@@ -187,6 +187,23 @@ void CableAdd::setCable(app::CableWidget* cw) {
 	inputModuleId = cw->cable->inputModule->id;
 	inputId = cw->cable->inputId;
 	color = cw->color;
+	autoPorts.clear();
+	if (APP && APP->engine) {
+		app::subpatch::Manager& sm = app::subpatch::get();
+		for (int64_t vpId : cw->autoVirtualPortIds) {
+			app::subpatch::VirtualPort* vp = app::subpatch::findVirtualPortById(sm, vpId);
+			if (!vp || vp->targets.empty())
+				continue;
+			CableAutoPort ap;
+			ap.id = vp->id;
+			ap.subpatchId = vp->subpatchId;
+			ap.moduleId = vp->targets.front().moduleId;
+			ap.portId = vp->targets.front().portId;
+			ap.isInput = vp->isInput;
+			ap.name = vp->name;
+			autoPorts.push_back(ap);
+		}
+	}
 }
 
 bool CableAdd::isCable(app::CableWidget* cw) const {
@@ -198,10 +215,19 @@ bool CableAdd::isCable(app::CableWidget* cw) const {
 
 void CableAdd::undo() {
 	app::CableWidget* cw = APP->scene->rack->getCable(cableId);
-	if (!cw)
-		return;
-	APP->scene->rack->removeCable(cw);
-	delete cw;
+	if (cw) {
+		APP->scene->rack->removeCable(cw);
+		delete cw;
+	}
+	// Remove the boundary virtual ports that were auto-created for this cable,
+	// so undo returns the subpatch model to its pre-cable state.
+	if (!autoPorts.empty() && APP && APP->engine) {
+		app::subpatch::Manager& sm = app::subpatch::get();
+		for (const CableAutoPort& ap : autoPorts) {
+			if (sm.virtualPorts.count(ap.id))
+				app::subpatch::removeVirtualPort(sm, ap.id);
+		}
+	}
 }
 
 void CableAdd::redo() {
@@ -220,6 +246,14 @@ void CableAdd::redo() {
 	}
 	cable->outputId = outputId;
 	APP->engine->addCable(cable);
+
+	// Restore the auto-created boundary ports with their original ids before
+	// re-attaching the cable (setCable() then reuses them).
+	if (!autoPorts.empty() && APP && APP->engine) {
+		app::subpatch::Manager& sm = app::subpatch::get();
+		for (const CableAutoPort& ap : autoPorts)
+			app::subpatch::addVirtualPortWithId(sm, ap.id, ap.subpatchId, ap.moduleId, ap.portId, ap.isInput, ap.name);
+	}
 
 	app::CableWidget* cw = new app::CableWidget;
 	cw->setCable(cable);

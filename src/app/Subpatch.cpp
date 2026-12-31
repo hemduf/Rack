@@ -386,6 +386,31 @@ VirtualPort* addVirtualPort(Manager& m, int64_t subpatchId, int64_t moduleId, in
 }
 
 
+VirtualPort* addVirtualPortWithId(Manager& m, int64_t id, int64_t subpatchId, int64_t moduleId, int portId, bool isInput, const std::string& name) {
+	if (id <= 0 || !m.subpatches.count(subpatchId))
+		return NULL;
+	auto existing = m.virtualPorts.find(id);
+	if (existing != m.virtualPorts.end())
+		return &existing->second;
+	if (findVirtualPort(m, subpatchId, moduleId, portId, isInput))
+		return NULL;
+	VirtualPort vp;
+	vp.id = id;
+	vp.subpatchId = subpatchId;
+	vp.isInput = isInput;
+	PortTarget target;
+	target.moduleId = moduleId;
+	target.portId = portId;
+	vp.targets.push_back(target);
+	vp.name = name.empty() ? basePortName(moduleId, portId, isInput) : name;
+	m.virtualPorts[id] = vp;
+	if (m.nextId <= id)
+		m.nextId = id + 1;
+	touch(m);
+	return &m.virtualPorts[id];
+}
+
+
 bool addVirtualPortTarget(Manager& m, int64_t virtualPortId, int64_t moduleId, int portId) {
 	auto it = m.virtualPorts.find(virtualPortId);
 	if (it == m.virtualPorts.end())
@@ -524,15 +549,19 @@ int64_t boundaryVirtualPortForCable(Manager& m, engine::Cable* cable, int64_t mo
 }
 
 
-void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable) {
+void ensureBoundaryPortsForCable(Manager& m, engine::Cable* cable, std::vector<int64_t>* createdOut) {
 	if (!cable || !cable->inputModule || !cable->outputModule)
 		return;
 	auto ensureEndpoint = [&](int64_t moduleId, int portId, bool isInput, int64_t otherModuleId) {
 		int64_t cur = deepestSubpatchForModule(m, moduleId);
 		int guard = 0;
 		while (cur != 0 && guard++ < 1000) {
-			if (!isModuleInSubtree(m, otherModuleId, cur))
-				addVirtualPort(m, cur, moduleId, portId, isInput);
+			if (!isModuleInSubtree(m, otherModuleId, cur) && !findVirtualPort(m, cur, moduleId, portId, isInput)) {
+				if (VirtualPort* vp = addVirtualPort(m, cur, moduleId, portId, isInput)) {
+					if (createdOut)
+						createdOut->push_back(vp->id);
+				}
+			}
 			auto it = m.subpatches.find(cur);
 			if (it == m.subpatches.end())
 				break;

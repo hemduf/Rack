@@ -87,6 +87,12 @@ void buildPanel(Panel@ p) {
 ## Components
 
 All `Panel.add*` methods return a `Component@` handle (or `NULL` on error).
+`Panel@`, `Component@`, `Macro@` and `Canvas@` handles are refcounted: handles
+kept in globals, script objects or the shared `state` dictionary stay valid
+(the object is retained) even after a panel reload; a stale panel loses its
+runtime links (`manager = NULL`, canvas invalidated) so methods fail safely
+instead of dangling. `MouseEvent@`, `KeyEvent@` and `TextEvent@` remain valid
+only for the duration of their callback.
 
 | Constructor | Kind | Geometry | Notes |
 | --- | --- | --- | --- |

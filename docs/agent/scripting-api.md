@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **455 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **473 entries** across 18 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -390,6 +390,8 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `addMeter` | `Component@ Panel::addMeter(const string&in label, double x, double y, double w, double h, const string&in color = "")` | Add a level meter component. |
 | method | `addDisplay` | `Component@ Panel::addDisplay(const string&in label, double x, double y, double w, double h)` | Add a numeric/parameter value display. |
 | method | `addCustom` | `Component@ Panel::addCustom(const string&in name, double x, double y, double w, double h)` | Add a custom component drawn and handled by script callbacks. |
+| method | `addImage` | `Component@ Panel::addImage(const string&in name, double x, double y, double w, double h, const string&in asset)` | Add a static image component using an embedded design asset id. |
+| method | `addFilmstrip` | `Component@ Panel::addFilmstrip(const string&in name, const string&in label, double x, double y, double w, double h, const string&in asset, int frames = 1, int columns = 1, int rows = 1, const string&in behavior = "static")` | Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button. |
 | method | `component` | `Component@ Panel::component(const string&in name) const` | Get a component by name. |
 | method | `componentAt` | `Component@ Panel::componentAt(int index) const` | Get a component by name. |
 | method | `get_componentCount` | `int Panel::get_componentCount() const` | Number of active components. |
@@ -450,6 +452,22 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_pressed` | `bool Component::get_pressed() const` | True while the component is pressed. |
 | method | `get_dragging` | `bool Component::get_dragging() const` | True while dragging the component. |
 | method | `get_macro` | `string Component::get_macro() const` | Name of the macro bound to this component, or empty. |
+| method | `get_asset` | `string Component::get_asset() const` | Asset id used by image/filmstrip components. |
+| method | `set_asset` | `void Component::set_asset(const string&in id)` | Asset id used by image/filmstrip components. |
+| method | `get_frames` | `int Component::get_frames() const` | Number of frames used by a filmstrip component. |
+| method | `set_frames` | `void Component::set_frames(int frames)` | Number of frames used by a filmstrip component. |
+| method | `get_columns` | `int Component::get_columns() const` | Filmstrip grid columns. |
+| method | `set_columns` | `void Component::set_columns(int columns)` | Filmstrip grid columns. |
+| method | `get_rows` | `int Component::get_rows() const` | Filmstrip grid rows. |
+| method | `set_rows` | `void Component::set_rows(int rows)` | Filmstrip grid rows. |
+| method | `get_behavior` | `string Component::get_behavior() const` | Filmstrip interaction behavior: static, knob, slider, toggle, button. |
+| method | `set_behavior` | `void Component::set_behavior(const string&in behavior)` | Filmstrip interaction behavior: static, knob, slider, toggle, button. |
+| method | `get_fit` | `string Component::get_fit() const` | Image fit mode: stretch, contain, cover. |
+| method | `set_fit` | `void Component::set_fit(const string&in fit)` | Image fit mode: stretch, contain, cover. |
+| method | `get_opacity` | `double Component::get_opacity() const` | Image/filmstrip opacity 0..1. |
+| method | `set_opacity` | `void Component::set_opacity(double opacity)` | Image/filmstrip opacity 0..1. |
+| method | `get_invert` | `bool Component::get_invert() const` | Reverse filmstrip frame order when true. |
+| method | `set_invert` | `void Component::set_invert(bool invert)` | Reverse filmstrip frame order when true. |
 | method | `bind` | `void Component::bind(const Module&in m, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range. |
 | method | `bind` | `void Component::bind(const string&in moduleQuery, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module parameter. moduleQuery matches name/slug/plugin:slug or id; min/max are scaled parameter range. |
 | method | `bindId` | `void Component::bindId(int64 moduleId, const string&in param, double min = 0.0, double max = 1.0)` | Bind this component to a module id parameter. |

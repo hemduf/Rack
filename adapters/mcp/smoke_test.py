@@ -130,12 +130,13 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 81, f"tools/list returns 81 tools (got {len(tools)})")
+        check(len(tools) == 88, f"tools/list returns 88 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
                "rack_design_add_macro", "rack_design_add_binding", "rack_design_add_view",
-               "rack_set_panel_view", "rack_open_panel_designer", "rack_close_panel_designer"} <= names,
+               "rack_set_panel_view", "rack_open_panel_designer", "rack_close_panel_designer",
+               "rack_design_add_asset", "rack_design_move_layer", "rack_design_duplicate_view"} <= names,
               "expected core and panel designer tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
@@ -151,7 +152,7 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 455, f"rack://api manifest has 455 entries (got {len(api)})")
+        check(len(api) == 473, f"rack://api manifest has 473 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
 
         result, text = client.call("rack_get_patch")
@@ -224,7 +225,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 81, "bridge tools/list returns 81 tools")
+        check(len(tools) == 88, "bridge tools/list returns 88 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

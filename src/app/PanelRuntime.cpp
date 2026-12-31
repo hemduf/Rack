@@ -1,4 +1,5 @@
 #include <app/PanelRuntime.hpp>
+#include <app/PanelAssets.hpp>
 #include <app/Document.hpp>
 #include <app/ScriptRuntime.hpp>
 #include <app/Subpatch.hpp>
@@ -32,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 
@@ -267,8 +269,43 @@ const char* componentKindName(ComponentKind kind) {
 		case ComponentKind::Meter: return "meter";
 		case ComponentKind::Display: return "display";
 		case ComponentKind::Custom: return "custom";
+		case ComponentKind::Image: return "image";
+		case ComponentKind::Filmstrip: return "filmstrip";
 	}
 	return "component";
+}
+
+
+static bool componentIsContinuous(const Component* c) {
+	if (!c)
+		return false;
+	if (c->kind == ComponentKind::Knob || c->kind == ComponentKind::Slider)
+		return true;
+	return c->kind == ComponentKind::Filmstrip && (c->behavior == "knob" || c->behavior == "slider");
+}
+static bool componentIsButton(const Component* c) {
+	if (!c)
+		return false;
+	if (c->kind == ComponentKind::Button)
+		return true;
+	return c->kind == ComponentKind::Filmstrip && c->behavior == "button";
+}
+static bool componentIsToggle(const Component* c) {
+	if (!c)
+		return false;
+	if (c->kind == ComponentKind::Toggle)
+		return true;
+	return c->kind == ComponentKind::Filmstrip && c->behavior == "toggle";
+}
+static bool componentIsClickable(const Component* c) {
+	return componentIsButton(c) || componentIsToggle(c);
+}
+static bool componentIsStaticImage(const Component* c) {
+	if (!c)
+		return true;
+	if (c->kind == ComponentKind::Image)
+		return true;
+	return c->kind == ComponentKind::Filmstrip && c->behavior == "static";
 }
 
 
@@ -283,14 +320,102 @@ static const char* kindPrefix(ComponentKind kind) {
 		case ComponentKind::Meter: return "meter";
 		case ComponentKind::Display: return "display";
 		case ComponentKind::Custom: return "custom";
+		case ComponentKind::Image: return "image";
+		case ComponentKind::Filmstrip: return "filmstrip";
 	}
 	return "component";
 }
 
 
+// Refcount bridge for long-lived AngelScript handles (Panel/Component/Macro/Canvas).
+// Objects are owned by shared_ptr (Manager -> Panel -> Component/Macro, Instance -> Canvas);
+// script AddRef/Release keeps an extra owning reference in this registry so handles stored
+// in script globals, `state` or across panel reloads cannot dangle.
+template <class T>
+struct ScriptRefRegistry {
+	struct Entry {
+		std::shared_ptr<T> ref;
+		int count = 0;
+	};
+	static std::mutex& mutex() {
+		static std::mutex m;
+		return m;
+	}
+	static std::unordered_map<T*, Entry>& map() {
+		static std::unordered_map<T*, Entry> m;
+		return m;
+	}
+	static void addRef(T* obj) {
+		if (!obj)
+			return;
+		std::lock_guard<std::mutex> lock(mutex());
+		auto it = map().find(obj);
+		if (it != map().end()) {
+			it->second.count++;
+			return;
+		}
+		try {
+			Entry e;
+			e.ref = obj->shared_from_this();
+			e.count = 1;
+			map().emplace(obj, std::move(e));
+		}
+		catch (const std::bad_weak_ptr&) {
+		}
+	}
+	static void release(T* obj) {
+		if (!obj)
+			return;
+		std::shared_ptr<T> released;
+		{
+			std::lock_guard<std::mutex> lock(mutex());
+			auto it = map().find(obj);
+			if (it == map().end())
+				return;
+			if (--it->second.count <= 0) {
+				released = std::move(it->second.ref);
+				map().erase(it);
+			}
+		}
+		// `released` is destroyed here, outside the registry lock.
+	}
+};
+
+template <class T>
+static T* retainScriptHandle(T* obj) {
+	ScriptRefRegistry<T>::addRef(obj);
+	return obj;
+}
+
+static void Panel_scriptAddRef(Panel* self) { ScriptRefRegistry<Panel>::addRef(self); }
+static void Panel_scriptRelease(Panel* self) { ScriptRefRegistry<Panel>::release(self); }
+static void Component_scriptAddRef(Component* self) { ScriptRefRegistry<Component>::addRef(self); }
+static void Component_scriptRelease(Component* self) { ScriptRefRegistry<Component>::release(self); }
+static void Macro_scriptAddRef(Macro* self) { ScriptRefRegistry<Macro>::addRef(self); }
+static void Macro_scriptRelease(Macro* self) { ScriptRefRegistry<Macro>::release(self); }
+static void Canvas_scriptAddRef(Canvas* self) { ScriptRefRegistry<Canvas>::addRef(self); }
+static void Canvas_scriptRelease(Canvas* self) { ScriptRefRegistry<Canvas>::release(self); }
+
+
+
+
 ////////////////////
 // Panel model
 ////////////////////
+
+
+Panel::~Panel() {
+	// Scripts may retain handles to components/macros after the panel is gone;
+	// clear their back-pointer so methods cannot touch a destroyed owner.
+	for (auto& c : components) {
+		if (c)
+			c->owner = NULL;
+	}
+	for (auto& m : macros) {
+		if (m)
+			m->owner = NULL;
+	}
+}
 
 
 Component* Panel::findComponent(const std::string& componentName) {
@@ -350,7 +475,7 @@ Component* Panel::addComponent(ComponentKind kind, const std::string& requestedN
 		scriptError("Component geometry must be finite");
 		return NULL;
 	}
-	std::unique_ptr<Component> c(new Component());
+	std::shared_ptr<Component> c = std::make_shared<Component>();
 	c->owner = this;
 	c->id = nextComponentId++;
 	c->name = name;
@@ -384,7 +509,7 @@ Macro* Panel::addMacro(const std::string& macroName, double value) {
 	}
 	if (!checkFinite(value, "Macro value"))
 		return NULL;
-	std::unique_ptr<Macro> m(new Macro());
+	std::shared_ptr<Macro> m = std::make_shared<Macro>();
 	m->owner = this;
 	m->name = macroName;
 	m->value = clamp01(value);
@@ -463,7 +588,7 @@ static Component* Panel_addKnob(Panel* self, const std::string& label, double x,
 		c->fontSize = 8.5f;
 		c->value = 0.5;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -482,7 +607,7 @@ static Component* Panel_addSlider(Panel* self, const std::string& label, double 
 		c->value = 0.5;
 		c->fontSize = 8.5f;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -500,7 +625,7 @@ static Component* Panel_addButton(Panel* self, const std::string& label, double 
 		c->fontSize = 9.f;
 		c->value = 0.0;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -518,7 +643,7 @@ static Component* Panel_addToggle(Panel* self, const std::string& label, double 
 		c->fontSize = 9.f;
 		c->value = 0.0;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -536,7 +661,7 @@ static Component* Panel_addLabel(Panel* self, const std::string& text, double x,
 		c->fontSize = (float) size;
 		c->color = color;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -556,7 +681,7 @@ static Component* Panel_addLed(Panel* self, const std::string& label, double x, 
 		c->fontSize = 8.f;
 		c->value = 0.0;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -575,7 +700,7 @@ static Component* Panel_addMeter(Panel* self, const std::string& label, double x
 		c->fontSize = 8.f;
 		c->value = 0.0;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -593,7 +718,7 @@ static Component* Panel_addDisplay(Panel* self, const std::string& label, double
 		c->fontSize = 9.f;
 		c->value = 0.0;
 	}
-	return c;
+	return retainScriptHandle(c);
 }
 
 
@@ -610,7 +735,69 @@ static Component* Panel_addCustom(Panel* self, const std::string& name, double x
 		scriptError("Custom component size must be positive and at most 4096");
 		return NULL;
 	}
-	return self->addComponent(ComponentKind::Custom, name, "", (float) x, (float) y, (float) w, (float) h);
+	return retainScriptHandle(self->addComponent(ComponentKind::Custom, name, "", (float) x, (float) y, (float) w, (float) h));
+}
+
+static Component* Panel_addImage(Panel* self, const std::string& name, double x, double y, double w, double h,
+                                  const std::string& assetId) {
+	if (!checkBuilding(self, "addImage()"))
+		return NULL;
+	if (name.empty() || name.size() > 64) {
+		scriptError("Image component name must be 1..64 characters");
+		return NULL;
+	}
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Image size must be positive and at most 4096");
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Image, name, "", (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->assetId = assetId.substr(0, 64);
+		c->enabled = false;
+		c->fit = "stretch";
+		c->opacity = 1.0;
+	}
+	return retainScriptHandle(c);
+}
+
+static Component* Panel_addFilmstrip(Panel* self, const std::string& name, const std::string& label,
+                                      double x, double y, double w, double h, const std::string& assetId,
+                                      int frames, int columns, int rows, const std::string& behavior) {
+	if (!checkBuilding(self, "addFilmstrip()"))
+		return NULL;
+	if (name.empty() || name.size() > 64) {
+		scriptError("Filmstrip component name must be 1..64 characters");
+		return NULL;
+	}
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height"))
+		return NULL;
+	if (w <= 0.0 || h <= 0.0 || w > 4096.0 || h > 4096.0) {
+		scriptError("Filmstrip size must be positive and at most 4096");
+		return NULL;
+	}
+	if (frames < 1 || frames > 256 || columns < 1 || columns > 256 || rows < 1 || rows > 256 || frames > columns * rows) {
+		scriptError("Invalid filmstrip frame layout");
+		return NULL;
+	}
+	if (behavior != "static" && behavior != "knob" && behavior != "slider" && behavior != "toggle" && behavior != "button") {
+		scriptError("Invalid filmstrip behavior: " + behavior);
+		return NULL;
+	}
+	Component* c = self->addComponent(ComponentKind::Filmstrip, name, label, (float) x, (float) y, (float) w, (float) h);
+	if (c) {
+		c->assetId = assetId.substr(0, 64);
+		c->frames = frames;
+		c->columns = columns;
+		c->rows = rows;
+		c->behavior = behavior;
+		c->fit = "stretch";
+		c->opacity = 1.0;
+		c->fontSize = 8.5f;
+		c->value = (behavior == "toggle" || behavior == "button") ? 0.0 : 0.5;
+	}
+	return retainScriptHandle(c);
 }
 
 
@@ -692,11 +879,11 @@ static std::string Panel_getOnKey(const Panel* self) { return self->onKey; }
 static void Panel_setOnKey(Panel* self, const std::string& name) { self->onKey = name.substr(0, 128); }
 static std::string Panel_getOnText(const Panel* self) { return self->onText; }
 static void Panel_setOnText(Panel* self, const std::string& name) { self->onText = name.substr(0, 128); }
-static Component* Panel_getComponent(Panel* self, const std::string& name) { return self->findComponent(name); }
+static Component* Panel_getComponent(Panel* self, const std::string& name) { return retainScriptHandle(self->findComponent(name)); }
 static Component* Panel_componentAt(Panel* self, int index) {
 	if (index < 0 || index >= (int) self->components.size())
 		return NULL;
-	return self->components[index].get();
+	return retainScriptHandle(self->components[index].get());
 }
 static int Panel_getComponentCount(const Panel* self) {
 	int count = 0;
@@ -710,17 +897,17 @@ static bool Panel_removeComponent(Panel* self, const std::string& name) {
 		return false;
 	return self->removeComponent(name);
 }
-static Macro* Panel_getMacro(Panel* self, const std::string& name) { return self->findMacro(name); }
+static Macro* Panel_getMacro(Panel* self, const std::string& name) { return retainScriptHandle(self->findMacro(name)); }
 static Macro* Panel_macroAt(Panel* self, int index) {
 	if (index < 0 || index >= (int) self->macros.size())
 		return NULL;
-	return self->macros[index].get();
+	return retainScriptHandle(self->macros[index].get());
 }
 static int Panel_getMacroCount(const Panel* self) { return (int) self->macros.size(); }
 static Macro* Panel_addMacro(Panel* self, const std::string& name, double value) {
 	if (!checkBuilding(self, "addMacro()"))
 		return NULL;
-	return self->addMacro(name, value);
+	return retainScriptHandle(self->addMacro(name, value));
 }
 
 
@@ -842,6 +1029,28 @@ static bool Component_getHovered(const Component* self) { return self->hovered; 
 static bool Component_getPressed(const Component* self) { return self->pressed; }
 static bool Component_getDragging(const Component* self) { return self->dragging; }
 static std::string Component_getMacro(const Component* self) { return self->macroName; }
+static std::string Component_getAsset(const Component* self) { return self->assetId; }
+static void Component_setAsset(Component* self, const std::string& id) { self->assetId = id.substr(0, 64); }
+static int Component_getFrames(const Component* self) { return self->frames; }
+static void Component_setFrames(Component* self, int v) { self->frames = std::max(1, std::min(256, v)); }
+static int Component_getColumns(const Component* self) { return self->columns; }
+static void Component_setColumns(Component* self, int v) { self->columns = std::max(1, std::min(256, v)); }
+static int Component_getRows(const Component* self) { return self->rows; }
+static void Component_setRows(Component* self, int v) { self->rows = std::max(1, std::min(256, v)); }
+static std::string Component_getBehavior(const Component* self) { return self->behavior; }
+static void Component_setBehavior(Component* self, const std::string& b) {
+	if (b == "static" || b == "knob" || b == "slider" || b == "toggle" || b == "button")
+		self->behavior = b;
+}
+static std::string Component_getFit(const Component* self) { return self->fit; }
+static void Component_setFit(Component* self, const std::string& f) {
+	if (f == "stretch" || f == "contain" || f == "cover")
+		self->fit = f;
+}
+static double Component_getOpacity(const Component* self) { return self->opacity; }
+static void Component_setOpacity(Component* self, double v) { self->opacity = clamp01(v); }
+static bool Component_getInvert(const Component* self) { return self->invert; }
+static void Component_setInvert(Component* self, bool v) { self->invert = v; }
 
 static void Component_bindModule(Component* self, const doc::ScriptModule& m, const std::string& param, double min, double max) {
 	if (m.id <= 0) {
@@ -1333,10 +1542,15 @@ static void checkReg(int r, const char* what) {
 
 
 void registerScriptApi(asIScriptEngine* engine) {
-	checkReg(engine->RegisterObjectType("Panel", 0, asOBJ_REF | asOBJ_NOCOUNT), "Panel");
-	checkReg(engine->RegisterObjectType("Component", 0, asOBJ_REF | asOBJ_NOCOUNT), "Component");
-	checkReg(engine->RegisterObjectType("Macro", 0, asOBJ_REF | asOBJ_NOCOUNT), "Macro");
-	checkReg(engine->RegisterObjectType("Canvas", 0, asOBJ_REF | asOBJ_NOCOUNT), "Canvas");
+	auto regRefType = [&](const char* name, asSFuncPtr addRefFn, asSFuncPtr releaseFn) {
+		checkReg(engine->RegisterObjectType(name, 0, asOBJ_REF), name);
+		checkReg(engine->RegisterObjectBehaviour(name, asBEHAVE_ADDREF, "void f()", addRefFn, asCALL_CDECL_OBJFIRST), name);
+		checkReg(engine->RegisterObjectBehaviour(name, asBEHAVE_RELEASE, "void f()", releaseFn, asCALL_CDECL_OBJFIRST), name);
+	};
+	regRefType("Panel", asFUNCTION(Panel_scriptAddRef), asFUNCTION(Panel_scriptRelease));
+	regRefType("Component", asFUNCTION(Component_scriptAddRef), asFUNCTION(Component_scriptRelease));
+	regRefType("Macro", asFUNCTION(Macro_scriptAddRef), asFUNCTION(Macro_scriptRelease));
+	regRefType("Canvas", asFUNCTION(Canvas_scriptAddRef), asFUNCTION(Canvas_scriptRelease));
 	checkReg(engine->RegisterObjectType("MouseEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "MouseEvent");
 	checkReg(engine->RegisterObjectType("KeyEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "KeyEvent");
 	checkReg(engine->RegisterObjectType("TextEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "TextEvent");
@@ -1377,6 +1591,8 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Panel", "Component@ addMeter(const string &in label, double x, double y, double w, double h, const string &in color = \"\")", Panel_addMeter);
 	PREG("Panel", "Component@ addDisplay(const string &in label, double x, double y, double w, double h)", Panel_addDisplay);
 	PREG("Panel", "Component@ addCustom(const string &in name, double x, double y, double w, double h)", Panel_addCustom);
+	PREG("Panel", "Component@ addImage(const string &in name, double x, double y, double w, double h, const string &in asset)", Panel_addImage);
+	PREG("Panel", "Component@ addFilmstrip(const string &in name, const string &in label, double x, double y, double w, double h, const string &in asset, int frames = 1, int columns = 1, int rows = 1, const string &in behavior = \"static\")", Panel_addFilmstrip);
 	PREG("Panel", "Component@ component(const string &in name) const", Panel_getComponent);
 	PREG("Panel", "Component@ componentAt(int index) const", Panel_componentAt);
 	PREG("Panel", "int get_componentCount() const", Panel_getComponentCount);
@@ -1433,6 +1649,22 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Component", "bool get_pressed() const", Component_getPressed);
 	PREG("Component", "bool get_dragging() const", Component_getDragging);
 	PREG("Component", "string get_macro() const", Component_getMacro);
+	PREG("Component", "string get_asset() const", Component_getAsset);
+	PREG("Component", "void set_asset(const string &in id)", Component_setAsset);
+	PREG("Component", "int get_frames() const", Component_getFrames);
+	PREG("Component", "void set_frames(int frames)", Component_setFrames);
+	PREG("Component", "int get_columns() const", Component_getColumns);
+	PREG("Component", "void set_columns(int columns)", Component_setColumns);
+	PREG("Component", "int get_rows() const", Component_getRows);
+	PREG("Component", "void set_rows(int rows)", Component_setRows);
+	PREG("Component", "string get_behavior() const", Component_getBehavior);
+	PREG("Component", "void set_behavior(const string &in behavior)", Component_setBehavior);
+	PREG("Component", "string get_fit() const", Component_getFit);
+	PREG("Component", "void set_fit(const string &in fit)", Component_setFit);
+	PREG("Component", "double get_opacity() const", Component_getOpacity);
+	PREG("Component", "void set_opacity(double opacity)", Component_setOpacity);
+	PREG("Component", "bool get_invert() const", Component_getInvert);
+	PREG("Component", "void set_invert(bool invert)", Component_setInvert);
 	PREG("Component", "void bind(const Module &in m, const string &in param, double min = 0.0, double max = 1.0)", Component_bindModule);
 	PREG("Component", "void bind(const string &in moduleQuery, const string &in param, double min = 0.0, double max = 1.0)", Component_bindQuery);
 	PREG("Component", "void bindId(int64 moduleId, const string &in param, double min = 0.0, double max = 1.0)", Component_bindId);
@@ -1604,12 +1836,16 @@ static bool componentInView(const Panel* p, const Component* c) {
 
 struct Manager::Impl {
 	struct Instance {
+		Instance() {
+			canvas = std::make_shared<Canvas>();
+			componentCanvas = std::make_shared<Canvas>();
+		}
 		int64_t subpatchId = 0;
 		float surfaceWidth = 0.f;
 		float surfaceHeight = 0.f;
 		std::string source;
 		std::string moduleName;
-		std::unique_ptr<Panel> panel;
+		std::shared_ptr<Panel> panel;
 		bool built = false;
 		std::string error;
 		int errorCount = 0;
@@ -1624,11 +1860,23 @@ struct Manager::Impl {
 		bool hasLastMouse = false;
 		double lastClickTime = -INFINITY;
 		int lastClickId = -1;
-		Canvas canvas;
-		Canvas componentCanvas;
+		std::shared_ptr<Canvas> canvas;
+		std::shared_ptr<Canvas> componentCanvas;
 		PanelMouseEvent mouseEvent;
 		PanelKeyEvent keyEvent;
 		PanelTextEvent textEvent;
+
+		struct AssetData {
+			int width = 0;
+			int height = 0;
+			std::vector<uint8_t> bytes;
+		};
+		struct TextureEntry {
+			NVGcontext* vg = nullptr;
+			int handle = -1;
+		};
+		std::map<std::string, AssetData> assets;
+		std::map<std::string, TextureEntry> textures;
 	};
 
 	doc::Document* doc = NULL;
@@ -1704,6 +1952,17 @@ struct Manager::Impl {
 		}
 		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
 			doc->scriptRuntime()->unloadModule(inst.moduleName);
+		if (inst.panel) {
+			// Script handles retained through `state` or other live objects may keep
+			// this panel alive after reload; sever every runtime link first.
+			inst.panel->manager = nullptr;
+			inst.panel->callbacksDisabled = true;
+			inst.panel->building = false;
+		}
+		if (inst.canvas)
+			inst.canvas->vg = nullptr;
+		if (inst.componentCanvas)
+			inst.componentCanvas->vg = nullptr;
 		if (focusedPanelId == inst.subpatchId)
 			focusedPanelId = 0;
 	}
@@ -1941,6 +2200,36 @@ struct Manager::Impl {
 			inst->surfaceHeight = presentationHeight;
 		}
 		inst->source = info.panelSource;
+		if (!info.panelDesign.empty()) {
+			json_error_t jerr;
+			json_t* designJ = json_loads(info.panelDesign.c_str(), 0, &jerr);
+			if (designJ && json_is_object(designJ)) {
+				json_t* assetsJ = json_object_get(designJ, "assets");
+				if (assetsJ && json_is_array(assetsJ)) {
+					size_t ai;
+					json_t* aJ;
+					json_array_foreach(assetsJ, ai, aJ) {
+						if (!json_is_object(aJ))
+							continue;
+						json_t* idJ = json_object_get(aJ, "id");
+						json_t* dataJ = json_object_get(aJ, "data");
+						if (!idJ || !json_is_string(idJ) || !dataJ || !json_is_string(dataJ))
+							continue;
+						std::string id = json_string_value(idJ);
+						std::vector<uint8_t> bytes;
+						if (!panelassets::base64Decode(std::string(json_string_value(dataJ), json_string_length(dataJ)), bytes) || bytes.empty())
+							continue;
+						Instance::AssetData ad;
+						ad.width = (int) std::lround(json_number_value(json_object_get(aJ, "width")));
+						ad.height = (int) std::lround(json_number_value(json_object_get(aJ, "height")));
+						ad.bytes = std::move(bytes);
+						inst->assets[id] = std::move(ad);
+					}
+				}
+			}
+			if (designJ)
+				json_decref(designJ);
+		}
 		std::string err;
 		if (!doc) {
 			inst->error = "No document";
@@ -1962,7 +2251,7 @@ struct Manager::Impl {
 		uint64_t h = panelHashSource(inst->source) ^ ((uint64_t) id * 0x9e3779b97f4a7c15ull);
 		inst->moduleName = "panel_" + std::to_string(id) + "_" + string::f("%llx", (unsigned long long) (h & 0x7fffffffffffffffULL));
 		std::string filename = info.panelName.empty() ? (isPresentation ? "presentation.as" : ("panel_" + std::to_string(id) + ".as")) : info.panelName;
-		std::unique_ptr<Panel> panel(new Panel());
+		std::shared_ptr<Panel> panel = std::make_shared<Panel>();
 		panel->subpatchId = id;
 		panel->presentation = isPresentation;
 		if (isPresentation) {
@@ -2082,7 +2371,7 @@ struct Manager::Impl {
 			return NULL;
 		for (auto it = inst.panel->components.rbegin(); it != inst.panel->components.rend(); ++it) {
 			Component* c = it->get();
-			if (!c || c->removed || !c->visible || !componentInView(inst.panel.get(), c))
+			if (!c || c->removed || !c->visible || !componentInView(inst.panel.get(), c) || componentIsStaticImage(c))
 				continue;
 			if (componentContains(c, local))
 				return c;
@@ -2257,6 +2546,96 @@ struct Manager::Impl {
 			return false;
 		}
 		return ok;
+	}
+
+	int getAssetTexture(Instance& inst, const std::string& assetId, NVGcontext* vg) {
+		auto ait = inst.assets.find(assetId);
+		if (ait == inst.assets.end() || !vg)
+			return -1;
+		Instance::TextureEntry& te = inst.textures[assetId];
+		if (te.vg != vg) {
+			te.vg = vg;
+			te.handle = -1;
+		}
+		if (te.handle < 0) {
+			Instance::AssetData& ad = ait->second;
+			te.handle = nvgCreateImageMem(vg, 0, ad.bytes.data(), (int) ad.bytes.size());
+			if (te.handle <= 0)
+				te.handle = -1;
+		}
+		return te.handle;
+	}
+
+	void drawImageComponent(Instance& inst, Component* c, NVGcontext* vg, const theme::Palette& pal) {
+		auto ait = inst.assets.find(c->assetId);
+		if (ait == inst.assets.end())
+			return;
+		Instance::AssetData& ad = ait->second;
+		int handle = getAssetTexture(inst, c->assetId, vg);
+		if (handle < 0) {
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, (float) c->x, (float) c->y, (float) c->w, (float) c->h, 3.f);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, nvgRGBAf(1.f, 0.f, 0.f, 0.5f));
+			nvgStroke(vg);
+			return;
+		}
+		double sx = 0.0, sy = 0.0, sw = (double) ad.width, sh = (double) ad.height;
+		if (c->kind == ComponentKind::Filmstrip) {
+			double fw = (double) ad.width / std::max(1, c->columns);
+			double fh = (double) ad.height / std::max(1, c->rows);
+			int frames = std::max(1, c->frames);
+			int idx = std::min(frames - 1, (int) std::floor(clamp01(c->value) * (double) frames));
+			if (c->invert)
+				idx = frames - 1 - idx;
+			idx = std::max(0, std::min(frames - 1, idx));
+			int col = idx % std::max(1, c->columns);
+			int row = idx / std::max(1, c->columns);
+			if (row >= std::max(1, c->rows)) {
+				row = std::max(1, c->rows) - 1;
+				col = 0;
+			}
+			sx = col * fw;
+			sy = row * fh;
+			sw = fw;
+			sh = fh;
+		}
+		if (sw <= 0.0 || sh <= 0.0)
+			return;
+		double x = c->x, y = c->y, w = c->w, h = c->h;
+		std::string fit = c->fit.empty() ? "stretch" : c->fit;
+		double scale = 1.0;
+		double dx = x, dy = y, dw = w, dh = h;
+		if (fit == "contain") {
+			scale = std::min(w / sw, h / sh);
+			dw = sw * scale;
+			dh = sh * scale;
+			dx = x + (w - dw) * 0.5;
+			dy = y + (h - dh) * 0.5;
+		}
+		else if (fit == "cover") {
+			scale = std::max(w / sw, h / sh);
+			dw = sw * scale;
+			dh = sh * scale;
+			dx = x + (w - dw) * 0.5;
+			dy = y + (h - dh) * 0.5;
+		}
+		else {
+			scale = std::min(w / sw, h / sh);
+			dw = w;
+			dh = h;
+		}
+		float alpha = (float) std::max(0.0, std::min(1.0, c->opacity));
+		nvgSave(vg);
+		nvgIntersectScissor(vg, (float) c->x, (float) c->y, (float) c->w, (float) c->h);
+		nvgTranslate(vg, (float) (dx - sx * scale), (float) (dy - sy * scale));
+		nvgScale(vg, (float) scale, (float) scale);
+		NVGpaint paint = nvgImagePattern(vg, 0.f, 0.f, (float) ad.width, (float) ad.height, 0.f, handle, alpha);
+		nvgBeginPath(vg);
+		nvgRect(vg, (float) sx, (float) sy, (float) sw, (float) sh);
+		nvgFillPaint(vg, paint);
+		nvgFill(vg);
+		nvgRestore(vg);
 	}
 
 	void drawBuiltinComponent(Canvas& canvas, Panel* p, Component* c, const theme::Palette& pal) {
@@ -2468,6 +2847,9 @@ struct Manager::Impl {
 				}
 				break;
 			}
+			case ComponentKind::Image:
+			case ComponentKind::Filmstrip:
+				break;
 			case ComponentKind::Custom: {
 				nvgBeginPath(vg);
 				nvgRoundedRect(vg, x, y, w, h, 3.f);
@@ -2486,7 +2868,7 @@ struct Manager::Impl {
 		if (!p || !vg)
 			return;
 		const theme::Palette pal = theme::palette();
-		Canvas& canvas = inst.canvas;
+		Canvas& canvas = *inst.canvas;
 		canvas.vg = vg;
 		canvas.width = bodyRect.size.x;
 		canvas.height = bodyRect.size.y;
@@ -2526,7 +2908,7 @@ struct Manager::Impl {
 				continue;
 			bool drawn = false;
 			if (!c->onDraw.empty()) {
-				Canvas& cc = inst.componentCanvas;
+				Canvas& cc = *inst.componentCanvas;
 				cc.vg = vg;
 				cc.width = c->w;
 				cc.height = c->h;
@@ -2542,8 +2924,12 @@ struct Manager::Impl {
 				}
 				nvgRestore(vg);
 			}
-			if (!drawn)
-				drawBuiltinComponent(canvas, p, c, pal);
+			if (!drawn) {
+				if (c->kind == ComponentKind::Image || c->kind == ComponentKind::Filmstrip)
+					drawImageComponent(inst, c, vg, pal);
+				else
+					drawBuiltinComponent(canvas, p, c, pal);
+			}
 		}
 		nvgRestore(vg);
 	}
@@ -2738,7 +3124,7 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 	internal->ensureOwnTransaction(*inst);
 	Component* comp = internal->componentAt(*inst, local);
 	int compId = comp ? comp->id : -1;
-	if (comp && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) && button == GLFW_MOUSE_BUTTON_LEFT) {
+	if (comp && componentIsContinuous(comp) && button == GLFW_MOUSE_BUTTON_LEFT) {
 		comp->dragStartValue = comp->value;
 		comp->dragStartX = (float) local.x;
 		comp->dragStartY = (float) local.y;
@@ -2765,13 +3151,13 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 			handled = true;
 	}
 	if (!handled && comp && comp->enabled && comp->visible && button == GLFW_MOUSE_BUTTON_LEFT) {
-		if (doubleClick && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+		if (doubleClick && componentIsContinuous(comp)) {
 			comp->value = 0.5;
 			componentValueChanged(p, comp, true);
 			handled = true;
 			doubleClickReset = true;
 		}
-		else if (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) {
+		else if (componentIsContinuous(comp)) {
 			comp->pressed = true;
 			comp->dragging = true;
 			inst->pressedId = comp->id;
@@ -2782,7 +3168,7 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 			inst->hasLastMouse = true;
 			handled = true;
 		}
-		else if (comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle) {
+		else if (componentIsButton(comp) || componentIsToggle(comp)) {
 			comp->pressed = true;
 			inst->pressedId = comp->id;
 			inst->dragId = comp->id;
@@ -2790,7 +3176,7 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 			inst->dragButton = button;
 			inst->lastMouse = local;
 			inst->hasLastMouse = true;
-			if (comp->kind == ComponentKind::Button)
+			if (componentIsButton(comp))
 				comp->value = 1.0;
 			handled = true;
 		}
@@ -2888,10 +3274,10 @@ bool Manager::mouseMove(int64_t subpatchId, math::Vec local, int mods, math::Vec
 			if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
 				handled = true;
 		}
-		if (!handled && comp->enabled && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+		if (!handled && comp->enabled && componentIsContinuous(comp)) {
 			double factor = (mods & GLFW_MOD_SHIFT) ? 0.2 : 1.0;
 			double newVal = comp->value;
-			if (comp->kind == ComponentKind::Knob) {
+			if (comp->kind == ComponentKind::Knob || comp->behavior == "knob") {
 				newVal = comp->dragStartValue + ((comp->dragStartY - local.y) / 150.0) * factor;
 			}
 			else if (comp->horizontal) {
@@ -2907,7 +3293,7 @@ bool Manager::mouseMove(int64_t subpatchId, math::Vec local, int mods, math::Vec
 			}
 			handled = true;
 		}
-		else if (!handled && (comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle)) {
+		else if (!handled && (componentIsButton(comp) || componentIsToggle(comp))) {
 			handled = true;
 		}
 	}
@@ -2942,14 +3328,14 @@ bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
 			if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
 				handled = true;
 		}
-		if (!handled && comp->kind == ComponentKind::Button && comp->pressed) {
+		if (!handled && componentIsButton(comp) && comp->pressed) {
 			bool inside = internal->componentContains(comp, local);
 			if (inside)
 				internal->fireClick(*inst, comp);
 			comp->value = 0.0;
 			handled = true;
 		}
-		else if (!handled && comp->kind == ComponentKind::Toggle && comp->pressed) {
+		else if (!handled && componentIsToggle(comp) && comp->pressed) {
 			bool inside = internal->componentContains(comp, local);
 			if (inside) {
 				comp->value = comp->value > 0.5 ? 0.0 : 1.0;
@@ -2959,7 +3345,7 @@ bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
 			}
 			handled = true;
 		}
-		else if (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) {
+		else if (componentIsContinuous(comp)) {
 			if (comp->pressed)
 				handled = true;
 		}
@@ -3020,7 +3406,7 @@ bool Manager::mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, i
 			if (internal->callComponentMouse(*inst, comp, cb, ev, false))
 				handled = true;
 		}
-		if (!handled && comp->enabled && (comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider)) {
+		if (!handled && comp->enabled && componentIsContinuous(comp)) {
 			double d = delta.y != 0.0 ? delta.y : delta.x;
 			double step = d * 0.03 * ((mods & GLFW_MOD_SHIFT) ? 0.2 : 1.0);
 			double newVal = clamp01(comp->value + step);
@@ -3077,17 +3463,38 @@ void Manager::mouseHover(int64_t subpatchId, math::Vec local, int mods, math::Ve
 	ev.move = true;
 	ev.dx = delta.x;
 	ev.dy = delta.y;
-	bool consumed = false;
+	// Hover callbacks may change values/history like other mouse callbacks; keep them transactional.
+	bool handled = false;
+	bool prevInteraction = internal->interactionActive;
+	bool prevOwn = inst->ownTransaction;
+	internal->interactionActive = true;
+	internal->interactionHadError = false;
+	internal->ensureOwnTransaction(*inst);
+	bool startedTransaction = !prevOwn && inst->ownTransaction;
 	if (comp && !comp->onMouse.empty()) {
 		ev.x = local.x - comp->x;
 		ev.y = local.y - comp->y;
-		consumed = internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false);
+		if (internal->callComponentMouse(*inst, comp, comp->onMouse, ev, false))
+			handled = true;
 	}
-	if (!consumed) {
+	if (!handled) {
 		ev.x = local.x;
 		ev.y = local.y;
 		std::string cb = p->onMouse.empty() ? "onPanelMouse" : p->onMouse;
-		internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty());
+		if (internal->callPanelMouse(*inst, cb, ev, p->onMouse.empty()))
+			handled = true;
+	}
+	bool failed = internal->interactionHadError;
+	bool own = inst->ownTransaction && startedTransaction;
+	if (startedTransaction)
+		inst->ownTransaction = false;
+	internal->interactionActive = prevInteraction;
+	internal->interactionHadError = false;
+	if (own && APP && APP->history) {
+		if (failed || !handled)
+			APP->history->abortTransaction();
+		else
+			APP->history->commitTransaction();
 	}
 }
 
@@ -3142,7 +3549,7 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 			handled = true;
 	}
 	if (!handled && comp && comp->enabled) {
-		if ((comp->kind == ComponentKind::Knob || comp->kind == ComponentKind::Slider) &&
+		if (componentIsContinuous(comp) &&
 		    (action == GLFW_PRESS || action == GLFW_REPEAT)) {
 			double d = 0.0;
 			if (key == GLFW_KEY_LEFT || key == GLFW_KEY_DOWN) d = -0.02;
@@ -3157,9 +3564,9 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 				handled = true;
 			}
 		}
-		else if ((comp->kind == ComponentKind::Button || comp->kind == ComponentKind::Toggle) &&
+		else if ((componentIsButton(comp) || componentIsToggle(comp)) &&
 		         (key == GLFW_KEY_SPACE || key == GLFW_KEY_ENTER) && action == GLFW_PRESS) {
-			if (comp->kind == ComponentKind::Toggle) {
+			if (componentIsToggle(comp)) {
 				comp->value = comp->value > 0.5 ? 0.0 : 1.0;
 				componentValueChanged(p, comp, true);
 			}

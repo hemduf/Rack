@@ -1,4 +1,5 @@
 #include <app/PanelDesign.hpp>
+#include <app/PanelAssets.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,10 @@ namespace app {
 namespace paneldesign {
 
 
-static const int kDesignVersion = 1;
+static const int kDesignVersion = 2;
+static const int kMaxAssets = 32;
+static const size_t kMaxAssetBytes = 2 * 1024 * 1024;
+static const size_t kMaxTotalAssetBytes = 8 * 1024 * 1024;
 static const int kMaxViews = 16;
 static const int kMaxComponents = 256;
 static const int kMaxMacros = 64;
@@ -119,7 +123,33 @@ static std::string asQuote(const std::string& s) {
 
 static bool isValidKind(const std::string& kind) {
 	return kind == "knob" || kind == "slider" || kind == "button" || kind == "toggle" ||
-	       kind == "label" || kind == "led" || kind == "meter" || kind == "display" || kind == "custom";
+	       kind == "label" || kind == "led" || kind == "meter" || kind == "display" || kind == "custom" ||
+	       kind == "image" || kind == "filmstrip";
+}
+
+static bool isValidAssetId(const std::string& id) {
+	if (id.empty() || id.size() > 64)
+		return false;
+	for (unsigned char c : id) {
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return false;
+	}
+	return true;
+}
+
+static json_t* findAsset(json_t* design, const std::string& id) {
+	if (!design || id.empty())
+		return NULL;
+	json_t* assets = json_object_get(design, "assets");
+	if (!assets || !json_is_array(assets))
+		return NULL;
+	size_t i;
+	json_t* a;
+	json_array_foreach(assets, i, a) {
+		if (json_is_object(a) && getStr(a, "id") == id)
+			return a;
+	}
+	return NULL;
 }
 
 static bool isSquareKind(const std::string& kind) {
@@ -163,6 +193,7 @@ static json_t* makeComponent(const std::string& kind, const std::string& name, c
 json_t* createDefault(bool presentation, int hp, double canvasWidth, double canvasHeight) {
 	json_t* d = json_object();
 	json_object_set_new(d, "version", json_integer(kDesignVersion));
+	json_object_set_new(d, "assets", json_array());
 	json_object_set_new(d, "title", json_string(""));
 	json_object_set_new(d, "background", json_string(""));
 	json_object_set_new(d, "accent", json_string(""));
@@ -329,8 +360,52 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 	if (!design || !json_is_object(design))
 		return fail("Design must be a JSON object");
 	json_t* versionJ = json_object_get(design, "version");
-	if (versionJ && (!json_is_integer(versionJ) || json_integer_value(versionJ) != kDesignVersion))
-		return fail("Unsupported design version");
+	if (versionJ) {
+		if (!json_is_integer(versionJ))
+			return fail("Unsupported design version");
+		int64_t ver = json_integer_value(versionJ);
+		if (ver != 1 && ver != kDesignVersion)
+			return fail("Unsupported design version");
+	}
+	// Assets table (images / filmstrips embedded in the design)
+	json_t* assets = json_object_get(design, "assets");
+	if (assets) {
+		if (!json_is_array(assets))
+			return fail("assets must be an array");
+		if (json_array_size(assets) > (size_t) kMaxAssets)
+			return fail("Too many assets (max 32)");
+		std::set<std::string> assetIds;
+		size_t totalBytes = 0;
+		size_t ai;
+		json_t* a;
+		json_array_foreach(assets, ai, a) {
+			if (!a || !json_is_object(a))
+				return fail("Asset must be an object");
+			std::string id = getStr(a, "id");
+			if (!isValidAssetId(id))
+				return fail("Asset id must be 1..64 characters [A-Za-z0-9_-]");
+			if (assetIds.count(id))
+				return fail("Duplicate asset id: " + id);
+			assetIds.insert(id);
+			std::string name = getStr(a, "name");
+			std::string format = getStr(a, "format");
+			if (name.size() > 128 || format.size() > 16)
+				return fail("Asset " + id + ": name/format too long");
+			double w = getNum(a, "width", 0.0);
+			double h = getNum(a, "height", 0.0);
+			if (!std::isfinite(w) || !std::isfinite(h) || w < 1.0 || h < 1.0 || w > 4096.0 || h > 4096.0)
+				return fail("Asset " + id + ": invalid dimensions");
+			json_t* dataJ = json_object_get(a, "data");
+			if (!dataJ || !json_is_string(dataJ) || json_string_length(dataJ) == 0)
+				return fail("Asset " + id + ": missing image data");
+			std::string data(json_string_value(dataJ), json_string_length(dataJ));
+			if (!panelassets::base64LooksValid(data, kMaxAssetBytes))
+				return fail("Asset " + id + ": invalid or oversized base64 data (max 2 MB)");
+			totalBytes += (data.size() * 3) / 4;
+			if (totalBytes > kMaxTotalAssetBytes)
+				return fail("Total embedded asset size exceeds 8 MB");
+		}
+	}
 	if (getStr(design, "title").size() > 128)
 		return fail("Panel title is too long");
 	if (getStr(design, "background").size() > 64 || getStr(design, "accent").size() > 64)
@@ -420,6 +495,35 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 				return fail("Component " + name + ": invalid kind '" + kind + "'");
 			if (getStr(c, "label").size() > 256 || getStr(c, "color").size() > 64 || getStr(c, "background").size() > 64)
 				return fail("Component " + name + ": text/color too long");
+			json_t* lockedJ = json_object_get(c, "locked");
+			if (lockedJ && !json_is_boolean(lockedJ))
+				return fail("Component " + name + ": locked must be boolean");
+			if (kind == "image" || kind == "filmstrip") {
+				std::string assetId = getStr(c, "asset");
+				if (assetId.empty() || !findAsset(design, assetId))
+					return fail("Component " + name + ": unknown or missing asset '" + assetId + "'");
+				std::string fit = getStr(c, "fit", "stretch");
+				if (fit != "stretch" && fit != "contain" && fit != "cover")
+					return fail("Component " + name + ": invalid fit '" + fit + "'");
+				double opacity = getNum(c, "opacity", 1.0);
+				if (!std::isfinite(opacity) || opacity < 0.0 || opacity > 1.0)
+					return fail("Component " + name + ": opacity must be 0..1");
+				if (json_object_get(c, "invert") && !json_is_boolean(json_object_get(c, "invert")))
+					return fail("Component " + name + ": invert must be boolean");
+				if (kind == "filmstrip") {
+					std::string behavior = getStr(c, "behavior", "static");
+					if (behavior != "static" && behavior != "knob" && behavior != "slider" && behavior != "toggle" && behavior != "button")
+						return fail("Component " + name + ": invalid filmstrip behavior '" + behavior + "'");
+					double frames = getNum(c, "frames", 1.0);
+					double cols = getNum(c, "columns", 1.0);
+					double rows = getNum(c, "rows", 1.0);
+					if (!std::isfinite(frames) || !std::isfinite(cols) || !std::isfinite(rows) ||
+					    frames < 1.0 || frames > 256.0 || cols < 1.0 || cols > 256.0 || rows < 1.0 || rows > 256.0)
+						return fail("Component " + name + ": invalid filmstrip frame layout");
+					if (frames > cols * rows)
+						return fail("Component " + name + ": frames exceed columns*rows");
+				}
+			}
 			std::string macroName = getStr(c, "macro");
 			if (macroName.size() > 64 || hasControlChar(macroName))
 				return fail("Component " + name + ": macro reference too long");
@@ -671,33 +775,49 @@ std::string generateScript(json_t* design, bool presentation) {
 				else if (kind == "display") {
 					out += "    Component@ " + var + " = p.addDisplay(" + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
+				else if (kind == "image") {
+					out += "    Component@ " + var + " = p.addImage(" + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + asQuote(getStr(c, "asset")) + ");\n";
+				}
+				else if (kind == "filmstrip") {
+					int frames = std::max(1, (int) std::lround(getNum(c, "frames", 1.0)));
+					int cols = std::max(1, (int) std::lround(getNum(c, "columns", 1.0)));
+					int rows = std::max(1, (int) std::lround(getNum(c, "rows", 1.0)));
+					std::string behavior = getStr(c, "behavior", "static");
+					out += "    Component@ " + var + " = p.addFilmstrip(" + asQuote(name) + ", " + asQuote(label) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ", " + asQuote(getStr(c, "asset")) + ", " + std::to_string(frames) + ", " + std::to_string(cols) + ", " + std::to_string(rows) + ", " + asQuote(behavior) + ");\n";
+				}
 				else {
 					out += "    Component@ " + var + " = p.addCustom(" + asQuote(name) + ", " + X(x) + ", " + Y(y) + ", " + LClamp(w, 0.01, 4096.0) + ", " + LClamp(h, 0.01, 4096.0) + ");\n";
 				}
 				out += "    if (" + var + " !is null) {\n";
 				out += "        " + var + ".name = " + asQuote(name) + ";\n";
-				if (kind != "label") {
+				if (kind != "label" && kind != "image") {
 					out += "        " + var + ".value = " + fmtNum(value) + ";\n";
 				}
 				out += "        " + var + ".visible = " + (getBoolVal(c, "visible", true) ? "true" : "false") + ";\n";
 				out += "        " + var + ".enabled = " + (getBoolVal(c, "enabled", true) ? "true" : "false") + ";\n";
+				if (kind == "image" || kind == "filmstrip") {
+					out += "        " + var + ".fit = " + asQuote(getStr(c, "fit", "stretch")) + ";\n";
+					out += "        " + var + ".opacity = " + fmtNum(getNum(c, "opacity", 1.0)) + ";\n";
+					if (getBoolVal(c, "invert", false))
+						out += "        " + var + ".invert = true;\n";
+				}
 				std::string color = getStr(c, "color");
 				std::string bgColor = getStr(c, "background");
-				if (!color.empty() && kind != "label" && kind != "meter")
+				if (!color.empty() && kind != "label" && kind != "meter" && kind != "image" && kind != "filmstrip")
 					out += "        " + var + ".color = " + asQuote(color) + ";\n";
-				if (!bgColor.empty())
+				if (!bgColor.empty() && kind != "image" && kind != "filmstrip")
 					out += "        " + var + ".background = " + asQuote(bgColor) + ";\n";
 				std::string vt = getStr(c, "viewTarget");
-				if (!vt.empty())
+				if (!vt.empty() && kind != "image")
 					out += "        " + var + ".viewTarget = " + asQuote(vt) + ";\n";
 				std::string macroVar;
 				std::string macroName = getStr(c, "macro");
-				if (!macroName.empty()) {
+				if (!macroName.empty() && kind != "image") {
 					auto mit = macroVars.find(macroName);
 					if (mit != macroVars.end())
 						macroVar = mit->second;
 				}
-				std::string calls = bindCalls(var, json_object_get(c, "bindings"), macroVar);
+				std::string calls = kind == "image" ? "" : bindCalls(var, json_object_get(c, "bindings"), macroVar);
 				if (!calls.empty()) {
 					// bindCalls lines are indented for top-level; re-indent inside the null check.
 					size_t start = 0;
@@ -747,6 +867,55 @@ static std::string uniqueName(json_t* design, const std::string& prefix) {
 }
 
 
+static std::string uniqueDerivedName(json_t* design, const std::string& base, const std::string& fallbackPrefix) {
+	std::string safe = base;
+	if (safe.size() > 48)
+		safe.resize(48);
+	if (safe.empty())
+		safe = fallbackPrefix;
+	for (int i = 1; i < 10000; i++) {
+		std::string suffix = "_" + std::to_string(i);
+		std::string candidate = safe;
+		if (candidate.size() + suffix.size() > 64)
+			candidate.resize(64 - suffix.size());
+		candidate += suffix;
+		if (!findComponent(design, candidate))
+			return candidate;
+	}
+	return uniqueName(design, fallbackPrefix);
+}
+
+static std::string uniqueViewName(json_t* design, const std::string& base) {
+	std::string safe = base.empty() ? "View" : base;
+	if (safe.size() > 48)
+		safe.resize(48);
+	json_t* views = design ? json_object_get(design, "views") : NULL;
+	auto exists = [&](const std::string& name) {
+		if (!views || !json_is_array(views))
+			return false;
+		size_t i;
+		json_t* v;
+		json_array_foreach(views, i, v) {
+			if (json_is_object(v) && getStr(v, "name") == name)
+				return true;
+		}
+		return false;
+	};
+	if (!exists(safe))
+		return safe;
+	for (int i = 1; i < 10000; i++) {
+		std::string suffix = "_" + std::to_string(i);
+		std::string candidate = safe;
+		if (candidate.size() + suffix.size() > 64)
+			candidate.resize(64 - suffix.size());
+		candidate += suffix;
+		if (!exists(candidate))
+			return candidate;
+	}
+	return "View";
+}
+
+
 static json_t* makeView(const std::string& name) {
 	json_t* v = json_object();
 	json_object_set_new(v, "name", json_string(name.c_str()));
@@ -786,7 +955,7 @@ static void updateComponentField(json_t* c, json_t* args) {
 	}
 	if (has("value") && json_is_number(json_object_get(args, "value")))
 		json_object_set_new(c, "value", json_real(std::max(0.0, std::min(1.0, json_number_value(json_object_get(args, "value"))))));
-	const char* bools[] = {"horizontal", "visible", "enabled"};
+	const char* bools[] = {"horizontal", "visible", "enabled", "locked", "invert"};
 	for (const char* key : bools) {
 		if (has(key)) {
 			json_t* v = json_object_get(args, key);
@@ -796,10 +965,25 @@ static void updateComponentField(json_t* c, json_t* args) {
 				json_object_set_new(c, key, json_boolean(json_number_value(v) != 0.0));
 		}
 	}
-	const char* strs[] = {"color", "background", "macro", "viewTarget"};
+	const char* strs[] = {"color", "background", "macro", "viewTarget", "asset", "behavior", "fit"};
 	for (const char* key : strs) {
 		if (has(key) && json_is_string(json_object_get(args, key)))
 			json_object_set_new(c, key, json_string(json_string_value(json_object_get(args, key))));
+	}
+	const char* ints[] = {"frames", "columns", "rows"};
+	for (const char* key : ints) {
+		if (!has(key))
+			continue;
+		json_t* v = json_object_get(args, key);
+		if (json_is_integer(v))
+			json_object_set_new(c, key, json_integer(json_integer_value(v)));
+		else if (json_is_number(v))
+			json_object_set_new(c, key, json_integer((json_int_t) std::lround(json_number_value(v))));
+	}
+	if (has("opacity")) {
+		json_t* v = json_object_get(args, "opacity");
+		if (json_is_number(v))
+			json_object_set_new(c, "opacity", json_real(std::max(0.0, std::min(1.0, json_number_value(v)))));
 	}
 }
 
@@ -934,6 +1118,8 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 		else if (kind == "label") { w = 0; h = 0; if (label.empty()) label = "Label"; }
 		else if (kind == "meter") { w = 18; h = 84; if (label.empty()) label = name; }
 		else if (kind == "display") { w = 120; h = 30; }
+		else if (kind == "image") { w = 140; h = 100; }
+		else if (kind == "filmstrip") { w = 64; h = 64; }
 		else if (kind == "custom") { w = 140; h = 80; }
 		json_t* comps = json_object_get(viewJ, "components");
 		size_t count = comps && json_is_array(comps) ? json_array_size(comps) : 0;
@@ -1224,6 +1410,314 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 			}
 		}
 		return finish(json_boolean(true));
+	}
+	if (op == "addAsset" || op == "asset.add") {
+		json_t* assets = json_object_get(design, "assets");
+		if (!assets || !json_is_array(assets)) {
+			assets = json_array();
+			json_object_set_new(design, "assets", assets);
+		}
+		if (json_array_size(assets) >= (size_t) kMaxAssets)
+			return fail("Too many assets (max 32)");
+		std::string id = argStr("id");
+		if (id.empty()) {
+			for (int i = 1; i < 10000; i++) {
+				std::string candidate = "asset" + std::to_string(i);
+				if (!findAsset(design, candidate)) {
+					id = candidate;
+					break;
+				}
+			}
+		}
+		if (id.empty() || !isValidAssetId(id))
+			return fail("Invalid asset id");
+		if (findAsset(design, id))
+			return fail("Duplicate asset id: " + id);
+		json_t* dataJ = args ? json_object_get(args, "data") : NULL;
+		if (!dataJ || !json_is_string(dataJ))
+			return fail("addAsset requires base64 data");
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_string(id.c_str()));
+		json_object_set_new(a, "name", json_string(argStr("name", "image.png").c_str()));
+		json_object_set_new(a, "format", json_string(argStr("format", "png").c_str()));
+		double w = 1.0, h = 1.0;
+		bool has = false;
+		double v = argNum("width", &has);
+		if (has) w = v;
+		v = argNum("height", &has);
+		if (has) h = v;
+		json_object_set_new(a, "width", json_real(w));
+		json_object_set_new(a, "height", json_real(h));
+		json_object_set_new(a, "data", json_incref(dataJ));
+		json_array_append_new(assets, a);
+		json_t* result = json_object();
+		json_object_set_new(result, "asset", json_incref(a));
+		return finish(result);
+	}
+	if (op == "removeAsset" || op == "asset.remove") {
+		std::string id = argStr("id");
+		if (id.empty())
+			id = argStr("asset");
+		json_t* assets = json_object_get(design, "assets");
+		if (!assets || !json_is_array(assets))
+			return fail("No assets");
+		int ai = -1;
+		size_t i;
+		json_t* a;
+		json_array_foreach(assets, i, a) {
+			if (json_is_object(a) && getStr(a, "id") == id) {
+				ai = (int) i;
+				break;
+			}
+		}
+		if (ai < 0)
+			return fail("Asset not found: " + id);
+		// Reject if referenced by a component.
+		json_t* views = json_object_get(design, "views");
+		if (views && json_is_array(views)) {
+			size_t vi, ci;
+			json_t* v;
+			json_t* c;
+			json_array_foreach(views, vi, v) {
+				json_t* comps = json_is_object(v) ? json_object_get(v, "components") : NULL;
+				if (!comps || !json_is_array(comps))
+					continue;
+				json_array_foreach(comps, ci, c) {
+					if (json_is_object(c) && getStr(c, "asset") == id)
+						return fail("Asset is still used by component " + getStr(c, "name"));
+				}
+			}
+		}
+		json_array_remove(assets, (size_t) ai);
+		return finish(json_boolean(true));
+	}
+	if (op == "moveLayer" || op == "reorderComponent" || op == "component.moveLayer") {
+		std::string name = argStr("name");
+		int vi = -1, ci = -1;
+		json_t* comp = findComponent(design, name, &vi, &ci);
+		if (!comp)
+			return fail("Component not found: " + name);
+		json_t* views = json_object_get(design, "views");
+		json_t* srcView = json_array_get(views, (size_t) vi);
+		std::string srcViewName = getStr(srcView, "name");
+		std::string targetViewName = argStr("view", srcViewName.c_str());
+		json_t* targetView = findView(design, targetViewName);
+		if (!targetView)
+			return fail("View not found: " + targetViewName);
+		json_t* srcComps = json_object_get(srcView, "components");
+		json_t* dstComps = json_object_get(targetView, "components");
+		if (!dstComps || !json_is_array(dstComps)) {
+			dstComps = json_array();
+			json_object_set_new(targetView, "components", dstComps);
+		}
+		bool hasIndex = false;
+		double idxVal = argNum("index", &hasIndex);
+		json_incref(comp);
+		json_array_remove(srcComps, (size_t) ci);
+		size_t dstSize = json_array_size(dstComps);
+		size_t insertAt = dstSize;
+		if (hasIndex && std::isfinite(idxVal)) {
+			long long iv = (long long) std::llround(idxVal);
+			if (iv < 0) iv = 0;
+			if ((size_t) iv < dstSize) insertAt = (size_t) iv;
+		}
+		json_array_insert_new(dstComps, insertAt, comp);
+		json_t* result = json_object();
+		json_object_set_new(result, "component", json_incref(comp));
+		json_object_set_new(result, "view", json_string(targetViewName.c_str()));
+		json_object_set_new(result, "index", json_integer((json_int_t) insertAt));
+		return finish(result);
+	}
+	if (op == "moveComponent" || op == "component.moveToView") {
+		std::string name = argStr("name");
+		std::string viewName = argStr("view");
+		if (viewName.empty())
+			return fail("moveComponent requires view");
+		int vi = -1, ci = -1;
+		json_t* comp = findComponent(design, name, &vi, &ci);
+		if (!comp)
+			return fail("Component not found: " + name);
+		json_t* views = json_object_get(design, "views");
+		json_t* srcView = json_array_get(views, (size_t) vi);
+		if (getStr(srcView, "name") == viewName) {
+			json_t* result = json_object();
+			json_object_set_new(result, "component", json_incref(comp));
+			json_object_set_new(result, "view", json_string(viewName.c_str()));
+			return finish(result);
+		}
+		json_t* targetView = findView(design, viewName);
+		if (!targetView)
+			return fail("View not found: " + viewName);
+		json_t* dstComps = json_object_get(targetView, "components");
+		if (!dstComps || !json_is_array(dstComps)) {
+			dstComps = json_array();
+			json_object_set_new(targetView, "components", dstComps);
+		}
+		json_t* srcComps = json_object_get(srcView, "components");
+		json_incref(comp);
+		json_array_remove(srcComps, (size_t) ci);
+		json_array_append_new(dstComps, comp);
+		json_t* result = json_object();
+		json_object_set_new(result, "component", json_incref(comp));
+		json_object_set_new(result, "view", json_string(viewName.c_str()));
+		return finish(result);
+	}
+	if (op == "duplicateComponent" || op == "component.duplicate") {
+		std::string name = argStr("name");
+		int vi = -1, ci = -1;
+		json_t* comp = findComponent(design, name, &vi, &ci);
+		if (!comp)
+			return fail("Component not found: " + name);
+		json_t* copy = json_deep_copy(comp);
+		std::string newName = argStr("newName");
+		if (newName.empty()) {
+			newName = uniqueDerivedName(design, name, getStr(comp, "kind", "comp"));
+		}
+		else if (newName.size() > 64 || hasControlChar(newName)) {
+			json_decref(copy);
+			return fail("Component name must be 1..64 characters");
+		}
+		else if (findComponent(design, newName)) {
+			json_decref(copy);
+			return fail("Duplicate component name: " + newName);
+		}
+		json_object_set_new(copy, "name", json_string(newName.c_str()));
+		bool has = false;
+		double v = argNum("x", &has);
+		if (has)
+			json_object_set_new(copy, "x", json_real(v));
+		else
+			json_object_set_new(copy, "x", json_real(getNum(comp, "x", 0.0) + 10.0));
+		v = argNum("y", &has);
+		if (has)
+			json_object_set_new(copy, "y", json_real(v));
+		else
+			json_object_set_new(copy, "y", json_real(getNum(comp, "y", 0.0) + 10.0));
+		json_t* views = json_object_get(design, "views");
+		std::string srcViewName = getStr(json_array_get(views, (size_t) vi), "name");
+		std::string viewName = argStr("view", srcViewName.c_str());
+		json_t* targetView = findView(design, viewName);
+		if (!targetView) {
+			json_decref(copy);
+			return fail("View not found: " + viewName);
+		}
+		json_t* dstComps = json_object_get(targetView, "components");
+		if (!dstComps || !json_is_array(dstComps)) {
+			dstComps = json_array();
+			json_object_set_new(targetView, "components", dstComps);
+		}
+		json_array_append_new(dstComps, copy);
+		json_t* result = json_object();
+		json_object_set_new(result, "component", json_incref(copy));
+		json_object_set_new(result, "view", json_string(viewName.c_str()));
+		return finish(result);
+	}
+	if (op == "duplicateView" || op == "view.duplicate") {
+		std::string name = argStr("name");
+		json_t* views = json_object_get(design, "views");
+		if (!views || !json_is_array(views))
+			return fail("Design has no views");
+		size_t vi;
+		json_t* v;
+		json_t* src = NULL;
+		json_array_foreach(views, vi, v) {
+			if (json_is_object(v) && getStr(v, "name") == name) {
+				src = v;
+				break;
+			}
+		}
+		if (!src)
+			return fail("View not found: " + name);
+		if (json_array_size(views) >= (size_t) kMaxViews)
+			return fail("Too many views (max 16)");
+		json_t* copy = json_deep_copy(src);
+		std::string newName = argStr("newName");
+		if (newName.empty())
+			newName = uniqueViewName(design, name + " copy");
+		if (newName.size() > 64 || hasControlChar(newName)) {
+			json_decref(copy);
+			return fail("View name must be 1..64 characters");
+		}
+		if (findView(design, newName)) {
+			json_decref(copy);
+			return fail("Duplicate view name: " + newName);
+		}
+		json_object_set_new(copy, "name", json_string(newName.c_str()));
+		json_t* comps = json_object_get(copy, "components");
+		if (comps && json_is_array(comps)) {
+			std::set<std::string> used;
+			json_t* allViews = json_object_get(design, "views");
+			if (allViews && json_is_array(allViews)) {
+				size_t avi, aci;
+				json_t* av;
+				json_t* ac;
+				json_array_foreach(allViews, avi, av) {
+					json_t* acs = json_is_object(av) ? json_object_get(av, "components") : NULL;
+					if (!acs || !json_is_array(acs))
+						continue;
+					json_array_foreach(acs, aci, ac) {
+						if (json_is_object(ac))
+							used.insert(getStr(ac, "name"));
+					}
+				}
+			}
+			size_t ci;
+			json_t* c;
+			json_array_foreach(comps, ci, c) {
+				if (!json_is_object(c))
+					continue;
+				std::string base = getStr(c, "name");
+				if (base.size() > 48)
+					base.resize(48);
+				if (base.empty())
+					base = "comp";
+				std::string cn = base + "_copy";
+				for (int i = 2; used.count(cn) && i < 10000; i++)
+					cn = base + "_copy" + std::to_string(i);
+				if (cn.size() > 64)
+					cn.resize(64);
+				used.insert(cn);
+				json_object_set_new(c, "name", json_string(cn.c_str()));
+			}
+		}
+		json_array_append_new(views, copy);
+		json_t* result = json_object();
+		json_object_set_new(result, "view", json_incref(copy));
+		return finish(result);
+	}
+	if (op == "moveView" || op == "view.move") {
+		std::string name = argStr("name");
+		json_t* views = json_object_get(design, "views");
+		if (!views || !json_is_array(views))
+			return fail("Design has no views");
+		int vi = -1;
+		size_t i;
+		json_t* v;
+		json_array_foreach(views, i, v) {
+			if (json_is_object(v) && getStr(v, "name") == name) {
+				vi = (int) i;
+				break;
+			}
+		}
+		if (vi < 0)
+			return fail("View not found: " + name);
+		bool has = false;
+		double idxVal = argNum("index", &has);
+		if (!has)
+			return fail("moveView requires index");
+		json_t* viewJ = json_array_get(views, (size_t) vi);
+		json_incref(viewJ);
+		json_array_remove(views, (size_t) vi);
+		size_t dstSize = json_array_size(views);
+		long long iv = (long long) std::llround(idxVal);
+		size_t insertAt = dstSize;
+		if (iv < 0) iv = 0;
+		if ((size_t) iv < dstSize) insertAt = (size_t) iv;
+		json_array_insert_new(views, insertAt, viewJ);
+		json_t* result = json_object();
+		json_object_set_new(result, "view", json_incref(viewJ));
+		json_object_set_new(result, "index", json_integer((json_int_t) insertAt));
+		return finish(result);
 	}
 	if (op == "update" || op == "panel.update") {
 		const char* strs[] = {"title", "background", "accent"};

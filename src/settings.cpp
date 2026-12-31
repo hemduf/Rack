@@ -69,6 +69,9 @@ bool showTipsOnLaunch = true;
 int tipIndex = -1;
 bool mcpEnabled = true;
 int mcpPort = 37492;
+bool designerShowGrid = true;
+bool designerSnapGrid = true;
+int designerGridSize = 8;
 BrowserSort browserSort = BROWSER_SORT_UPDATED;
 float browserZoom = -1.f;
 json_t* pluginSettingsJ = NULL;
@@ -236,6 +239,9 @@ json_t* toJson() {
 	json_object_set_new(rootJ, "mcpEnabled", json_boolean(mcpEnabled));
 
 	json_object_set_new(rootJ, "mcpPort", json_integer(mcpPort));
+	json_object_set_new(rootJ, "designerShowGrid", json_boolean(designerShowGrid));
+	json_object_set_new(rootJ, "designerSnapGrid", json_boolean(designerSnapGrid));
+	json_object_set_new(rootJ, "designerGridSize", json_integer(designerGridSize));
 
 	json_object_set_new(rootJ, "browserSort", json_integer((int) browserSort));
 
@@ -522,6 +528,15 @@ void fromJson(json_t* rootJ) {
 	json_t* mcpPortJ = json_object_get(rootJ, "mcpPort");
 	if (mcpPortJ && json_is_integer(mcpPortJ))
 		mcpPort = (int) math::clamp((float) json_integer_value(mcpPortJ), 0.f, 65535.f);
+	json_t* designerShowGridJ = json_object_get(rootJ, "designerShowGrid");
+	if (designerShowGridJ)
+		designerShowGrid = json_is_true(designerShowGridJ);
+	json_t* designerSnapGridJ = json_object_get(rootJ, "designerSnapGrid");
+	if (designerSnapGridJ)
+		designerSnapGrid = json_is_true(designerSnapGridJ);
+	json_t* designerGridSizeJ = json_object_get(rootJ, "designerGridSize");
+	if (designerGridSizeJ && json_is_integer(designerGridSizeJ))
+		designerGridSize = (int) math::clamp((float) json_integer_value(designerGridSizeJ), 2.f, 128.f);
 
 	json_t* browserSortJ = json_object_get(rootJ, "browserSort");
 	if (browserSortJ)

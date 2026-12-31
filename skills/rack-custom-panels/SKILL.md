@@ -40,7 +40,13 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack_open_panel_designer`. Design model JSON is stored as `panelDesign`
   (group) or `presentation.design`; `Rack.getPanelDesign`/`setPanelDesign`,
   `Rack.setPresentationView`/`setPanelView`; views: `p.addView(name)`,
-  `p.setView(name)`, `Component.view`, `Component.viewTarget`.
+  `p.setView(name)`, `Component.view`, `Component.viewTarget`. Figma-like UI:
+  Pages panel + Layers/Patch in the left sidebar, draggable floating
+  component toolbar, grid/snap chips, layer reordering, drag & drop
+  param/macro/view bindings, embedded images and KnobMan-style filmstrips
+  (`p.addImage`/`p.addFilmstrip`, design version 2 assets), blue selection
+  tags and sectioned inspector. `Panel@`/`Component@`/`Macro@`/`Canvas@`
+  handles are refcounted and stay valid across panel reloads.
 - MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
   `rack_set_panel_value`, `rack_get_panel_value`, `rack_set_panel_hp`,
   `rack_reload_panels`; presentation: `rack_get_presentation`,
@@ -53,7 +59,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack_design_add_binding`/`_update_binding`/`_remove_binding`,
   `rack_design_add_view`/`_rename_view`/`_remove_view`, `rack_design_update`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (81 tools total; API manifest 455 entries);
+  `rack_close_panel_designer` (88 tools total; API manifest 473 entries);
   resources `rack://api` and guide `rack://guide`.
 
 ## Contract

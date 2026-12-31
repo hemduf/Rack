@@ -268,6 +268,71 @@ static std::string stripExt(const std::string& name) {
 }
 
 
+// UTF-8 helpers: Rack text cursors are byte offsets, while editor/console
+// columns are counted in Unicode codepoints.
+static int utf8SeqLen(unsigned char c) {
+	if ((c & 0x80) == 0)
+		return 1;
+	if ((c & 0xE0) == 0xC0)
+		return 2;
+	if ((c & 0xF0) == 0xE0)
+		return 3;
+	if ((c & 0xF8) == 0xF0)
+		return 4;
+	return 1;
+}
+
+
+static int utf8ColumnOfByte(const std::string& s, int bytePos) {
+	bytePos = std::max(0, std::min(bytePos, (int) s.size()));
+	int col = 0;
+	for (int i = 0; i < bytePos;) {
+		unsigned char c = (unsigned char) s[i];
+		int step = std::max(1, std::min(utf8SeqLen(c), bytePos - i));
+		i += step;
+		col++;
+	}
+	return col;
+}
+
+
+static int utf8ByteOfColumn(const std::string& s, int col) {
+	if (col <= 0)
+		return 0;
+	int n = (int) s.size();
+	int i = 0;
+	for (int c = 0; c < col && i < n; c++) {
+		unsigned char ch = (unsigned char) s[i];
+		int step = std::max(1, std::min(utf8SeqLen(ch), n - i));
+		i += step;
+	}
+	return i;
+}
+
+
+static void utf8LineColumn(const std::string& s, int bytePos, int* lineOut, int* colOut) {
+	bytePos = std::max(0, std::min(bytePos, (int) s.size()));
+	int line = 0, col = 0;
+	for (int i = 0; i < bytePos;) {
+		unsigned char c = (unsigned char) s[i];
+		if (c == '\n') {
+			line++;
+			col = 0;
+			i++;
+		}
+		else {
+			int step = std::max(1, std::min(utf8SeqLen(c), bytePos - i));
+			i += step;
+			col++;
+		}
+	}
+	if (lineOut)
+		*lineOut = line;
+	if (colOut)
+		*colOut = col;
+}
+
+
 ////////////////////
 // Mono text field
 ////////////////////
@@ -529,15 +594,7 @@ struct CodeEditor : MonoTextField {
 	void ensureCursorVisible() {
 		int line = 0;
 		int col = 0;
-		for (int i = 0; i < cursor && i < (int) text.size(); i++) {
-			if (text[i] == '\n') {
-				line++;
-				col = 0;
-			}
-			else {
-				col++;
-			}
-		}
+		utf8LineColumn(text, cursor, &line, &col);
 		int visible = std::max(1, (int) std::floor((box.size.y - padding * 2.f) / lineH));
 		if (line < scrollLine)
 			scrollLine = line;
@@ -612,48 +669,61 @@ struct CodeEditor : MonoTextField {
 
 			const std::string& line = lines[li];
 			int lineStart = lineStarts[li];
-			// Selection background
+			// Selection background (columns are codepoints, not bytes)
 			if (hasSel) {
 				int a = std::max(selBegin, lineStart);
 				int b = std::min(selEnd, lineStart + (int) line.size());
 				if (b > a) {
-					float sx = textX + (a - lineStart) * charW;
-					float sw = (b - a) * charW;
+					int colA = utf8ColumnOfByte(line, a - lineStart);
+					int colB = utf8ColumnOfByte(line, b - lineStart);
+					float sx = textX + colA * charW;
+					float sw = (colB - colA) * charW;
 					nvgBeginPath(vg);
 					nvgRect(vg, sx, y - lineH * 0.5f + 1.f, sw, lineH - 1.f);
 					nvgFillColor(vg, nvgRGBAf(0.35f, 0.55f, 0.95f, 0.28f));
 					nvgFill(vg);
 				}
 			}
-			// Syntax-highlighted tokens
+			// Syntax-highlighted tokens (UTF-8 aware)
 			nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 			int i = 0;
 			int n = (int) line.size();
+			auto stepCp = [&](int idx) {
+				unsigned char ch = (unsigned char) line[idx];
+				return std::max(1, std::min(utf8SeqLen(ch), n - idx));
+			};
 			while (i < n) {
 				int start = i;
 				NVGcolor color = nvgRGB(0xdf, 0xe4, 0xec);
-				if (line[i] == '/' && i + 1 < n && line[i + 1] == '/') {
+				unsigned char c0 = (unsigned char) line[i];
+				if (c0 == '/' && i + 1 < n && line[i + 1] == '/') {
 					start = i;
 					i = n;
 					color = nvgRGB(0x7d, 0x8a, 0x9e);
 				}
-				else if (line[i] == '"' || line[i] == '\'') {
-					char quote = line[i];
+				else if (c0 == '"' || c0 == '\'') {
+					char quote = (char) c0;
 					start = i;
 					i++;
 					while (i < n && line[i] != quote) {
 						if (line[i] == '\\' && i + 1 < n)
 							i++;
-						i++;
+						if (i < n)
+							i += stepCp(i);
 					}
 					if (i < n)
 						i++;
 					color = nvgRGB(0x9b, 0xd1, 0x7a);
 				}
-				else if (std::isalpha((unsigned char) line[i]) || line[i] == '_') {
+				else if (std::isalpha(c0) || c0 == '_' || c0 >= 0x80) {
 					start = i;
-					while (i < n && (std::isalnum((unsigned char) line[i]) || line[i] == '_'))
-						i++;
+					while (i < n) {
+						unsigned char ch = (unsigned char) line[i];
+						if (std::isalnum(ch) || ch == '_' || ch >= 0x80)
+							i += stepCp(i);
+						else
+							break;
+					}
 					std::string tok = line.substr(start, i - start);
 					if (isKeyword(tok))
 						color = nvgRGB(0xd5, 0x8c, 0xf0);
@@ -664,29 +734,32 @@ struct CodeEditor : MonoTextField {
 					else
 						color = nvgRGB(0xdf, 0xe4, 0xec);
 				}
-				else if (std::isdigit((unsigned char) line[i])) {
+				else if (std::isdigit(c0)) {
 					start = i;
-					while (i < n && (std::isalnum((unsigned char) line[i]) || line[i] == '.'))
-						i++;
+					while (i < n) {
+						unsigned char ch = (unsigned char) line[i];
+						if (std::isalnum(ch) || ch == '.' || ch == '_')
+							i += stepCp(i);
+						else
+							break;
+					}
 					color = nvgRGB(0xf2, 0xb1, 0x20);
 				}
 				else {
 					start = i;
-					i++;
+					i += stepCp(i);
 					color = nvgRGB(0x9a, 0xa6, 0xb8);
 				}
 				std::string piece = line.substr(start, i - start);
+				int startCol = utf8ColumnOfByte(line, start);
 				nvgFillColor(vg, color);
-				nvgText(vg, textX + start * charW, y, piece.c_str(), NULL);
+				nvgText(vg, textX + startCol * charW, y, piece.c_str(), NULL);
 			}
 		}
 		// caret
 		if (this == APP->event->selectedWidget) {
 			int line = 0, col = 0;
-			for (int i = 0; i < cursor && i < (int) text.size(); i++) {
-				if (text[i] == '\n') { line++; col = 0; }
-				else col++;
-			}
+			utf8LineColumn(text, cursor, &line, &col);
 			if (line >= scrollLine && line < scrollLine + visibleLines) {
 				float cx = textX + col * charW;
 				float cy = topY + (line - scrollLine) * lineH;
@@ -1921,16 +1994,12 @@ bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col)
 	if (idx < 0)
 		return false;
 	float relX = pos.x - (internal->consoleOutX + 8.f);
-	int c = (int) std::lround(relX / std::max(1.f, internal->consoleCharW));
-	if (c < 0)
-		c = 0;
-	int len = (int) internal->wrappedLog[idx].size();
-	if (c > len)
-		c = len;
-	while (c > 0 && c < len && ((unsigned char) internal->wrappedLog[idx][c] & 0xC0) == 0x80)
-		c--;
+	int colIdx = (int) std::lround(relX / std::max(1.f, internal->consoleCharW));
+	if (colIdx < 0)
+		colIdx = 0;
+	int byte = utf8ByteOfColumn(internal->wrappedLog[idx], colIdx);
 	*line = idx;
-	*col = c;
+	*col = byte;
 	return true;
 }
 
@@ -1954,7 +2023,10 @@ bool ScriptPanel::copyConsoleOutput(bool all, bool fallbackToAll) {
 			return fallbackToAll ? copyConsoleOutput(true, true) : false;
 		auto clampCol = [&](int l, int c) {
 			int len = (int) internal->wrappedLog[l].size();
-			return math::clamp(c, 0, len);
+			int clamped = math::clamp(c, 0, len);
+			while (clamped > 0 && clamped < len && ((unsigned char) internal->wrappedLog[l][clamped] & 0xC0) == 0x80)
+				clamped--;
+			return clamped;
 		};
 		aC = clampCol(aL, aC);
 		bC = clampCol(bL, bC);
@@ -2347,14 +2419,23 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					wrapped.push_back(LogLine{"", entry.color});
 				}
 				else {
+					// Wrap by Unicode codepoints (columns), never splitting a UTF-8 sequence.
 					size_t pos = 0;
 					while (pos < raw.size()) {
-						size_t take = std::min<size_t>((size_t) maxCols, raw.size() - pos);
-						// avoid splitting UTF-8 continuation bytes
-						while (take > 1 && ((unsigned char) raw[pos + take] & 0xC0) == 0x80)
-							take--;
-						wrapped.push_back(LogLine{raw.substr(pos, take), entry.color});
-						pos += take;
+						size_t end = pos;
+						int cols = 0;
+						while (end < raw.size() && cols < maxCols) {
+							unsigned char ch = (unsigned char) raw[end];
+							size_t step = (size_t) utf8SeqLen(ch);
+							if (step > raw.size() - end)
+								step = raw.size() - end;
+							end += std::max<size_t>(1, step);
+							cols++;
+						}
+						if (end <= pos)
+							end = pos + 1;
+						wrapped.push_back(LogLine{raw.substr(pos, end - pos), entry.color});
+						pos = end;
 					}
 				}
 				if (nl == std::string::npos)
@@ -2381,7 +2462,11 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		auto clampSelCol = [&](int line, int col) {
 			if (line < 0 || line >= total)
 				return 0;
-			return math::clamp(col, 0, (int) wrapped[line].text.size());
+			int len = (int) wrapped[line].text.size();
+			int clamped = math::clamp(col, 0, len);
+			while (clamped > 0 && clamped < len && ((unsigned char) wrapped[line].text[clamped] & 0xC0) == 0x80)
+				clamped--;
+			return clamped;
 		};
 		int selALine = internal->consoleSelAnchorLine;
 		int selBLine = internal->consoleSelFocusLine;
@@ -2421,8 +2506,10 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				int ec = (idx == selBLine) ? selBCol : (int) wrapped[idx].text.size();
 				if (ec <= sc)
 					continue;
-				float sx = outX + 8.f + sc * charW;
-				float sw = (ec - sc) * charW;
+				int colSc = utf8ColumnOfByte(wrapped[idx].text, sc);
+				int colEc = utf8ColumnOfByte(wrapped[idx].text, ec);
+				float sx = outX + 8.f + colSc * charW;
+				float sw = (colEc - colSc) * charW;
 				float sy = outY + 6.f + i * lineH + 1.f;
 				nvgBeginPath(vg);
 				nvgRect(vg, sx, sy, sw, lineH - 1.f);

@@ -10,6 +10,9 @@ class RackInstance;
 class EditorHost {
 public:
 	virtual ~EditorHost() {}
+	/** Returns the live Rack instance, or null when torn down.
+	 * Callers must hold Runtime::get().globalUiMutex() while using the pointer.
+	 */
 	virtual RackInstance* editorInstance() = 0;
 	/** Refreshes the mapped parameter surface and notifies the host of UI edits. */
 	virtual void editorRefreshParameters() = 0;

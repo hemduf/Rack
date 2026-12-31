@@ -235,18 +235,28 @@ void RackInstance::setInputChannel(int channel, const float* data, int frames) {
 }
 
 void RackInstance::runAudio(int frames) {
+	runAudioRange(0, frames);
+}
+
+void RackInstance::runAudioRange(int start, int frames) {
 	if (!context_ || !context_->engine)
 		return;
-	frames = std::min({frames, blockFrames_, bufferCapacity_});
+	int total = std::min(blockFrames_, bufferCapacity_);
+	if (total <= 0)
+		return;
+	start = std::clamp(start, 0, total);
+	frames = std::min(frames, total - start);
 	if (frames <= 0)
 		return;
 
 	ContextGuard guard(context_);
-	std::fill_n(outputBuffer_.data(), static_cast<size_t>(frames) * kVst3DeviceOutputs, 0.f);
+	float* out = outputBuffer_.data() + static_cast<size_t>(start) * kVst3DeviceOutputs;
+	const float* in = inputBuffer_.data() + static_cast<size_t>(start) * kVst3DeviceInputs;
+	std::fill_n(out, static_cast<size_t>(frames) * kVst3DeviceOutputs, 0.f);
 
 	uint32_t fpuFlags = rack::system::getFpuFlags();
 	if (audioDevice_ && audioDevice_->hasSubscribers()) {
-		audioDevice_->processFromHost(inputBuffer_.data(), outputBuffer_.data(), frames);
+		audioDevice_->processFromHost(in, out, frames);
 	}
 	else {
 		// No Core Audio module in the patch: keep MIDI/clock/LFO modules running

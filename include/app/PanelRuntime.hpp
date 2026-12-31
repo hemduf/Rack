@@ -3,6 +3,7 @@
 #include <app/Subpatch.hpp>
 #include <jansson.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <map>
@@ -39,6 +40,8 @@ enum class ComponentKind {
 	Meter,
 	Display,
 	Custom,
+	Image,
+	Filmstrip,
 };
 
 
@@ -61,7 +64,7 @@ struct Macro;
 class Manager;
 
 
-struct Component {
+struct Component : public std::enable_shared_from_this<Component> {
 	Panel* owner = nullptr;
 	int id = 0;
 	std::string name;
@@ -77,6 +80,15 @@ struct Component {
 	bool visible = true;
 	bool enabled = true;
 	bool removed = false;
+	/** Image/filmstrip asset id (design JSON assets table) and sprite layout. */
+	std::string assetId;
+	int frames = 1;
+	int columns = 1;
+	int rows = 1;
+	std::string behavior = "static"; // static, knob, slider, toggle, button
+	std::string fit = "stretch";     // stretch, contain, cover
+	double opacity = 1.0;
+	bool invert = false;
 	double value = 0.0;
 	double lastValue = 0.0;
 	std::string color;
@@ -106,7 +118,7 @@ struct Component {
 };
 
 
-struct Macro {
+struct Macro : public std::enable_shared_from_this<Macro> {
 	Panel* owner = nullptr;
 	std::string name;
 	double value = 0.5;
@@ -117,7 +129,8 @@ struct Macro {
 };
 
 
-struct Panel {
+struct Panel : public std::enable_shared_from_this<Panel> {
+	~Panel();
 	int64_t subpatchId = 0;
 	int hp = 0;
 	/** True for the full-surface root patch presentation panel (subpatchId 0). */
@@ -136,8 +149,8 @@ struct Panel {
 	to the active view; legacy panels without views show every component. */
 	std::vector<std::string> views;
 	std::string activeView;
-	std::vector<std::unique_ptr<Component>> components;
-	std::vector<std::unique_ptr<Macro>> macros;
+	std::vector<std::shared_ptr<Component>> components;
+	std::vector<std::shared_ptr<Macro>> macros;
 	int nextComponentId = 1;
 	bool building = false;
 	bool callbacksDisabled = false;
@@ -157,7 +170,7 @@ struct Panel {
 
 
 /** Low-level NanoVG drawing context exposed to panel scripts. */
-struct Canvas {
+struct Canvas : public std::enable_shared_from_this<Canvas> {
 	NVGcontext* vg = NULL;
 	float width = 0.f;
 	float height = 0.f;

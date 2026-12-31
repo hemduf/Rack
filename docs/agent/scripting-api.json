@@ -2109,6 +2109,20 @@
   {
     "kind": "method",
     "category": "Panel",
+    "name": "addImage",
+    "signature": "Component@ Panel::addImage(const string&in name, double x, double y, double w, double h, const string&in asset)",
+    "description": "Add a static image component using an embedded design asset id."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "addFilmstrip",
+    "signature": "Component@ Panel::addFilmstrip(const string&in name, const string&in label, double x, double y, double w, double h, const string&in asset, int frames = 1, int columns = 1, int rows = 1, const string&in behavior = \"static\")",
+    "description": "Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
     "name": "component",
     "signature": "Component@ Panel::component(const string&in name) const",
     "description": "Get a component by name."
@@ -2490,6 +2504,118 @@
     "name": "get_macro",
     "signature": "string Component::get_macro() const",
     "description": "Name of the macro bound to this component, or empty."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_asset",
+    "signature": "string Component::get_asset() const",
+    "description": "Asset id used by image/filmstrip components."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_asset",
+    "signature": "void Component::set_asset(const string&in id)",
+    "description": "Asset id used by image/filmstrip components."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_frames",
+    "signature": "int Component::get_frames() const",
+    "description": "Number of frames used by a filmstrip component."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_frames",
+    "signature": "void Component::set_frames(int frames)",
+    "description": "Number of frames used by a filmstrip component."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_columns",
+    "signature": "int Component::get_columns() const",
+    "description": "Filmstrip grid columns."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_columns",
+    "signature": "void Component::set_columns(int columns)",
+    "description": "Filmstrip grid columns."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_rows",
+    "signature": "int Component::get_rows() const",
+    "description": "Filmstrip grid rows."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_rows",
+    "signature": "void Component::set_rows(int rows)",
+    "description": "Filmstrip grid rows."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_behavior",
+    "signature": "string Component::get_behavior() const",
+    "description": "Filmstrip interaction behavior: static, knob, slider, toggle, button."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_behavior",
+    "signature": "void Component::set_behavior(const string&in behavior)",
+    "description": "Filmstrip interaction behavior: static, knob, slider, toggle, button."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_fit",
+    "signature": "string Component::get_fit() const",
+    "description": "Image fit mode: stretch, contain, cover."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_fit",
+    "signature": "void Component::set_fit(const string&in fit)",
+    "description": "Image fit mode: stretch, contain, cover."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_opacity",
+    "signature": "double Component::get_opacity() const",
+    "description": "Image/filmstrip opacity 0..1."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_opacity",
+    "signature": "void Component::set_opacity(double opacity)",
+    "description": "Image/filmstrip opacity 0..1."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "get_invert",
+    "signature": "bool Component::get_invert() const",
+    "description": "Reverse filmstrip frame order when true."
+  },
+  {
+    "kind": "method",
+    "category": "Component",
+    "name": "set_invert",
+    "signature": "void Component::set_invert(bool invert)",
+    "description": "Reverse filmstrip frame order when true."
   },
   {
     "kind": "method",

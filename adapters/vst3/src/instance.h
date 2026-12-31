@@ -69,6 +69,11 @@ public:
 	/** Runs Rack's virtual audio device (or the engine if no Audio module is subscribed). */
 	void runAudio(int frames);
 
+	/** Runs audio for a sub-range `[start, start + frames)` of the current host block.
+	 * Used to apply sample-accurate automation/MIDI events between sub-ranges.
+	 */
+	void runAudioRange(int start, int frames);
+
 	/** Copies one interleaved Rack device output channel to a planar host output buffer. */
 	void getOutputChannel(int channel, float* data, int frames) const;
 

@@ -201,7 +201,8 @@ void CableWidget::updateCable() {
 		cable->outputId = outputPort->portId;
 		APP->engine->addCable(cable);
 		internal->cableId = cable->id;
-		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable);
+		autoVirtualPortIds.clear();
+		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &autoVirtualPortIds);
 	}
 }
 
@@ -230,11 +231,13 @@ void CableWidget::setCable(engine::Cable* cable) {
 
 		this->cable = cable;
 		internal->cableId = cable->id;
-		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable);
+		autoVirtualPortIds.clear();
+		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &autoVirtualPortIds);
 	}
 	else {
 		outputPort = NULL;
 		inputPort = NULL;
+		autoVirtualPortIds.clear();
 	}
 }
 

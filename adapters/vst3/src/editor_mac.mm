@@ -344,6 +344,7 @@ public:
 		rect_ = Steinberg::ViewRect(0, 0, std::max(1, (int) std::lround(bounds.size.width)),
 		                            std::max(1, (int) std::lround(bounds.size.height)));
 		if (attached_ && host_) {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			if (RackInstance* instance = host_->editorInstance())
 				instance->setEditorSize(rect_.getWidth(), rect_.getHeight());
 		}
@@ -522,6 +523,7 @@ public:
 	void setSize(rack::math::Vec size) override {
 		if (!view_)
 			return;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		Steinberg::ViewRect newRect(rect_.left, rect_.top, rect_.left + (Steinberg::int32) std::lround(size.x),
 		                            rect_.top + (Steinberg::int32) std::lround(size.y));
 		if (plugFrame_) {
@@ -642,6 +644,7 @@ private:
 		EditorHost* host = host_;
 		if (!host || !view_)
 			return false;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context())
 			return false;
@@ -665,6 +668,7 @@ private:
 		if (!window_)
 			return;
 		EditorHost* host = host_;
+		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		RackInstance* instance = host ? host->editorInstance() : nullptr;
 		if (instance && instance->context()) {
 			ContextGuard guard(instance->context());
@@ -835,6 +839,7 @@ class RackEditorView : public Steinberg::IPlugView {
 public:
 	explicit RackEditorView(EditorHost* host) : host_(host) {
 		if (host_) {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			if (RackInstance* instance = host_->editorInstance()) {
 				if (instance->hasEditorSize()) {
 					int width = std::max(640, instance->editorWidth());
@@ -959,6 +964,7 @@ public:
 		if (backend_)
 			backend_->applyViewRect(*newSize);
 		if (host_) {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			if (RackInstance* instance = host_->editorInstance())
 				instance->setEditorSize(rect_.getWidth(), rect_.getHeight());
 		}

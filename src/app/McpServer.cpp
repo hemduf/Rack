@@ -341,10 +341,10 @@ static const ToolSpec kTools[] = {
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"additionalProperties":false})", false, false},
 
 	{"rack_design_add_component", "Add design component", "Add a component to the current design view. Kinds: knob, slider, button, toggle, label, led, meter, display, custom.",
-	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"view":{"type":"string"},"kind":{"type":"string","enum":["knob","slider","button","toggle","label","led","meter","display","custom"]},"name":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"}},"required":["kind"],"additionalProperties":false})", false, false},
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"view":{"type":"string"},"kind":{"type":"string","enum":["knob","slider","button","toggle","label","led","meter","display","custom","image","filmstrip"]},"name":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"},"locked":{"type":"boolean"},"asset":{"type":"string"},"frames":{"type":"integer","minimum":1,"maximum":256},"columns":{"type":"integer","minimum":1,"maximum":256},"rows":{"type":"integer","minimum":1,"maximum":256},"behavior":{"type":"string","enum":["static","knob","slider","toggle","button"]},"fit":{"type":"string","enum":["stretch","contain","cover"]},"opacity":{"type":"number","minimum":0,"maximum":1},"invert":{"type":"boolean"}},"required":["kind"],"additionalProperties":false})", false, false},
 
 	{"rack_design_update_component", "Update design component", "Update fields of a component in the design (label, geometry, colors, value, macro binding, viewTarget, visible, enabled, horizontal); newName renames it.",
-	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"}},"required":["name"],"additionalProperties":false})", false, false},
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"label":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"radius":{"type":"number"},"fontSize":{"type":"number"},"value":{"type":"number"},"color":{"type":"string"},"background":{"type":"string"},"macro":{"type":"string"},"viewTarget":{"type":"string"},"horizontal":{"type":"boolean"},"visible":{"type":"boolean"},"enabled":{"type":"boolean"},"locked":{"type":"boolean"},"asset":{"type":"string"},"frames":{"type":"integer","minimum":1,"maximum":256},"columns":{"type":"integer","minimum":1,"maximum":256},"rows":{"type":"integer","minimum":1,"maximum":256},"behavior":{"type":"string","enum":["static","knob","slider","toggle","button"]},"fit":{"type":"string","enum":["stretch","contain","cover"]},"opacity":{"type":"number","minimum":0,"maximum":1},"invert":{"type":"boolean"}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_design_remove_component", "Remove design component", "Remove a component from the design by name.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
@@ -378,6 +378,27 @@ static const ToolSpec kTools[] = {
 
 	{"rack_design_update", "Update design panel", "Update panel design metadata: title, background, accent, hp (group panels), canvasWidth/canvasHeight (presentation reference size).",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"title":{"type":"string"},"background":{"type":"string"},"accent":{"type":"string"},"hp":{"type":"integer","minimum":1,"maximum":128},"canvasWidth":{"type":"number"},"canvasHeight":{"type":"number"}},"additionalProperties":false})", false, false},
+
+	{"rack_design_add_asset", "Add design asset", "Embed a base64 image asset (PNG/JPEG/BMP/GIF) in the design assets table.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"id":{"type":"string"},"name":{"type":"string"},"format":{"type":"string"},"width":{"type":"number"},"height":{"type":"number"},"data":{"type":"string"}},"required":["data","width","height"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_asset", "Remove design asset", "Remove an unused image asset from the design.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"id":{"type":"string"}},"required":["id"],"additionalProperties":false})", false, true},
+
+	{"rack_design_move_layer", "Move design layer", "Move a component/layer within a view or into another view at an index.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"view":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_move_component", "Move design component to view", "Move a component to another view.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"view":{"type":"string"}},"required":["name","view"],"additionalProperties":false})", false, false},
+
+	{"rack_design_duplicate_component", "Duplicate design component", "Duplicate a component with a new unique name.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"view":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_duplicate_view", "Duplicate design view", "Duplicate a view and its components with unique names.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_move_view", "Move design view", "Reorder a view in the view list.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["name","index"],"additionalProperties":false})", false, false},
 
 	{"rack_set_panel_view", "Set panel view", "Switch the active view/page of the presentation (default) or a group panel.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
@@ -1101,7 +1122,8 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		if (!args) args = NULL;
 		const char* const fields[] = {
 			"view", "kind", "name", "newName", "label", "x", "y", "w", "h", "radius", "fontSize", "value",
-			"color", "background", "macro", "viewTarget", "horizontal", "visible", "enabled",
+			"color", "background", "macro", "viewTarget", "horizontal", "visible", "enabled", "locked",
+			"asset", "frames", "columns", "rows", "behavior", "fit", "opacity", "invert",
 			"title", "accent", "hp", "canvasWidth", "canvasHeight"
 		};
 		for (const char* field : fields)
@@ -1119,6 +1141,31 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			owner = "component";
 		json_object_set_new(opArgs, "target", json_string(owner.c_str()));
 		const char* const fields[] = {"name", "index", "module", "moduleId", "param", "min", "max"};
+		for (const char* field : fields)
+			copyArg(opArgs, args, field);
+		json_t* r = panelDesignOpCall(doc, args, op, opArgs);
+		json_decref(opArgs);
+		return r;
+	}
+	if (name == "rack_design_add_asset" || name == "rack_design_remove_asset") {
+		const char* op = name == "rack_design_add_asset" ? "addAsset" : "removeAsset";
+		json_t* opArgs = json_object();
+		const char* const fields[] = {"id", "name", "format", "width", "height", "data"};
+		for (const char* field : fields)
+			copyArg(opArgs, args, field);
+		json_t* r = panelDesignOpCall(doc, args, op, opArgs);
+		json_decref(opArgs);
+		return r;
+	}
+	if (name == "rack_design_move_layer" || name == "rack_design_move_component" ||
+	    name == "rack_design_duplicate_component" || name == "rack_design_duplicate_view" ||
+	    name == "rack_design_move_view") {
+		const char* op = name == "rack_design_move_layer" ? "moveLayer" :
+		                 (name == "rack_design_move_component" ? "moveComponent" :
+		                  (name == "rack_design_duplicate_component" ? "duplicateComponent" :
+		                   (name == "rack_design_duplicate_view" ? "duplicateView" : "moveView")));
+		json_t* opArgs = json_object();
+		const char* const fields[] = {"name", "newName", "view", "index", "x", "y"};
 		for (const char* field : fields)
 			copyArg(opArgs, args, field);
 		json_t* r = panelDesignOpCall(doc, args, op, opArgs);

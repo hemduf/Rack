@@ -1,10 +1,13 @@
 # Panel Designer (WYSIWYG for panels and presentations)
 
-The Panel Designer edits the layout of a **group custom panel** or the **root
-patch presentation interface** visually. It is not a separate UI engine: the
-design is a JSON model stored in the patch, and every edit regenerates the
-same AngelScript `buildPanel(Panel@ p)` source that the [custom panel](custom-panels.md)
-and [presentation](presentation.md) runtimes compile and execute.
+The Panel Designer / Layout Builder edits the layout of a **group custom
+panel** or the **root patch presentation interface** visually. It is not a
+separate UI engine: the design is a JSON model stored in the patch, and every
+edit regenerates the same AngelScript `buildPanel(Panel@ p)` source that the
+[custom panel](custom-panels.md) and [presentation](presentation.md) runtimes
+compile and execute. Design version 2 adds embedded image assets, `image` and
+`filmstrip` components, layers, drag & drop wiring, views overview, grid/snap
+and picker-based ergonomics.
 
 - Works for both targets: `presentation` (root full-surface interface, default)
   and `panel` (`subpatchId` group collapsed-proxy panel).
@@ -26,7 +29,10 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
 ## Opening, previewing and closing
 
 - **Toolbar**: pencil button (toggles the presentation designer), tooltip
-  `Panel designer (F6)`.
+  `Panel designer (F6)`. The Pages panel is always visible at the top of the
+  left sidebar and lists every view/page with a thumbnail; the overview button
+  (`layout-grid`) shows all pages as a grid and lets you pick one to edit; `+`
+  adds a page.
 - **Menu**: **View → Panel designer**.
 - **Keyboard**: `F6` toggles presentation designer; `F5` previews (applies the
   design then leaves the designer and enters presentation mode for the root
@@ -53,35 +59,111 @@ API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
   `designerActive`. Loading another patch or clearing the target panel closes
   the designer.
 
+## Layout Builder and drag & drop
+
+- **Pages panel (left sidebar, top)**: lists every page/view with a mini
+  preview; click a row to edit it, drag a row (or an overview card) onto the
+  canvas or a button/toggle to wire navigation. Drag a palette/parameter onto
+  a page row to create the component in that page.
+- **Floating component toolbar (bottom-center of the canvas)**: 11 draggable
+  kinds (`knob`, `slider`, `button`, `toggle`, `label`, `led`, `meter`,
+  `display`, `custom`, `image`, `filmstrip`) drawn as vector glyphs with
+  tooltips, plus **Import image or filmstrip**. Click adds at the centre; drag
+  drops at the pointer position (snapped to grid). Drag the toolbar grip or
+  background to move the toolbar anywhere over the canvas.
+- **Left sidebar tabs (Layers / Patch)**:
+  - **Layers**: all components of the current page, topmost first, with eye
+    (visibility) and lock (editor lock) toggles. Drag rows to reorder layers
+    (z-order = order in `views[].components[]`); click a row to select it.
+  - **Patch**: modules in scope (whole patch for presentation, subtree for a
+    group) with live parameters. Click a parameter to create a bound knob at
+    the centre; drag it onto:
+    - **canvas/page row** → bound Knob with the parameter label;
+    - **an existing component** → adds a direct binding (`moduleId` + param);
+    - **a macro row / “Add macro” zone** → adds binding to that macro, or
+      creates an auto-named macro (`Macro1`…) with the binding.
+- **Macros tab**: every macro is a row (also a drag source). Drag a macro onto
+  a component to link `component.macro`; the first button is a drop zone for
+  creating a new macro from a parameter drag.
+- **Drop feedback**: highlighted target outline, drag ghost label, and status
+  errors on invalid targets. Compound gestures (create control + binding,
+  create macro + binding, asset + component) are one atomic history entry.
+
+### Grid and snapping
+
+- Top-left canvas chips: `Grid` toggle (`G`), `Snap` toggle, and grid size menu
+  (`4 / 8 / 10 / 16 / 32 px`, default 8; persisted in Rack settings).
+- Snapping applies to moving, resizing, creation and drops. Hold **Alt/Option**
+  for free placement; `Shift+arrows` nudges 8 px, `Cmd/Ctrl+arrows` nudges one
+  grid step, arrows nudge 1 px. Grid is shown only in edit mode.
+
+### Images, filmstrips and KnobMan import
+
+- **Import** button (or Image/Filmstrip palette kinds) opens a file dialog for
+  PNG/JPEG/BMP/GIF (≤2 MB, dimensions ≤4096). A horizontal square-frame strip
+  (`width = N × height`) offers **Static image**, **Filmstrip knob**,
+  **Filmstrip slider**, **Filmstrip toggle** (KnobMan-style exports work with
+  auto frame count); otherwise static image or 1-frame filmstrip.
+- Assets are embedded in the design (`assets:[{id,name,format,width,height,data}]`
+  base64, max 32 assets / 2 MB each / 8 MB total) so panels stay portable in
+  `.vcv` and VST3 state. Runtime caches textures per NVG context.
+- **Image**: static bitmap with `fit` (`stretch|contain|cover`), `opacity`,
+  click-through (never blocks input behind it).
+- **Filmstrip**: sprite sheet with `frames`, `columns`, `rows`, `behavior`
+  (`static|knob|slider|toggle|button`), `invert`, `fit`, `opacity`. `value`
+  selects the frame (`floor(value*frames)`, clamped); interactive behaviors
+  reuse knob/slider drag, wheel, double-click reset, toggle/button click,
+  bindings/macros/viewTarget.
+- **KnobMan**: export a horizontal filmstrip PNG, import it, choose
+  **Filmstrip knob**, then drag a patch parameter onto it (or select it and
+  use **Choose parameter…**). Baked rotation is preserved.
+
 ## Designer UI
 
-The designer is a full-window overlay with three areas:
+The designer is a full-window overlay with a Figma-like dark neutral chrome
+(independent from the Rack theme: `#1e1e1e` canvas, `#2c2c2c` panels, `#383838`
+fields, `#0d99ff` blue accent, white/secondary text):
 
-- **Top bar**: title, target badge (`Presentation` or `Group: <name>`),
-  **Preview** (`F5`), **Undo**, **Redo**, **Close**.
-- **Left palette**: nine component kinds — Knob, Slider, Button, Toggle, Label,
-  LED, Meter, Display, Custom. Clicking adds one to the current view near the
-  canvas center (offset to avoid stacking), selects it and opens the Component
-  inspector tab.
-- **Center canvas**: scaled/centered preview of the active design view. Click a
+- **Top bar**: app title, target badge (`Presentation` or `Group: <name>`),
+  primary blue **Preview** (`F5`), icon **Undo** / **Redo** / **Close** with
+  tooltips.
+- **Left sidebar**: Pages panel on top (thumbnail rows, overview + add page
+  buttons), then underline tabs **Layers / Patch** (see Layout Builder above).
+- **Floating component toolbar**: rounded panel with shadow, drag grip, 11
+  component-kind glyph buttons with hover tooltips, separator and import
+  button; draggable by its grip/background.
+- **Center canvas**: rounded `#1e1e1e` viewport with a soft drop shadow behind
+  the artboard and a scaled/centered preview of the active design page. Click a
   component to select it; drag to move; drag a corner/edge handle to resize;
   arrow keys nudge by 1 (Shift+arrow by 8); `Delete`/`Backspace` removes the
-  selected component. The canvas renders the live built panel (`Manager::drawPanel`)
-  at the edit view, scaled to the viewport, with selection handles, name tag and
-  design-bounds outline drawn on top; build errors are shown in the canvas and
-  status line.
-- **Right inspector** with three tabs:
-  - **Component** — field editor for the selected component: label, X/Y, size/
-    radius, font size (label), value, colors, macro link, view target,
-    Visible/Enabled/Horizontal, bindings list (module, param, min, max, add/
-    delete), Delete component. With nothing selected it edits panel metadata:
-    title, background, accent, and either canvas width/height (presentation) or
-    panel width in HP (group).
-  - **Macros** — add/select/delete macros, rename (component references are
-    updated), value, and the macro's parameter bindings.
-  - **Views** — add/select/rename/delete views (at most 16, at least one
-    remains); renaming updates `viewTarget` references; deleting clears
-    references to the removed view.
+  selected component. Selection uses a blue outline, white square handles, a
+  blue name tag above and a blue `W × H` dimensions tag below the selection;
+  hovering a component draws a thin blue outline; build errors are shown in
+  the canvas and status line.
+- **Right inspector** (full height, underline tabs, scrollable sections with
+  pinned delete footer `Layout / Appearance / Interaction / Bindings`) with
+  three tabs:
+  - **Component** — sectioned into **Layout** (label, X/Y, size/radius/font
+    size), **Appearance** (value, colors, asset/fit/opacity/behavior/frame
+    fields), **Interaction** (visible/enabled/locked/horizontal, macro, view
+    target, move to view), **Bindings**; selectors and steppers instead of raw
+    reference text:
+    label/title free text, numeric steppers (− / +), color swatches/palette
+    menus, macro/viewTarget pickers, module→parameter menus, range presets
+    (0–100 %, 0–50 %, 50–100 %, invert), visible/enabled/locked/horizontal,
+    image/filmstrip fields (asset, fit, opacity, behavior, frames, columns,
+    rows, invert), bindings list and **Choose parameter…** / **Move to view…**
+    pickers, Delete component. With nothing selected it edits panel metadata:
+    title, background/accent swatches, canvas width/height or HP steppers.
+    The inspector is scrollable (mouse wheel). No domain identifiers, module
+    queries, hex colors, min/max or geometry have to be typed.
+  - **Macros** — all macros without a display cap; add (also a drop zone),
+    drag a macro onto a component, select, rename, value stepper, picker-based
+    bindings, delete.
+  - **Views** — all views (at most 16, at least one remains); add, select,
+    rename, duplicate, move up/down, delete; renaming updates `viewTarget`
+    references, deleting clears references. The views strip and overview grid
+    give one-click switching between all views.
 - **Bottom status line**: contextual hint, validation/operation errors in the
   danger color, or a warning when the stored script was modified outside the
   designer.
@@ -92,14 +174,15 @@ applies through `design.set` and pushes a history entry. Structural edits
 apply continuously. Undo/redo can also be triggered from the designer header
 or keyboard, and external changes (MCP/console/undo) reload the designer state.
 
-## Design JSON model (version 1)
+## Design JSON model (version 2, v1 compatible)
 
 The design is compact JSON, stored as a string in the patch (see
 [Persistence](#persistence-and-undo)). Example:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "assets": [],
   "title": "Live Rig",
   "background": "#101418",
   "accent": "#4f8cff",
@@ -151,13 +234,19 @@ The design is compact JSON, stored as a string in the patch (see
   default 1024×720, `design.create` uses the current scene size).
 - **`macros[]`**: `name` (1..64, unique), `value` 0..1, `bindings[]`.
 - **`views[]`**: 1..16 views, each `name` (1..64, unique) and `components[]`.
-- **Component fields**: `name` (1..64, unique across all views), `kind`
-  (`knob`, `slider`, `button`, `toggle`, `label`, `led`, `meter`, `display`,
-  `custom`), `label` (≤256), `x`/`y` (|value| ≤ 100000), `w`/`h` (knob/LED use
-  `min(w,h)/2` as radius 3..200 / 2..100; label uses `fontSize` 4..128; other
-  kinds positive ≤4096), `value` 0..1, `visible`, `enabled`, `horizontal`
-  (slider), `fontSize`, `color`, `background`, `macro` (linked macro name),
-  `viewTarget` (view name to activate on click), `bindings[]`.
+- **Component fields**: `name` (1..64, unique across all views, no control
+  chars), `kind` (`knob`, `slider`, `button`, `toggle`, `label`, `led`, `meter`,
+  `display`, `custom`, `image`, `filmstrip`), `label` (≤256), `x`/`y`
+  (|value| ≤ 100000), `w`/`h` (knob/LED use `min(w,h)/2` as radius 3..200 /
+  2..100; label uses `fontSize` 4..128; other kinds positive ≤4096), `value`
+  0..1, `visible`, `enabled`, `locked` (editor-only), `horizontal` (slider),
+  `fontSize`, `color`, `background`, `macro` (must exist in `macros`),
+  `viewTarget` (must exist in `views`), `bindings[]`. Image/filmstrip add
+  `asset` (existing asset id), `fit`, `opacity` 0..1, `invert`; filmstrip adds
+  `frames`, `columns`, `rows`, `behavior`. Version 1 designs remain valid.
+- **`assets[]`**: optional image table (version 2), up to 32 entries
+  `{id,name,format,width,height,data}`; id `[A-Za-z0-9_-]{1,64}` unique, width/
+  height 1..4096, base64 data valid ≤2 MB decoded, total ≤8 MB.
 - **Bindings**: `module` (module query string, ≤128), `moduleId` (integer > 0
   uses `bindId`), `param` (name/label/index string, ≤128), `min`, `max`
   (defaults 0 and 1, finite, |value| ≤ 1e6), max 32 per component/macro. An
@@ -180,7 +269,12 @@ The design is compact JSON, stored as a string in the patch (see
   live `p.width`/`p.height`, then place components in scaled surface
   coordinates. Group panels set `p.hp = <design hp>` and place components at
   their raw pixel coordinates (body height 340, width `hp*15`).
-- Macros are created first (`p.addMacro`), then macro bindings.
+- Macros are created first (`p.addMacro`), then macro bindings. Components
+  always receive their design `.name`; images/filmstrips use
+  `p.addImage(name,x,y,w,h,asset)` and
+  `p.addFilmstrip(name,label,x,y,w,h,asset,frames,columns,rows,behavior)` plus
+  `.fit/.opacity/.invert`; generated presentation geometry is clamped to
+  runtime limits for extreme canvas scales.
 - All views are declared with `p.addView(name)`. For each view the generator
   calls `p.setView(name)` before adding its components, applies component
   value/visible/enabled/colors/bindings/macro (`bindMacro`) and `viewTarget`,
@@ -288,7 +382,7 @@ through document dispatch methods `design.get`, `design.create`, `design.set`,
 `panels.setView`, `presentation.setView` (used by MCP and console;
 `design.op` creates an empty design automatically when the target has none).
 
-## MCP tools (19)
+## MCP tools (26)
 
 All design/designer tools accept `target` (`"presentation"` default, or
 `"panel"` with `subpatchId`). Mutating design tools return
@@ -315,6 +409,13 @@ component/macro/binding/view or `true`.
 | `rack_design_rename_view` | `name newName` | Rename view and update `viewTarget` references. |
 | `rack_design_remove_view` | `name` | Remove view and its components (at least one view must remain); clears references. |
 | `rack_design_update` | `title? background? accent? hp? canvasWidth? canvasHeight?` | Update panel metadata (presentation canvas size; group HP). |
+| `rack_design_add_asset` | `id? name? format? width height data` | Embed a base64 image asset in the design. |
+| `rack_design_remove_asset` | `id` | Remove an unused asset. |
+| `rack_design_move_layer` | `name view? index?` | Reorder a layer/component in a view or move it to another view. |
+| `rack_design_move_component` | `name view` | Move a component to another view. |
+| `rack_design_duplicate_component` | `name newName? view? x? y?` | Duplicate a component with a unique name. |
+| `rack_design_duplicate_view` | `name newName?` | Duplicate a view and its components. |
+| `rack_design_move_view` | `name index` | Reorder a view in the list. |
 | `rack_set_panel_view` | `target? subpatchId? name` | Switch the active presentation/group panel view. |
 | `rack_open_panel_designer` | `target? subpatchId?` | Open the designer overlay for the target (`{active, target, subpatchId}`). |
 | `rack_close_panel_designer` | *(none)* | Close the designer overlay. |
@@ -367,6 +468,13 @@ first when you want explicit canvas size/HP initialization or a named script).
    panel source directly or use a script-authored panel (the designer warns
    when the script diverges: `synced:false`).
 
+MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
+(`kind:"image"`/`"filmstrip"`, `asset`, frame layout/behavior) →
+`rack_get_panel_design` (`built:true`) → set value to select frames. Layers:
+`rack_design_move_layer` / `rack_design_move_component` /
+`rack_design_duplicate_component` / `rack_design_duplicate_view` /
+`rack_design_move_view`.
+
 ## Debugging
 
 - `rack_get_panel_design` returns `hasDesign`, `design`, `source`, `synced`,
@@ -386,7 +494,7 @@ first when you want explicit canvas size/HP initialization or a named script).
   `Rack.openPanelDesigner`, `Rack.closePanelDesigner`, `Rack.designerActive`,
   `Rack.setPresentationView`, `Rack.setPanelView`; document dispatch methods
   `design.*`/`designer.*`.
-- MCP smoke test expects **81 tools** and **455 API entries**; after edits
+- MCP smoke test expects **88 tools** and **473 API entries**; after edits
   verify with `rack_get_panel_design` (`built:true`, `synced:true`) and a
   preview (`rack_set_presentation_active` or clicking the group proxy).
 - UI checks are localized in all 7 languages (`Designer.*` keys); the

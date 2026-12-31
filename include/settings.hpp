@@ -97,6 +97,10 @@ extern int tipIndex;
 extern bool mcpEnabled;
 /** Preferred MCP TCP port (0 = ephemeral, otherwise auto-increments if busy). */
 extern int mcpPort;
+/** Panel Designer grid / snap preferences (editor-only). */
+extern bool designerShowGrid;
+extern bool designerSnapGrid;
+extern int designerGridSize;
 enum BrowserSort {
 	BROWSER_SORT_UPDATED,
 	BROWSER_SORT_LAST_USED,

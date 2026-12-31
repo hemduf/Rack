@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (81)
+## Tools (88)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -239,7 +239,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `error`. |
 | `rack_set_panel_design` | `design:object\|string name?` | Replace the full design JSON model (validates/generates script/undoable). |
 | `rack_create_panel_design` | `name?` | Create a new empty editable design for the target. |
-| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom). |
+| `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip). |
 | `rack_design_update_component` | `name newName?` + component fields | Update/rename a component (values, geometry, colors, macro, viewTarget, flags). |
 | `rack_design_remove_component` | `name` | Remove a component. |
 | `rack_design_add_macro` | `name? value?` | Add a panel macro (0..1). |
@@ -252,6 +252,13 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_design_rename_view` | `name newName` | Rename view and update `viewTarget` references. |
 | `rack_design_remove_view` | `name` | Remove a view and its components (≥1 view remains). |
 | `rack_design_update` | `title? background? accent? hp? canvasWidth? canvasHeight?` | Update panel metadata/canvas size (canvas for presentation, HP for groups). |
+| `rack_design_add_asset` | `id? name? format? width height data` | Embed a base64 image asset (PNG/JPEG/BMP/GIF) in the design assets table. |
+| `rack_design_remove_asset` | `id` | Remove an unused image asset. |
+| `rack_design_move_layer` | `name view? index?` | Reorder a layer/component within a view or move it to another view at an index. |
+| `rack_design_move_component` | `name view` | Move a component to another view. |
+| `rack_design_duplicate_component` | `name newName? view? x? y?` | Duplicate a component with a unique name. |
+| `rack_design_duplicate_view` | `name newName?` | Duplicate a view and its components. |
+| `rack_design_move_view` | `name index` | Reorder a view in the list. |
 | `rack_set_panel_view` | `target? subpatchId? name` | Switch the active view/page of the presentation or group panel. |
 | `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. |
 | `rack_close_panel_designer` | *(none)* | Close the Panel Designer overlay. |
@@ -328,7 +335,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (455 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (473 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -427,8 +434,8 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (81), `resources/read`
-  `rack://api` (455), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+- Direct TCP: auth, `initialize`, `tools/list` (88), `resources/read`
+  `rack://api` (473), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
   macro/binding/view/switch/open/close.
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,
