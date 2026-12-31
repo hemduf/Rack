@@ -631,6 +631,7 @@ struct CodeEditor : MonoTextField {
 	std::function<void()> onChangeCallback;
 	std::function<std::vector<editor::CompletionItem>(const editor::CompletionContext&)> completionProvider;
 	std::function<std::string(const std::string&)> hoverDocProvider;
+	std::function<std::string(const std::string&, int)> signatureProvider;
 
 	editor::UndoHistory history;
 	std::vector<editor::Diagnostic> diagnostics;
@@ -663,10 +664,18 @@ struct CodeEditor : MonoTextField {
 	int hoverWordStart = -1;
 	std::string hoverText;
 	math::Vec hoverMousePos;
+	// Signature help
+	std::string signatureText;
+	bool signatureVisible = false;
+	bool signatureDirty = true;
 
 	// Breakpoints (1-based lines)
 	std::set<int> breakpoints;
 	int debugLine = 0;
+	int bracketMatchA = -1;
+	int bracketMatchB = -1;
+	int bracketCacheCursor = -1;
+	bool bracketCacheDirty = true;
 
 	CodeEditor() {
 		multiline = true;
@@ -684,6 +693,22 @@ struct CodeEditor : MonoTextField {
 	void setDebugLine(int line) {
 		debugLine = line;
 		cursorVisiblePending = true;
+	}
+
+	void updateSignatureHelp() {
+		signatureDirty = false;
+		signatureVisible = false;
+		signatureText.clear();
+		if (!signatureProvider || completionVisible)
+			return;
+		editor::SignatureContext ctx = editor::signatureContext(text, cursor);
+		if (!ctx.valid)
+			return;
+		std::string text = signatureProvider(ctx.name, ctx.argIndex);
+		if (!text.empty()) {
+			signatureText = text;
+			signatureVisible = true;
+		}
 	}
 
 	bool goToDefinition() {
@@ -709,15 +734,8 @@ struct CodeEditor : MonoTextField {
 			oldName = editor::wordAt(text, cursor - 1, &s, &e);
 		if (oldName.empty() || newName.empty())
 			return 0;
-		for (unsigned char c : newName) {
-			if (!(std::isalnum(c) || c == '_' || c >= 0x80))
-				return 0;
-		}
-		editor::SearchOptions opts;
-		opts.caseSensitive = true;
-		opts.wholeWord = true;
 		int count = 0;
-		std::string result = editor::replaceAllMatches(text, oldName, newName, opts, &count);
+		std::string result = editor::renameIdentifierText(text, oldName, newName, &count);
 		if (count > 0) {
 			int newCursor = std::max(0, std::min(cursor, (int) result.size()));
 			int newSelection = std::max(0, std::min(selection, (int) result.size()));
@@ -728,7 +746,7 @@ struct CodeEditor : MonoTextField {
 
 	void onChange(const ChangeEvent& e) override {
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 		if (onChangeCallback)
 			onChangeCallback();
 	}
@@ -742,6 +760,8 @@ struct CodeEditor : MonoTextField {
 		scrollLine = 0;
 		scrollCol = 0;
 		cursorVisiblePending = true;
+		bracketCacheDirty = true;
+		signatureDirty = true;
 		hideCompletion();
 	}
 
@@ -770,26 +790,22 @@ struct CodeEditor : MonoTextField {
 
 	void markChanged() {
 		cursorVisiblePending = true;
+		bracketCacheDirty = true;
+		signatureDirty = true;
 		refreshSearch();
 		ChangeEvent eChange;
 		onChange(eChange);
 	}
 
 	void undo() {
-		editor::TextChange change;
-		if (!history.undo(&change))
-			return;
-		if (!editor::UndoHistory::apply(text, cursor, selection, change, false))
+		if (!history.applyUndo(text, cursor, selection))
 			return;
 		hideCompletion();
 		markChanged();
 	}
 
 	void redo() {
-		editor::TextChange change;
-		if (!history.redo(&change))
-			return;
-		if (!editor::UndoHistory::apply(text, cursor, selection, change, true))
+		if (!history.applyRedo(text, cursor, selection))
 			return;
 		hideCompletion();
 		markChanged();
@@ -854,21 +870,25 @@ struct CodeEditor : MonoTextField {
 			history.record(change);
 		}
 		cursorVisiblePending = true;
+		bracketCacheDirty = true;
+		signatureDirty = true;
 		refreshSearch();
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 	}
 
 	void goToLocation(int line, int column) {
 		int targetLine = std::max(0, line - 1);
 		int targetCol = std::max(0, column - 1);
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 		int clampedLine = std::max(0, std::min(targetLine, lineCache.lineCount() - 1));
 		int lineStart = lineCache.lineStart(clampedLine);
 		const std::string& lineText = lineCache.line(clampedLine);
 		int byteOffset = utf8ByteOfColumn(lineText, targetCol);
 		cursor = selection = std::min((int) text.size(), lineStart + byteOffset);
+		bracketCacheDirty = true;
+		signatureDirty = true;
 		scrollLine = std::max(0, clampedLine - 2);
 		scrollCol = std::max(0, targetCol - 8);
 		cursorVisiblePending = true;
@@ -877,13 +897,15 @@ struct CodeEditor : MonoTextField {
 
 	void moveCursorByLines(int delta, bool select) {
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 		string::Location loc = string::positionToLocation(text, cursor);
 		int line = std::max(0, std::min(lineCache.lineCount() - 1, (int) loc.line + delta));
 		loc.line = (size_t) line;
 		cursor = (int) locationToPosition(text, loc);
 		if (!select)
 			selection = cursor;
+		bracketCacheDirty = true;
+		signatureDirty = true;
 		cursorVisiblePending = true;
 	}
 
@@ -923,7 +945,7 @@ struct CodeEditor : MonoTextField {
 
 	void formatDocument() {
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 		int line = lineCache.lineAt(cursor);
 		int col = utf8ColumnOfByte(lineCache.line(line), cursor - lineCache.lineStart(line));
 		std::string result = editor::formatScriptText(text, 2);
@@ -1118,8 +1140,10 @@ struct CodeEditor : MonoTextField {
 			hideCompletion();
 			const float gutterW = 42.f;
 			if (e.pos.x >= 0.f && e.pos.x < gutterW) {
+				if (lineCache.source() != text)
+					lineCache.update(text);
 				int line = scrollLine + (int) std::floor((e.pos.y - padding) / lineH);
-				if (line >= 0) {
+				if (line >= 0 && line < std::max(1, lineCache.lineCount())) {
 					int lineNum = line + 1;
 					if (breakpoints.count(lineNum))
 						breakpoints.erase(lineNum);
@@ -1131,12 +1155,17 @@ struct CodeEditor : MonoTextField {
 			}
 			if (e.mods & RACK_MOD_CTRL) {
 				cursor = selection = getTextPosition(e.pos);
+				bracketCacheDirty = true;
+		signatureDirty = true;
 				goToDefinition();
 				e.consume(this);
 				return;
 			}
 		}
 		MonoTextField::onButton(e);
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT)
+			bracketCacheDirty = true;
+		signatureDirty = true;
 	}
 
 	void onDoubleClick(const DoubleClickEvent& e) override {
@@ -1149,6 +1178,8 @@ struct CodeEditor : MonoTextField {
 		if (!w.empty()) {
 			selection = s;
 			cursor = end;
+			bracketCacheDirty = true;
+		signatureDirty = true;
 			e.consume(this);
 		}
 	}
@@ -1184,9 +1215,12 @@ struct CodeEditor : MonoTextField {
 		if (s.size() == 1) {
 			char c = s[0];
 			auto closeFor = [](char ch) -> char {
-				if (ch == '(') return ')';
-				if (ch == '[') return ']';
-				if (ch == '{') return '}';
+				if (ch == '(')
+					return ')';
+				if (ch == '[')
+					return ']';
+				if (ch == '{')
+					return '}';
 				return 0;
 			};
 			char close = closeFor(c);
@@ -1259,6 +1293,14 @@ struct CodeEditor : MonoTextField {
 				hideCompletion();
 				e.consume(this);
 				return;
+			}
+			// Any navigation/edit key invalidates the popup's replace range.
+			if (e.isKeyCommand(GLFW_KEY_LEFT) || e.isKeyCommand(GLFW_KEY_RIGHT) ||
+			    e.isKeyCommand(GLFW_KEY_HOME) || e.isKeyCommand(GLFW_KEY_END) ||
+			    e.isKeyCommand(GLFW_KEY_UP) || e.isKeyCommand(GLFW_KEY_DOWN) ||
+			    e.isKeyCommand(GLFW_KEY_BACKSPACE) || e.isKeyCommand(GLFW_KEY_DELETE) ||
+			    e.isKeyCommand(GLFW_KEY_PAGE_UP) || e.isKeyCommand(GLFW_KEY_PAGE_DOWN)) {
+				hideCompletion();
 			}
 		}
 		if (pressed) {
@@ -1381,7 +1423,9 @@ struct CodeEditor : MonoTextField {
 				e.consume(this);
 				return;
 			}
-			if (e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_ADD, RACK_MOD_CTRL)) {
+			if (e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL) ||
+			    e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL | GLFW_MOD_SHIFT) ||
+			    e.isKeyCommand(GLFW_KEY_KP_ADD, RACK_MOD_CTRL)) {
 				setFontSize(fontSize + 1.f);
 				if (onFontSizeChanged)
 					onFontSizeChanged(fontSize);
@@ -1463,10 +1507,12 @@ struct CodeEditor : MonoTextField {
 
 		if (e.isConsumed()) {
 			cursorVisiblePending = true;
+			bracketCacheDirty = true;
+		signatureDirty = true;
 			if (pressed) {
 				// Editing via TextField (backspace/delete/paste) may change text.
 				if (lineCache.source() != text)
-					lineCache.build(text);
+					lineCache.update(text);
 				refreshSearch();
 			}
 			return;
@@ -1589,9 +1635,12 @@ struct CodeEditor : MonoTextField {
 			if (idx == completionIndex)
 				drawRoundRect(vg, x + 2.f, rowY - rowH * 0.5f + 1.f, w - 4.f, rowH - 1.f, 2.f, alpha(p.accent, 0.18f));
 			NVGcolor color = p.text;
-			if (item.kind == editor::CompletionKind::Keyword) color = nvgRGB(0xd5, 0x8c, 0xf0);
-			else if (item.kind == editor::CompletionKind::Type) color = nvgRGB(0x6c, 0xc7, 0xf0);
-			else if (item.kind == editor::CompletionKind::Function || item.kind == editor::CompletionKind::Method) color = nvgRGB(0x9b, 0xd1, 0x7a);
+			if (item.kind == editor::CompletionKind::Keyword)
+				color = tokenColor(editor::TokenKind::Keyword, p);
+			else if (item.kind == editor::CompletionKind::Type)
+				color = tokenColor(editor::TokenKind::Type, p);
+			else if (item.kind == editor::CompletionKind::Function || item.kind == editor::CompletionKind::Method)
+				color = tokenColor(editor::TokenKind::String, p);
 			drawText(vg, ellipsizeText(vg, item.label, 10.f, w - 16.f, 0, true), x + 8.f, rowY, 10.f, color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			if (!item.detail.empty())
 				drawText(vg, ellipsizeText(vg, item.detail, 8.f, w * 0.45f, 0, true), x + w - 6.f, rowY, 8.f, alpha(p.muted, 0.9f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 0, true);
@@ -1610,7 +1659,7 @@ struct CodeEditor : MonoTextField {
 		if (font < 0)
 			return;
 		if (lineCache.source() != text)
-			lineCache.build(text);
+			lineCache.update(text);
 		nvgSave(vg);
 		nvgScissor(vg, 0.f, 0.f, box.size.x, box.size.y);
 		nvgFontFaceId(vg, font);
@@ -1632,9 +1681,7 @@ struct CodeEditor : MonoTextField {
 		int totalLines = lineCache.lineCount();
 		int maxScrollLine = std::max(0, totalLines - std::max(1, (int) std::floor(contentH / lineH)));
 		scrollLine = math::clamp(scrollLine, 0, maxScrollLine);
-		int maxCols = 0;
-		for (int li = 0; li < totalLines; li++)
-			maxCols = std::max(maxCols, utf8ColumnOfByte(lineCache.line(li), (int) lineCache.line(li).size()));
+		int maxCols = lineCache.maxColumns();
 		int visibleCols = std::max(1, (int) std::floor((box.size.x - gutterW - padding) / charW));
 		scrollCol = math::clamp(scrollCol, 0, std::max(0, maxCols - visibleCols + 2));
 
@@ -1649,22 +1696,31 @@ struct CodeEditor : MonoTextField {
 		int firstLine = scrollLine;
 		int lastLine = std::min(totalLines - 1, scrollLine + visibleLines);
 
-		// Bracket matching.
-		int bracketPosA = -1, bracketPosB = -1;
-		if (cursor == selection) {
-			int probe = -1;
-			if (cursor < (int) text.size() && strchr("()[]{}", text[cursor]))
-				probe = cursor;
-			else if (cursor > 0 && strchr("()[]{}", text[cursor - 1]))
-				probe = cursor - 1;
-			if (probe >= 0) {
-				int match = editor::findMatchingBracket(text, probe);
-				if (match >= 0) {
-					bracketPosA = probe;
-					bracketPosB = match;
+		// Bracket matching (cached per cursor/text change).
+		if (bracketCacheDirty || bracketCacheCursor != cursor) {
+			bracketCacheDirty = false;
+			bracketCacheCursor = cursor;
+			bracketMatchA = -1;
+			bracketMatchB = -1;
+			if (cursor == selection) {
+				int probe = -1;
+				if (cursor < (int) text.size() && strchr("()[]{}", text[cursor]))
+					probe = cursor;
+				else if (cursor > 0 && strchr("()[]{}", text[cursor - 1]))
+					probe = cursor - 1;
+				if (probe >= 0) {
+					int match = editor::findMatchingBracket(lineCache, probe);
+					if (match >= 0) {
+						bracketMatchA = probe;
+						bracketMatchB = match;
+					}
 				}
 			}
 		}
+		if (signatureDirty)
+			updateSignatureHelp();
+		int bracketPosA = bracketMatchA;
+		int bracketPosB = bracketMatchB;
 		int currentLine = 0;
 		{
 			int line0 = 0, col0 = 0;
@@ -1672,6 +1728,7 @@ struct CodeEditor : MonoTextField {
 			currentLine = line0;
 		}
 
+		int searchHint = 0;
 		for (int li = firstLine; li <= lastLine; li++) {
 			float lineTop = topY + (li - scrollLine) * lineH;
 			float y = lineTop + lineH * 0.5f;
@@ -1718,12 +1775,18 @@ struct CodeEditor : MonoTextField {
 				nvgFillColor(vg, alpha(dc, 0.10f));
 				nvgFill(vg);
 			}
-			// Search match highlights.
-			for (int mi = 0; mi < (int) searchMatches.size(); mi++) {
+			// Search match highlights (matches are sorted by start offset).
+			int lineStop = lineStart + (int) line.size();
+			while (searchHint < (int) searchMatches.size() &&
+			       searchMatches[searchHint].start + searchMatches[searchHint].length < lineStart)
+				searchHint++;
+			for (int mi = searchHint; mi < (int) searchMatches.size(); mi++) {
 				const editor::TextMatch& m = searchMatches[mi];
 				int mStart = m.start, mEnd = m.start + m.length;
+				if (mStart > lineStop)
+					break;
 				int a = std::max(mStart, lineStart);
-				int b = std::min(mEnd, lineStart + (int) line.size());
+				int b = std::min(mEnd, lineStop);
 				if (b <= a)
 					continue;
 				int colA = utf8ColumnOfByte(line, a - lineStart);
@@ -1824,6 +1887,13 @@ struct CodeEditor : MonoTextField {
 		// Popups are drawn unclipped within the widget box.
 		if (completionVisible)
 			drawCompletion(vg, charW, textX, topY, p);
+		else if (signatureVisible && !signatureText.empty()) {
+			int sigLine = 0, sigCol = 0;
+			utf8LineColumn(text, cursor, &sigLine, &sigCol);
+			float sx = textX + sigCol * charW;
+			float sy = topY + (sigLine - scrollLine) * lineH + lineH + 2.f;
+			drawTooltip(vg, sx, sy, std::min(360.f, std::max(140.f, box.size.x - 16.f)), signatureText, p);
+		}
 		else if (!hoverText.empty() && APP && APP->event && APP->event->hoveredWidget == this) {
 			float tx = hoverMousePos.x + 12.f;
 			float ty = hoverMousePos.y + 16.f;
@@ -2200,6 +2270,8 @@ struct ScriptPanel::Internal {
 	bool problemsExpanded = false;
 	bool debugActive = false;
 	int debugLine = 0;
+	std::string debugInfo;
+	int debugInfoLines = 0;
 	size_t debugOutputLen = 0;
 
 	std::vector<LogLine> log;
@@ -2961,7 +3033,12 @@ ScriptPanel::ScriptPanel() {
 
 	internal->editor = new CodeEditor;
 	addChild(internal->editor);
-	internal->editor->onRun = [this]() { if (internal->panelEditKind != 0) applyPanelScript(); else runEditor(); };
+	internal->editor->onRun = [this]() {
+		if (internal->panelEditKind != 0)
+			applyPanelScript();
+		else
+			runEditor();
+	};
 	internal->editor->onSave = [this]() { saveEditor(); };
 	internal->editor->onCheck = [this]() { checkEditor(); };
 	internal->editor->onFind = [this]() { openFind(false); };
@@ -2971,14 +3048,17 @@ ScriptPanel::ScriptPanel() {
 	internal->editor->onFormat = [this]() { internal->editor->formatDocument(); };
 	internal->editor->onDebugStart = [this]() { debugStartOrContinue(); };
 	internal->editor->onDebugStop = [this]() { debugStop(); };
-	internal->editor->onDebugStepOver = [this]() { debugResume(2); };
-	internal->editor->onDebugStepInto = [this]() { debugResume(1); };
-	internal->editor->onDebugStepOut = [this]() { debugResume(3); };
+	internal->editor->onDebugStepOver = [this]() { debugResume(doc::DEBUG_STEP_OVER); };
+	internal->editor->onDebugStepInto = [this]() { debugResume(doc::DEBUG_STEP_INTO); };
+	internal->editor->onDebugStepOut = [this]() { debugResume(doc::DEBUG_STEP_OUT); };
 	internal->editor->completionProvider = [this](const editor::CompletionContext& ctx) {
 		return completionItemsFor(ctx);
 	};
 	internal->editor->hoverDocProvider = [this](const std::string& word) {
 		return hoverDocFor(word);
+	};
+	internal->editor->signatureProvider = [this](const std::string& name, int argIndex) {
+		return signatureHelpFor(name, argIndex);
 	};
 	internal->editor->setFontSize(loadEditorFontSize());
 	internal->editor->onFontSizeChanged = [](float size) {
@@ -3274,6 +3354,19 @@ bool ScriptPanel::confirmDiscardChanges() {
 }
 
 
+bool ScriptPanel::confirmQuit() {
+	if (!anyDirtyBuffers())
+		return true;
+	int dirty = 0;
+	for (const EditorBuffer& b : internal->buffers) {
+		if (b.dirty)
+			dirty++;
+	}
+	std::string msg = string::f(tr("Script.confirmQuit").c_str(), dirty);
+	return osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()) != 0;
+}
+
+
 void ScriptPanel::saveDraft() {
 	if (!internal->editor)
 		return;
@@ -3318,7 +3411,10 @@ void ScriptPanel::saveDraft() {
 		try {
 			std::string text(dumped);
 			std::vector<uint8_t> data(text.begin(), text.end());
-			system::writeFile(editorDraftPath(), data);
+			std::string tmpPath = editorDraftPath() + ".tmp";
+			system::writeFile(tmpPath, data);
+			if (std::rename(tmpPath.c_str(), editorDraftPath().c_str()) != 0)
+				system::writeFile(editorDraftPath(), data);
 		}
 		catch (...) {
 		}
@@ -3390,6 +3486,14 @@ void ScriptPanel::loadDraft() {
 			b.dirty = getBool(tabJ, "dirty", false);
 			b.status = getString(tabJ, "status", "");
 			b.statusError = getBool(tabJ, "statusError", false);
+			// Clean file buffers are reloaded from disk so external edits win over
+			// the saved session snapshot.
+			if (!b.dirty && b.panelEditKind == 0 && b.editorName != "untitled.as") {
+				bool builtin = !scriptrepo::exists(b.editorName, false) && scriptrepo::exists(b.editorName, true);
+				std::string fresh, readErr;
+				if (scriptrepo::read(b.editorName, &fresh, builtin, &readErr))
+					b.text = fresh;
+			}
 			int n = (int) b.text.size();
 			b.cursor = std::max(0, std::min(b.cursor, n));
 			b.selection = std::max(0, std::min(b.selection, n));
@@ -3676,8 +3780,6 @@ void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
 void ScriptPanel::reloadActiveEditor() {
 	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
 		debugStop();
-	if (!confirmDiscardChanges())
-		return;
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc)
 		return;
@@ -3701,6 +3803,8 @@ void ScriptPanel::reloadActiveEditor() {
 			source = it->second.panelSource;
 			name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
 		}
+		if (!confirmDiscardChanges())
+			return;
 		internal->panelEditName = name;
 		internal->editorName = name;
 		if (internal->nameField)
@@ -3737,6 +3841,8 @@ void ScriptPanel::reloadActiveEditor() {
 		internal->statusError = true;
 		return;
 	}
+	if (!confirmDiscardChanges())
+		return;
 	internal->loadingEditor = true;
 	internal->editor->setText(source);
 	internal->loadingEditor = false;
@@ -3898,12 +4004,51 @@ void ScriptPanel::jumpToDiagnostic(int index) {
 }
 
 
+static std::string buildDebugInfo(Document* doc, int* linesOut) {
+	if (linesOut)
+		*linesOut = 0;
+	if (!doc)
+		return "";
+	std::string stack = doc->debugStack();
+	std::string vars = doc->debugVariables();
+	std::string combined = stack;
+	if (!vars.empty()) {
+		if (!combined.empty())
+			combined += "\n";
+		combined += vars;
+	}
+	if (combined.empty())
+		return "";
+	std::string out;
+	int lines = 0;
+	size_t start = 0;
+	while (start <= combined.size() && lines < 4) {
+		size_t nl = combined.find('\n', start);
+		if (nl == std::string::npos)
+			nl = combined.size();
+		std::string line = combined.substr(start, nl - start);
+		if (!line.empty()) {
+			if (lines > 0)
+				out += "\n";
+			out += line;
+			lines++;
+		}
+		if (nl == combined.size())
+			break;
+		start = nl + 1;
+	}
+	if (linesOut)
+		*linesOut = lines;
+	return out;
+}
+
+
 void ScriptPanel::debugStartOrContinue() {
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc || !internal->editor)
 		return;
 	if (doc->debugActive()) {
-		debugResume(0);
+		debugResume(doc::DEBUG_CONTINUE);
 		return;
 	}
 	if (internal->panelEditKind != 0) {
@@ -3926,6 +4071,8 @@ void ScriptPanel::debugStartOrContinue() {
 	}
 	if (!ok) {
 		internal->debugActive = false;
+		internal->debugInfo.clear();
+		internal->debugInfoLines = 0;
 		internal->editor->setDebugLine(0);
 		setErrorDiagnostics(internal, err);
 		pushLogWithLocations(internal, err, theme::palette().danger);
@@ -3939,6 +4086,7 @@ void ScriptPanel::debugStartOrContinue() {
 		internal->status = string::f(tr("Script.debugPaused").c_str(), internal->debugLine);
 		internal->statusError = false;
 		clearErrorDiagnostics(internal);
+		internal->debugInfo = buildDebugInfo(doc, &internal->debugInfoLines);
 		LogLine l(string::f(tr("Script.debugPaused").c_str(), internal->debugLine), scriptPalette().warning);
 		internal->log.push_back(l);
 		std::string stack = doc->debugStack();
@@ -3955,6 +4103,8 @@ void ScriptPanel::debugStartOrContinue() {
 	}
 	else {
 		internal->debugActive = false;
+		internal->debugInfo.clear();
+		internal->debugInfoLines = 0;
 		internal->editor->setDebugLine(0);
 		clearErrorDiagnostics(internal);
 		internal->status = tr("Script.debugFinished");
@@ -3965,7 +4115,7 @@ void ScriptPanel::debugStartOrContinue() {
 }
 
 
-void ScriptPanel::debugResume(int mode) {
+void ScriptPanel::debugResume(doc::DebugResumeMode mode) {
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc || !doc->debugActive())
 		return;
@@ -3982,6 +4132,8 @@ void ScriptPanel::debugResume(int mode) {
 	}
 	if (!ok) {
 		internal->debugActive = false;
+		internal->debugInfo.clear();
+		internal->debugInfoLines = 0;
 		internal->editor->setDebugLine(0);
 		setErrorDiagnostics(internal, err);
 		pushLogWithLocations(internal, err, theme::palette().danger);
@@ -3995,6 +4147,7 @@ void ScriptPanel::debugResume(int mode) {
 		internal->status = string::f(tr("Script.debugPaused").c_str(), internal->debugLine);
 		internal->statusError = false;
 		clearErrorDiagnostics(internal);
+		internal->debugInfo = buildDebugInfo(doc, &internal->debugInfoLines);
 		LogLine l(string::f(tr("Script.debugPaused").c_str(), internal->debugLine), scriptPalette().warning);
 		internal->log.push_back(l);
 		std::string stack = doc->debugStack();
@@ -4011,6 +4164,8 @@ void ScriptPanel::debugResume(int mode) {
 	}
 	else {
 		internal->debugActive = false;
+		internal->debugInfo.clear();
+		internal->debugInfoLines = 0;
 		internal->editor->setDebugLine(0);
 		clearErrorDiagnostics(internal);
 		internal->status = tr("Script.debugFinished");
@@ -4025,6 +4180,8 @@ void ScriptPanel::debugStop() {
 	if (doc && doc->debugActive())
 		doc->debugStop();
 	internal->debugActive = false;
+	internal->debugInfo.clear();
+	internal->debugInfoLines = 0;
 	if (internal->editor)
 		internal->editor->setDebugLine(0);
 	internal->status = tr("Script.debugStopped");
@@ -4284,9 +4441,9 @@ void ScriptPanel::rebuildPalette() {
 	addCommand(tr("Script.zoomReset"), "Ctrl/Cmd+0", [zoomEditor]() mutable { zoomEditor(0.f); });
 	addCommand(tr("Script.debugContinue"), "F5", [this]() { debugStartOrContinue(); });
 	addCommand(tr("Script.debugStop"), "Shift+F5", [this]() { debugStop(); });
-	addCommand(tr("Script.debugOver"), "F10", [this]() { debugResume(2); });
-	addCommand(tr("Script.debugInto"), "F11", [this]() { debugResume(1); });
-	addCommand(tr("Script.debugOut"), "Shift+F11", [this]() { debugResume(3); });
+	addCommand(tr("Script.debugOver"), "F10", [this]() { debugResume(doc::DEBUG_STEP_OVER); });
+	addCommand(tr("Script.debugInto"), "F11", [this]() { debugResume(doc::DEBUG_STEP_INTO); });
+	addCommand(tr("Script.debugOut"), "Shift+F11", [this]() { debugResume(doc::DEBUG_STEP_OUT); });
 	// Snippets / templates.
 	addCommand(tr("Script.snippet.for"), "", [this]() {
 		internal->editor->insertSnippet("for (int i = 0; i < count; i++) {\n  $0\n}");
@@ -4364,6 +4521,40 @@ std::string ScriptPanel::hoverDocFor(const std::string& word) {
 }
 
 
+std::string ScriptPanel::signatureHelpFor(const std::string& name, int argIndex) {
+	if (name.empty())
+		return "";
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return "";
+	json_t* manifest = doc->apiManifest();
+	std::string result;
+	if (manifest && json_is_array(manifest)) {
+		size_t n = json_array_size(manifest);
+		for (size_t i = 0; i < n && result.size() < 360; i++) {
+			json_t* e = json_array_get(manifest, i);
+			std::string entryName = getString(e, "name", "");
+			if (entryName != name)
+				continue;
+			std::string kind = getString(e, "kind", "");
+			if (kind != "function" && kind != "method" && kind != "type")
+				continue;
+			std::string sig = getString(e, "signature", "");
+			if (sig.empty() || result.find(sig) != std::string::npos)
+				continue;
+			if (!result.empty())
+				result += "\n";
+			result += sig;
+		}
+	}
+	if (manifest)
+		json_decref(manifest);
+	if (!result.empty())
+		result += "\narg " + std::to_string(argIndex + 1);
+	return result;
+}
+
+
 std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor::CompletionContext& ctx) {
 	std::vector<editor::CompletionItem> items;
 	using editor::CompletionItem;
@@ -4380,6 +4571,17 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 	};
 	for (const char* b : builtinGlobals)
 		items.push_back(editor::makeCompletionItem(b, "global", "", CompletionKind::Variable));
+	static const char* snippetLabels[] = {"snippet: for loop", "snippet: if block", "snippet: while loop", "snippet: function", "snippet: onTick", "snippet: buildPanel"};
+	static const char* snippetBodies[] = {
+		"for (int i = 0; i < count; i++) {\n  $0\n}",
+		"if () {\n  $0\n}",
+		"while () {\n  $0\n}",
+		"void name() {\n  $0\n}",
+		"void onTick(double dt) {\n  $0\n}",
+		"bool buildPanel(Panel@ p) {\n  $0\n  return true;\n}",
+	};
+	for (int i = 0; i < 6; i++)
+		items.push_back(editor::makeCompletionItem(snippetLabels[i], "snippet", "", CompletionKind::Snippet, snippetBodies[i]));
 
 	std::string text = internal->editor->getText();
 	for (const editor::SymbolInfo& sym : editor::collectSymbols(text)) {
@@ -4412,33 +4614,7 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 		else if (qual == "audio")
 			targetCategory = "AudioAPI";
 		else {
-			// Infer a local variable type from a simple declaration scan.
-			size_t pos = 0;
-			while ((pos = text.find(qual, pos)) != std::string::npos) {
-				bool beforeOk = pos == 0 || !(std::isalnum((unsigned char) text[pos - 1]) || text[pos - 1] == '_');
-				size_t after = pos + qual.size();
-				bool afterOk = after >= text.size() || !(std::isalnum((unsigned char) text[after]) || text[after] == '_');
-				if (beforeOk && afterOk && pos > 0 && text[pos - 1] != '.') {
-					size_t p = pos;
-					while (p > 0 && std::isspace((unsigned char) text[p - 1]))
-						p--;
-					if (p > 0 && (text[p - 1] == '@' || text[p - 1] == '&'))
-						p--;
-					while (p > 0 && std::isspace((unsigned char) text[p - 1]))
-						p--;
-					size_t e = p;
-					while (p > 0 && (std::isalnum((unsigned char) text[p - 1]) || text[p - 1] == '_'))
-						p--;
-					if (e > p) {
-						std::string typeWord = text.substr(p, e - p);
-						if (editor::LineCache::types().count(typeWord) || std::isupper((unsigned char) typeWord[0])) {
-							targetCategory = typeWord;
-							break;
-						}
-					}
-				}
-				pos += qual.size();
-			}
+			targetCategory = editor::inferVariableType(text, qual);
 			if (targetCategory.empty() && editor::LineCache::types().count(qual))
 				targetCategory = qual;
 		}
@@ -4823,6 +4999,8 @@ void ScriptPanel::step() {
 		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 		if (internal->debugActive && (!doc || !doc->debugActive())) {
 			internal->debugActive = false;
+			internal->debugInfo.clear();
+			internal->debugInfoLines = 0;
 			if (internal->editor)
 				internal->editor->setDebugLine(0);
 		}
@@ -4875,7 +5053,7 @@ void ScriptPanel::step() {
 		if (!internal->diagnostics.empty() && internal->problemsExpanded && internal->diagnostics.size() > 1)
 			diagListH = std::min<int>((int) internal->diagnostics.size(), 4) * 16.f;
 		float diagH = internal->diagnostics.empty() ? 0.f : 20.f + diagListH;
-		float debugH = internal->debugActive ? 22.f : 0.f;
+		float debugH = internal->debugActive ? 22.f + internal->debugInfoLines * 13.f : 0.f;
 		internal->editor->box.pos = math::Vec(x, editorY);
 		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - editorY - 24.f - diagH - debugH));
 	}
@@ -5248,7 +5426,12 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			{"Script.check", "check"},
 		};
 		std::function<void()> actions[] = {
-			[this]() { if (internal->panelEditKind != 0) applyPanelScript(); else runEditor(); },
+			[this]() {
+				if (internal->panelEditKind != 0)
+					applyPanelScript();
+				else
+					runEditor();
+			},
 			[this]() { saveEditor(); },
 			[this]() { reloadActiveEditor(); },
 			[this]() { createNewEditor(); },
@@ -5347,7 +5530,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		if (!internal->diagnostics.empty() && internal->problemsExpanded && internal->diagnostics.size() > 1)
 			diagListH = std::min<int>((int) internal->diagnostics.size(), 4) * 16.f;
 		float diagH = internal->diagnostics.empty() ? 0.f : 20.f + diagListH;
-		float debugH = internal->debugActive ? 22.f : 0.f;
+		float debugH = internal->debugActive ? 22.f + internal->debugInfoLines * 13.f : 0.f;
 		if (!internal->diagnostics.empty()) {
 			int diagCount = (int) internal->diagnostics.size();
 			if (internal->diagnosticIndex < 0 || internal->diagnosticIndex >= diagCount)
@@ -5394,17 +5577,31 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			}
 		}
 		if (internal->debugActive) {
-			float debugBarY = box.size.y - 24.f - debugH;
-			drawRoundRect(vg, 8.f, debugBarY + 1.f, box.size.x - 16.f, debugH - 3.f, 3.f,
+			float debugBarY = box.size.y - 24.f - 22.f;
+			float debugInfoTop = debugBarY - internal->debugInfoLines * 13.f;
+			if (!internal->debugInfo.empty()) {
+				size_t start = 0;
+				for (int li = 0; li < internal->debugInfoLines && start <= internal->debugInfo.size(); li++) {
+					size_t nl = internal->debugInfo.find('\n', start);
+					if (nl == std::string::npos)
+						nl = internal->debugInfo.size();
+					drawText(vg, ellipsizeText(vg, internal->debugInfo.substr(start, nl - start), 8.f, box.size.x - 24.f, 0, true),
+						12.f, debugInfoTop + li * 13.f + 6.5f, 8.f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+					if (nl == internal->debugInfo.size())
+						break;
+					start = nl + 1;
+				}
+			}
+			drawRoundRect(vg, 8.f, debugBarY + 1.f, box.size.x - 16.f, 22.f - 3.f, 3.f,
 				alpha(p.warning, 0.10f), alpha(p.warning, 0.35f));
 			drawText(vg, string::f(tr("Script.debugPaused").c_str(), internal->debugLine), 14.f,
-				debugBarY + debugH * 0.5f + 0.5f, 9.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				debugBarY + 11.5f, 9.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			static const char* debugKeys[] = {"Script.debugContinue", "Script.debugOver", "Script.debugInto", "Script.debugOut", "Script.debugStop"};
 			std::function<void()> debugActions[] = {
-				[this]() { debugResume(0); },
-				[this]() { debugResume(2); },
-				[this]() { debugResume(1); },
-				[this]() { debugResume(3); },
+				[this]() { debugResume(doc::DEBUG_CONTINUE); },
+				[this]() { debugResume(doc::DEBUG_STEP_OVER); },
+				[this]() { debugResume(doc::DEBUG_STEP_INTO); },
+				[this]() { debugResume(doc::DEBUG_STEP_OUT); },
 				[this]() { debugStop(); },
 			};
 			float bx = box.size.x - 8.f;
@@ -5412,7 +5609,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				std::string label = tr(debugKeys[i]);
 				float bw = std::max(34.f, measureText(vg, label, 8.f, 1) + 12.f);
 				bx -= bw;
-				math::Rect br(bx, debugBarY + 2.f, bw, debugH - 5.f);
+				math::Rect br(bx, debugBarY + 2.f, bw, 22.f - 5.f);
 				if (br.pos.x > 150.f) {
 					drawButton(br, label, false, true, debugActions[i]);
 				}
@@ -5933,6 +6130,16 @@ void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId) {
 	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
 	if (panel)
 		panel->openPanelSource(presentation, subpatchId);
+}
+
+
+bool scriptPanelConfirmQuit() {
+	if (!APP || !APP->scene)
+		return true;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (!panel)
+		return true;
+	return panel->confirmQuit();
 }
 
 

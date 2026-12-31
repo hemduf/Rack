@@ -65,7 +65,10 @@ bool UndoHistory::canCoalesce(const TextChange& previous, const TextChange& next
 		return false;
 
 	if (!previous.erased.empty() && previous.inserted.empty()) {
-		// Deletion run. Backspace: each deletion ends where the previous one started.
+		// Deletion run. Only another single-character deletion may merge.
+		if (!next.inserted.empty() || next.erased.empty())
+			return false;
+		// Backspace: each deletion ends where the previous one started.
 		bool backspace = next.start + (int) next.erased.size() == previous.start;
 		// Delete key: repeated deletions happen at the same offset.
 		bool forwardDelete = next.start == previous.start;
@@ -76,7 +79,9 @@ bool UndoHistory::canCoalesce(const TextChange& previous, const TextChange& next
 		return true;
 	}
 	if (!previous.inserted.empty() && previous.erased.empty()) {
-		// Typing run.
+		// Typing run. Only another single-character insertion may merge.
+		if (!next.erased.empty() || next.inserted.empty())
+			return false;
 		if (previous.start + (int) previous.inserted.size() != next.start)
 			return false;
 		if (next.selectionBefore != next.cursorBefore)
@@ -138,6 +143,32 @@ bool UndoHistory::redo(TextChange* out) {
 	undoStack.push_back(change);
 	if (out)
 		*out = change;
+	return true;
+}
+
+
+bool UndoHistory::applyUndo(std::string& text, int& cursor, int& selection) {
+	if (undoStack.empty())
+		return false;
+	const TextChange& change = undoStack.back();
+	if (!apply(text, cursor, selection, change, false))
+		return false;
+	redoStack.push_back(change);
+	undoStack.pop_back();
+	return true;
+}
+
+
+bool UndoHistory::applyRedo(std::string& text, int& cursor, int& selection) {
+	if (redoStack.empty())
+		return false;
+	const TextChange& change = redoStack.back();
+	if (!apply(text, cursor, selection, change, true))
+		return false;
+	redoStack.pop_back();
+	if (undoStack.size() >= kMaxSteps)
+		undoStack.erase(undoStack.begin());
+	undoStack.push_back(change);
 	return true;
 }
 
@@ -493,11 +524,48 @@ static void tokenizeLine(const std::string& line, bool& inBlockComment, std::vec
 }
 
 
+static int columnsForLine(const std::string& line) {
+	int columns = 0;
+	for (unsigned char c : line) {
+		if ((c & 0xC0) != 0x80)
+			columns++;
+	}
+	return columns;
+}
+
+
+static void splitLineRange(const std::string& source, size_t start, size_t end, bool includeTrailingEmpty,
+                           std::vector<std::string>& outLines, std::vector<int>& outStarts) {
+	outLines.clear();
+	outStarts.clear();
+	if (start < end) {
+		size_t lineStart = start;
+		for (size_t i = start; i < end; i++) {
+			if (source[i] == '\n') {
+				outStarts.push_back((int) lineStart);
+				outLines.push_back(source.substr(lineStart, i - lineStart));
+				lineStart = i + 1;
+			}
+		}
+		if (lineStart < end) {
+			outStarts.push_back((int) lineStart);
+			outLines.push_back(source.substr(lineStart, end - lineStart));
+		}
+	}
+	if (includeTrailingEmpty && (start == end || source[end - 1] == '\n')) {
+		outStarts.push_back((int) end);
+		outLines.push_back("");
+	}
+}
+
+
 void LineCache::build(const std::string& source) {
 	src = source;
 	lines.clear();
 	starts.clear();
 	tokens.clear();
+	blockAtStart.clear();
+	blockAtEnd.clear();
 	int start = 0;
 	for (int i = 0; i <= (int) source.size(); i++) {
 		if (i == (int) source.size() || source[i] == '\n') {
@@ -508,8 +576,101 @@ void LineCache::build(const std::string& source) {
 	}
 	tokens.resize(lines.size());
 	bool inBlock = false;
-	for (size_t i = 0; i < lines.size(); i++)
+	maxColumnsValue = 0;
+	for (size_t i = 0; i < lines.size(); i++) {
+		blockAtStart.push_back(inBlock);
 		tokenizeLine(lines[i], inBlock, tokens[i]);
+		blockAtEnd.push_back(inBlock);
+		maxColumnsValue = std::max(maxColumnsValue, columnsForLine(lines[i]));
+	}
+}
+
+
+void LineCache::update(const std::string& newSource) {
+	if (newSource == src)
+		return;
+	if (src.empty() || lines.empty()) {
+		build(newSource);
+		return;
+	}
+	int oldSize = (int) src.size();
+	int newSize = (int) newSource.size();
+	int maxPrefix = std::min(oldSize, newSize);
+	int prefix = 0;
+	while (prefix < maxPrefix && src[prefix] == newSource[prefix])
+		prefix++;
+	int maxSuffix = std::min(oldSize, newSize) - prefix;
+	int suffix = 0;
+	while (suffix < maxSuffix && src[oldSize - 1 - suffix] == newSource[newSize - 1 - suffix])
+		suffix++;
+
+	int oldSuffixStart = oldSize - suffix;
+	int newSuffixStart = newSize - suffix;
+	bool oldSuffixAtLineStart = (oldSuffixStart == 0 || src[oldSuffixStart - 1] == '\n');
+	bool newSuffixAtLineStart = (newSuffixStart == 0 || newSource[newSuffixStart - 1] == '\n');
+	int oldStartLine = lineAt(prefix);
+	int oldEndLineExclusive;
+	if (suffix > 0 && oldSuffixAtLineStart && newSuffixAtLineStart)
+		oldEndLineExclusive = lineAt(oldSuffixStart);
+	else
+		oldEndLineExclusive = lineAt(oldSuffixStart) + 1;
+	oldEndLineExclusive = std::max(oldStartLine, std::min(oldEndLineExclusive, (int) lines.size()));
+	int newStartByte = starts[oldStartLine];
+	int oldEndByte = oldEndLineExclusive < (int) starts.size() ? starts[oldEndLineExclusive] : oldSize;
+	int newEndByte = newSize - (oldSize - oldEndByte);
+	if (newStartByte > newEndByte || newEndByte > newSize) {
+		build(newSource);
+		return;
+	}
+
+	std::vector<std::string> middleLines;
+	std::vector<int> middleStarts;
+	splitLineRange(newSource, (size_t) newStartByte, (size_t) newEndByte, newEndByte == newSize, middleLines, middleStarts);
+
+	bool inBlock = oldStartLine > 0 ? blockAtEnd[oldStartLine - 1] : false;
+	std::vector<std::vector<Token>> middleTokens(middleLines.size());
+	std::vector<bool> middleBlockStart;
+	std::vector<bool> middleBlockEnd;
+	middleBlockStart.reserve(middleLines.size());
+	middleBlockEnd.reserve(middleLines.size());
+	for (size_t i = 0; i < middleLines.size(); i++) {
+		middleBlockStart.push_back(inBlock);
+		tokenizeLine(middleLines[i], inBlock, middleTokens[i]);
+		middleBlockEnd.push_back(inBlock);
+	}
+	if (oldEndLineExclusive < (int) lines.size() && blockAtStart[oldEndLineExclusive] != inBlock) {
+		// Block-comment state diverged; fall back to a full rebuild.
+		build(newSource);
+		return;
+	}
+
+	int oldCount = oldEndLineExclusive - oldStartLine;
+	lines.erase(lines.begin() + oldStartLine, lines.begin() + oldEndLineExclusive);
+	lines.insert(lines.begin() + oldStartLine, middleLines.begin(), middleLines.end());
+	tokens.erase(tokens.begin() + oldStartLine, tokens.begin() + oldEndLineExclusive);
+	tokens.insert(tokens.begin() + oldStartLine, middleTokens.begin(), middleTokens.end());
+	blockAtStart.erase(blockAtStart.begin() + oldStartLine, blockAtStart.begin() + oldEndLineExclusive);
+	blockAtStart.insert(blockAtStart.begin() + oldStartLine, middleBlockStart.begin(), middleBlockStart.end());
+	blockAtEnd.erase(blockAtEnd.begin() + oldStartLine, blockAtEnd.begin() + oldEndLineExclusive);
+	blockAtEnd.insert(blockAtEnd.begin() + oldStartLine, middleBlockEnd.begin(), middleBlockEnd.end());
+	starts.erase(starts.begin() + oldStartLine, starts.begin() + oldEndLineExclusive);
+	starts.insert(starts.begin() + oldStartLine, middleStarts.begin(), middleStarts.end());
+	int delta = newSize - oldSize;
+	int newTailStart = oldStartLine + (int) middleLines.size();
+	for (int i = newTailStart; i < (int) starts.size() && delta != 0; i++)
+		starts[i] += delta;
+	(void) oldCount;
+	if (lines.empty()) {
+		lines.push_back("");
+		starts.push_back(0);
+		tokens.push_back(std::vector<Token>());
+		blockAtStart.push_back(false);
+		blockAtEnd.push_back(false);
+	}
+	src = newSource;
+	maxColumnsValue = 0;
+	for (const std::string& line : lines)
+		maxColumnsValue = std::max(maxColumnsValue, columnsForLine(line));
 }
 
 
@@ -599,20 +760,27 @@ std::string replaceAllMatches(const std::string& text, const std::string& query,
 		*countOut = (int) matches.size();
 	if (matches.empty())
 		return text;
+	std::string out;
+	size_t last = 0;
 	if (options.regex) {
+		std::regex_constants::syntax_option_type flags = std::regex_constants::ECMAScript;
+		if (!options.caseSensitive)
+			flags |= std::regex_constants::icase;
 		try {
-			std::regex_constants::syntax_option_type flags = std::regex_constants::ECMAScript;
-			if (!options.caseSensitive)
-				flags |= std::regex_constants::icase;
 			std::regex re(query, flags);
-			return std::regex_replace(text, re, replacement);
+			for (const TextMatch& m : matches) {
+				out.append(text, last, (size_t) m.start - last);
+				std::string matched = text.substr((size_t) m.start, (size_t) m.length);
+				out += std::regex_replace(matched, re, replacement);
+				last = (size_t) m.start + (size_t) m.length;
+			}
+			out.append(text, last, std::string::npos);
+			return out;
 		}
 		catch (...) {
 			return text;
 		}
 	}
-	std::string out;
-	size_t last = 0;
 	for (const TextMatch& m : matches) {
 		out.append(text, last, (size_t) m.start - last);
 		out += replacement;
@@ -686,8 +854,10 @@ typedef std::vector<std::pair<int, std::pair<int, std::string>>> LineOps;
 static std::string applyLineOps(const std::string& text, const LineOps& ops,
                                 int selStart, int selEnd, int* newSelStart, int* newSelEnd) {
 	if (ops.empty()) {
-		if (newSelStart) *newSelStart = selStart;
-		if (newSelEnd) *newSelEnd = selEnd;
+		if (newSelStart)
+			*newSelStart = selStart;
+		if (newSelEnd)
+			*newSelEnd = selEnd;
 		return text;
 	}
 	std::string out;
@@ -723,8 +893,10 @@ static std::string applyLineOps(const std::string& text, const LineOps& ops,
 	}
 	if (last < (int) text.size())
 		out.append(text, last, std::string::npos);
-	if (newSelStart) *newSelStart = std::max(0, std::min(mappedStart, (int) out.size()));
-	if (newSelEnd) *newSelEnd = std::max(0, std::min(mappedEnd, (int) out.size()));
+	if (newSelStart)
+		*newSelStart = std::max(0, std::min(mappedStart, (int) out.size()));
+	if (newSelEnd)
+		*newSelEnd = std::max(0, std::min(mappedEnd, (int) out.size()));
 	return out;
 }
 
@@ -916,9 +1088,7 @@ struct BracketPos {
 };
 
 
-static std::vector<BracketPos> collectBrackets(const std::string& text) {
-	LineCache cache;
-	cache.build(text);
+static std::vector<BracketPos> collectBrackets(const LineCache& cache) {
 	std::vector<BracketPos> out;
 	for (int li = 0; li < cache.lineCount(); li++) {
 		for (const Token& tok : cache.lineTokens(li)) {
@@ -936,20 +1106,27 @@ static std::vector<BracketPos> collectBrackets(const std::string& text) {
 }
 
 
-int findMatchingBracket(const std::string& text, int pos) {
+int findMatchingBracket(const LineCache& cache, int pos) {
+	const std::string& text = cache.source();
 	if (pos < 0 || pos >= (int) text.size())
 		return -1;
 	char target = text[pos];
 	auto openFor = [](char c) -> char {
-		if (c == ')') return '(';
-		if (c == '}') return '{';
-		if (c == ']') return '[';
+		if (c == ')')
+			return '(';
+		if (c == '}')
+			return '{';
+		if (c == ']')
+			return '[';
 		return 0;
 	};
 	auto closeFor = [](char c) -> char {
-		if (c == '(') return ')';
-		if (c == '{') return '}';
-		if (c == '[') return ']';
+		if (c == '(')
+			return ')';
+		if (c == '{')
+			return '}';
+		if (c == '[')
+			return ']';
 		return 0;
 	};
 	char match = closeFor(target);
@@ -957,7 +1134,7 @@ int findMatchingBracket(const std::string& text, int pos) {
 	char wanted = forward ? match : openFor(target);
 	if (wanted == 0)
 		return -1;
-	std::vector<BracketPos> brackets = collectBrackets(text);
+	std::vector<BracketPos> brackets = collectBrackets(cache);
 	int index = -1;
 	for (int i = 0; i < (int) brackets.size(); i++) {
 		if (brackets[i].pos == pos) {
@@ -994,6 +1171,13 @@ int findMatchingBracket(const std::string& text, int pos) {
 }
 
 
+int findMatchingBracket(const std::string& text, int pos) {
+	LineCache cache;
+	cache.build(text);
+	return findMatchingBracket(cache, pos);
+}
+
+
 std::string wordAt(const std::string& text, int pos, int* startOut, int* endOut) {
 	pos = std::max(0, std::min(pos, (int) text.size()));
 	int start = pos;
@@ -1003,12 +1187,16 @@ std::string wordAt(const std::string& text, int pos, int* startOut, int* endOut)
 	while (end < (int) text.size() && isWordChar((unsigned char) text[end]))
 		end++;
 	if (start == end) {
-		if (startOut) *startOut = start;
-		if (endOut) *endOut = end;
+		if (startOut)
+			*startOut = start;
+		if (endOut)
+			*endOut = end;
 		return "";
 	}
-	if (startOut) *startOut = start;
-	if (endOut) *endOut = end;
+	if (startOut)
+		*startOut = start;
+	if (endOut)
+		*endOut = end;
 	return text.substr(start, end - start);
 }
 
@@ -1035,6 +1223,118 @@ CompletionContext completionContext(const std::string& text, int cursor) {
 			qStart--;
 		ctx.qualifier = text.substr(qStart, qEnd - qStart);
 	}
+	return ctx;
+}
+
+
+SignatureContext signatureContext(const std::string& text, int cursor) {
+	SignatureContext ctx;
+	cursor = std::max(0, std::min(cursor, (int) text.size()));
+	int parenDepth = 0, bracketDepth = 0, braceDepth = 0;
+	int open = -1;
+	int limit = std::max(0, cursor - 4000);
+	for (int i = cursor - 1; i >= limit; i--) {
+		char c = text[i];
+		if (c == ')' ) {
+			parenDepth++;
+		}
+		else if (c == ']') {
+			bracketDepth++;
+		}
+		else if (c == '}') {
+			braceDepth++;
+		}
+		else if (c == '(') {
+			if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
+				open = i;
+				break;
+			}
+			if (parenDepth > 0)
+				parenDepth--;
+			else
+				break;
+		}
+		else if (c == '[') {
+			if (bracketDepth > 0)
+				bracketDepth--;
+			else
+				break;
+		}
+		else if (c == '{') {
+			if (braceDepth > 0)
+				braceDepth--;
+			else
+				break;
+		}
+		else if (c == ';' && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
+			break;
+		}
+	}
+	if (open < 0)
+		return ctx;
+	int nameEnd = open;
+	while (nameEnd > 0 && std::isspace((unsigned char) text[nameEnd - 1]))
+		nameEnd--;
+	int nameStart = nameEnd;
+	while (nameStart > 0 && isWordChar((unsigned char) text[nameStart - 1]))
+		nameStart--;
+	if (nameStart == nameEnd)
+		return ctx;
+	ctx.name = text.substr(nameStart, nameEnd - nameStart);
+	if (ctx.name.empty() || std::isdigit((unsigned char) ctx.name[0]))
+		return ctx;
+	// Count top-level commas between the opening parenthesis and the cursor.
+	int depthParen = 0, depthBracket = 0, depthBrace = 0;
+	int commas = 0;
+	char quote = 0;
+	for (int i = open + 1; i < cursor; i++) {
+		char c = text[i];
+		if (quote) {
+			if (c == '\\' && i + 1 < cursor) {
+				i++;
+				continue;
+			}
+			if (c == quote)
+				quote = 0;
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			quote = c;
+			continue;
+		}
+		if (c == '/' && i + 1 < cursor && text[i + 1] == '/') {
+			while (i < cursor && text[i] != '\n')
+				i++;
+			continue;
+		}
+		if (c == '(') {
+			depthParen++;
+		}
+		else if (c == ')') {
+			if (depthParen > 0)
+				depthParen--;
+		}
+		else if (c == '[') {
+			depthBracket++;
+		}
+		else if (c == ']') {
+			if (depthBracket > 0)
+				depthBracket--;
+		}
+		else if (c == '{') {
+			depthBrace++;
+		}
+		else if (c == '}') {
+			if (depthBrace > 0)
+				depthBrace--;
+		}
+		else if (c == ',' && depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+			commas++;
+		}
+	}
+	ctx.valid = true;
+	ctx.argIndex = commas;
+	ctx.openParenPos = open;
 	return ctx;
 }
 
@@ -1207,6 +1507,88 @@ std::vector<SymbolInfo> collectSymbols(const std::string& text) {
 		}
 	}
 	return symbols;
+}
+
+
+static bool isValidIdentifier(const std::string& name) {
+	if (name.empty())
+		return false;
+	if (!isIdentifierStart((unsigned char) name[0]))
+		return false;
+	for (size_t i = 1; i < name.size(); i++) {
+		if (!isIdentifierChar((unsigned char) name[i]))
+			return false;
+	}
+	return true;
+}
+
+
+std::string renameIdentifierText(const std::string& text, const std::string& oldName, const std::string& newName, int* countOut) {
+	if (countOut)
+		*countOut = 0;
+	if (!isValidIdentifier(oldName) || !isValidIdentifier(newName) || oldName == newName)
+		return text;
+	LineCache cache;
+	cache.build(text);
+	std::vector<std::pair<int, int>> ranges;
+	for (int li = 0; li < cache.lineCount(); li++) {
+		const std::string& line = cache.line(li);
+		for (const Token& tok : cache.lineTokens(li)) {
+			if (tok.kind != TokenKind::Identifier)
+				continue;
+			int len = tok.end - tok.start;
+			if (len != (int) oldName.size())
+				continue;
+			if (line.compare(tok.start, len, oldName) != 0)
+				continue;
+			ranges.push_back({cache.lineStart(li) + tok.start, cache.lineStart(li) + tok.end});
+		}
+	}
+	if (ranges.empty())
+		return text;
+	std::string out;
+	size_t last = 0;
+	for (const auto& r : ranges) {
+		out.append(text, last, (size_t) r.first - last);
+		out += newName;
+		last = (size_t) r.second;
+	}
+	out.append(text, last, std::string::npos);
+	if (countOut)
+		*countOut = (int) ranges.size();
+	return out;
+}
+
+
+std::string inferVariableType(const std::string& text, const std::string& name) {
+	if (name.empty())
+		return "";
+	LineCache cache;
+	cache.build(text);
+	for (int li = 0; li < cache.lineCount(); li++) {
+		const std::string& line = cache.line(li);
+		const std::vector<Token>& toks = cache.lineTokens(li);
+		for (int j = 0; j < (int) toks.size(); j++) {
+			const Token& tok = toks[j];
+			if (tok.kind != TokenKind::Identifier)
+				continue;
+			if (line.compare(tok.start, tok.end - tok.start, name) != 0)
+				continue;
+			int prev = j - 1;
+			skipWhitespace(line, toks, &prev, -1);
+			if (prev < 0)
+				continue;
+			std::string prevText = line.substr(toks[prev].start, toks[prev].end - toks[prev].start);
+			if (prevText == "@" || prevText == "&") {
+				prev--;
+				skipWhitespace(line, toks, &prev, -1);
+			}
+			std::string typeWord;
+			if (isTypeToken(line, toks, prev, &typeWord))
+				return typeWord;
+		}
+	}
+	return "";
 }
 
 

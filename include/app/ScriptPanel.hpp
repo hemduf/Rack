@@ -1,6 +1,7 @@
 #pragma once
 #include <app/common.hpp>
 #include <app/CodeEditorModel.hpp>
+#include <app/ScriptRuntime.hpp>
 #include <jansson.h>
 #include <widget/OpaqueWidget.hpp>
 #include <string>
@@ -37,6 +38,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	/** Switch to the Editor tab editing a script-authored panel/presentation source in place. */
 	void openPanelSource(bool presentation, int64_t subpatchId);
 	bool confirmDiscardChanges();
+	bool confirmQuit();
 	void saveDraft();
 	void loadDraft();
 	void clearDraft();
@@ -51,7 +53,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	bool anyDirtyBuffers();
 	void reloadActiveEditor();
 	void debugStartOrContinue();
-	void debugResume(int mode);
+	void debugResume(doc::DebugResumeMode mode);
 	void debugStop();
 	void checkEditor();
 	void openFind(bool replaceMode);
@@ -65,6 +67,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void createNewEditor();
 	std::vector<editor::CompletionItem> completionItemsFor(const editor::CompletionContext& ctx);
 	std::string hoverDocFor(const std::string& word);
+	std::string signatureHelpFor(const std::string& name, int argIndex);
 	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");
@@ -87,6 +90,7 @@ PRIVATE void scriptPanelOpenScript(const std::string& name);
 /** Opens the script editor on a script-authored panel/presentation source. */
 PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);
 /** Returns a new JSON reference with the active editor buffer, tabs and diagnostics, or NULL. */
+PRIVATE bool scriptPanelConfirmQuit();
 PRIVATE json_t* scriptPanelEditorStateJson();
 /** Returns the active buffer source and logical filename. */
 PRIVATE bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* panel);

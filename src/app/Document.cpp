@@ -267,6 +267,19 @@ json_t* Document::apiManifest() {
 
 static bool savePatchNow(const std::string& target, std::string* error);
 
+static bool flushPendingSaves(std::vector<std::string>& pendingSaves, bool* savedOut, std::string* error) {
+	bool saved = false;
+	for (const std::string& target : pendingSaves) {
+		if (!savePatchNow(target, error))
+			return false;
+		saved = true;
+	}
+	pendingSaves.clear();
+	if (savedOut)
+		*savedOut = saved;
+	return true;
+}
+
 
 bool Document::checkScript(const std::string& source, const std::string& filename, const std::string& mode,
                            std::string* diagnostics, std::string* error) {
@@ -311,8 +324,19 @@ bool Document::debugStart(const std::string& source, const std::string& filename
 			*pausedOut = true;
 		return true;
 	}
-	internal->pendingSaves.clear();
+	bool savedDeferred = false;
+	if (!flushPendingSaves(internal->pendingSaves, &savedDeferred, &dbgErr)) {
+		APP->history->abortTransaction();
+		internal->debugTransactionActive = false;
+		if (error)
+			*error = dbgErr;
+		if (pausedOut)
+			*pausedOut = false;
+		return false;
+	}
 	APP->history->commitTransaction();
+	if (savedDeferred)
+		APP->history->setSaved();
 	internal->debugTransactionActive = false;
 	if (pausedOut)
 		*pausedOut = false;
@@ -320,7 +344,7 @@ bool Document::debugStart(const std::string& source, const std::string& filename
 }
 
 
-bool Document::debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
+bool Document::debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
 	if (!internal->debugTransactionActive) {
 		if (error)
 			*error = "No active debug session";
@@ -352,9 +376,23 @@ bool Document::debugResume(int mode, std::string* output, std::string* error, bo
 			*finishedOut = false;
 		return true;
 	}
-	internal->pendingSaves.clear();
-	if (APP && APP->history)
+	bool savedDeferred = false;
+	if (APP && !flushPendingSaves(internal->pendingSaves, &savedDeferred, &dbgErr)) {
+		APP->history->abortTransaction();
+		internal->debugTransactionActive = false;
+		if (error)
+			*error = dbgErr;
+		if (pausedOut)
+			*pausedOut = false;
+		if (finishedOut)
+			*finishedOut = true;
+		return false;
+	}
+	if (APP && APP->history) {
 		APP->history->commitTransaction();
+		if (savedDeferred)
+			APP->history->setSaved();
+	}
 	internal->debugTransactionActive = false;
 	if (pausedOut)
 		*pausedOut = false;

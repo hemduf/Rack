@@ -757,5 +757,6 @@
 	"Script.debugPaused": "Debug: paused at line %d",
 	"Script.debugFinished": "Debug session finished",
 	"Script.debugStopped": "Debug session stopped",
-	"Script.debugUnavailable": "Debugging is only available for script files"
+	"Script.debugUnavailable": "Debugging is only available for script files",
+	"Script.confirmQuit": "%d script tab(s) have unsaved changes. Quit anyway? Your draft will be restored next launch."
 }

@@ -48,6 +48,9 @@ public:
 	bool undo(TextChange* out);
 	/** Pops the top redo entry, pushes it on the undo stack, and returns it. */
 	bool redo(TextChange* out);
+	/** Applies the top undo/redo change, moving it between stacks only if it applies cleanly. */
+	bool applyUndo(std::string& text, int& cursor, int& selection);
+	bool applyRedo(std::string& text, int& cursor, int& selection);
 	void clear();
 	size_t undoCount() const { return undoStack.size(); }
 	size_t redoCount() const { return redoStack.size(); }
@@ -128,6 +131,8 @@ struct Token {
 class LineCache {
 public:
 	void build(const std::string& source);
+	/** Incrementally updates lines/tokens from the previous source when possible. */
+	void update(const std::string& source);
 	const std::string& source() const { return src; }
 	int lineCount() const { return (int) lines.size(); }
 	const std::string& line(int index) const { return lines[index]; }
@@ -136,6 +141,8 @@ public:
 	int lineEnd(int index) const { return starts[index] + (int) lines[index].size(); }
 	/** Returns 0-based line for a byte offset. */
 	int lineAt(int bytePos) const;
+	/** Maximum display columns over all lines (cached, updated with the cache). */
+	int maxColumns() const { return maxColumnsValue; }
 
 	static const std::set<std::string>& keywords();
 	static const std::set<std::string>& types();
@@ -145,6 +152,9 @@ private:
 	std::vector<std::string> lines;
 	std::vector<int> starts;
 	std::vector<std::vector<Token>> tokens;
+	std::vector<bool> blockAtStart;
+	std::vector<bool> blockAtEnd;
+	int maxColumnsValue = 0;
 };
 
 
@@ -199,8 +209,11 @@ std::string toggleLineCommentText(const std::string& text, int selStart, int sel
 std::string formatScriptText(const std::string& text, int tabSize = 2);
 /** Returns matching bracket byte offset for a bracket at `pos`, or -1. */
 int findMatchingBracket(const std::string& text, int pos);
+int findMatchingBracket(const LineCache& cache, int pos);
 /** Returns identifier under/adjacent to `pos`; start/end receive byte offsets. */
 std::string wordAt(const std::string& text, int pos, int* startOut = NULL, int* endOut = NULL);
+/** Renames identifier tokens only (not comments/strings). Returns the new text. */
+std::string renameIdentifierText(const std::string& text, const std::string& oldName, const std::string& newName, int* countOut = NULL);
 
 
 ////////////////////
@@ -217,6 +230,16 @@ struct CompletionContext {
 };
 
 CompletionContext completionContext(const std::string& text, int cursor);
+
+struct SignatureContext {
+	bool valid = false;
+	std::string name;
+	int argIndex = 0;
+	int openParenPos = -1;
+};
+
+/** Finds the function call and active argument index around the cursor. */
+SignatureContext signatureContext(const std::string& text, int cursor);
 
 enum class CompletionKind {
 	Keyword,
@@ -249,6 +272,8 @@ struct SymbolInfo {
 };
 
 std::vector<SymbolInfo> collectSymbols(const std::string& text);
+/** Best-effort local type inference for `name` in a declaration like `Type@ name`. */
+std::string inferVariableType(const std::string& text, const std::string& name);
 
 
 } // namespace editor

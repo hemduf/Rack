@@ -22,6 +22,14 @@ namespace doc {
 
 struct Document;
 
+/** Commands accepted by the interactive debugger when paused. */
+enum DebugResumeMode {
+	DEBUG_CONTINUE = 0,
+	DEBUG_STEP_INTO = 1,
+	DEBUG_STEP_OVER = 2,
+	DEBUG_STEP_OUT = 3,
+};
+
 /** Lightweight value handle for a module (shared by scripting and panel bindings). */
 struct ScriptModule {
 	int64_t id = -1;
@@ -60,8 +68,7 @@ struct ScriptRuntime {
 	bool debugStart(Document* document, const std::string& source, const std::string& filename,
 	                const std::set<int>& breakpoints, bool privileged, std::string* output,
 	                std::string* error, bool* pausedOut);
-	/** mode: 0 continue, 1 step into, 2 step over, 3 step out. */
-	bool debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
+	bool debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
 	void debugStop();
 	bool debugActive() const;
 	int debugLine() const;

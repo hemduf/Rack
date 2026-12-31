@@ -1366,7 +1366,13 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		std::string scriptName = jsonStr(args, "name", "");
 		if (scriptName.empty())
 			return toolError("name is required");
-		scriptPanelOpenScript(scriptName);
+		std::string normalized = scriptrepo::normalizeName(scriptName);
+		bool exists = !normalized.empty() &&
+		              (scriptrepo::exists(normalized, false) || scriptrepo::exists(normalized, true) ||
+		               (doc && doc->findAttachedScript(normalized)));
+		if (!exists)
+			return toolError("Script not found: " + scriptName);
+		scriptPanelOpenScript(normalized);
 		json_t* state = scriptPanelEditorStateJson();
 		if (!state)
 			return toolError("Script panel editor unavailable");
@@ -1390,10 +1396,17 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 				return toolError("Provide source, or start, length and text");
 			int64_t start = json_integer_value(startJ);
 			int64_t length = json_integer_value(lengthJ);
-			if (start < 0 || length < 0 || start > (int64_t) source.size() || start + length > (int64_t) source.size())
+			int64_t sourceSize = (int64_t) source.size();
+			if (start < 0 || length < 0 || start > sourceSize || length > sourceSize - start)
 				return toolError("Edit range is out of bounds");
+			int64_t end = start + length;
+			auto isContinuation = [&](int64_t offset) {
+				return offset > 0 && offset < sourceSize && ((unsigned char) source[(size_t) offset] & 0xC0) == 0x80;
+			};
+			if (isContinuation(start) || isContinuation(end))
+				return toolError("Edit range splits a UTF-8 character");
 			newText = source.substr(0, (size_t) start) + std::string(json_string_value(textJ), json_string_length(textJ)) +
-			          source.substr((size_t) (start + length));
+			          source.substr((size_t) end);
 		}
 		if (!scriptPanelEditorApplyText(newText))
 			return toolError("Could not apply edit");

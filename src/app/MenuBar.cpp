@@ -192,7 +192,8 @@ struct FileButton : MenuButton {
 		menu->addChild(new ui::MenuSeparator);
 
 		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.quit"), widget::getKeyCommandName(GLFW_KEY_Q, RACK_MOD_CTRL), []() {
-			APP->window->close();
+			if (scriptPanelConfirmQuit())
+				APP->window->close();
 		}), "log-out"));
 	}
 };

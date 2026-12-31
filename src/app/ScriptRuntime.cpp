@@ -34,6 +34,9 @@ namespace app {
 namespace doc {
 
 
+static void adjustWrappedDiagnostics(std::string& text);
+
+
 ////////////////////
 // JSON helpers
 ////////////////////
@@ -180,9 +183,21 @@ struct DebugState {
 	bool timedOut = false;
 	int currentLine = 0;
 	int skipBreakLine = 0;
+	int skipStepLine = 0;
 	std::string output;
 	std::string error;
 };
+
+
+static void debugReleaseContext(DebugState& dbg) {
+	if (dbg.ctx) {
+		dbg.ctx->Release();
+		dbg.ctx = NULL;
+	}
+	dbg.active = false;
+	dbg.paused = false;
+}
+
 
 struct RuntimeState {
 	asIScriptEngine* engine = NULL;
@@ -3457,6 +3472,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 			std::string src = wrapSource(source);
 			mod = buildModule(moduleName, filename, src, &buildErr);
 			if (!mod) {
+				adjustWrappedDiagnostics(buildErr);
 				if (error)
 					*error = buildErr;
 				return false;
@@ -3469,6 +3485,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 				std::string src = wrapSource(source);
 				mod = buildModule(moduleName, filename, src, &buildErr);
 				if (!mod) {
+					adjustWrappedDiagnostics(buildErr);
 					if (error)
 						*error = buildErr;
 					return false;
@@ -3523,6 +3540,7 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 			std::string buildErr;
 			mod = buildModule(moduleName, filename, src, &buildErr);
 			if (!mod) {
+				adjustWrappedDiagnostics(buildErr);
 				if (error)
 					*error = buildErr;
 				return false;
@@ -4071,11 +4089,7 @@ ScriptRuntime::ScriptRuntime() {
 ScriptRuntime::~ScriptRuntime() {
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	if (internal->debug.ctx) {
-		internal->debug.ctx->Release();
-		internal->debug.ctx = NULL;
-	}
-	internal->debug.active = false;
+	debugReleaseContext(internal->debug);
 	if (gApiManifestJ) {
 		json_decref(gApiManifestJ);
 		gApiManifestJ = NULL;
@@ -4138,11 +4152,7 @@ bool ScriptRuntime::ready() const {
 void ScriptRuntime::reset() {
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
-	if (internal->debug.ctx) {
-		internal->debug.ctx->Release();
-		internal->debug.ctx = NULL;
-	}
-	internal->debug.active = false;
+	debugReleaseContext(internal->debug);
 	if (gRt->apiManifestJ) {
 		json_decref(gRt->apiManifestJ);
 		gRt->apiManifestJ = NULL;
@@ -4176,6 +4186,72 @@ json_t* ScriptRuntime::apiManifest() {
 	json_t* out = gApiManifestJ ? json_incref(gApiManifestJ) : NULL;
 	gRt = previous;
 	return out;
+}
+
+
+/** Builds a script module using the same declaration/wrapper heuristic as run(). */
+/** Adjusts first-line columns shifted by wrapSource()'s `void main() { ` prefix. */
+static void adjustWrappedDiagnostics(std::string& text) {
+	static const int kPrefixLen = 14;
+	size_t start = 0;
+	while (start < text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(start, end - start);
+		size_t pos = line.find(":1:");
+		if (pos != std::string::npos) {
+			size_t numStart = pos + 3;
+			size_t numEnd = numStart;
+			while (numEnd < line.size() && std::isdigit((unsigned char) line[numEnd]))
+				numEnd++;
+			if (numEnd > numStart && numEnd < line.size() && line[numEnd] == ':') {
+				long col = std::strtol(line.substr(numStart, numEnd - numStart).c_str(), NULL, 10);
+				long adjusted = std::max(1L, col - kPrefixLen);
+				line = line.substr(0, numStart) + std::to_string(adjusted) + line.substr(numEnd);
+				text = text.substr(0, start) + line + text.substr(end);
+				end = start + line.size();
+			}
+		}
+		if (end == text.size())
+			break;
+		start = end + 1;
+	}
+}
+
+
+static asIScriptModule* buildScriptModule(const std::string& moduleName, const std::string& filename,
+                                          const std::string& source, std::string* error,
+                                          bool* wrappedOut = NULL) {
+	bool wrap = !looksLikeDeclarations(source);
+	if (wrap) {
+		asIScriptModule* mod = buildModule(moduleName, filename, wrapSource(source), error);
+		if (!mod && error)
+			adjustWrappedDiagnostics(*error);
+		if (wrappedOut)
+			*wrappedOut = true;
+		return mod;
+	}
+	std::string buildErr;
+	asIScriptModule* mod = buildModule(moduleName, filename, source, &buildErr);
+	if (mod) {
+		if (wrappedOut)
+			*wrappedOut = false;
+		return mod;
+	}
+	std::string wrappedErr;
+	mod = buildModule(moduleName, filename, wrapSource(source), &wrappedErr);
+	if (wrappedOut)
+		*wrappedOut = true;
+	if (mod) {
+		if (error)
+			error->clear();
+		return mod;
+	}
+	adjustWrappedDiagnostics(wrappedErr);
+	if (error)
+		*error = wrappedErr;
+	return NULL;
 }
 
 
@@ -4223,23 +4299,8 @@ bool ScriptRuntime::check(const std::string& source, const std::string& filename
 		}
 	}
 	else {
-		bool wrap = !looksLikeDeclarations(source);
 		std::string buildErr;
-		asIScriptModule* mod = NULL;
-		if (wrap) {
-			mod = buildModule(moduleName, checkFilename, wrapSource(source), &buildErr);
-		}
-		else {
-			mod = buildModule(moduleName, checkFilename, source, &buildErr);
-			if (!mod) {
-				std::string wrappedErr;
-				mod = buildModule(moduleName, checkFilename, wrapSource(source), &wrappedErr);
-				if (mod)
-					buildErr.clear();
-				else
-					buildErr = wrappedErr;
-			}
-		}
+		asIScriptModule* mod = buildScriptModule(moduleName, checkFilename, source, &buildErr);
 		if (mod) {
 			ok = true;
 			msgs = gMessages;
@@ -4274,11 +4335,14 @@ static void debugLineCallback(asIScriptContext* ctx, void* param) {
 	dbg->currentLine = line;
 	bool hit = false;
 	bool skipped = (dbg->skipBreakLine != 0 && line == dbg->skipBreakLine);
-	if (dbg->skipBreakLine != 0)
+	if (dbg->skipBreakLine != 0 && line != dbg->skipBreakLine)
 		dbg->skipBreakLine = 0;
 	if (dbg->breakpoints.count(line) > 0 && !skipped)
 		hit = true;
-	if (dbg->stepMode) {
+	bool skipStep = (dbg->skipStepLine != 0 && line == dbg->skipStepLine);
+	if (dbg->skipStepLine != 0)
+		dbg->skipStepLine = 0;
+	if (dbg->stepMode && !skipStep) {
 		int depth = (int) ctx->GetCallstackSize();
 		if (dbg->stepAny || depth <= dbg->stepDepth)
 			hit = true;
@@ -4292,16 +4356,11 @@ static void debugLineCallback(asIScriptContext* ctx, void* param) {
 
 
 static void debugCleanup(DebugState& dbg) {
-	if (dbg.ctx) {
-		dbg.ctx->Release();
-		dbg.ctx = NULL;
-	}
 	if (dbg.active && !dbg.moduleName.empty() && gRt && gRt->engine) {
 		if (asIScriptModule* mod = gRt->engine->GetModule(dbg.moduleName.c_str()))
 			mod->Discard();
 	}
-	dbg.active = false;
-	dbg.paused = false;
+	debugReleaseContext(dbg);
 	dbg.stepMode = false;
 	dbg.moduleName.clear();
 }
@@ -4407,23 +4466,8 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 
 	static int debugCounter = 0;
 	dbg.moduleName = "debug_" + std::to_string(++debugCounter);
-	bool wrap = !looksLikeDeclarations(source);
 	std::string buildErr;
-	asIScriptModule* mod = NULL;
-	if (wrap) {
-		mod = buildModule(dbg.moduleName, dbg.filename, wrapSource(source), &buildErr);
-	}
-	else {
-		mod = buildModule(dbg.moduleName, dbg.filename, source, &buildErr);
-		if (!mod) {
-			std::string wrappedErr;
-			mod = buildModule(dbg.moduleName, dbg.filename, wrapSource(source), &wrappedErr);
-			if (mod)
-				buildErr.clear();
-			else
-				buildErr = wrappedErr;
-		}
-	}
+	asIScriptModule* mod = buildScriptModule(dbg.moduleName, dbg.filename, source, &buildErr);
 	if (!mod) {
 		dbg.error = buildErr.empty() ? "Script compilation failed" : buildErr;
 		debugCleanup(dbg);
@@ -4439,8 +4483,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		entry = "main";
 	else if (mod->GetFunctionByName("onLoad"))
 		entry = "onLoad";
-	else if (mod->GetFunctionByName("onTick"))
-		entry = "onTick";
 	if (entry.empty()) {
 		dbg.error = "No main() or onLoad() function in script.";
 		debugCleanup(dbg);
@@ -4490,7 +4532,7 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 }
 
 
-bool ScriptRuntime::debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
+bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut) {
 	if (pausedOut)
 		*pausedOut = false;
 	if (finishedOut)
@@ -4511,26 +4553,31 @@ bool ScriptRuntime::debugResume(int mode, std::string* output, std::string* erro
 	st.logBytes = 0;
 	st.logTruncated = false;
 	st.timedOut = false;
-	if (mode == 0) {
+	dbg.skipStepLine = 0;
+	if (mode == DEBUG_CONTINUE) {
 		dbg.stepMode = false;
 		dbg.skipBreakLine = dbg.currentLine;
 	}
-	else if (mode == 1) {
+	else if (mode == DEBUG_STEP_INTO) {
 		dbg.stepMode = true;
 		dbg.stepAny = true;
+		dbg.stepDepth = 0;
 		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
 	}
-	else if (mode == 2) {
+	else if (mode == DEBUG_STEP_OVER) {
 		dbg.stepMode = true;
 		dbg.stepAny = false;
 		dbg.stepDepth = (int) dbg.ctx->GetCallstackSize();
 		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
 	}
-	else if (mode == 3) {
+	else if (mode == DEBUG_STEP_OUT) {
 		dbg.stepMode = true;
 		dbg.stepAny = false;
 		dbg.stepDepth = std::max(0, (int) dbg.ctx->GetCallstackSize() - 1);
 		dbg.skipBreakLine = 0;
+		dbg.skipStepLine = dbg.currentLine;
 	}
 	dbg.paused = false;
 	dbg.timedOut = false;

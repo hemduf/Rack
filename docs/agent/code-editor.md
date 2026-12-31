@@ -20,8 +20,9 @@ scripts and inline panel/presentation scripts.
   `Cmd/Ctrl+P` opens the command palette (commands, script library, `:line` and
   `@symbol` jumps, snippets).
 - `F12` or `Cmd/Ctrl+Click` goes to the definition of a local symbol;
-  `Cmd/Ctrl+Space` opens completion from keywords, locals, API globals and members
-  after `.`; hovering an identifier shows its API documentation.
+  `Cmd/Ctrl+Space` opens completion from keywords, locals, snippets, API globals
+  and members after `.` (with documentation/details); hovering an identifier shows
+  its API documentation and typing a call shows signature help.
 - `Cmd/Ctrl++` / `Cmd/Ctrl+-` / `Cmd/Ctrl+0` adjust the editor font size (persisted in
   `script-editor-prefs.json`).
 
@@ -36,9 +37,11 @@ clickable Problems strip and can be clicked in the Console to jump to the source
 - Click the gutter (or press `F9`) to toggle a breakpoint.
 - `F5` starts debugging or continues to the next breakpoint; `Shift+F5` stops.
 - `F10` steps over, `F11` steps into, `Shift+F11` steps out.
-- While paused, the current line is highlighted, and the Console shows output, the
-  call stack and current-frame local variables. Debug execution runs inside a
-  document transaction that is committed on completion or rolled back on stop/error.
+- While paused, the current line is highlighted, the Editor debug strip shows up to
+  four lines of call stack/current-frame local variables, and the Console receives
+  cumulative output plus the full stack and variable list. Debug execution runs
+  inside a document transaction that is committed on completion (flushing deferred
+  `savePatch()` requests) or rolled back on stop/error.
 
 ## MCP
 

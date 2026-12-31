@@ -1,5 +1,6 @@
 #pragma once
 #include <app/common.hpp>
+#include <app/ScriptRuntime.hpp>
 #include <set>
 #include <jansson.h>
 #include <string>
@@ -16,7 +17,6 @@ class AudioAnalysis;
 namespace doc {
 
 
-struct ScriptRuntime;
 class McpServer;
 
 
@@ -77,7 +77,7 @@ struct Document {
 	// Interactive debugger (script mode)
 	bool debugStart(const std::string& source, const std::string& filename, const std::set<int>& breakpoints,
 	                bool privileged, std::string* output, std::string* error, bool* pausedOut);
-	bool debugResume(int mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
+	bool debugResume(DebugResumeMode mode, std::string* output, std::string* error, bool* pausedOut, bool* finishedOut);
 	void debugStop();
 	bool debugActive();
 	int debugLine();

@@ -109,6 +109,38 @@ static void testForwardDeleteCoalesces() {
 }
 
 
+static void testCoalesceDoesNotMixTypingAndDeleting() {
+	// Typing followed by forward Delete must not merge into the typing run.
+	UndoHistory typingDelete;
+	typingDelete.record(makeChange(0, "", "a", 0, 0, 1, 1, 0.0));
+	typingDelete.record(makeChange(1, "b", "", 1, 1, 1, 1, 0.1));
+	CHECK(typingDelete.undoCount() == 2);
+	TextChange change;
+	CHECK(typingDelete.undo(&change));
+	std::string text = "a";
+	int cursor = 1, selection = 1;
+	CHECK(UndoHistory::apply(text, cursor, selection, change, false));
+	CHECK(text == "ab");
+
+	// Backspace followed by typing must not merge into the deletion run.
+	UndoHistory deleteTyping;
+	deleteTyping.record(makeChange(0, "a", "", 1, 1, 0, 0, 0.0));
+	deleteTyping.record(makeChange(0, "", "b", 0, 0, 1, 1, 0.1));
+	CHECK(deleteTyping.undoCount() == 2);
+	TextChange c2;
+	CHECK(deleteTyping.undo(&c2));
+	text = "b";
+	cursor = 1;
+	selection = 1;
+	CHECK(UndoHistory::apply(text, cursor, selection, c2, false));
+	CHECK(text == "");
+	CHECK(cursor == 0 && selection == 0);
+	CHECK(deleteTyping.undo(&c2));
+	CHECK(UndoHistory::apply(text, cursor, selection, c2, false));
+	CHECK(text == "a");
+}
+
+
 static void testRedoClearedByEdit() {
 	UndoHistory history;
 	history.record(makeChange(0, "", "a", 0, 0, 1, 1, 0.0));
@@ -296,15 +328,131 @@ static void testCompletionAndSymbols() {
 	std::vector<SymbolInfo> syms = collectSymbols(src);
 	bool hasFoo = false, hasOnTick = false, hasCount = false, hasM = false;
 	for (const SymbolInfo& sym : syms) {
-		if (sym.name == "Foo" && sym.kind == "type" && sym.line == 1) hasFoo = true;
-		if (sym.name == "onTick" && sym.kind == "function" && sym.line == 3) hasOnTick = true;
-		if (sym.name == "count" && sym.kind == "variable" && sym.line == 4) hasCount = true;
-		if (sym.name == "m" && sym.kind == "variable" && sym.line == 5) hasM = true;
+		if (sym.name == "Foo" && sym.kind == "type" && sym.line == 1)
+			hasFoo = true;
+		if (sym.name == "onTick" && sym.kind == "function" && sym.line == 3)
+			hasOnTick = true;
+		if (sym.name == "count" && sym.kind == "variable" && sym.line == 4)
+			hasCount = true;
+		if (sym.name == "m" && sym.kind == "variable" && sym.line == 5)
+			hasM = true;
 	}
 	CHECK(hasFoo);
 	CHECK(hasOnTick);
 	CHECK(hasCount);
 	CHECK(hasM);
+	CHECK(inferVariableType(src, "m") == "Module");
+	CHECK(inferVariableType("Foo@ item = null;", "item") == "Foo");
+	CHECK(inferVariableType("int total = 0;", "total") == "int");
+}
+
+
+static bool sameCache(const LineCache& a, const LineCache& b) {
+	if (a.lineCount() != b.lineCount() || a.source() != b.source() || a.maxColumns() != b.maxColumns())
+		return false;
+	for (int i = 0; i < a.lineCount(); i++) {
+		if (a.line(i) != b.line(i) || a.lineStart(i) != b.lineStart(i))
+			return false;
+		const std::vector<Token>& ta = a.lineTokens(i);
+		const std::vector<Token>& tb = b.lineTokens(i);
+		if (ta.size() != tb.size())
+			return false;
+		for (size_t j = 0; j < ta.size(); j++) {
+			if (ta[j].start != tb[j].start || ta[j].end != tb[j].end || ta[j].kind != tb[j].kind)
+				return false;
+		}
+	}
+	return true;
+}
+
+
+static void checkIncremental(const std::string& source, LineCache& incremental, const char* label) {
+	incremental.update(source);
+	LineCache fresh;
+	fresh.build(source);
+	if (!sameCache(incremental, fresh)) {
+		std::fprintf(stderr, "incremental cache mismatch after %s\n", label);
+		failures++;
+	}
+}
+
+
+static void testLineCacheIncremental() {
+	std::string source = "int a = 1;\n/* comment\nstill */ int b = 2;\n";
+	LineCache cache;
+	cache.build(source);
+	checkIncremental(source, cache, "initial");
+	source += "void f() {\n  int c = 3;\n}\n";
+	checkIncremental(source, cache, "append");
+	source.insert(source.find("int b"), "/* inline */ ");
+	checkIncremental(source, cache, "line insert");
+	source.insert(0, "// head\n");
+	checkIncremental(source, cache, "prefix insert");
+	source.erase(source.find("void f"), 7);
+	checkIncremental(source, cache, "mid erase");
+	source += "/* open\n";
+	checkIncremental(source, cache, "block comment open");
+	source += "close */\nint d;\n";
+	checkIncremental(source, cache, "block comment close");
+	source = source.substr(0, source.find("int a"));
+	checkIncremental(source, cache, "delete head");
+	source.clear();
+	checkIncremental(source, cache, "clear");
+	source = "x";
+	checkIncremental(source, cache, "recreate");
+}
+
+
+static void testSignatureAndRename() {
+	SignatureContext ctx = signatureContext("foo(1, bar(2, 3), ", 20);
+	CHECK(ctx.valid);
+	CHECK(ctx.name == "foo");
+	CHECK(ctx.argIndex == 2);
+	ctx = signatureContext("foo(", 4);
+	CHECK(ctx.valid && ctx.name == "foo" && ctx.argIndex == 0);
+	ctx = signatureContext("int x = 1;", 10);
+	CHECK(!ctx.valid);
+
+	int count = 0;
+	std::string src = "int count = 0; // count\nstring s = \"count\";\ncount++;\n";
+	std::string renamed = renameIdentifierText(src, "count", "total", &count);
+	CHECK(count == 2);
+	CHECK(renamed == "int total = 0; // count\nstring s = \"count\";\ntotal++;\n");
+	count = 0;
+	renameIdentifierText(src, "count", "1bad", &count);
+	CHECK(count == 0);
+}
+
+
+static void testRegexReplaceWholeWord() {
+	SearchOptions opts;
+	opts.regex = true;
+	opts.wholeWord = true;
+	opts.caseSensitive = true;
+	int count = 0;
+	std::string out = replaceAllMatches("foo foobar foo", "foo", "x", opts, &count);
+	CHECK(count == 2);
+	CHECK(out == "x foobar x");
+}
+
+
+static void testApplyUndoMismatchKeepsStack() {
+	UndoHistory history;
+	history.record(makeChange(0, "a", "b", 1, 1, 1, 1, 0.0));
+	std::string text = "zzz";
+	int cursor = 0, selection = 0;
+	CHECK(!history.applyUndo(text, cursor, selection));
+	CHECK(text == "zzz");
+	CHECK(history.canUndo());
+	CHECK(!history.canRedo());
+	history.clear();
+	history.record(makeChange(0, "a", "b", 1, 1, 1, 1, 0.0));
+	text = "zzz";
+	CHECK(!history.applyRedo(text, cursor, selection));
+	text = "b";
+	CHECK(history.applyUndo(text, cursor, selection));
+	CHECK(text == "a");
+	CHECK(history.canRedo());
 }
 
 
@@ -313,6 +461,7 @@ int main() {
 	testTypingBreaks();
 	testBackspaceCoalesces();
 	testForwardDeleteCoalesces();
+	testCoalesceDoesNotMixTypingAndDeleting();
 	testRedoClearedByEdit();
 	testApplyMismatch();
 	testParseDiagnostics();
@@ -323,6 +472,10 @@ int main() {
 	testFormatter();
 	testBracketsAndWord();
 	testCompletionAndSymbols();
+	testLineCacheIncremental();
+	testSignatureAndRename();
+	testRegexReplaceWholeWord();
+	testApplyUndoMismatchKeepsStack();
 	if (failures) {
 		std::fprintf(stderr, "%d test(s) failed\n", failures);
 		return 1;
