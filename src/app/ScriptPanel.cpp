@@ -614,6 +614,8 @@ struct CodeEditor : MonoTextField {
 	float lineH = 17.f;
 	int scrollLine = 0;
 	int scrollCol = 0;
+	/** Fractional wheel delta accumulator, in ScrollWidget's pixel units. */
+	float scrollAccum = 0.f;
 	std::function<void()> onRun;
 	std::function<void()> onSave;
 	std::function<void()> onCheck;
@@ -759,6 +761,7 @@ struct CodeEditor : MonoTextField {
 		cursor = selection = 0;
 		scrollLine = 0;
 		scrollCol = 0;
+		scrollAccum = 0.f;
 		cursorVisiblePending = true;
 		bracketCacheDirty = true;
 		signatureDirty = true;
@@ -1535,11 +1538,23 @@ struct CodeEditor : MonoTextField {
 			e.consume(this);
 	}
 
+	void scrollByDelta(float deltaY) {
+		if (deltaY == 0.f)
+			return;
+		// Follow ScrollWidget's wheel convention: the scroll offset moves by
+		// -scrollDelta (pixel units, already normalized by Window), and positive
+		// delta reveals earlier content.
+		scrollAccum += deltaY;
+		int lineDelta = (int) std::round(scrollAccum / std::max(1.f, lineH));
+		if (lineDelta != 0) {
+			scrollLine = std::max(0, scrollLine - lineDelta);
+			scrollAccum -= lineDelta * lineH;
+		}
+		cursorVisiblePending = false;
+	}
+
 	void onHoverScroll(const HoverScrollEvent& e) override {
-		int lines = (int) std::round(e.scrollDelta.y);
-		if (lines == 0)
-			lines = e.scrollDelta.y > 0 ? -1 : 1;
-		scrollLine = std::max(0, scrollLine - lines);
+		scrollByDelta((float) e.scrollDelta.y);
 		e.consume(this);
 	}
 
@@ -6042,8 +6057,22 @@ void ScriptPanel::onDragEnd(const DragEndEvent& e) {
 
 
 void ScriptPanel::onHoverScroll(const HoverScrollEvent& e) {
+	// Let child widgets (code editor, find fields, palette field...) receive the
+	// wheel first, matching normal OpaqueWidget dispatch in the rest of Rack.
+	OpaqueWidget::onHoverScroll(e);
+	if (e.isConsumed())
+		return;
+	if (internal->paletteVisible) {
+		e.consume(this);
+		return;
+	}
 	if (internal->tab == 0) {
 		internal->logScroll += (int) std::round(e.scrollDelta.y * 3.f);
+		e.consume(this);
+	}
+	else if (internal->tab == 1) {
+		if (internal->editor)
+			internal->editor->scrollByDelta((float) e.scrollDelta.y);
 		e.consume(this);
 	}
 	else if (internal->tab == 2) {
