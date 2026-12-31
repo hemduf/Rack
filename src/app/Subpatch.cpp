@@ -164,6 +164,9 @@ bool isSubpatchForceExpanded(Manager& m, int64_t subpatchId) {
 
 
 bool isModuleHiddenInRack(Manager& m, int64_t moduleId) {
+	int64_t focus = (m.focus != 0 && m.subpatches.count(m.focus)) ? m.focus : 0;
+	if (focus != 0 && moduleParent(m, moduleId) != focus)
+		return true;
 	int64_t cur = moduleParent(m, moduleId);
 	int guard = 0;
 	while (cur != 0 && guard++ < 1000) {

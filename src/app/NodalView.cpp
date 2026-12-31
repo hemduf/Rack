@@ -1992,27 +1992,38 @@ struct NodalView : widget::OpaqueWidget {
 			allModuleRects[mw->module->id] = math::Rect(snappedPos, size);
 		}
 
-		// Visibility: whole tree, descending into expanded subpatches and
-		// always expanding the ancestors/container of the focused subpatch.
+		// Visibility: Reaktor-like one-level navigation when focused inside a subpatch.
 		std::set<int64_t> visibleSubs;
-		std::function<void(int64_t)> collect = [&](int64_t parent) {
-			for (int64_t sid : subpatch::childSubpatches(sm, parent)) {
-				auto it = sm.subpatches.find(sid);
-				if (it == sm.subpatches.end())
-					continue;
+		if (focus != 0 && sm.subpatches.count(focus)) {
+			visibleSubs.insert(focus);
+			for (int64_t sid : subpatch::childSubpatches(sm, focus))
 				visibleSubs.insert(sid);
-				bool forceExpand = focus != 0 && (sid == focus || subpatch::isSubpatchInSubtree(sm, focus, sid));
-				if (!it->second.collapsed || forceExpand)
-					collect(sid);
-			}
 			for (ModuleWidget* mw : modules) {
 				if (!mw || !mw->module)
 					continue;
-				if (subpatch::moduleParent(sm, mw->module->id) == parent)
+				if (subpatch::moduleParent(sm, mw->module->id) == focus)
 					visibleModuleIds.insert(mw->module->id);
 			}
-		};
-		collect(0);
+		}
+		else {
+			std::function<void(int64_t)> collect = [&](int64_t parent) {
+				for (int64_t sid : subpatch::childSubpatches(sm, parent)) {
+					auto it = sm.subpatches.find(sid);
+					if (it == sm.subpatches.end())
+						continue;
+					visibleSubs.insert(sid);
+					if (!it->second.collapsed)
+						collect(sid);
+				}
+				for (ModuleWidget* mw : modules) {
+					if (!mw || !mw->module)
+						continue;
+					if (subpatch::moduleParent(sm, mw->module->id) == parent)
+						visibleModuleIds.insert(mw->module->id);
+				}
+			};
+			collect(0);
+		}
 
 		// Module nodes
 		for (ModuleWidget* mw : modules) {
@@ -2107,9 +2118,14 @@ struct NodalView : widget::OpaqueWidget {
 			NodalSubpatch sp;
 			sp.id = sid;
 			sp.info = info;
-			bool forceExpand = focus != 0 && (sid == focus || subpatch::isSubpatchInSubtree(sm, focus, sid));
-			sp.collapsed = info.collapsed && !forceExpand;
-			sp.dimmed = focus != 0 && sid != focus && info.parent != focus;
+			if (focus != 0) {
+				sp.collapsed = (sid != focus);
+				sp.dimmed = false;
+			}
+			else {
+				sp.collapsed = info.collapsed;
+				sp.dimmed = false;
+			}
 			sp.depth = (int) subpatch::pathToRoot(sm, sid).size();
 			auto inVps = subpatch::virtualPortsFor(sm, sid, true);
 			auto outVps = subpatch::virtualPortsFor(sm, sid, false);

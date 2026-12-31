@@ -272,8 +272,14 @@ struct SubpatchOverlay : widget::Widget {
 		int64_t focus = m.subpatches.count(m.focus) ? m.focus : 0;
 		std::vector<int64_t> ids;
 		for (auto& pair : m.subpatches) {
-			if (!hiddenByCollapsedAncestor(pair.first))
-				ids.push_back(pair.first);
+			if (focus != 0) {
+				if (pair.first != focus && pair.second.parent != focus)
+					continue;
+			}
+			else if (hiddenByCollapsedAncestor(pair.first)) {
+				continue;
+			}
+			ids.push_back(pair.first);
 		}
 		std::sort(ids.begin(), ids.end(), [&](int64_t a, int64_t b) {
 			return subpatch::pathToRoot(m, a).size() > subpatch::pathToRoot(m, b).size();
@@ -289,8 +295,8 @@ struct SubpatchOverlay : widget::Widget {
 			frame.info = it->second;
 			frame.depth = (int) subpatch::pathToRoot(m, id).size();
 			frame.moduleCount = (int) subpatch::subtreeModules(m, id).size();
-			frame.dimmed = focus != 0 && id != focus && frame.info.parent != focus;
-			bool collapsed = effectiveCollapsed(id);
+			frame.dimmed = false;
+			bool collapsed = (focus != 0) ? (id != focus) : effectiveCollapsed(id);
 			frame.proxy = collapsed;
 
 			auto inVps = subpatch::virtualPortsFor(m, id, true);
