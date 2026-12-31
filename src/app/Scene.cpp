@@ -11,6 +11,7 @@
 #include <app/NodalView.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
+#include <app/Theme.hpp>
 #include <ui/common.hpp>
 #include <context.hpp>
 #include <system.hpp>
@@ -78,7 +79,7 @@ struct ViewSplitter : widget::OpaqueWidget {
 		nvgStrokeColor(args.vg, color::alpha(fg, 0.10f));
 		nvgStroke(args.vg);
 
-		NVGcolor handle = active ? nvgRGB(0x4f, 0x8c, 0xff) : color::alpha(fg, 0.28f);
+		NVGcolor handle = active ? theme::palette().accent : color::alpha(fg, 0.28f);
 		nvgBeginPath(args.vg);
 		nvgRoundedRect(args.vg, box.size.x * 0.5f - 28.f, box.size.y * 0.5f - 2.f, 56.f, 4.f, 2.f);
 		nvgFillColor(args.vg, handle);

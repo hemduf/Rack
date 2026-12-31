@@ -1,6 +1,7 @@
 #include <app/NodalView.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
+#include <app/Theme.hpp>
 #include <app/NodalExtension.hpp>
 #include <app/Scene.hpp>
 #include <app/RackScrollWidget.hpp>
@@ -110,60 +111,25 @@ struct NodalPalette {
 };
 
 static NodalPalette nodalPalette() {
+	const theme::Palette t = theme::palette();
 	NodalPalette p;
-	p.accent = nvgRGB(0x4f, 0x8c, 0xff);
-	p.bypass = nvgRGB(0xff, 0x6b, 0x6b);
-	if (settings::uiTheme == "light") {
-		p.canvas = nvgRGB(0xee, 0xf0, 0xf3);
-		p.grid = nvgRGBAf(0.f, 0.f, 0.f, 0.05f);
-		p.node = nvgRGB(0xff, 0xff, 0xff);
-		p.nodeBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.16f);
-		p.nodeHeader = nvgRGB(0xf7, 0xf8, 0xfa);
-		p.miniBg = nvgRGB(0xf0, 0xf2, 0xf5);
-		p.text = nvgRGB(0x1b, 0x1e, 0x24);
-		p.muted = nvgRGB(0x6b, 0x72, 0x80);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.14f);
-		p.inspector = nvgRGB(0xff, 0xff, 0xff);
-		p.inspectorBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.10f);
-		p.separator = nvgRGBAf(0.f, 0.f, 0.f, 0.08f);
-		p.controlBg = nvgRGB(0xf1, 0xf3, 0xf6);
-		p.controlBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.14f);
-		p.controlHover = nvgRGB(0xe7, 0xea, 0xef);
-	}
-	else if (settings::uiTheme == "hcdark") {
-		p.canvas = nvgRGB(0x00, 0x00, 0x00);
-		p.grid = nvgRGBAf(1.f, 1.f, 1.f, 0.07f);
-		p.node = nvgRGB(0x11, 0x11, 0x11);
-		p.nodeBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.30f);
-		p.nodeHeader = nvgRGB(0x1a, 0x1a, 0x1a);
-		p.miniBg = nvgRGB(0x08, 0x08, 0x08);
-		p.text = nvgRGB(0xff, 0xff, 0xff);
-		p.muted = nvgRGB(0xbb, 0xbb, 0xbb);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.30f);
-		p.inspector = nvgRGB(0x0d, 0x0d, 0x0d);
-		p.inspectorBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.25f);
-		p.separator = nvgRGBAf(1.f, 1.f, 1.f, 0.18f);
-		p.controlBg = nvgRGB(0x1a, 0x1a, 0x1a);
-		p.controlBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.35f);
-		p.controlHover = nvgRGB(0x26, 0x26, 0x26);
-	}
-	else {
-		p.canvas = nvgRGB(0x15, 0x17, 0x1b);
-		p.grid = nvgRGBAf(1.f, 1.f, 1.f, 0.045f);
-		p.node = nvgRGB(0x1e, 0x22, 0x29);
-		p.nodeBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.10f);
-		p.nodeHeader = nvgRGB(0x24, 0x29, 0x32);
-		p.miniBg = nvgRGB(0x16, 0x19, 0x1f);
-		p.text = nvgRGB(0xe8, 0xea, 0xed);
-		p.muted = nvgRGB(0x8b, 0x92, 0x9e);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.16f);
-		p.inspector = nvgRGB(0x1b, 0x1e, 0x24);
-		p.inspectorBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.09f);
-		p.separator = nvgRGBAf(1.f, 1.f, 1.f, 0.07f);
-		p.controlBg = nvgRGB(0x24, 0x28, 0x30);
-		p.controlBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.10f);
-		p.controlHover = nvgRGB(0x2e, 0x33, 0x3c);
-	}
+	p.canvas = t.bg;
+	p.grid = t.grid;
+	p.node = t.panel;
+	p.nodeBorder = t.border;
+	p.nodeHeader = t.header;
+	p.miniBg = t.panelAlt;
+	p.text = t.text;
+	p.muted = t.muted;
+	p.accent = t.accent;
+	p.accentSoft = t.accentSoft;
+	p.inspector = t.panel;
+	p.inspectorBorder = t.border;
+	p.separator = t.separator;
+	p.controlBg = t.controlBg;
+	p.controlBorder = t.border;
+	p.controlHover = t.controlHover;
+	p.bypass = t.danger;
 	return p;
 }
 
@@ -707,7 +673,7 @@ struct InspectorPanel : widget::OpaqueWidget {
 		math::Vec mouseLocal = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 		bool bypassHover = bypassRect.contains(mouseLocal);
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, bypassRect.pos.x, bypassRect.pos.y, bypassRect.size.x, bypassRect.size.y, 6.f);
+		nvgRoundedRect(vg, bypassRect.pos.x, bypassRect.pos.y, bypassRect.size.x, bypassRect.size.y, 4.f);
 		nvgFillColor(vg, bypassed ? color::alpha(p.bypass, 0.25f) : (bypassHover ? p.controlHover : p.controlBg));
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -851,7 +817,7 @@ struct InspectorPanel : widget::OpaqueWidget {
 					bool hover = menuBackRect.contains(mouseLocal);
 					if (hover) {
 						nvgBeginPath(vg);
-						nvgRoundedRect(vg, RECT_ARGS(menuBackRect), 6.f);
+						nvgRoundedRect(vg, RECT_ARGS(menuBackRect), 4.f);
 						nvgFillColor(vg, p.controlHover);
 						nvgFill(vg);
 					}
@@ -889,7 +855,7 @@ struct InspectorPanel : widget::OpaqueWidget {
 						bool hover = !row.disabled && row.rect.contains(mouseLocal);
 						if (hover) {
 							nvgBeginPath(vg);
-							nvgRoundedRect(vg, row.rect.pos.x, row.rect.pos.y + 1.f, row.rect.size.x, row.rect.size.y - 2.f, 6.f);
+							nvgRoundedRect(vg, row.rect.pos.x, row.rect.pos.y + 1.f, row.rect.size.x, row.rect.size.y - 2.f, 4.f);
 							nvgFillColor(vg, p.controlHover);
 							nvgFill(vg);
 						}
@@ -1164,13 +1130,13 @@ struct NodalToolButton : widget::OpaqueWidget {
 
 		if (act) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
 			nvgFillColor(args.vg, p.accentSoft);
 			nvgFill(args.vg);
 		}
 		else if (en && (hover || pressed)) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
 			nvgFillColor(args.vg, pressed ? p.controlHover : color::alpha(p.text, 0.07f));
 			nvgFill(args.vg);
 		}
@@ -1269,7 +1235,7 @@ struct NodalToolbar : widget::OpaqueWidget {
 
 		// Floating pill background
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 9.f);
+		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 5.f);
 		nvgFillColor(vg, p.inspector);
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -1370,18 +1336,10 @@ struct SubpatchInspector : widget::OpaqueWidget {
 	};
 	std::vector<TargetRow> targetRows;
 
-	static const NVGcolor* paletteColors() {
-		static const NVGcolor colors[] = {
-			nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
-			nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
-		};
-		return colors;
-	}
-
 	void drawButton(NVGcontext* vg, math::Rect r, const std::string& label, const NodalPalette& p, bool danger = false) {
 		bool hover = r.contains(APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))));
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, RECT_ARGS(r), 6.f);
+		nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 		nvgFillColor(vg, hover ? p.controlHover : p.controlBg);
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -1446,10 +1404,10 @@ struct SubpatchInspector : widget::OpaqueWidget {
 		nodalDrawText(vg, pathText, x + 2.f, y + 6.f, 10.f, FONT_REGULAR, p.muted);
 		y += 24.f;
 
-		// Color swatches
+		// Color swatches (same palette as VCV Rack patch cables)
 		colorRects.clear();
-		const NVGcolor* colors = paletteColors();
-		for (int i = 0; i < 8; i++) {
+		std::vector<NVGcolor> colors = subpatch::colorPalette();
+		for (int i = 0; i < (int) colors.size() && i < 8; i++) {
 			math::Rect r(x + i * 28.f, y, 22.f, 22.f);
 			colorRects.push_back(r);
 			nvgBeginPath(vg);
@@ -1597,8 +1555,8 @@ struct SubpatchInspector : widget::OpaqueWidget {
 			}
 			return;
 		}
-		const NVGcolor* colors = paletteColors();
-		for (int i = 0; i < (int) colorRects.size() && i < 8; i++) {
+		std::vector<NVGcolor> colors = subpatch::colorPalette();
+		for (int i = 0; i < (int) colorRects.size() && i < (int) colors.size(); i++) {
 			if (colorRects[i].contains(pos)) {
 				subpatch::setSubpatchColorAction(subpatchId, colors[i]);
 				return;
@@ -2804,11 +2762,7 @@ struct NodalView : widget::OpaqueWidget {
 			}
 		}));
 		menu->addChild(createSubmenuItem(string::translate("Subpatch.color"), "", [id](ui::Menu* submenu) {
-			static const NVGcolor colors[] = {
-				nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
-				nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
-			};
-			for (NVGcolor c : colors) {
+			for (NVGcolor c : subpatch::colorPalette()) {
 				submenu->addChild(createMenuItem(color::toHexString(c), "", [id, c]() {
 					subpatch::setSubpatchColorAction(id, c);
 				}));
@@ -3377,7 +3331,7 @@ struct NodalView : widget::OpaqueWidget {
 		if (r.size.x <= 8.f || r.size.y <= 8.f)
 			return;
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, RECT_ARGS(r), 5.f);
+		nvgRoundedRect(vg, RECT_ARGS(r), 3.f);
 		nvgFillColor(vg, p.miniBg);
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -3437,7 +3391,7 @@ struct NodalView : widget::OpaqueWidget {
 				toMini(pair.second.pos),
 				math::Vec(std::max(3.f, pair.second.size.x * scale), std::max(3.f, pair.second.size.y * scale)));
 			nvgBeginPath(vg);
-			nvgRoundedRect(vg, RECT_ARGS(mr), 2.f);
+			nvgRoundedRect(vg, RECT_ARGS(mr), 1.5f);
 			nvgFillColor(vg, color::alpha(sp.info.color, 0.55f));
 			nvgFill(vg);
 		}
@@ -3490,7 +3444,7 @@ struct NodalView : widget::OpaqueWidget {
 			if (sp.collapsed) {
 				math::Rect r = sp.rect;
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, RECT_ARGS(r), 8.f);
+				nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 				nvgFillColor(vg, p.node);
 				nvgFill(vg);
 				nvgStrokeWidth(vg, selected ? 2.2f : 1.2f);
@@ -3498,7 +3452,7 @@ struct NodalView : widget::OpaqueWidget {
 				nvgStroke(vg);
 				// Header
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, kHeaderH, 8.f);
+				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, kHeaderH, 4.f);
 				nvgFillColor(vg, color::alpha(c, 0.20f));
 				nvgFill(vg);
 				nvgBeginPath(vg);
@@ -3525,7 +3479,7 @@ struct NodalView : widget::OpaqueWidget {
 			else {
 				math::Rect r = sp.rect;
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, RECT_ARGS(r), 10.f);
+				nvgRoundedRect(vg, RECT_ARGS(r), 5.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
 				nvgFill(vg);
 				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
@@ -3533,7 +3487,7 @@ struct NodalView : widget::OpaqueWidget {
 				nvgStroke(vg);
 				// Header bar
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, sp.header.pos.x, sp.header.pos.y, sp.header.size.x, kHeaderH + 8.f, 8.f);
+				nvgRoundedRect(vg, sp.header.pos.x, sp.header.pos.y, sp.header.size.x, kHeaderH + 8.f, 4.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
 				nvgFill(vg);
 				nvgBeginPath(vg);
@@ -3613,7 +3567,7 @@ struct NodalView : widget::OpaqueWidget {
 
 			// Card
 			nvgBeginPath(vg);
-			nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 8.f);
+			nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 4.f);
 			nvgFillColor(vg, p.node);
 			nvgFill(vg);
 			nvgStrokeWidth(vg, selected ? 2.f : 1.f);
@@ -3622,7 +3576,7 @@ struct NodalView : widget::OpaqueWidget {
 
 			// Header
 			nvgBeginPath(vg);
-			nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, kHeaderH, 8.f);
+			nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, kHeaderH, 4.f);
 			nvgFillColor(vg, p.nodeHeader);
 			nvgFill(vg);
 			nvgBeginPath(vg);
@@ -3648,7 +3602,7 @@ struct NodalView : widget::OpaqueWidget {
 			math::Rect mini = node.miniRect;
 			if (showMiniViews && mini.size.x > 4.f && mini.size.y > 4.f) {
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y, 5.f);
+				nvgRoundedRect(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y, 3.f);
 				nvgFillColor(vg, p.miniBg);
 				nvgFill(vg);
 				nvgSave(vg);
@@ -3756,7 +3710,7 @@ struct NodalView : widget::OpaqueWidget {
 				float lx = port.isInput ? port.pos.x + 11.f : port.pos.x - 11.f;
 				float bx = port.isInput ? lx - 3.f : lx - tw - 3.f;
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
+				nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 3.f);
 				nvgFillColor(vg, color::alpha(sp.collapsed ? p.node : p.canvas, 0.80f));
 				nvgFill(vg);
 				nodalDrawText(vg, label, lx, port.pos.y, 9.5f, FONT_REGULAR, p.text,

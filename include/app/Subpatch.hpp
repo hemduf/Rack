@@ -69,6 +69,7 @@ void release(engine::Engine* engine);
 void touch(Manager& m);
 
 std::string defaultName(Manager& m);
+std::vector<NVGcolor> colorPalette();
 NVGcolor nextColor(Manager& m);
 
 int64_t moduleParent(Manager& m, int64_t moduleId);

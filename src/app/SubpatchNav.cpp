@@ -1,4 +1,5 @@
 #include <app/SubpatchUI.hpp>
+#include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
 #include <app/NodalView.hpp>
@@ -38,32 +39,15 @@ struct NavPalette {
 
 
 static NavPalette navPalette() {
+	const theme::Palette t = theme::palette();
 	NavPalette p;
-	p.accent = nvgRGB(0x4f, 0x8c, 0xff);
-	if (settings::uiTheme == "light") {
-		p.bg = nvgRGB(0xff, 0xff, 0xff);
-		p.border = nvgRGBAf(0.f, 0.f, 0.f, 0.14f);
-		p.text = nvgRGB(0x1b, 0x1e, 0x24);
-		p.muted = nvgRGB(0x6b, 0x72, 0x80);
-		p.hover = nvgRGB(0xed, 0xf0, 0xf4);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.14f);
-	}
-	else if (settings::uiTheme == "hcdark") {
-		p.bg = nvgRGB(0x0d, 0x0d, 0x0d);
-		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.40f);
-		p.text = nvgRGB(0xff, 0xff, 0xff);
-		p.muted = nvgRGB(0xbb, 0xbb, 0xbb);
-		p.hover = nvgRGB(0x22, 0x22, 0x22);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.30f);
-	}
-	else {
-		p.bg = nvgRGB(0x1e, 0x22, 0x29);
-		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.14f);
-		p.text = nvgRGB(0xf0, 0xf2, 0xf5);
-		p.muted = nvgRGB(0x96, 0x9e, 0xab);
-		p.hover = nvgRGB(0x2c, 0x32, 0x3d);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.18f);
-	}
+	p.bg = t.panel;
+	p.border = t.border;
+	p.text = t.text;
+	p.muted = t.muted;
+	p.hover = t.controlHover;
+	p.accent = t.accent;
+	p.accentSoft = t.accentSoft;
 	return p;
 }
 
@@ -315,13 +299,13 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 
 		// Soft shadow
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, 0.f, 2.f, box.size.x, box.size.y, 12.f);
+		nvgRoundedRect(vg, 0.f, 2.f, box.size.x, box.size.y, 6.f);
 		nvgFillColor(vg, nvgRGBAf(0.f, 0.f, 0.f, 0.22f));
 		nvgFill(vg);
 
 		// Bar background
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 12.f);
+		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 6.f);
 		nvgFillColor(vg, p.bg);
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -357,7 +341,7 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 			if (item.type == NavItem::BUTTON) {
 				if (hover && item.enabled) {
 					nvgBeginPath(vg);
-					nvgRoundedRect(vg, item.rect.pos.x, item.rect.pos.y, item.rect.size.x, item.rect.size.y, 7.f);
+					nvgRoundedRect(vg, item.rect.pos.x, item.rect.pos.y, item.rect.size.x, item.rect.size.y, 4.f);
 					nvgFillColor(vg, p.hover);
 					nvgFill(vg);
 				}
@@ -367,7 +351,7 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 			else if (item.type == NavItem::ELLIPSIS) {
 				if (hover) {
 					nvgBeginPath(vg);
-					nvgRoundedRect(vg, item.rect.pos.x, item.rect.pos.y, item.rect.size.x, item.rect.size.y, 7.f);
+					nvgRoundedRect(vg, item.rect.pos.x, item.rect.pos.y, item.rect.size.x, item.rect.size.y, 4.f);
 					nvgFillColor(vg, p.hover);
 					nvgFill(vg);
 				}
@@ -378,7 +362,7 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 				if (item.active) {
 					NVGcolor bg = item.hasColor ? item.color : p.accent;
 					nvgBeginPath(vg);
-					nvgRoundedRect(vg, RECT_ARGS(r), 7.f);
+					nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 					nvgFillColor(vg, bg);
 					nvgFill(vg);
 					NVGcolor fg = navContrastText(bg);
@@ -395,7 +379,7 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 				else {
 					if (hover) {
 						nvgBeginPath(vg);
-						nvgRoundedRect(vg, RECT_ARGS(r), 7.f);
+						nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 						nvgFillColor(vg, p.hover);
 						nvgFill(vg);
 					}

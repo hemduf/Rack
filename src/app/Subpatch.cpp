@@ -6,6 +6,7 @@
 #include <app/NodalView.hpp>
 #include <app/CableWidget.hpp>
 #include <context.hpp>
+#include <settings.hpp>
 #include <history.hpp>
 #include <string.hpp>
 #include <color.hpp>
@@ -74,16 +75,20 @@ void touch(Manager& m) {
 ////////////////////
 
 
-static const NVGcolor kColors[] = {
-	nvgRGB(0x4f, 0x8c, 0xff), // blue
-	nvgRGB(0x8b, 0x5c, 0xf6), // violet
-	nvgRGB(0x14, 0xb8, 0xa6), // teal
-	nvgRGB(0xf5, 0x9e, 0x0b), // amber
-	nvgRGB(0xec, 0x48, 0x99), // rose
-	nvgRGB(0x22, 0xc5, 0x5e), // green
-	nvgRGB(0xf9, 0x73, 0x16), // orange
-	nvgRGB(0x64, 0x74, 0x8b), // slate
+static const NVGcolor kFallbackColors[] = {
+	nvgRGB(0xf3, 0x37, 0x4b), // VCV Rack cable red
+	nvgRGB(0xff, 0xb4, 0x37), // VCV Rack cable yellow
+	nvgRGB(0x00, 0xb5, 0x6e), // VCV Rack cable green
+	nvgRGB(0x36, 0x95, 0xef), // VCV Rack cable blue
+	nvgRGB(0x8b, 0x4a, 0xde), // VCV Rack cable purple
 };
+
+
+std::vector<NVGcolor> colorPalette() {
+	if (!settings::cableColors.empty())
+		return settings::cableColors;
+	return std::vector<NVGcolor>(kFallbackColors, kFallbackColors + sizeof(kFallbackColors) / sizeof(kFallbackColors[0]));
+}
 
 
 std::string defaultName(Manager& m) {
@@ -104,8 +109,10 @@ std::string defaultName(Manager& m) {
 
 
 NVGcolor nextColor(Manager& m) {
-	size_t n = m.subpatches.size();
-	return kColors[n % (sizeof(kColors) / sizeof(kColors[0]))];
+	std::vector<NVGcolor> colors = colorPalette();
+	if (colors.empty())
+		return nvgRGB(0x80, 0x80, 0x80);
+	return colors[m.subpatches.size() % colors.size()];
 }
 
 
@@ -880,10 +887,27 @@ void fromJson(Manager& m, json_t* rootJ) {
 			info.name = nameJ && json_is_string(nameJ) ? json_string_value(nameJ) : "Group";
 			info.parent = json_integer_value(json_object_get(subJ, "parent"));
 			json_t* colorJ = json_object_get(subJ, "color");
-			if (colorJ && json_is_string(colorJ))
+			if (colorJ && json_is_string(colorJ)) {
 				info.color = color::fromHexString(json_string_value(colorJ));
-			else
-				info.color = kColors[m.subpatches.size() % (sizeof(kColors) / sizeof(kColors[0]))];
+				// Migrate the old custom default palette to the VCV Rack cable palette
+				static const NVGcolor oldDefaults[] = {
+					nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
+					nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
+				};
+				std::vector<NVGcolor> palette = colorPalette();
+				if (!palette.empty()) {
+					for (size_t ci = 0; ci < sizeof(oldDefaults) / sizeof(oldDefaults[0]); ci++) {
+						if (color::isEqual(info.color, oldDefaults[ci])) {
+							info.color = palette[ci % palette.size()];
+							break;
+						}
+					}
+				}
+			}
+			else {
+				std::vector<NVGcolor> colors = colorPalette();
+				info.color = colors.empty() ? nvgRGB(0x80, 0x80, 0x80) : colors[m.subpatches.size() % colors.size()];
+			}
 			info.collapsed = json_is_true(json_object_get(subJ, "collapsed"));
 			json_t* posJ = json_object_get(subJ, "nodalPos");
 			if (posJ) {

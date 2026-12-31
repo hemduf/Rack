@@ -1,4 +1,5 @@
 #include <app/SettingsWindow.hpp>
+#include <app/Theme.hpp>
 #include <app/Scene.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/MenuOverlay.hpp>
@@ -50,55 +51,24 @@ struct SettingsPalette {
 };
 
 static SettingsPalette getPalette() {
+	const theme::Palette t = theme::palette();
 	SettingsPalette p;
-	p.overlay = nvgRGBAf(0.f, 0.f, 0.f, 0.58f);
-	p.accent = nvgRGB(0x4f, 0x8c, 0xff);
-	p.accentText = nvgRGB(0xff, 0xff, 0xff);
-	if (settings::uiTheme == "light") {
-		p.panel = nvgRGB(0xff, 0xff, 0xff);
-		p.panelBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.12f);
-		p.headerBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.08f);
-		p.sidebar = nvgRGB(0xf4, 0xf5, 0xf7);
-		p.sidebarBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.08f);
-		p.text = nvgRGB(0x1b, 0x1e, 0x24);
-		p.muted = nvgRGB(0x6b, 0x72, 0x80);
-		p.separator = nvgRGBAf(0.f, 0.f, 0.f, 0.07f);
-		p.controlBg = nvgRGB(0xf1, 0xf3, 0xf6);
-		p.controlBorder = nvgRGBAf(0.f, 0.f, 0.f, 0.14f);
-		p.controlHover = nvgRGB(0xe7, 0xea, 0xef);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.13f);
-		p.closeHover = nvgRGBAf(0.f, 0.f, 0.f, 0.08f);
-	}
-	else if (settings::uiTheme == "hcdark") {
-		p.panel = nvgRGB(0x0d, 0x0d, 0x0d);
-		p.panelBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.30f);
-		p.headerBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.20f);
-		p.sidebar = nvgRGB(0x00, 0x00, 0x00);
-		p.sidebarBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.20f);
-		p.text = nvgRGB(0xff, 0xff, 0xff);
-		p.muted = nvgRGB(0xbb, 0xbb, 0xbb);
-		p.separator = nvgRGBAf(1.f, 1.f, 1.f, 0.16f);
-		p.controlBg = nvgRGB(0x1a, 0x1a, 0x1a);
-		p.controlBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.35f);
-		p.controlHover = nvgRGB(0x26, 0x26, 0x26);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.30f);
-		p.closeHover = nvgRGBAf(1.f, 1.f, 1.f, 0.15f);
-	}
-	else {
-		p.panel = nvgRGB(0x1b, 0x1e, 0x24);
-		p.panelBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.09f);
-		p.headerBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.07f);
-		p.sidebar = nvgRGB(0x16, 0x19, 0x1e);
-		p.sidebarBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.06f);
-		p.text = nvgRGB(0xe8, 0xea, 0xed);
-		p.muted = nvgRGB(0x8b, 0x92, 0x9e);
-		p.separator = nvgRGBAf(1.f, 1.f, 1.f, 0.07f);
-		p.controlBg = nvgRGB(0x24, 0x28, 0x30);
-		p.controlBorder = nvgRGBAf(1.f, 1.f, 1.f, 0.10f);
-		p.controlHover = nvgRGB(0x2e, 0x33, 0x3c);
-		p.accentSoft = nvgRGBAf(0x4f / 255.f, 0x8c / 255.f, 1.f, 0.16f);
-		p.closeHover = nvgRGBAf(1.f, 1.f, 1.f, 0.09f);
-	}
+	p.overlay = t.overlay;
+	p.panel = t.panel;
+	p.panelBorder = t.borderStrong;
+	p.headerBorder = t.separator;
+	p.sidebar = t.bg;
+	p.sidebarBorder = t.separator;
+	p.text = t.text;
+	p.muted = t.muted;
+	p.separator = t.separator;
+	p.controlBg = t.controlBg;
+	p.controlBorder = t.border;
+	p.controlHover = t.controlHover;
+	p.accent = t.accent;
+	p.accentText = t.accentText;
+	p.accentSoft = t.accentSoft;
+	p.closeHover = t.controlHover;
 	return p;
 }
 
@@ -428,7 +398,7 @@ struct SegmentedControl : widget::OpaqueWidget {
 			return;
 
 		nvgBeginPath(args.vg);
-		nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 6.f);
+		nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 4.f);
 		nvgFillColor(args.vg, p.controlBg);
 		nvgFill(args.vg);
 		nvgStrokeWidth(args.vg, 1.f);
@@ -714,13 +684,13 @@ struct SettingsPanel : widget::OpaqueWidget {
 		// Panel shadow
 		nvgBeginPath(vg);
 		nvgRect(vg, -20.f, -10.f, box.size.x + 40.f, box.size.y + 40.f);
-		NVGcolor shadow = nvgRGBAf(0.f, 0.f, 0.f, 0.45f);
+		NVGcolor shadow = theme::palette().shadow;
 		nvgFillPaint(vg, nvgBoxGradient(vg, 0.f, 4.f, box.size.x, box.size.y, 16.f, 28.f, shadow, color::BLACK_TRANSPARENT));
 		nvgFill(vg);
 
 		// Panel body
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 14.f);
+		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 6.f);
 		nvgFillColor(vg, p.panel);
 		nvgFill(vg);
 		nvgStrokeWidth(vg, 1.f);
@@ -731,7 +701,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 		nvgSave(vg);
 		nvgScissor(vg, 0.f, 0.f, sidebarWidth, box.size.y);
 		nvgBeginPath(vg);
-		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 14.f);
+		nvgRoundedRect(vg, 0.f, 0.f, box.size.x, box.size.y, 6.f);
 		nvgFillColor(vg, p.sidebar);
 		nvgFill(vg);
 		nvgRestore(vg);
@@ -773,7 +743,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 			bool hover = r.contains(mouse);
 			if (active) {
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 8.f);
+				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 4.f);
 				nvgFillColor(vg, p.accentSoft);
 				nvgFill(vg);
 				nvgBeginPath(vg);
@@ -783,7 +753,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 			}
 			else if (hover) {
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 8.f);
+				nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 4.f);
 				nvgFillColor(vg, p.closeHover);
 				nvgFill(vg);
 			}

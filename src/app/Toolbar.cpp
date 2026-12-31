@@ -2,6 +2,7 @@
 #include <app/Scene.hpp>
 #include <app/Browser.hpp>
 #include <app/NodalView.hpp>
+#include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Icon.hpp>
@@ -29,8 +30,6 @@
 namespace rack {
 namespace app {
 
-
-static const NVGcolor kToolbarAccent = nvgRGB(0x4f, 0x8c, 0xff);
 
 
 struct ToolButton : widget::OpaqueWidget {
@@ -62,15 +61,16 @@ struct ToolButton : widget::OpaqueWidget {
 		const BNDtheme* theme = bndGetTheme();
 		NVGcolor textColor = theme->menuItemTheme.textColor;
 
+		const theme::Palette pal = theme::palette();
 		if (act) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
-			nvgFillColor(args.vg, nvgRGBAf(kToolbarAccent.r, kToolbarAccent.g, kToolbarAccent.b, 0.18f));
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
+			nvgFillColor(args.vg, pal.accentSoft);
 			nvgFill(args.vg);
 		}
 		else if (en && (hover || pressed)) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
 			NVGcolor bg = color::alpha(textColor, pressed ? 0.14f : 0.08f);
 			nvgFillColor(args.vg, bg);
 			nvgFill(args.vg);
@@ -80,7 +80,7 @@ struct ToolButton : widget::OpaqueWidget {
 		if (!en)
 			color = color::alpha(textColor, 0.30f);
 		else if (act)
-			color = kToolbarAccent;
+			color = pal.accent;
 		else
 			color = textColor;
 
@@ -193,7 +193,7 @@ struct CableColorButton : widget::OpaqueWidget {
 
 		if (hover || pressed) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 5.f);
+			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
 			nvgFillColor(args.vg, color::alpha(textColor, pressed ? 0.14f : 0.08f));
 			nvgFill(args.vg);
 		}

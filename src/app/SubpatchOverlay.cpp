@@ -1,4 +1,5 @@
 #include <app/SubpatchUI.hpp>
+#include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
 #include <app/RackWidget.hpp>
@@ -46,29 +47,14 @@ struct OverlayPalette {
 
 
 static OverlayPalette overlayPalette() {
+	const theme::Palette t = theme::palette();
 	OverlayPalette p;
-	p.accent = nvgRGB(0x4f, 0x8c, 0xff);
-	if (settings::uiTheme == "light") {
-		p.text = nvgRGB(0x1b, 0x1e, 0x24);
-		p.muted = nvgRGB(0x6b, 0x72, 0x80);
-		p.bg = nvgRGB(0xff, 0xff, 0xff);
-		p.controlBg = nvgRGB(0xf1, 0xf3, 0xf6);
-		p.border = nvgRGBAf(0.f, 0.f, 0.f, 0.16f);
-	}
-	else if (settings::uiTheme == "hcdark") {
-		p.text = nvgRGB(0xff, 0xff, 0xff);
-		p.muted = nvgRGB(0xbb, 0xbb, 0xbb);
-		p.bg = nvgRGB(0x0d, 0x0d, 0x0d);
-		p.controlBg = nvgRGB(0x1a, 0x1a, 0x1a);
-		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.35f);
-	}
-	else {
-		p.text = nvgRGB(0xe8, 0xea, 0xed);
-		p.muted = nvgRGB(0x8b, 0x92, 0x9e);
-		p.bg = nvgRGB(0x1b, 0x1e, 0x24);
-		p.controlBg = nvgRGB(0x24, 0x28, 0x30);
-		p.border = nvgRGBAf(1.f, 1.f, 1.f, 0.14f);
-	}
+	p.text = t.text;
+	p.muted = t.muted;
+	p.bg = t.panel;
+	p.controlBg = t.controlBg;
+	p.border = t.border;
+	p.accent = t.accent;
 	return p;
 }
 
@@ -639,7 +625,7 @@ struct SubpatchOverlay : widget::Widget {
 			if (frame.proxy) {
 				math::Rect r = frame.rect;
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, RECT_ARGS(r), 6.f);
+				nvgRoundedRect(vg, RECT_ARGS(r), 4.f);
 				nvgFillColor(vg, p.bg);
 				nvgFill(vg);
 				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
@@ -652,7 +638,7 @@ struct SubpatchOverlay : widget::Widget {
 				nvgFill(vg);
 
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y, 6.f);
+				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y, 4.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.18f));
 				nvgFill(vg);
 				nvgBeginPath(vg);
@@ -681,7 +667,7 @@ struct SubpatchOverlay : widget::Widget {
 			else {
 				math::Rect r = frame.rect;
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, RECT_ARGS(r), 9.f);
+				nvgRoundedRect(vg, RECT_ARGS(r), 5.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.10f : 0.055f));
 				nvgFill(vg);
 				nvgStrokeWidth(vg, selected ? 2.2f : 1.4f);
@@ -689,7 +675,7 @@ struct SubpatchOverlay : widget::Widget {
 				nvgStroke(vg);
 
 				nvgBeginPath(vg);
-				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 8.f);
+				nvgRoundedRect(vg, frame.header.pos.x, frame.header.pos.y, frame.header.size.x, frame.header.size.y + 8.f, 4.f);
 				nvgFillColor(vg, color::alpha(c, selected ? 0.28f : 0.17f));
 				nvgFill(vg);
 				nvgBeginPath(vg);
@@ -788,7 +774,7 @@ struct SubpatchOverlay : widget::Widget {
 					float tw = nvgTextBounds(vg, 0.f, 0.f, label.c_str(), NULL, NULL);
 					float bx = port.isInput ? labelX - 3.f : labelX - tw - 3.f;
 					nvgBeginPath(vg);
-					nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 4.f);
+					nvgRoundedRect(vg, bx, port.pos.y - 8.f, tw + 6.f, 16.f, 3.f);
 					nvgFillColor(vg, color::alpha(p.bg, 0.82f));
 					nvgFill(vg);
 				}
@@ -1040,11 +1026,7 @@ struct SubpatchOverlay : widget::Widget {
 			}
 		}));
 		menu->addChild(createSubmenuItem(string::translate("Subpatch.color"), "", [id](ui::Menu* submenu) {
-			static const NVGcolor colors[] = {
-				nvgRGB(0x4f, 0x8c, 0xff), nvgRGB(0x8b, 0x5c, 0xf6), nvgRGB(0x14, 0xb8, 0xa6), nvgRGB(0xf5, 0x9e, 0x0b),
-				nvgRGB(0xec, 0x48, 0x99), nvgRGB(0x22, 0xc5, 0x5e), nvgRGB(0xf9, 0x73, 0x16), nvgRGB(0x64, 0x74, 0x8b),
-			};
-			for (NVGcolor c : colors) {
+			for (NVGcolor c : subpatch::colorPalette()) {
 				submenu->addChild(createMenuItem("     ", color::toHexString(c), [id, c]() {
 					subpatch::setSubpatchColorAction(id, c);
 				}));
