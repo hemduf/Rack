@@ -701,6 +701,128 @@ struct ApiItem {
 };
 
 
+static const float kToolbarMargin = 8.f;
+static const float kToolbarGap = 4.f;
+
+
+struct ToolbarButtonSpec {
+	const char* key;
+	const char* icon;
+};
+
+
+static float toolbarButtonWidth(NVGcontext* vg, const std::string& label, bool hasIcon) {
+	return std::max(44.f, measureText(vg, label, 10.5f, 1) + (hasIcon ? 36.f : 22.f));
+}
+
+
+/** Lays buttons out left-to-right, wrapping to a new row when the localized labels do not fit. */
+static std::vector<math::Rect> layoutToolbarButtons(NVGcontext* vg, float panelWidth, float startX, float startY,
+                                                     float buttonH, const ToolbarButtonSpec* specs, int count,
+                                                     float* bottomOut) {
+	panelWidth = std::max(panelWidth, 160.f);
+	const float maxRight = panelWidth - kToolbarMargin;
+	float rowStart = std::min(startX, maxRight);
+	float x = rowStart;
+	float y = startY;
+	std::vector<math::Rect> rects;
+	for (int i = 0; i < count; i++) {
+		std::string label = tr(specs[i].key);
+		bool hasIcon = specs[i].icon && *specs[i].icon;
+		float w = toolbarButtonWidth(vg, label, hasIcon);
+		float maxW = std::max(32.f, panelWidth - kToolbarMargin * 2.f);
+		if (w > maxW)
+			w = maxW;
+		if (x + w > maxRight && x > kToolbarMargin + 0.5f) {
+			rowStart = kToolbarMargin;
+			x = rowStart;
+			y += buttonH + kToolbarGap;
+		}
+		if (x + w > maxRight)
+			w = std::max(24.f, maxRight - x);
+		rects.push_back(math::Rect(x, y, w, buttonH));
+		x += w + kToolbarGap;
+	}
+	if (bottomOut)
+		*bottomOut = count > 0 ? (y + buttonH) : startY;
+	return rects;
+}
+
+
+struct EditorToolbarLayout {
+	std::vector<math::Rect> buttons;
+	math::Rect name;
+	float bottom = 0.f;
+};
+
+
+static EditorToolbarLayout layoutEditorToolbar(NVGcontext* vg, float panelWidth, float startY, float buttonH) {
+	panelWidth = std::max(panelWidth, 160.f);
+	static const ToolbarButtonSpec specs[] = {
+		{"Script.run", "play"},
+		{"Script.save", "save"},
+		{"Script.reload", "refresh-cw"},
+		{"Script.new", "file-plus"},
+	};
+	float bottom = startY;
+	EditorToolbarLayout layout;
+	layout.buttons = layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 4, &bottom);
+	float firstRowRight = kToolbarMargin;
+	for (const math::Rect& r : layout.buttons) {
+		if (std::fabs(r.pos.y - startY) < 0.5f)
+			firstRowRight = std::max(firstRowRight, r.pos.x + r.size.x);
+	}
+	float avail = panelWidth - kToolbarMargin - (firstRowRight + kToolbarGap);
+	float maxNameW = std::min(220.f, std::max(120.f, panelWidth - kToolbarMargin * 2.f));
+	if (avail >= 120.f) {
+		float w = std::min(220.f, avail);
+		layout.name = math::Rect(panelWidth - kToolbarMargin - w, startY, w, buttonH);
+		layout.bottom = std::max(bottom, startY + buttonH);
+	}
+	else {
+		float y = bottom + kToolbarGap;
+		layout.name = math::Rect(panelWidth - kToolbarMargin - maxNameW, y, maxNameW, buttonH);
+		layout.bottom = y + buttonH;
+	}
+	return layout;
+}
+
+
+static std::vector<math::Rect> layoutLibraryToolbar(NVGcontext* vg, float panelWidth, float startY, float buttonH, float* bottomOut) {
+	static const ToolbarButtonSpec specs[] = {
+		{"Script.open", "file-text"},
+		{"Script.run", "play"},
+		{"Script.attach", ""},
+		{"Script.detach", ""},
+		{"Script.enable", ""},
+		{"Script.autorun", ""},
+		{"Script.copy", ""},
+		{"Script.delete", ""},
+		{"Script.refresh", "refresh-cw"},
+	};
+	return layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 9, bottomOut);
+}
+
+
+static math::Rect apiSearchRect(float panelWidth, float headerH) {
+	panelWidth = std::max(panelWidth, 160.f);
+	float w = std::min(280.f, std::max(60.f, panelWidth - kToolbarMargin * 2.f));
+	return math::Rect(kToolbarMargin, headerH + 7.f, w, 26.f);
+}
+
+
+static std::vector<math::Rect> layoutApiToolbar(NVGcontext* vg, float panelWidth, float headerH, float* bottomOut) {
+	static const ToolbarButtonSpec specs[] = {
+		{"Script.copy", "copy"},
+		{"Script.insert", ""},
+		{"Script.refresh", "refresh-cw"},
+	};
+	math::Rect search = apiSearchRect(panelWidth, headerH);
+	float startX = search.pos.x + search.size.x + kToolbarMargin;
+	return layoutToolbarButtons(vg, panelWidth, startX, headerH + 7.f, 26.f, specs, 3, bottomOut);
+}
+
+
 } // anonymous namespace
 
 
@@ -1483,10 +1605,11 @@ void ScriptPanel::step() {
 			}
 		}
 	}
-	// Layout child widgets according to tab
+	// Layout child widgets according to tab and the measured width of localized labels
 	const float headerH = 30.f;
 	float x = 8.f;
 	float w = std::max(100.f, box.size.x - 16.f);
+	NVGcontext* layoutVg = (APP && APP->window) ? APP->window->vg : NULL;
 	internal->consoleInput->visible = (internal->tab == 0);
 	internal->editor->visible = (internal->tab == 1);
 	internal->nameField->visible = (internal->tab == 1);
@@ -1497,14 +1620,17 @@ void ScriptPanel::step() {
 		internal->consoleInput->box.size = math::Vec(w - 16.f, inputH);
 	}
 	else if (internal->tab == 1) {
-		internal->nameField->box.pos = math::Vec(box.size.x - 8.f - 220.f, headerH + 7.f);
-		internal->nameField->box.size = math::Vec(220.f, 24.f);
-		internal->editor->box.pos = math::Vec(x, headerH + 38.f);
-		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - headerH - 38.f - 24.f));
+		EditorToolbarLayout layout = layoutEditorToolbar(layoutVg, box.size.x, headerH + 7.f, 24.f);
+		internal->nameField->box.pos = math::Vec(layout.name.pos.x, layout.name.pos.y);
+		internal->nameField->box.size = math::Vec(layout.name.size.x, layout.name.size.y);
+		float editorY = layout.bottom + 7.f;
+		internal->editor->box.pos = math::Vec(x, editorY);
+		internal->editor->box.size = math::Vec(w, std::max(40.f, box.size.y - editorY - 24.f));
 	}
 	else if (internal->tab == 3) {
-		internal->apiSearch->box.pos = math::Vec(x, headerH + 7.f);
-		internal->apiSearch->box.size = math::Vec(280.f, 26.f);
+		math::Rect search = apiSearchRect(box.size.x, headerH);
+		internal->apiSearch->box.pos = math::Vec(search.pos.x, search.pos.y);
+		internal->apiSearch->box.size = math::Vec(search.size.x, search.size.y);
 	}
 	Widget::step();
 }
@@ -1537,33 +1663,40 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		NVGcolor border = active ? alpha(p.accent, 0.65f) : alpha(p.border, 0.9f);
 		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, fill, border, 1.f);
 		NVGcolor tc = !enabled ? alpha(p.muted, 0.4f) : (active ? p.accent : p.text);
+		float labelMaxW = std::max(8.f, r.size.x - (icon.empty() ? 10.f : 32.f));
+		std::string trimmedLabel = ellipsizeText(vg, label, 10.5f, labelMaxW, 1);
 		if (!icon.empty()) {
 			float iconSize = 13.f;
 			ui::drawIcon(vg, icon, math::Vec(r.pos.x + 7.f, r.pos.y + (r.size.y - iconSize) * 0.5f), iconSize, tc);
-			drawText(vg, label, r.pos.x + 24.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			drawText(vg, trimmedLabel, r.pos.x + 24.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
 		else {
-			drawText(vg, label, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+			drawText(vg, trimmedLabel, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
 		}
 		if (enabled)
 			addHit(r, fn);
 	};
-	auto buttonWidth = [&](const std::string& label, bool hasIcon = false) {
-		return std::max(44.f, measureText(vg, label, 10.5f, 1) + (hasIcon ? 36.f : 22.f));
-	};
-	auto drawToolbarButton = [&](float& bx, float y, float h, const char* labelKey, const char* icon, std::function<void()> fn) {
-		std::string label = tr(labelKey);
-		bool hasIcon = icon && *icon;
-		float bw = buttonWidth(label, hasIcon);
-		drawButton(math::Rect(bx, y, bw, h), label, false, true, fn, hasIcon ? icon : "");
-		bx += bw + 4.f;
-	};
 
-	// Tabs
+	// Tabs: measure localized labels and shrink/ellipsize only when the available header width is tight.
 	std::string tabLabels[4] = {tr("Script.tab.console"), tr("Script.tab.editor"), tr("Script.tab.library"), tr("Script.tab.api")};
+	float tabWidths[4];
+	float tabTotal = 0.f;
+	for (int i = 0; i < 4; i++) {
+		tabWidths[i] = std::max(72.f, measureText(vg, tabLabels[i], 11.5f, 1) + 24.f);
+		tabTotal += tabWidths[i];
+	}
+	std::string shortcut = "⌘/Ctrl+Shift+J";
+	float shortcutW = measureText(vg, shortcut, 9.f, 0);
+	float tabsRightLimit = std::max(8.f + 160.f, box.size.x - 44.f - shortcutW - 8.f);
+	float tabsAvail = std::max(160.f, tabsRightLimit - 8.f);
+	if (tabTotal > tabsAvail) {
+		float scale = tabsAvail / tabTotal;
+		for (int i = 0; i < 4; i++)
+			tabWidths[i] = std::max(40.f, tabWidths[i] * scale);
+	}
 	float tabX = 8.f;
 	for (int i = 0; i < 4; i++) {
-		float tw = std::max(72.f, measureText(vg, tabLabels[i], 11.5f, 1) + 24.f);
+		float tw = tabWidths[i];
 		math::Rect r(tabX, 0.f, tw, headerH);
 		bool active = internal->tab == i;
 		bool hover = r.contains(mouse);
@@ -1574,7 +1707,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		else if (hover) {
 			drawRoundRect(vg, r.pos.x + 4.f, 6.f, r.size.x - 8.f, headerH - 6.f, 3.f, alpha(p.control, 0.5f));
 		}
-		drawText(vg, tabLabels[i], r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f,
+		std::string tabLabel = ellipsizeText(vg, tabLabels[i], 11.5f, std::max(16.f, r.size.x - 12.f), 1);
+		drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, headerH * 0.5f + 0.5f, 11.5f,
 		         active ? p.accent : p.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
 		addHit(r, [this, i]() { showTab(i); });
 		tabX += tw;
@@ -1583,7 +1717,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	math::Rect closeR(box.size.x - 34.f, 4.f, 26.f, 22.f);
 	drawButton(closeR, "", false, true, [this]() { hide(); }, "x");
 	// shortcut hint
-	drawText(vg, "⌘/Ctrl+Shift+J", box.size.x - 44.f, headerH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+	drawText(vg, shortcut, box.size.x - 44.f, headerH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
 	if (internal->tab == 0) {
 		// Console
@@ -1653,157 +1787,190 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		// Prompt
 		drawText(vg, ">", 12.f, box.size.y - inputH * 0.5f - 8.f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
 		// Hint under console
-		drawText(vg, tr("Script.consoleHint"), box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		std::string hint = tr("Script.consoleHint");
+		drawText(vg, ellipsizeText(vg, hint, 7.5f, std::max(40.f, box.size.x - 24.f)), box.size.x - 12.f, box.size.y - 41.f, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
 
 	if (internal->tab == 1) {
-		// Editor toolbar
-		float bx = 8.f;
-		float by = headerH + 7.f;
-		float bh = 24.f;
-		drawToolbarButton(bx, by, bh, "Script.run", "play", [this]() { runEditor(); });
-		drawToolbarButton(bx, by, bh, "Script.save", "save", [this]() { saveEditor(); });
-		drawToolbarButton(bx, by, bh, "Script.reload", "refresh-cw", [this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); });
-		drawToolbarButton(bx, by, bh, "Script.new", "file-plus", [this]() {
-			internal->loadingEditor = true;
-			internal->editor->setText("");
-			internal->loadingEditor = false;
-			internal->editorDirty = false;
-			internal->editorName = "untitled.as";
-			internal->nameField->setText(internal->editorName);
-			internal->status.clear();
-		});
+		// Editor toolbar: flow layout adapts to localized label widths.
+		const float toolbarY = headerH + 7.f;
+		const float bh = 24.f;
+		EditorToolbarLayout layout = layoutEditorToolbar(vg, box.size.x, toolbarY, bh);
+		static const ToolbarButtonSpec specs[] = {
+			{"Script.run", "play"},
+			{"Script.save", "save"},
+			{"Script.reload", "refresh-cw"},
+			{"Script.new", "file-plus"},
+		};
+		std::function<void()> actions[] = {
+			[this]() { runEditor(); },
+			[this]() { saveEditor(); },
+			[this]() { if (!internal->editorName.empty()) openScript(internal->editorName, !scriptrepo::exists(internal->editorName, false)); },
+			[this]() {
+				internal->loadingEditor = true;
+				internal->editor->setText("");
+				internal->loadingEditor = false;
+				internal->editorDirty = false;
+				internal->editorName = "untitled.as";
+				internal->nameField->setText(internal->editorName);
+				internal->status.clear();
+			},
+		};
+		float firstRowRight = kToolbarMargin;
+		for (size_t i = 0; i < layout.buttons.size() && i < 4; i++) {
+			const math::Rect& r = layout.buttons[i];
+			drawButton(r, tr(specs[i].key), false, true, actions[i], specs[i].icon);
+			if (std::fabs(r.pos.y - toolbarY) < 0.5f)
+				firstRowRight = std::max(firstRowRight, r.pos.x + r.size.x);
+		}
 		if (internal->editorDirty)
-			drawText(vg, "●", bx + 4.f, by + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-		// status bar
+			drawText(vg, "●", firstRowRight + 6.f, toolbarY + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		// status bar: reserve the measured width of the localized line/column label.
 		float statusY = box.size.y - 12.f;
 		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
-		std::string statusText = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
-		drawText(vg, ellipsizeText(vg, statusText, 9.f, box.size.x - 160.f), 10.f, statusY, 9.f,
-		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-		// Ln/Col
 		int line = 1, col = 1;
 		for (int i = 0; i < internal->editor->cursor && i < (int) internal->editor->text.size(); i++) {
 			if (internal->editor->text[i] == '\n') { line++; col = 1; }
 			else col++;
 		}
-		drawText(vg, string::f(tr("Script.lineCol").c_str(), line, col), box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		std::string lineColText = string::f(tr("Script.lineCol").c_str(), line, col);
+		float lineColW = measureText(vg, lineColText, 9.f, 0);
+		float statusMaxW = std::max(40.f, box.size.x - 20.f - lineColW - 16.f);
+		std::string statusText = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
+		drawText(vg, ellipsizeText(vg, statusText, 9.f, statusMaxW), 10.f, statusY, 9.f,
+		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		drawText(vg, lineColText, box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
 
 	if (internal->tab == 2) {
 		// Library toolbar
-		float bx = 8.f;
-		float by = headerH + 7.f;
 		float bh = 24.f;
 		auto selected = [&]() -> LibItem* {
 			if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
 				return &internal->lib[internal->libSel];
 			return NULL;
 		};
-		drawToolbarButton(bx, by, bh, "Script.open", "file-text", [this, selected]() {
-			if (LibItem* it = selected()) {
-				openScript(it->name, it->builtin);
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.run", "play", [this, selected]() {
-			LibItem* it = selected();
-			if (!it) return;
-			std::string source, err;
-			bool ok = false;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (it->attached && doc) {
-				for (ScriptAttachment& s : doc->attachedScripts()) {
-					if (s.name == it->name) { source = s.source; ok = true; break; }
+		float toolbarBottom = headerH + 7.f + bh;
+		std::vector<math::Rect> buttonRects = layoutLibraryToolbar(vg, box.size.x, headerH + 7.f, bh, &toolbarBottom);
+		std::function<void()> actions[] = {
+			[this, selected]() {
+				if (LibItem* it = selected()) {
+					openScript(it->name, it->builtin);
 				}
-			}
-			else {
-				ok = scriptrepo::read(it->name, &source, it->builtin, &err);
-			}
-			if (!ok) {
-				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
-				return;
-			}
-			if (doc) {
-				std::string out, rerr;
-				bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
-				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
-				if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.attach", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || it->attached) return;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc) return;
-			std::string source, err;
-			if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
-				doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
-				refreshLibrary();
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.detach", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || !it->attached) return;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (doc) {
-				doc->detachScript(it->name);
-				refreshLibrary();
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.enable", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || !it->attached) return;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc) return;
-			ScriptAttachment* s = doc->findAttachedScript(it->name);
-			if (!s) return;
-			s->enabled = !s->enabled;
-			if (s->enabled) {
-				std::string out, err;
-				bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
-				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it) return;
+				std::string source, err;
+				bool ok = false;
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (it->attached && doc) {
+					for (ScriptAttachment& s : doc->attachedScripts()) {
+						if (s.name == it->name) { source = s.source; ok = true; break; }
+					}
+				}
+				else {
+					ok = scriptrepo::read(it->name, &source, it->builtin, &err);
+				}
 				if (!ok) {
-					s->enabled = false;
 					LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+					return;
 				}
-			}
-			refreshLibrary();
-		});
-		drawToolbarButton(bx, by, bh, "Script.autorun", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || !it->attached) return;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc) return;
-			if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
-				s->autorun = !s->autorun;
+				if (doc) {
+					std::string out, rerr;
+					bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
+					if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+					if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
+				}
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || it->attached) return;
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (!doc) return;
+				std::string source, err;
+				if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
+					doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
+					refreshLibrary();
+				}
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || !it->attached) return;
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (doc) {
+					doc->detachScript(it->name);
+					refreshLibrary();
+				}
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || !it->attached) return;
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (!doc) return;
+				ScriptAttachment* s = doc->findAttachedScript(it->name);
+				if (!s) return;
+				s->enabled = !s->enabled;
+				if (s->enabled) {
+					std::string out, err;
+					bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
+					if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+					if (!ok) {
+						s->enabled = false;
+						LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
 				refreshLibrary();
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.copy", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || !it->builtin || it->attached) return;
-			std::string err;
-			scriptrepo::copyExample(it->name, &err);
-			refreshLibrary();
-		});
-		drawToolbarButton(bx, by, bh, "Script.delete", "", [this, selected]() {
-			LibItem* it = selected();
-			if (!it || it->builtin || it->attached) return;
-			std::string err;
-			scriptrepo::remove(it->name, &err);
-			refreshLibrary();
-		});
-		drawToolbarButton(bx, by, bh, "Script.refresh", "refresh-cw", [this]() { refreshLibrary(); });
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || !it->attached) return;
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (!doc) return;
+				if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
+					s->autorun = !s->autorun;
+					refreshLibrary();
+				}
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || !it->builtin || it->attached) return;
+				std::string err;
+				scriptrepo::copyExample(it->name, &err);
+				refreshLibrary();
+			},
+			[this, selected]() {
+				LibItem* it = selected();
+				if (!it || it->builtin || it->attached) return;
+				std::string err;
+				scriptrepo::remove(it->name, &err);
+				refreshLibrary();
+			},
+			[this]() { refreshLibrary(); },
+		};
+		static const ToolbarButtonSpec libSpecs[] = {
+			{"Script.open", "file-text"},
+			{"Script.run", "play"},
+			{"Script.attach", ""},
+			{"Script.detach", ""},
+			{"Script.enable", ""},
+			{"Script.autorun", ""},
+			{"Script.copy", ""},
+			{"Script.delete", ""},
+			{"Script.refresh", "refresh-cw"},
+		};
+		for (size_t i = 0; i < buttonRects.size() && i < 9; i++)
+			drawButton(buttonRects[i], tr(libSpecs[i].key), false, true, actions[i], libSpecs[i].icon);
 
 		// List
 		float listX = 8.f;
-		float listY = headerH + 38.f;
+		float listY = toolbarBottom + 7.f;
 		float listW = box.size.x - 16.f;
-		float listH = box.size.y - listY - 8.f;
+		float listH = std::max(20.f, box.size.y - listY - 8.f);
 		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
 		const float rowH = 24.f;
 		// Build rows with headers
@@ -1836,7 +2003,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			float y = listY + 4.f + r * rowH;
 			const Row& row = rows[ri];
 			if (row.header) {
-				drawText(vg, row.label, listX + 8.f, y + rowH * 0.5f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, row.label, 8.5f, std::max(20.f, listW - 16.f), 1), listX + 8.f, y + rowH * 0.5f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 				continue;
 			}
 			LibItem& it = internal->lib[row.item];
@@ -1846,7 +2013,6 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			else if (rr.contains(mouse))
 				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.control, 0.5f));
 			NVGcolor nc = it.attached ? (it.enabled ? p.success : p.muted) : (it.builtin ? alpha(p.text, 0.8f) : p.text);
-			drawText(vg, ellipsizeText(vg, it.name, 10.5f, listW - 190.f, 0, true), listX + 12.f, y + rowH * 0.5f, 10.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			std::string badges;
 			if (it.attached) {
 				badges = it.enabled ? tr("Script.active") : tr("Script.inactive");
@@ -1858,6 +2024,9 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			else {
 				badges = tr("Script.user");
 			}
+			float badgeW = measureText(vg, badges, 8.5f, 0);
+			float nameMaxW = std::max(20.f, listW - 12.f - 10.f - badgeW - 14.f);
+			drawText(vg, ellipsizeText(vg, it.name, 10.5f, nameMaxW, 0, true), listX + 12.f, y + rowH * 0.5f, 10.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			drawText(vg, badges, listX + listW - 10.f, y + rowH * 0.5f, 8.5f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		}
 		nvgRestore(vg);
@@ -1877,32 +2046,40 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	}
 
 	if (internal->tab == 3) {
-		// API tab
-		float bx = 8.f + 288.f;
-		float by = headerH + 7.f;
-		float bh = 26.f;
-		drawToolbarButton(bx, by, bh, "Script.copy", "copy", [this]() {
-			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
-				APP->window->setClipboardString(internal->api[internal->apiSel].signature);
-				internal->status = tr("Script.signatureCopied");
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.insert", "", [this]() {
-			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
-				const ApiItem& it = internal->api[internal->apiSel];
-				std::string insert = it.name;
-				if (it.kind == "type")
-					insert = it.name;
-				showTab(1);
-				internal->editor->insertText(insert);
-			}
-		});
-		drawToolbarButton(bx, by, bh, "Script.refresh", "refresh-cw", [this]() { refreshApi(); });
+		// API tab toolbar flows after the search field and wraps if labels do not fit.
+		float apiBottom = headerH + 7.f + 26.f;
+		std::vector<math::Rect> apiRects = layoutApiToolbar(vg, box.size.x, headerH, &apiBottom);
+		std::function<void()> apiActions[] = {
+			[this]() {
+				if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+					APP->window->setClipboardString(internal->api[internal->apiSel].signature);
+					internal->status = tr("Script.signatureCopied");
+				}
+			},
+			[this]() {
+				if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+					const ApiItem& it = internal->api[internal->apiSel];
+					std::string insert = it.name;
+					if (it.kind == "type")
+						insert = it.name;
+					showTab(1);
+					internal->editor->insertText(insert);
+				}
+			},
+			[this]() { refreshApi(); },
+		};
+		static const ToolbarButtonSpec apiSpecs[] = {
+			{"Script.copy", "copy"},
+			{"Script.insert", ""},
+			{"Script.refresh", "refresh-cw"},
+		};
+		for (size_t i = 0; i < apiRects.size() && i < 3; i++)
+			drawButton(apiRects[i], tr(apiSpecs[i].key), false, true, apiActions[i], apiSpecs[i].icon);
 
 		float listX = 8.f;
-		float listY = headerH + 38.f;
+		float listY = apiBottom + 7.f;
 		float listW = box.size.x - 16.f;
-		float listH = box.size.y - listY - 8.f;
+		float listH = std::max(20.f, box.size.y - listY - 8.f);
 		drawRoundRect(vg, listX, listY, listW, listH, 3.f, p.lcd, nvgRGBAf(1.f, 1.f, 1.f, 0.07f));
 		const float rowH = 40.f;
 		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
@@ -1929,7 +2106,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		}
 		nvgRestore(vg);
 		if (internal->api.empty())
-			drawText(vg, tr("Script.apiEmpty"), listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			drawText(vg, ellipsizeText(vg, tr("Script.apiEmpty"), 11.f, std::max(20.f, listW - 20.f)), listX + listW * 0.5f, listY + listH * 0.5f, 11.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
