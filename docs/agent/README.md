@@ -6,10 +6,11 @@ MCP, the in-process AngelScript API, and custom group panels.
 | Document | What it covers |
 | --- | --- |
 | [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 88 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (473 entries, 18 categories), runtime limits, callbacks |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (590 entries, 21 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, events, persistence, debug |
 | [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
+| [`audio-analysis.md`](audio-analysis.md) | Real-time audio analysis (`rack.audio`), snapshots (waveform, levels, LUFS, spectrum, spectrogram, stereo) and MiniMeters-inspired monitor components |
 | [`panel-designer.md`](panel-designer.md) | Panel Designer / Layout Builder: design JSON v2 model, drag & drop bindings/macros/views, grid/snap, images/filmstrips, layers, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 

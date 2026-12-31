@@ -3128,6 +3128,7 @@ static void buildApiManifest() {
 	}
 	// Object types and methods
 	static const char* ourTypes[] = {"Module", "Param", "Port", "Cable", "Subpatch", "VirtualPort", "ModelInfo", "ScriptInfo", "Rack", "Scripts",
+		"AudioAPI", "AudioSource", "AudioSnapshot",
 		"Panel", "Component", "Macro", "Canvas", "MouseEvent", "KeyEvent", "TextEvent"};
 	asUINT typeCount = gEngine->GetObjectTypeCount();
 	for (asUINT i = 0; i < typeCount; i++) {

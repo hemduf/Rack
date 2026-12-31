@@ -2209,31 +2209,49 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(args, "label", json_string(getStr(cJ, "label").c_str()));
 			json_object_set_new(args, "x", json_real(getNum(cJ, "x", 0.0) + offsetX));
 			json_object_set_new(args, "y", json_real(getNum(cJ, "y", 0.0) + offsetY));
-			const char* nums[] = {"w", "h", "fontSize", "value", "opacity"};
+			const char* nums[] = {"w", "h", "fontSize", "value", "opacity", "smoothing", "tilt", "calDb", "waveformSpeed"};
 			for (const char* key : nums) {
 				json_t* v = json_object_get(cJ, key);
 				if (v && json_is_number(v))
 					json_object_set_new(args, key, json_real(json_number_value(v)));
 			}
-			const char* bools[] = {"horizontal", "visible", "enabled", "locked", "invert"};
+			const char* bools[] = {"horizontal", "visible", "enabled", "locked", "invert", "peakHistory", "waveformLoop"};
 			for (const char* key : bools) {
 				json_t* v = json_object_get(cJ, key);
 				if (v && json_is_boolean(v))
 					json_object_set_new(args, key, json_boolean(json_is_true(v)));
 			}
-			const char* strs[] = {"color", "background", "behavior", "fit"};
+			const char* strs[] = {"color", "background", "behavior", "fit", "source", "scale", "displayMode", "trigger", "colorMode", "orientation", "overlay"};
 			for (const char* key : strs) {
 				json_t* v = json_object_get(cJ, key);
 				if (v && json_is_string(v))
 					json_object_set_new(args, key, json_string(json_string_value(v)));
 			}
-			const char* ints[] = {"frames", "columns", "rows"};
+			const char* ints[] = {"frames", "columns", "rows", "fftSize", "cycles", "historyColumns"};
 			for (const char* key : ints) {
 				json_t* v = json_object_get(cJ, key);
 				if (v && json_is_integer(v))
 					json_object_set_new(args, key, json_integer(json_integer_value(v)));
 				else if (v && json_is_number(v))
 					json_object_set_new(args, key, json_integer((json_int_t) std::lround(json_number_value(v))));
+			}
+			if (isAudioKindStr(kind)) {
+				// Preserve the referenced audio tap when pasting into a design that does not declare it yet.
+				json_t* srcName = json_object_get(args, "source");
+				std::string sn = srcName && json_is_string(srcName) ? json_string_value(srcName) : "";
+				json_t* audioSources = json_object_get(design, "audioSources");
+				json_t* foundSrc = NULL;
+				if (audioSources && json_is_array(audioSources) && !sn.empty()) {
+					size_t si; json_t* sJ;
+					json_array_foreach(audioSources, si, sJ) {
+						if (json_is_object(sJ) && getStr(sJ, "name") == sn) { foundSrc = sJ; break; }
+					}
+				}
+				if (foundSrc) {
+					json_object_set_new(args, "moduleId", json_integer((json_int_t) getNum(foundSrc, "moduleId", 0.0)));
+					json_object_set_new(args, "portId", json_integer((json_int_t) getNum(foundSrc, "portId", 0.0)));
+					json_object_set_new(args, "channelMode", json_string(getStr(foundSrc, "channelMode", "mono").c_str()));
+				}
 			}
 			if (!assetIn.empty())
 				json_object_set_new(args, "asset", json_string(assetIn.c_str()));

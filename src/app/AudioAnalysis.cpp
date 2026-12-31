@@ -310,6 +310,7 @@ struct AudioAnalysis::Impl {
 			double lp200L = 0.0, lp200R = 0.0;
 			double lp2kL = 0.0, lp2kR = 0.0;
 			uint64_t samplesProcessed = 0;
+			double appliedSampleRate = 0.0;
 		} worker;
 
 		// Snapshot publication
@@ -518,8 +519,12 @@ struct AudioAnalysis::Impl {
 			sr = 48000.0;
 
 		uint32_t version = src->configVersion.load(std::memory_order_acquire);
-		if (src->worker.appliedVersion != version || src->worker.waveRing.empty())
+		if (src->worker.appliedVersion != version || src->worker.waveRing.empty() ||
+		    std::fabs(src->worker.appliedSampleRate - sr) > 0.5) {
 			resetWorker(*src, cfg, sr);
+			src->worker.appliedVersion = version;
+			src->worker.appliedSampleRate = sr;
+		}
 
 		Source::Worker& w = src->worker;
 		if (src->resetIntegratedPending.exchange(false, std::memory_order_acq_rel)) {
@@ -576,8 +581,8 @@ struct AudioAnalysis::Impl {
 			w.rmsFastPower += alphaFast * (v * v - w.rmsFastPower);
 			w.rmsSlowPower += alphaSlow * (v * v - w.rmsSlowPower);
 
-			// K-weighted loudness
-			double kv = kFilterProcess(cfg, w, v, sr);
+			// K-weighting loudness (BS.1770 assumes a normalized +-1 full-scale signal; Rack audio full scale is +-10 V)
+			double kv = kFilterProcess(cfg, w, v / 10.0, sr);
 			double ksq = kv * kv;
 			// 400 ms window
 			if (w.kCount400 < n400) {
