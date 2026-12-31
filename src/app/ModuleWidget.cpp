@@ -4,6 +4,7 @@
 #include <osdialog.h>
 
 #include <app/ModuleWidget.hpp>
+#include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
 #include <engine/Engine.hpp>
 #include <plugin/Plugin.hpp>
@@ -848,6 +849,16 @@ void ModuleWidget::cloneAction(bool cloneCables) {
 	ModuleWidget* clonedModuleWidget = model->createModuleWidget(clonedModule);
 	APP->scene->rack->updateModuleOldPositions();
 	APP->scene->rack->addModule(clonedModuleWidget);
+	// Keep the clone in the same subpatch as the original module
+	{
+		subpatch::Manager& sm = subpatch::get();
+		int64_t parent = subpatch::moduleParent(sm, module->id);
+		if (parent != 0 && sm.subpatches.count(parent))
+			sm.moduleParent[clonedModule->id] = parent;
+		else
+			sm.moduleParent.erase(clonedModule->id);
+		subpatch::touch(sm);
+	}
 	// Place module to the right of `this` module, by forcing it to 1 HP to the right.
 	math::Vec clonedPos = box.pos;
 	clonedPos.x += clonedModuleWidget->box.getWidth();

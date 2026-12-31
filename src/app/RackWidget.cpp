@@ -544,6 +544,14 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 		that->internal->moduleContainer->addChild(mw);
 		that->select(mw);
 
+		// Pasted modules go into the subpatch currently being edited
+		if (mw->module) {
+			subpatch::Manager& sm = subpatch::get();
+			int64_t focus = sm.subpatches.count(sm.focus) ? sm.focus : 0;
+			if (focus != 0)
+				sm.moduleParent[mw->module->id] = focus;
+		}
+
 		// Preserve nodal position with a small offset so duplicates don't stack
 		json_t* nodalPosJ = json_object_get(moduleJ, "nodalPos");
 		if (nodalPosJ) {
@@ -838,6 +846,16 @@ void RackWidget::addModule(ModuleWidget* m) {
 		throw Exception("Module %s height is %g px, must be %g px", m->model->getFullName().c_str(), m->box.size.y, RACK_GRID_HEIGHT);
 
 	internal->moduleContainer->addChild(m);
+
+	// New modules created while editing a subpatch belong to that subpatch
+	if (m->module) {
+		subpatch::Manager& sm = subpatch::get();
+		int64_t focus = sm.subpatches.count(sm.focus) ? sm.focus : 0;
+		if (focus != 0) {
+			sm.moduleParent[m->module->id] = focus;
+			subpatch::touch(sm);
+		}
+	}
 
 	updateExpanders();
 }

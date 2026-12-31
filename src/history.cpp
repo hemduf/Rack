@@ -1,6 +1,7 @@
 #include <history.hpp>
 #include <context.hpp>
 #include <app/Scene.hpp>
+#include <app/Subpatch.hpp>
 #include <engine/Cable.hpp>
 #include <engine/Engine.hpp>
 
@@ -50,6 +51,8 @@ void ModuleAdd::setModule(app::ModuleWidget* mw) {
 	// ModuleAdd doesn't *really* need the state to be serialized, although ModuleRemove certainly does.
 	// However, creating a module may give it a nondeterministic initial state for whatever reason, so serialize anyway.
 	moduleJ = APP->engine->moduleToJson(mw->getModule());
+	app::subpatch::Manager& sm = app::subpatch::get();
+	json_object_set_new(moduleJ, "_subpatchParent", json_integer(app::subpatch::moduleParent(sm, moduleId)));
 }
 
 void ModuleAdd::undo() {
@@ -76,6 +79,16 @@ void ModuleAdd::redo() {
 	app::ModuleWidget* mw = model->createModuleWidget(module);
 	mw->box.pos = pos;
 	APP->scene->rack->addModule(mw);
+
+	// Restore the subpatch membership saved when the module was removed/added
+	app::subpatch::Manager& sm = app::subpatch::get();
+	json_t* parentJ = moduleJ ? json_object_get(moduleJ, "_subpatchParent") : NULL;
+	int64_t parent = parentJ ? json_integer_value(parentJ) : 0;
+	if (parent != 0 && sm.subpatches.count(parent))
+		sm.moduleParent[moduleId] = parent;
+	else
+		sm.moduleParent.erase(moduleId);
+	app::subpatch::touch(sm);
 }
 
 
