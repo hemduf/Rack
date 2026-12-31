@@ -706,7 +706,7 @@ struct SubpatchOverlay : widget::Widget {
 			if (settings::lockModules)
 				return;
 			draggingHeader = pressedHeader;
-			dragStartMouse = pressPos;
+			dragStartMouse = rack ? rack->getMousePos() : pressPos;
 			dragStartPositions.clear();
 			subpatch::Manager& m = subpatch::get();
 			for (int64_t mid : subpatch::subtreeModules(m, pressedHeader)) {
@@ -721,7 +721,7 @@ struct SubpatchOverlay : widget::Widget {
 	void onDragMove(const DragMoveEvent& e) override {
 		if (!rack || !APP || !APP->scene)
 			return;
-		math::Vec local = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
+		math::Vec local = rack->getMousePos();
 		if (draggingHeader) {
 			math::Vec delta = local.minus(dragStartMouse);
 			math::Vec snapped(
@@ -767,7 +767,7 @@ struct SubpatchOverlay : widget::Widget {
 		}
 		if (draggingHeader) {
 			if (headerMoved) {
-				math::Vec local = APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f)));
+				math::Vec local = rack->getMousePos();
 				math::Vec delta = local.minus(dragStartMouse);
 				math::Vec snapped(
 					std::round(delta.x / RACK_GRID_WIDTH) * RACK_GRID_WIDTH,
