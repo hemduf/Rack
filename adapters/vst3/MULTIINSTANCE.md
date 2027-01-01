@@ -252,9 +252,11 @@ Only the proxy links the VST3 SDK and OS UI/IPC primitives. The helper links
 
 ### 3.6 Per-instance services in helper processes
 
-- **Settings/logger**: load settings read-only into the helper; per-instance
-  UI overrides (theme, language, zoom) live in the helper or are pushed by
-  proxy; do not call `settings::save()` from helper teardown. Logs go to
+- **Settings/logger**: the Settings window consumes `app::SettingsAdapter`
+  (`GlobalSettingsAdapter` wraps Rack's process settings/library services);
+  load settings read-only into the helper and inject an instance-scoped
+  adapter for per-instance UI overrides (theme, language, zoom) where needed;
+  do not call `settings::save()` from helper teardown. Logs go to
   `log-vst3-<instanceId>.txt` (or include instance id in messages).
 - **Plugin registry/browser**: each helper has its own registry; lazy loading
   by patch keeps memory bounded (`loadPluginsForJson` already exists). Browser

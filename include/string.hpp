@@ -192,6 +192,8 @@ struct Version {
 };
 
 
+/** Returns the current UI language code. */
+std::string getLanguage();
 /** Returns translation string of the current language setting from `translations/<language>.json`, or English if not found. */
 std::string translate(const std::string& id);
 /** Returns translation string of the given language, or "" if not found. */
