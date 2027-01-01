@@ -336,6 +336,15 @@ static void cursorEnterCallback(GLFWwindow* win, int entered) {
 }
 
 
+static void windowFocusCallback(GLFWwindow* win, int focused) {
+	contextSet((Context*) glfwGetWindowUserPointer(win));
+	if (!focused) {
+		// Releases of held navigation keys may never arrive once focus is lost.
+		APP->event->handleLeave();
+	}
+}
+
+
 static void scrollCallback(GLFWwindow* win, double x, double y) {
 	contextSet((Context*) glfwGetWindowUserPointer(win));
 	math::Vec scrollDelta = math::Vec(x, y);
@@ -513,6 +522,7 @@ Window::Window() {
 	// Call this ourselves, but on every frame instead of only when the mouse moves
 	// glfwSetCursorPosCallback(win, cursorPosCallback);
 	glfwSetCursorEnterCallback(win, cursorEnterCallback);
+	glfwSetWindowFocusCallback(win, windowFocusCallback);
 	glfwSetScrollCallback(win, scrollCallback);
 	glfwSetCharCallback(win, charCallback);
 	glfwSetKeyCallback(win, keyCallback);

@@ -1,5 +1,7 @@
 #include <app/RackScrollWidget.hpp>
 #include <app/Scene.hpp>
+#include <app/Subpatch.hpp>
+#include <widget/event.hpp>
 #include <app/RackWidget.hpp>
 #include <app/ModuleWidget.hpp>
 #include <app/PortWidget.hpp>
@@ -16,7 +18,29 @@ struct RackScrollWidget::Internal {
 	/** For viewport expanding */
 	float oldZoom = 0.f;
 	math::Vec oldOffset;
+	/** Guided pan drag state */
+	bool panGesture = false;
+	bool rightPanPending = false;
+	bool rightPanMoved = false;
+	math::Vec rightPanAccum;
+	bool syntheticRightClick = false;
 };
+
+
+static math::Vec rackScrollPivot(RackScrollWidget* widget, math::Vec pointer) {
+	if (settings::navigation.zoomPivot == nav::PIVOT_CENTER)
+		return widget->getSize().div(2.f);
+	return pointer;
+}
+
+
+static bool rackScrollSpacePanActive() {
+	if (!APP || !APP->scene)
+		return false;
+	if (APP->scene->isHandMode())
+		return true;
+	return settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld();
+}
 
 
 RackScrollWidget::RackScrollWidget() {
@@ -55,6 +79,36 @@ void RackScrollWidget::setGridOffset(math::Vec gridOffset) {
 
 float RackScrollWidget::getZoom() {
 	return zoomWidget->getZoom();
+}
+
+
+void RackScrollWidget::panViewBy(math::Vec viewDelta) {
+	offset = offset.plus(viewDelta);
+}
+
+
+void RackScrollWidget::zoomToSelection() {
+	bool found = false;
+	math::Rect bound;
+	auto addModule = [&](ModuleWidget* mw) {
+		if (!mw)
+			return;
+		bound = found ? bound.expand(mw->box) : mw->box;
+		found = true;
+	};
+	for (ModuleWidget* mw : rackWidget->getSelected())
+		addModule(mw);
+	// Also include modules inside selected subpatches.
+	subpatch::Manager& sm = subpatch::get();
+	for (int64_t sid : sm.selectedSubpatches) {
+		for (int64_t mid : subpatch::subtreeModules(sm, sid))
+			addModule(rackWidget->getModule(mid));
+	}
+	if (!found) {
+		zoomToModules();
+		return;
+	}
+	zoomToBound(bound);
 }
 
 
@@ -168,7 +222,7 @@ void RackScrollWidget::onHoverScroll(const HoverScrollEvent& e) {
 			return;
 		// Increase zoom
 		float zoom = getZoom() * nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
-		setZoom(zoom, e.pos);
+		setZoom(zoom, rackScrollPivot(this, e.pos));
 		e.consume(this);
 		return;
 	}
@@ -188,22 +242,118 @@ void RackScrollWidget::onHover(const HoverEvent& e) {
 
 
 void RackScrollWidget::onButton(const ButtonEvent& e) {
-	ScrollWidget::onButton(e);
-	if (e.isConsumed())
+	if (internal->syntheticRightClick) {
+		ScrollWidget::onButton(e);
 		return;
+	}
 
-	// Zoom in/out with extra mouse buttons
 	if (e.action == GLFW_PRESS) {
+		// Figma Z+click zoom tool
+		if (settings::navigation.shortcutsFigma && APP->scene && APP->scene->isZoomToolHeld() && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
+			setZoom(nav::steppedZoom(getZoom(), dir), e.pos);
+			e.consume(this);
+			return;
+		}
+		// Hand tool / Space-drag pan intercepts left clicks before modules
+		if (e.button == GLFW_MOUSE_BUTTON_LEFT && rackScrollSpacePanActive()) {
+			internal->panGesture = true;
+			e.consume(this);
+			return;
+		}
+		// Middle-drag pan
+		if (e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			if (settings::navigation.panMiddleDrag) {
+				internal->panGesture = true;
+			}
+			e.consume(this);
+			return;
+		}
+		// Right-drag pan, synthesized right click when not dragged
+		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && settings::navigation.panRightDrag) {
+			internal->panGesture = true;
+			internal->rightPanPending = true;
+			internal->rightPanMoved = false;
+			internal->rightPanAccum = math::Vec(0.f, 0.f);
+			e.consume(this);
+			return;
+		}
+		// Zoom in/out with extra mouse buttons
 		if (e.button == GLFW_MOUSE_BUTTON_4) {
 			float zoom = getZoom() * std::pow(2.f, -0.5f);
-			setZoom(zoom, e.pos);
+			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);
+			return;
 		}
 		if (e.button == GLFW_MOUSE_BUTTON_5) {
 			float zoom = getZoom() * std::pow(2.f, 0.5f);
-			setZoom(zoom, e.pos);
+			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);
+			return;
 		}
+	}
+	else if (e.action == GLFW_RELEASE) {
+		if (internal->rightPanPending && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+			bool moved = internal->rightPanMoved;
+			internal->rightPanPending = false;
+			internal->rightPanMoved = false;
+			internal->panGesture = false;
+			e.consume(this);
+			if (!moved) {
+				// Replay the right click now that we know it was not a pan.
+				internal->syntheticRightClick = true;
+				widget::EventContext cPress;
+				ButtonEvent press = e;
+				press.context = &cPress;
+				press.action = GLFW_PRESS;
+				ScrollWidget::onButton(press);
+				widget::EventContext cRelease;
+				ButtonEvent release = e;
+				release.context = &cRelease;
+				release.action = GLFW_RELEASE;
+				ScrollWidget::onButton(release);
+				internal->syntheticRightClick = false;
+			}
+			return;
+		}
+	}
+
+	ScrollWidget::onButton(e);
+}
+
+
+void RackScrollWidget::onDragStart(const DragStartEvent& e) {
+	// Pan drags are tracked from onButton().
+	if (internal->panGesture)
+		return;
+	ScrollWidget::onDragStart(e);
+}
+
+
+void RackScrollWidget::onDragMove(const DragMoveEvent& e) {
+	if (!internal->panGesture)
+		return;
+	if (internal->rightPanPending) {
+		if (!internal->rightPanMoved) {
+			internal->rightPanAccum = internal->rightPanAccum.plus(e.mouseDelta);
+			if (internal->rightPanAccum.norm() <= 4.f)
+				return;
+			internal->rightPanMoved = true;
+			math::Vec delta = internal->rightPanAccum;
+			internal->rightPanAccum = math::Vec(0.f, 0.f);
+			offset = offset.minus(delta.div(getZoom()));
+			return;
+		}
+	}
+	offset = offset.minus(e.mouseDelta.div(getZoom()));
+}
+
+
+void RackScrollWidget::onDragEnd(const DragEndEvent& e) {
+	if (internal->panGesture) {
+		internal->panGesture = false;
+		internal->rightPanPending = false;
+		internal->rightPanMoved = false;
 	}
 }
 

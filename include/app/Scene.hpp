@@ -37,6 +37,19 @@ struct Scene : widget::OpaqueWidget {
 	/** Visible workspace rectangle (excludes menu/toolbar, footer, script console and pinned sidebar). */
 	math::Rect getContentBox();
 	math::Vec getMousePos();
+	/** Returns true when keyboard/pointer navigation should target the Nodal view. */
+	bool isNodalActivePane();
+	/** Navigation modifier/key state shared by all canvas views. */
+	bool isSpaceHeld() const;
+	bool isHandMode() const;
+	void toggleHandMode();
+	bool isZoomToolHeld() const;
+	/** Applies navigation commands to the active canvas view (Eurorack or Nodal). */
+	void panActiveView(math::Vec viewDelta);
+	void zoomActiveViewStep(int direction);
+	void resetActiveViewZoom();
+	void fitActiveViewAll();
+	void fitActiveViewSelection();
 	void step() override;
 	void draw(const DrawArgs& args) override;
 	void onHover(const HoverEvent& e) override;

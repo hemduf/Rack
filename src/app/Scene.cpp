@@ -122,6 +122,7 @@ struct Scene::Internal {
 	double lastAutosaveTime = 0.0;
 
 	bool heldArrowKeys[4] = {};
+	bool handMode = false;
 };
 
 
@@ -199,6 +200,86 @@ math::Rect Scene::getContentBox() {
 
 math::Vec Scene::getMousePos() {
 	return mousePos;
+}
+
+
+bool Scene::isNodalActivePane() {
+	int mode = getNodalViewMode();
+	if (mode == 1)
+		return true;
+	if (mode == 2 && internal->nodalView)
+		return internal->nodalView->box.contains(getMousePos());
+	return false;
+}
+
+
+bool Scene::isSpaceHeld() const {
+	if (!APP || !APP->event)
+		return false;
+	return APP->event->heldKeys.count(GLFW_KEY_SPACE) > 0;
+}
+
+
+bool Scene::isHandMode() const {
+	return settings::navigation.handTool && internal->handMode;
+}
+
+
+void Scene::toggleHandMode() {
+	internal->handMode = !internal->handMode;
+}
+
+
+bool Scene::isZoomToolHeld() const {
+	if (!APP || !APP->event)
+		return false;
+	if (!APP->event->heldKeys.count(GLFW_KEY_Z))
+		return false;
+	int mods = APP->window ? APP->window->getMods() : 0;
+	return (mods & RACK_MOD_CTRL) == 0;
+}
+
+
+void Scene::panActiveView(math::Vec viewDelta) {
+	if (isNodalActivePane())
+		nodalViewPanBy(viewDelta);
+	else
+		rackScroll->panViewBy(viewDelta);
+}
+
+
+void Scene::zoomActiveViewStep(int direction) {
+	if (isNodalActivePane()) {
+		nodalViewZoomStep(direction);
+	}
+	else {
+		float zoom = nav::steppedZoom(rackScroll->getZoom(), direction);
+		rackScroll->setZoom(zoom);
+	}
+}
+
+
+void Scene::resetActiveViewZoom() {
+	if (isNodalActivePane())
+		nodalViewResetZoom();
+	else
+		rackScroll->setZoom(1.f);
+}
+
+
+void Scene::fitActiveViewAll() {
+	if (isNodalActivePane())
+		nodalViewZoomFit();
+	else
+		rackScroll->zoomToModules();
+}
+
+
+void Scene::fitActiveViewSelection() {
+	if (isNodalActivePane())
+		nodalViewFitSelection();
+	else
+		rackScroll->zoomToSelection();
 }
 
 
@@ -330,6 +411,10 @@ void Scene::updateLayout() {
 void Scene::step() {
 	updateLayout();
 
+	// Drop the persistent hand mode when the setting that enables it is disabled.
+	if (!settings::navigation.handTool)
+		internal->handMode = false;
+
 	// Autosave periodically
 	if (settings::autosaveInterval > 0.0) {
 		double time = system::getTime();
@@ -340,7 +425,7 @@ void Scene::step() {
 		}
 	}
 
-	// Scroll RackScrollWidget with arrow keys
+	// Pan the active canvas view with arrow keys
 	math::Vec arrowDelta;
 	if (internal->heldArrowKeys[0]) {
 		arrowDelta.x -= 1;
@@ -355,7 +440,7 @@ void Scene::step() {
 		arrowDelta.y += 1;
 	}
 
-	if (!arrowDelta.isZero()) {
+	if (!arrowDelta.isZero() && settings::navigation.arrowPan && !panelDesignerIsActive() && !presentationIsActive()) {
 		int mods = APP->window->getMods();
 		float arrowSpeed = 32.f;
 		if ((mods & RACK_MOD_MASK) == RACK_MOD_CTRL)
@@ -365,7 +450,7 @@ void Scene::step() {
 		if ((mods & RACK_MOD_MASK) == (RACK_MOD_CTRL | GLFW_MOD_SHIFT))
 			arrowSpeed /= 16.f;
 
-		rackScroll->offset += arrowDelta * arrowSpeed;
+		panActiveView(arrowDelta * arrowSpeed);
 	}
 
 	if (document)
@@ -472,6 +557,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
+		if (settings::navigation.handTool && e.isKeyCommand(GLFW_KEY_H, 0)) {
+			toggleHandMode();
+			e.consume(this);
+			return;
+		}
 		if (e.isKeyCommand(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
 			scriptPanelToggle();
 			e.consume(this);
@@ -565,30 +655,50 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 				e.consume(this);
 			}
 		}
-		if (e.isKeyCommand(GLFW_KEY_MINUS, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, RACK_MOD_CTRL)) {
-			float zoom = std::log2(APP->scene->rackScroll->getZoom());
-			zoom *= 2;
-			zoom = std::ceil(zoom - 0.01f) - 1;
-			zoom /= 2;
-			APP->scene->rackScroll->setZoom(std::pow(2.f, zoom));
+		bool navRack = settings::navigation.shortcutsRack;
+		bool navFigma = settings::navigation.shortcutsFigma;
+		bool navZoomOut = false;
+		bool navZoomIn = false;
+		bool navZoom100 = false;
+		bool navFitAll = false;
+		bool navFitSelection = false;
+		if (navRack) {
+			navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, RACK_MOD_CTRL);
+			navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL)
+				// The user might hold shift to access the + character
+				|| e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL | GLFW_MOD_SHIFT)
+				// Numpad + key
+				|| e.isKeyCommand(GLFW_KEY_KP_ADD, RACK_MOD_CTRL)
+				// Some layouts (e.g. QWERTZ) have a + key, but GLFW doesn't have a macro for it
+				|| e.isKeyCommand('+', RACK_MOD_CTRL);
+			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL);
+			navFitAll |= e.isKeyCommand(GLFW_KEY_F4);
+		}
+		if (navFigma) {
+			navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_SHIFT);
+			navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, GLFW_MOD_SHIFT) || e.isKeyCommand('+', GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_ADD, GLFW_MOD_SHIFT);
+			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, GLFW_MOD_SHIFT);
+			navFitAll |= e.isKeyCommand(GLFW_KEY_1, GLFW_MOD_SHIFT);
+			navFitSelection |= e.isKeyCommand(GLFW_KEY_2, GLFW_MOD_SHIFT);
+		}
+		if (navZoomOut) {
+			zoomActiveViewStep(-1);
 			e.consume(this);
 		}
-		if (e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL)
-			// The user might hold shift to access the + character
-			|| e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL | GLFW_MOD_SHIFT)
-			// Numpad + key
-			|| e.isKeyCommand(GLFW_KEY_KP_ADD, RACK_MOD_CTRL)
-			// Some layouts (e.g. QWERTZ) have a + key, but GLFW doesn't have a macro for it
-			|| e.isKeyCommand('+', RACK_MOD_CTRL)) {
-			float zoom = std::log2(APP->scene->rackScroll->getZoom());
-			zoom *= 2;
-			zoom = std::floor(zoom + 0.01f) + 1;
-			zoom /= 2;
-			APP->scene->rackScroll->setZoom(std::pow(2.f, zoom));
+		if (navZoomIn) {
+			zoomActiveViewStep(1);
 			e.consume(this);
 		}
-		if (e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL)) {
-			APP->scene->rackScroll->setZoom(1.f);
+		if (navZoom100) {
+			resetActiveViewZoom();
+			e.consume(this);
+		}
+		if (navFitAll) {
+			fitActiveViewAll();
+			e.consume(this);
+		}
+		if (navFitSelection) {
+			fitActiveViewSelection();
 			e.consume(this);
 		}
 		if (e.isKeyCommand(GLFW_KEY_COMMA, RACK_MOD_CTRL)) {
@@ -603,10 +713,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			settings::cpuMeter ^= true;
 			e.consume(this);
 		}
-		if (e.isKeyCommand(GLFW_KEY_F4)) {
-			APP->scene->rackScroll->zoomToModules();
-			e.consume(this);
-		}
+
 		if (e.isKeyCommand(GLFW_KEY_F11)) {
 			APP->window->setFullScreen(!APP->window->isFullScreen());
 			// The MenuBar will be hidden when the mouse moves over the RackScrollWidget.
@@ -722,7 +829,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
 		// Alternative key command for exiting fullscreen, since F11 doesn't work reliably on Mac due to "Show desktop" OS binding.
 		if (e.isKeyCommand(GLFW_KEY_ESCAPE, 0)) {
-			if (APP->window->isFullScreen()) {
+			if (internal->handMode) {
+				internal->handMode = false;
+				e.consume(this);
+			}
+			else if (APP->window->isFullScreen()) {
 				APP->window->setFullScreen(false);
 				e.consume(this);
 			}

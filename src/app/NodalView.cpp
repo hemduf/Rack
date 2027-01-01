@@ -1751,6 +1751,8 @@ struct NodalView : widget::OpaqueWidget {
 	uint64_t thumbnailFrame = 0;
 	math::Vec panStart;
 	math::Vec panOrigin;
+	bool rightPanPending = false;
+	bool rightPanMoved = false;
 	math::Vec dragStartWorld;
 	std::map<ModuleWidget*, math::Vec> dragStartPositions;
 
@@ -2094,9 +2096,49 @@ struct NodalView : widget::OpaqueWidget {
 		zoomAt(zoom * factor, pivot);
 	}
 
+	void zoomStepDirection(int direction) {
+		math::Vec pivot(canvasWidth() * 0.5f, box.size.y * 0.5f);
+		zoomAt(nav::steppedZoom(zoom, direction), pivot);
+	}
+
+	math::Vec zoomPivotAt(math::Vec pointer) const {
+		if (settings::navigation.zoomPivot == nav::PIVOT_CENTER)
+			return math::Vec(canvasWidth() * 0.5f, box.size.y * 0.5f);
+		return pointer;
+	}
+
+	void panByViewDelta(math::Vec viewDelta) {
+		pan = pan.minus(viewDelta);
+	}
+
 	void resetZoom() {
 		math::Vec pivot(canvasWidth() * 0.5f, box.size.y * 0.5f);
 		zoomAt(1.f, pivot);
+	}
+
+	void fitToSelection() {
+		ensureLayout();
+		RackWidget* rack = (APP && APP->scene) ? APP->scene->rack : NULL;
+		subpatch::Manager& sm = subpatch::get();
+		bool found = false;
+		math::Rect bounds;
+		for (const NodalNode& node : nodes) {
+			if (!rack || !rack->isSelected(node.mw))
+				continue;
+			bounds = found ? bounds.expand(node.rect) : node.rect;
+			found = true;
+		}
+		for (const NodalSubpatch& sp : subpatchNodes) {
+			if (!sm.selectedSubpatches.count(sp.id))
+				continue;
+			bounds = found ? bounds.expand(sp.rect) : sp.rect;
+			found = true;
+		}
+		if (!found) {
+			fitToContent();
+			return;
+		}
+		fitRectToCanvas(bounds);
 	}
 
 	void fitToContent() {
@@ -4249,10 +4291,11 @@ struct NodalView : widget::OpaqueWidget {
 		bool doZoom = nav::wheelZooms(settings::navigation, (mods & RACK_MOD_CTRL) != 0);
 		if (doZoom) {
 			float factor = nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
+			math::Vec pivot = zoomPivotAt(e.pos);
 			float newZoom = math::clamp(zoom * factor, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
-			math::Vec world = screenToWorld(e.pos);
+			math::Vec world = screenToWorld(pivot);
 			zoom = newZoom;
-			pan = e.pos.minus(world.mult(zoom));
+			pan = pivot.minus(world.mult(zoom));
 		}
 		else {
 			math::Vec scrollDelta = e.scrollDelta;
@@ -4266,6 +4309,82 @@ struct NodalView : widget::OpaqueWidget {
 		e.consume(this);
 	}
 
+	void openRightClickMenu(math::Vec localPos) {
+		mousePos = localPos;
+		mouseWorld = screenToWorld(localPos);
+		RackWidget* rack = APP->scene->rack;
+		subpatch::Manager& sm = subpatch::get();
+		int64_t vpId = 0;
+		bool portIsInput = true;
+		std::string portName;
+		PortWidget* port = portAtWorld(mouseWorld, NULL, &vpId, &portIsInput, &portName);
+		if (port && vpId > 0) {
+			ui::Menu* menu = createMenu();
+			menu->addChild(createMenuLabel(portName));
+			menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, portName]() {
+				char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), portName.c_str());
+				if (s) {
+					subpatch::renameVirtualPortAction(vpId, s);
+					std::free(s);
+				}
+			}));
+			menu->addChild(createMenuItem(string::translate("Subpatch.removePort"), "", [vpId]() {
+				subpatch::removeVirtualPortAction(vpId);
+			}));
+			return;
+		}
+		if (port && port->module) {
+			int64_t subId = subpatch::deepestSubpatchForModule(sm, port->module->id);
+			if (subId != 0) {
+				int64_t moduleId = port->module->id;
+				int portId = port->portId;
+				bool isInput = portIsInput;
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel(port->getPortInfo() ? port->getPortInfo()->getFullName() : ""));
+				appendVirtualPortMenu(menu, subId, moduleId, portId, isInput);
+				return;
+			}
+		}
+		if (NodalSubpatch* sp = subpatchHitAtWorld(mouseWorld)) {
+			openSubpatchMenu(sp->id);
+			return;
+		}
+		NodalNode::Port* nodePort = NULL;
+		NodalNode* node = nodeAtWorld(mouseWorld, &nodePort);
+		if (node) {
+			if (!rack->isSelected(node->mw)) {
+				rack->deselectAll();
+				sm.selectedSubpatches.clear();
+				rack->select(node->mw, true);
+			}
+			inspector->setTarget(node->mw);
+			ui::Menu* menu = createMenu();
+			if (node->mw->model) {
+				menu->addChild(createMenuLabel(node->mw->model->name));
+				menu->addChild(createMenuLabel(node->mw->model->plugin->brand));
+			}
+			node->mw->appendContextMenu(menu);
+			menu->addChild(new ui::MenuSeparator);
+			rack->appendSelectionContextMenu(menu);
+		}
+		else {
+			CableWidget* cw = cableAtWorld(mouseWorld);
+			if (cw) {
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuItem(string::translate("RackWidget.delete"), "", [=]() {
+					deleteCable(cw);
+				}));
+			}
+			else {
+				pendingAddPos = mouseWorld;
+				pendingAddValid = true;
+				lastCanvasMouseWorld = mouseWorld;
+				lastCanvasMouseValid = true;
+				APP->scene->browser->show();
+			}
+		}
+	}
+
 	void onButton(const ButtonEvent& e) override {
 		if (e.pos.x >= canvasWidth() || (toolbar && toolbar->box.contains(e.pos))) {
 			OpaqueWidget::onButton(e);
@@ -4277,6 +4396,9 @@ struct NodalView : widget::OpaqueWidget {
 		subpatch::Manager& sm = subpatch::get();
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			if (!settings::navigation.panMiddleDrag) {
+				// Still swallow the middle click so nothing else reacts to it.
+			}
 			e.consume(this);
 			return;
 		}
@@ -4284,84 +4406,56 @@ struct NodalView : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_RIGHT && rightPanPending) {
+			bool moved = rightPanMoved;
+			rightPanPending = false;
+			rightPanMoved = false;
+			dragMode = DRAG_NONE;
+			e.consume(this);
+			if (!moved)
+				openRightClickMenu(e.pos);
+			return;
+		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
-			int64_t vpId = 0;
-			bool portIsInput = true;
-			std::string portName;
-			PortWidget* port = portAtWorld(mouseWorld, NULL, &vpId, &portIsInput, &portName);
-			if (port && vpId > 0) {
+			if (settings::navigation.panRightDrag) {
+				rightPanPending = true;
+				rightPanMoved = false;
+				panStart = e.pos;
+				panOrigin = pan;
 				e.consume(this);
-				ui::Menu* menu = createMenu();
-				menu->addChild(createMenuLabel(portName));
-				menu->addChild(createMenuItem(string::translate("Subpatch.renamePort"), "", [vpId, portName]() {
-					char* s = osdialog_prompt(OSDIALOG_INFO, string::translate("Subpatch.renamePort").c_str(), portName.c_str());
-					if (s) {
-						subpatch::renameVirtualPortAction(vpId, s);
-						std::free(s);
-					}
-				}));
-				menu->addChild(createMenuItem(string::translate("Subpatch.removePort"), "", [vpId]() {
-					subpatch::removeVirtualPortAction(vpId);
-				}));
 				return;
 			}
-			if (port && port->module) {
-				int64_t subId = subpatch::deepestSubpatchForModule(sm, port->module->id);
-				if (subId != 0) {
-					e.consume(this);
-					int64_t moduleId = port->module->id;
-					int portId = port->portId;
-					bool isInput = portIsInput;
-					ui::Menu* menu = createMenu();
-					menu->addChild(createMenuLabel(port->getPortInfo() ? port->getPortInfo()->getFullName() : ""));
-					appendVirtualPortMenu(menu, subId, moduleId, portId, isInput);
-					return;
-				}
-			}
-			if (NodalSubpatch* sp = subpatchHitAtWorld(mouseWorld)) {
-				e.consume(this);
-				openSubpatchMenu(sp->id);
-				return;
-			}
-			NodalNode::Port* nodePort = NULL;
-			NodalNode* node = nodeAtWorld(mouseWorld, &nodePort);
-			if (node) {
-				if (!rack->isSelected(node->mw)) {
-					rack->deselectAll();
-					sm.selectedSubpatches.clear();
-					rack->select(node->mw, true);
-				}
-				inspector->setTarget(node->mw);
-				ui::Menu* menu = createMenu();
-				if (node->mw->model) {
-					menu->addChild(createMenuLabel(node->mw->model->name));
-					menu->addChild(createMenuLabel(node->mw->model->plugin->brand));
-				}
-				node->mw->appendContextMenu(menu);
-				menu->addChild(new ui::MenuSeparator);
-				rack->appendSelectionContextMenu(menu);
-			}
-			else {
-				CableWidget* cw = cableAtWorld(mouseWorld);
-				if (cw) {
-					ui::Menu* menu = createMenu();
-					menu->addChild(createMenuItem(string::translate("RackWidget.delete"), "", [=]() {
-						deleteCable(cw);
-					}));
-				}
-				else {
-					pendingAddPos = mouseWorld;
-					pendingAddValid = true;
-					lastCanvasMouseWorld = mouseWorld;
-					lastCanvasMouseValid = true;
-					APP->scene->browser->show();
-				}
-			}
+			openRightClickMenu(e.pos);
+			e.consume(this);
+			return;
+		}
+
+		if (e.action == GLFW_PRESS && (e.button == GLFW_MOUSE_BUTTON_4 || e.button == GLFW_MOUSE_BUTTON_5)) {
+			float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
+			zoomAt(zoom * factor, zoomPivotAt(e.pos));
 			e.consume(this);
 			return;
 		}
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			if (settings::navigation.shortcutsFigma && APP->scene && APP->scene->isZoomToolHeld()) {
+				int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
+				zoomAt(nav::steppedZoom(zoom, dir), e.pos);
+				pressedPort = NULL;
+				pressedNode = NULL;
+				pressedSubpatch = 0;
+				pressedVirtualPort = 0;
+				cableDragStarted = false;
+				ignoreNextDrag = true;
+				e.consume(this);
+				return;
+			}
+			// Hand tool / Space-drag intercepts before node/port interaction
+			bool spacePan = APP->scene && (APP->scene->isHandMode() || (settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld()));
+			if (spacePan) {
+				e.consume(this);
+				return;
+			}
 			e.consume(this);
 			pressedPort = NULL;
 			pressedNode = NULL;
@@ -4455,6 +4549,14 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragStart(const DragStartEvent& e) override {
+		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && settings::navigation.panRightDrag) {
+			dragMode = DRAG_PAN;
+			rightPanPending = true;
+			rightPanMoved = false;
+			panStart = mousePos;
+			panOrigin = pan;
+			return;
+		}
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE)
 			return;
 		if (ignoreNextDrag) {
@@ -4471,7 +4573,20 @@ struct NodalView : widget::OpaqueWidget {
 			dragBeforeSnapshot = NULL;
 		}
 		if (e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			if (!settings::navigation.panMiddleDrag) {
+				dragMode = DRAG_NONE;
+				return;
+			}
 			dragMode = DRAG_PAN;
+			rightPanPending = false;
+			panStart = mousePos;
+			panOrigin = pan;
+			return;
+		}
+		bool spacePan = APP->scene && (APP->scene->isHandMode() || (settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld()));
+		if (spacePan) {
+			dragMode = DRAG_PAN;
+			rightPanPending = false;
 			panStart = mousePos;
 			panOrigin = pan;
 			return;
@@ -4540,6 +4655,16 @@ struct NodalView : widget::OpaqueWidget {
 		subpatch::Manager& sm = subpatch::get();
 
 		if (dragMode == DRAG_PAN) {
+			if (rightPanPending) {
+				if (!rightPanMoved) {
+					if (mousePos.minus(panStart).norm() <= 4.f)
+						return;
+					rightPanMoved = true;
+					panStart = mousePos;
+					panOrigin = pan;
+					return;
+				}
+			}
 			pan = panOrigin.plus(mousePos.minus(panStart));
 			return;
 		}
@@ -4660,8 +4785,10 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
-		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE)
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT && e.button != GLFW_MOUSE_BUTTON_MIDDLE && e.button != GLFW_MOUSE_BUTTON_RIGHT)
 			return;
+		rightPanPending = false;
+		rightPanMoved = false;
 		subpatch::Manager& sm = subpatch::get();
 		if (dragMode == DRAG_SELECT) {
 			selectionEndWorld = mouseWorld;
@@ -4803,6 +4930,38 @@ void nodalViewZoomFit() {
 	if (!view || view->viewMode == 0)
 		return;
 	view->fitToContent();
+}
+
+
+void nodalViewFitSelection() {
+	NodalView* view = findNodalView();
+	if (!view || view->viewMode == 0)
+		return;
+	view->fitToSelection();
+}
+
+
+void nodalViewPanBy(math::Vec viewDelta) {
+	NodalView* view = findNodalView();
+	if (!view || view->viewMode == 0)
+		return;
+	view->panByViewDelta(viewDelta);
+}
+
+
+void nodalViewZoomStep(int direction) {
+	NodalView* view = findNodalView();
+	if (!view || view->viewMode == 0)
+		return;
+	view->zoomStepDirection(direction);
+}
+
+
+void nodalViewResetZoom() {
+	NodalView* view = findNodalView();
+	if (!view || view->viewMode == 0)
+		return;
+	view->resetZoom();
 }
 
 
