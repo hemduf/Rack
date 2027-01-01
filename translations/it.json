@@ -803,5 +803,7 @@
 	"library.providerError": "Il provider ha restituito un errore",
 	"library.invalidResponse": "Risposta non valida dal provider",
 	"Settings.library.providerHint": "API di libreria compatibile con VCV",
-	"library.downloadFailed": "Download del plugin non riuscito"
+	"library.downloadFailed": "Download del plugin non riuscito",
+	"MenuBar.help.libraryUpdates": "Aggiornamenti della libreria",
+	"MenuBar.help.checkLibraryUpdates": "Controlla aggiornamenti della libreria"
 }

@@ -803,5 +803,7 @@
 	"library.providerError": "提供方返回了错误",
 	"library.invalidResponse": "提供方响应无效",
 	"Settings.library.providerHint": "兼容 VCV 的模块库 API",
-	"library.downloadFailed": "插件下载失败"
+	"library.downloadFailed": "插件下载失败",
+	"MenuBar.help.libraryUpdates": "模块库更新",
+	"MenuBar.help.checkLibraryUpdates": "检查模块库更新"
 }

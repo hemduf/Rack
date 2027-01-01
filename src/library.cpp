@@ -226,30 +226,63 @@ void checkAppUpdate() {
 	}
 	DEFER({json_decref(resJ);});
 
+	std::string currentVersion;
+	std::string currentChangelogUrl;
+	std::string currentDownloadUrl;
+	{
+		std::lock_guard<std::mutex> lock(dataMutex);
+		currentVersion = appVersion;
+		currentChangelogUrl = appChangelogUrl;
+		currentDownloadUrl = appDownloadUrl;
+	}
+
 	json_t* versionJ = json_object_get(resJ, "version");
-	if (versionJ) {
+	if (versionJ && json_is_string(versionJ)) {
 		std::string remoteVersion = json_string_value(versionJ);
 		// Check if app version is more recent than current version
 		if (string::Version(APP_VERSION) < string::Version(remoteVersion))
-			appVersion = remoteVersion;
+			currentVersion = remoteVersion;
 	}
 
 	json_t* changelogUrlJ = json_object_get(resJ, "changelogUrl");
-	if (changelogUrlJ)
-		appChangelogUrl = json_string_value(changelogUrlJ);
+	if (changelogUrlJ && json_is_string(changelogUrlJ))
+		currentChangelogUrl = json_string_value(changelogUrlJ);
 
 	json_t* downloadUrlsJ = json_object_get(resJ, "downloadUrls");
 	if (downloadUrlsJ) {
 		std::string arch = APP_OS + "-" + APP_CPU;
 		json_t* downloadUrlJ = json_object_get(downloadUrlsJ, arch.c_str());
-		if (downloadUrlJ)
-			appDownloadUrl = json_string_value(downloadUrlJ);
+		if (downloadUrlJ && json_is_string(downloadUrlJ))
+			currentDownloadUrl = json_string_value(downloadUrlJ);
 	}
+
+	std::lock_guard<std::mutex> lock(dataMutex);
+	appVersion = currentVersion;
+	appChangelogUrl = currentChangelogUrl;
+	appDownloadUrl = currentDownloadUrl;
+}
+
+bool isAppUpdateAvailable() {
+	std::lock_guard<std::mutex> lock(dataMutex);
+	return !appVersion.empty();
 }
 
 
-bool isAppUpdateAvailable() {
-	return (appVersion != "");
+std::string getAppVersion() {
+	std::lock_guard<std::mutex> lock(dataMutex);
+	return appVersion;
+}
+
+
+std::string getAppDownloadUrl() {
+	std::lock_guard<std::mutex> lock(dataMutex);
+	return appDownloadUrl;
+}
+
+
+std::string getAppChangelogUrl() {
+	std::lock_guard<std::mutex> lock(dataMutex);
+	return appChangelogUrl;
 }
 
 
@@ -739,7 +772,7 @@ void checkUpdates(const std::string& providerId) {
 bool hasUpdates() {
 	std::lock_guard<std::mutex> lock(dataMutex);
 	for (const auto& pair : updateInfos) {
-		if (!pair.second.downloaded)
+		if (!pair.second.downloaded && pair.second.minRackVersion.empty())
 			return true;
 	}
 	return false;

@@ -803,5 +803,7 @@
 	"library.providerError": "Der Anbieter hat einen Fehler gemeldet",
 	"library.invalidResponse": "Ungültige Antwort vom Anbieter",
 	"Settings.library.providerHint": "VCV-kompatible Bibliotheks-API",
-	"library.downloadFailed": "Plugin-Download fehlgeschlagen"
+	"library.downloadFailed": "Plugin-Download fehlgeschlagen",
+	"MenuBar.help.libraryUpdates": "Bibliotheks-Updates",
+	"MenuBar.help.checkLibraryUpdates": "Nach Bibliotheks-Updates suchen"
 }

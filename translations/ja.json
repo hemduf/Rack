@@ -803,5 +803,7 @@
 	"library.providerError": "プロバイダーがエラーを返しました",
 	"library.invalidResponse": "プロバイダーからの応答が無効です",
 	"Settings.library.providerHint": "VCV 互換のライブラリ API",
-	"library.downloadFailed": "プラグインのダウンロードに失敗しました"
+	"library.downloadFailed": "プラグインのダウンロードに失敗しました",
+	"MenuBar.help.libraryUpdates": "ライブラリの更新",
+	"MenuBar.help.checkLibraryUpdates": "ライブラリの更新を確認"
 }

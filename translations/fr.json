@@ -803,5 +803,7 @@
 	"library.providerError": "Le fournisseur a renvoyé une erreur",
 	"library.invalidResponse": "Réponse invalide du fournisseur",
 	"Settings.library.providerHint": "API de bibliothèque compatible VCV",
-	"library.downloadFailed": "Échec du téléchargement du plugin"
+	"library.downloadFailed": "Échec du téléchargement du plugin",
+	"MenuBar.help.libraryUpdates": "Mises à jour des bibliothèques",
+	"MenuBar.help.checkLibraryUpdates": "Vérifier les mises à jour de la bibliothèque"
 }

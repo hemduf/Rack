@@ -720,6 +720,50 @@ struct EngineButton : MenuButton {
 ////////////////////
 
 
+struct LibraryUpdatesItem : ui::MenuItem {
+	void step() override {
+		int pendingCount = 0;
+		int downloadedCount = 0;
+		for (const library::UpdateInfo& update : library::getUpdates()) {
+			if (update.downloaded)
+				downloadedCount++;
+			else if (update.minRackVersion.empty())
+				pendingCount++;
+		}
+		bool syncing = library::isSyncing();
+		bool hasState = pendingCount > 0 || downloadedCount > 0 || syncing;
+		if (hasState) {
+			text = string::translate("MenuBar.help.libraryUpdates");
+			std::string status;
+			if (syncing) {
+				status = string::translate("MenuBar.library.updating");
+			}
+			else if (pendingCount == 1) {
+				status = string::translate("Settings.library.statusUpdatesOne");
+			}
+			else if (pendingCount > 1) {
+				status = string::f(string::translate("Settings.library.statusUpdatesMany"), pendingCount);
+			}
+			if (downloadedCount > 0) {
+				if (!status.empty())
+					status += "  ·  ";
+				status += string::translate("Settings.library.downloaded");
+			}
+			rightText = status;
+		}
+		else {
+			text = string::translate("MenuBar.help.checkLibraryUpdates");
+			rightText = "";
+		}
+		MenuItem::step();
+	}
+
+	void onAction(const ActionEvent& e) override {
+		openSettingsWindow(4);
+		e.consume(this);
+	}
+};
+
 struct HelpButton : MenuButton {
 	NotificationIcon* notification;
 
@@ -767,9 +811,16 @@ struct HelpButton : MenuButton {
 			system::openBrowser(asset::system("res/THIRD_PARTY_NOTICES.txt"));
 		}), "book-open"));
 
+		menu->addChild(new ui::MenuSeparator);
+
+		LibraryUpdatesItem* libraryUpdatesItem = new LibraryUpdatesItem;
+		ui::setIcon(libraryUpdatesItem, "library");
+		menu->addChild(libraryUpdatesItem);
+
 		if (library::isAppUpdateAvailable()) {
-			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.update"), APP_NAME), APP_VERSION + " → " + library::appVersion, [=]() {
-				system::openBrowser(library::appDownloadUrl);
+			std::string appDownloadUrl = library::getAppDownloadUrl();
+			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.update"), APP_NAME), APP_VERSION + " → " + library::getAppVersion(), [=]() {
+				system::openBrowser(appDownloadUrl);
 			}), "download"));
 		}
 		else if (!settings::autoCheckUpdates && !settings::devMode) {
@@ -784,7 +835,14 @@ struct HelpButton : MenuButton {
 
 	void step() override {
 		notification->box.pos = math::Vec(0, 0);
-		notification->visible = library::isAppUpdateAvailable();
+		bool libraryAttention = false;
+		for (const library::UpdateInfo& update : library::getUpdates()) {
+			if (update.downloaded || update.minRackVersion.empty()) {
+				libraryAttention = true;
+				break;
+			}
+		}
+		notification->visible = library::isAppUpdateAvailable() || libraryAttention;
 		MenuButton::step();
 	}
 };

@@ -36,6 +36,9 @@ PRIVATE void destroy();
 
 PRIVATE void checkAppUpdate();
 bool isAppUpdateAvailable();
+std::string getAppVersion();
+std::string getAppDownloadUrl();
+std::string getAppChangelogUrl();
 
 // Providers
 const char* legacyProviderId();
