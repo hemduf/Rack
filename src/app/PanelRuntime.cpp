@@ -1,4 +1,5 @@
 #include <app/PanelRuntime.hpp>
+#include <ui/Style.hpp>
 #include <app/AudioAnalysis.hpp>
 #include <app/PanelAssets.hpp>
 #include <app/Document.hpp>
@@ -200,12 +201,8 @@ static void ensurePanelFonts(NVGcontext* vg) {
 	if (vg == gPanelFontVg && gPanelFontRegular >= 0)
 		return;
 	gPanelFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> semi = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gPanelFontRegular = regular ? regular->handle : -1;
-	gPanelFontSemi = semi ? semi->handle : -1;
-	if (gPanelFontSemi < 0)
-		gPanelFontSemi = gPanelFontRegular;
+	gPanelFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gPanelFontSemi = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 

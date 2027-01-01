@@ -1,4 +1,5 @@
 #include <app/NodalView.hpp>
+#include <ui/Style.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
 #include <app/Theme.hpp>
@@ -152,18 +153,9 @@ static void ensureNodalFonts(NVGcontext* vg) {
 	if (vg == gNodalFontVg && gNodalFontMedium >= 0)
 		return;
 	gNodalFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
-	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gNodalFontRegular = regular ? regular->handle : -1;
-	gNodalFontMedium = medium ? medium->handle : -1;
-	gNodalFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gNodalFontRegular < 0)
-		gNodalFontRegular = gNodalFontMedium;
-	if (gNodalFontMedium < 0)
-		gNodalFontMedium = gNodalFontRegular;
-	if (gNodalFontSemiBold < 0)
-		gNodalFontSemiBold = gNodalFontMedium;
+	gNodalFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gNodalFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	gNodalFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 static int nodalFontHandle(int weight) {

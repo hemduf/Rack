@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "Enregistrer sous",
 	"MenuBar.file.saveCopy": "Enregistrer une copie",
 	"MenuBar.file.revert": "Rétablir",
-	"MenuBar.file.overwriteTemplate": "Remplacer le patch par défaut",
+	"MenuBar.file.overwriteTemplate": "Enregistrer comme modèle…",
 	"MenuBar.file.importSelection": "Importer la sélection",
 	"MenuBar.file.quit": "Quitter",
 	"MenuBar.edit": "Édition",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "Afficher seulement les favoris — cliquez ou tapez fav: dans la recherche",
 	"Browser.tooltipKeywords": "Mots-clés : ",
 	"Model.keywords": "Mots-clés personnalisés...",
-	"Model.keywordsPrompt": "Mots-clés personnalisés pour %s (séparés par des virgules)"
+	"Model.keywordsPrompt": "Mots-clés personnalisés pour %s (séparés par des virgules)",
+	"Toolbar.more": "Plus d’outils",
+	"Toolbar.manageCableColors": "Modifier les couleurs des câbles…",
+	"Toolbar.unbypass": "Réactiver",
+	"MenuBar.help.resources": "Ressources",
+	"MenuBar.help.updates": "Mises à jour"
 }

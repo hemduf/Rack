@@ -1,10 +1,23 @@
 #include <ui/MenuItem.hpp>
 #include <ui/Icon.hpp>
 #include <ui/MenuOverlay.hpp>
+#include <ui/Style.hpp>
+#include <app/Theme.hpp>
+#include <context.hpp>
+
+#include <algorithm>
+#include <cstring>
 
 
 namespace rack {
 namespace ui {
+
+
+static const float kItemPadLeft = 12.f;
+static const float kItemPadRight = 14.f;
+static const float kItemFontSize = 12.5f;
+static const float kRightFontSize = 11.5f;
+static const float kIndicatorWidth = 18.f;
 
 
 /** Returns whether any visible child of the menu has an icon. */
@@ -19,74 +32,121 @@ static bool menuHasIcons(const widget::Widget* menu) {
 }
 
 
+struct MenuRightText {
+	std::string text;
+	bool check = false;
+	bool arrow = false;
+};
+
+
+static void trimTrailingSpaces(std::string& s) {
+	while (!s.empty() && s.back() == ' ')
+		s.pop_back();
+}
+
+
+static bool endsWith(std::string& s, const char* token) {
+	size_t len = std::strlen(token);
+	if (s.size() < len || s.compare(s.size() - len, len, token) != 0)
+		return false;
+	s.erase(s.size() - len);
+	return true;
+}
+
+
+/** Separates shortcut/value text from the check mark and submenu arrow glyphs. */
+static MenuRightText parseRightText(const std::string& raw) {
+	MenuRightText result;
+	std::string s = raw;
+	trimTrailingSpaces(s);
+	for (;;) {
+		if (endsWith(s, CHECKMARK_STRING)) {
+			result.check = true;
+			trimTrailingSpaces(s);
+		}
+		else if (endsWith(s, RIGHT_ARROW)) {
+			result.arrow = true;
+			trimTrailingSpaces(s);
+		}
+		else {
+			break;
+		}
+	}
+	result.text = s;
+	return result;
+}
+
+
 void MenuItem::draw(const DrawArgs& args) {
 	drawOffset(args.vg, 0);
 }
 
 void MenuItem::drawOffset(NVGcontext* vg, float offset) {
-	BNDwidgetState state = BND_DEFAULT;
-
-	if (APP->event->hoveredWidget == this)
-		state = BND_HOVER;
-
-	// Set active state if this MenuItem is the Menu's active entry
+	const app::theme::Palette p = app::theme::palette();
+	bool hovered = APP && APP->event && APP->event->hoveredWidget == this;
 	Menu* parentMenu = dynamic_cast<Menu*>(parent);
-	if (parentMenu && parentMenu->activeEntry == this)
-		state = BND_ACTIVE;
+	bool active = parentMenu && parentMenu->activeEntry == this;
+	bool keyboardFocus = parentMenu && parentMenu->keyboardItem == this;
+	bool highlighted = !disabled && (hovered || active || keyboardFocus);
 
-	// Main text and background
-	const BNDtheme* theme = bndGetTheme();
-	NVGcolor textColor;
-	if (!disabled) {
-		// bndMenuItem(vg, 0.0, 0.0, box.size.x, box.size.y, state, -1, text.c_str());
-		// From bndMenuItem() implementation
-		if (state != BND_DEFAULT) {
-			bndInnerBox(vg, 0.0, 0.0, box.size.x, box.size.y, 0, 0, 0, 0,
-				bndOffsetColor(theme->menuItemTheme.innerSelectedColor, theme->menuItemTheme.shadeTop),
-				bndOffsetColor(theme->menuItemTheme.innerSelectedColor, theme->menuItemTheme.shadeDown));
-			state = BND_ACTIVE;
-		}
-		textColor = bndTextColor(&theme->menuItemTheme, state);
+	if (highlighted) {
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, 1.5f, 1.f, std::max(0.f, box.size.x - 3.f), std::max(0.f, box.size.y - 2.f), 4.f);
+		nvgFillColor(vg, keyboardFocus && !hovered && !active ? p.accentSoft : p.controlHover);
+		nvgFill(vg);
 	}
-	else {
-		// bndMenuLabel(vg, 0.0, 0.0, box.size.x, box.size.y, -1, text.c_str());
-		// From bndMenuLabel() implementation
-		textColor = theme->menuTheme.textColor;
-	}
-	// bndIconLabelValue() adds BND_PAD_LEFT (8) before drawing the label.
-	// Keep the icon gutter compact and align icon-less items with icon items.
-	float gutter = 0.f;
+
+	NVGcolor textColor = disabled ? color::alpha(p.muted, 0.55f) : p.text;
+	NVGcolor rightColor = disabled ? color::alpha(p.muted, 0.55f)
+		: (highlighted ? color::alpha(p.text, 0.78f) : p.muted);
+
+	float x = offset + kItemPadLeft;
 	IconSpec icon = getIcon(this);
 	if (!icon.name.empty()) {
-		drawIcon(vg, icon.name, math::Vec(offset + 8.f, (box.size.y - icon.size) * 0.5f), icon.size, textColor);
-		gutter = icon.size + icon.gap;
+		drawIcon(vg, icon.name, math::Vec(x, (box.size.y - icon.size) * 0.5f), icon.size, textColor);
+		x += icon.size + icon.gap;
 	}
 	else if (offset == 0.f && menuHasIcons(parent)) {
-		gutter = 14.f + 6.f;
+		x += 14.f + 6.f;
 	}
-	float textOffset = offset + gutter;
-	bndIconLabelValue(vg, textOffset, 0.0, box.size.x - textOffset, box.size.y, -1,
-		textColor, BND_LEFT, BND_LABEL_FONT_SIZE, text.c_str(), NULL);
 
-	// Right text
-	float x = box.size.x - bndLabelWidth(vg, -1, rightText.c_str());
-	NVGcolor rightColor = (state == BND_DEFAULT && !disabled) ? bndGetTheme()->menuTheme.textColor : bndGetTheme()->menuTheme.textSelectedColor;
-	bndIconLabelValue(vg, x, 0.0, box.size.x, box.size.y, -1, rightColor, BND_LEFT, BND_LABEL_FONT_SIZE, rightText.c_str(), NULL);
+	style::drawText(vg, text, x, box.size.y * 0.5f, kItemFontSize, style::FONT_MEDIUM, textColor);
+
+	MenuRightText right = parseRightText(rightText);
+	float indicatorX = box.size.x - kItemPadRight - 14.f;
+	if (right.check || right.arrow) {
+		NVGcolor indicatorColor;
+		if (right.check)
+			indicatorColor = disabled ? color::alpha(p.muted, 0.55f) : p.accent;
+		else
+			indicatorColor = rightColor;
+		NVGcolor color = right.check ? indicatorColor : rightColor;
+		drawIcon(vg, right.arrow ? "chevron-right" : "check", math::Vec(indicatorX, (box.size.y - 14.f) * 0.5f), 14.f, color);
+	}
+
+	if (!right.text.empty()) {
+		float rightEdge = (right.check || right.arrow) ? indicatorX - 6.f : box.size.x - kItemPadRight;
+		style::drawText(vg, right.text, rightEdge, box.size.y * 0.5f, kRightFontSize, style::FONT_REGULAR, rightColor,
+			NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+	}
 }
 
 void MenuItem::step() {
-	// HACK use APP->window->vg from the window.
-	// All this does is inspect the font, so it shouldn't modify APP->window->vg and should work when called from a widget::FramebufferWidget for example.
-	box.size.x = bndLabelWidth(APP->window->vg, -1, text.c_str());
+	NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 	IconSpec icon = getIcon(this);
+	float gutter = 0.f;
 	if (!icon.name.empty())
-		box.size.x += icon.size + icon.gap;
+		gutter = icon.size + icon.gap;
 	else if (menuHasIcons(parent))
-		box.size.x += 14.f + 6.f;
-	if (!rightText.empty())
-		box.size.x += bndLabelWidth(APP->window->vg, -1, rightText.c_str()) - 10.0;
-	// Add 10 more pixels because measurements on high-DPI screens are sometimes too small for some reason
-	box.size.x += 10.0;
+		gutter = 14.f + 6.f;
+
+	MenuRightText right = parseRightText(rightText);
+	float width = kItemPadLeft + gutter + style::measureText(vg, text, kItemFontSize, style::FONT_MEDIUM) + kItemPadRight;
+	if (!right.text.empty())
+		width += 24.f + style::measureText(vg, right.text, kRightFontSize, style::FONT_REGULAR);
+	if (right.check || right.arrow)
+		width += (right.text.empty() ? 8.f : 4.f) + kIndicatorWidth;
+	box.size.x = width;
 
 	Widget::step();
 }
@@ -95,6 +155,11 @@ void MenuItem::onEnter(const EnterEvent& e) {
 	Menu* parentMenu = dynamic_cast<Menu*>(parent);
 	if (!parentMenu)
 		return;
+
+	if (!disabled)
+		parentMenu->keyboardItem = this;
+	else
+		parentMenu->keyboardItem = NULL;
 
 	parentMenu->activeEntry = NULL;
 

@@ -1197,6 +1197,11 @@ std::shared_ptr<Image> Window::loadImage(const std::string& filename) {
 }
 
 
+void Window::clearImageCache() {
+	internal->imageCache.clear();
+}
+
+
 bool& Window::fbDirtyOnSubpixelChange() {
 	return internal->fbDirtyOnSubpixelChange;
 }

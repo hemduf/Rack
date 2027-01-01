@@ -10,6 +10,7 @@
 #include <plugin/Plugin.hpp>
 #include <app/SvgPanel.hpp>
 #include <ui/MenuSeparator.hpp>
+#include <ui/MenuHeader.hpp>
 #include <system.hpp>
 #include <asset.hpp>
 #include <helpers.hpp>
@@ -1010,8 +1011,10 @@ void ModuleWidget::createContextMenu() {
 	WeakPtr<ModuleWidget> weakThis = this;
 
 	// Brand and module name
-	menu->addChild(createMenuLabel(model->name));
-	menu->addChild(createMenuLabel(model->plugin->brand));
+	ui::MenuHeader* header = new ui::MenuHeader;
+	header->title = model->name;
+	header->subtitle = model->plugin->brand;
+	menu->addChild(header);
 
 	// Info
 	menu->addChild(createSubmenuItem(string::translate("ModuleWidget.info"), "", [=](ui::Menu* menu) {

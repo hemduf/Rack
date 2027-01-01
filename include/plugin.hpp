@@ -12,6 +12,8 @@ namespace plugin {
 
 
 PRIVATE void init();
+/** Loads installed plugins without extracting packages or running callbacks that mutate the plugin directory. */
+PRIVATE void initPreviewWorker();
 PRIVATE void initCore();
 PRIVATE void loadUserPlugins();
 PRIVATE void loadPluginsForJson(json_t* rootJ);

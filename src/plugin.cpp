@@ -484,6 +484,15 @@ void init() {
 }
 
 
+void initPreviewWorker() {
+	initCore();
+	if (settings::safeMode)
+		return;
+	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
+	loadPlugins(pluginsPath);
+}
+
+
 static void userPluginLoaderRun() {
 	system::setThreadName("Rack plugin loader");
 	try {

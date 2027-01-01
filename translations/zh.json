@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "另存为",
 	"MenuBar.file.saveCopy": "保存副本",
 	"MenuBar.file.revert": "还原",
-	"MenuBar.file.overwriteTemplate": "覆盖为模板",
+	"MenuBar.file.overwriteTemplate": "保存为模板…",
 	"MenuBar.file.importSelection": "导入所选文件",
 	"MenuBar.file.quit": "退出",
 	"MenuBar.edit": "编辑",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "仅显示收藏 — 点击或在搜索中输入 fav:",
 	"Browser.tooltipKeywords": "关键词：",
 	"Model.keywords": "自定义关键词...",
-	"Model.keywordsPrompt": "%s 的自定义关键词（用逗号分隔）"
+	"Model.keywordsPrompt": "%s 的自定义关键词（用逗号分隔）",
+	"Toolbar.more": "更多工具",
+	"Toolbar.manageCableColors": "编辑线缆颜色…",
+	"Toolbar.unbypass": "取消旁路",
+	"MenuBar.help.resources": "资源",
+	"MenuBar.help.updates": "更新"
 }

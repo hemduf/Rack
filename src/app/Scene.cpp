@@ -7,6 +7,7 @@
 #include <app/SettingsWindow.hpp>
 #include <app/TipWindow.hpp>
 #include <app/MenuBar.hpp>
+#include <ui/MenuOverlay.hpp>
 #include <app/Toolbar.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
@@ -417,6 +418,10 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	// Key commands that override children
 	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
 		// DEBUG("key %d '%c' scancode %d keyName '%s' mods %02x", e.key, e.key, e.scancode, e.keyName.c_str(), e.mods);
+		if (e.action == GLFW_PRESS && menuBarHandleKey(menuBar, e.key, e.mods)) {
+			e.consume(this);
+			return;
+		}
 		if (e.action == GLFW_PRESS && (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT))) {
 			if (panelDesignerIsActive())
 				panelDesignerClose();
@@ -652,8 +657,16 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 		}
 	}
 
-	// Scroll RackScrollWidget with arrow keys
-	if (e.action == GLFW_PRESS || e.action == GLFW_RELEASE) {
+	// Scroll RackScrollWidget with arrow keys, unless a menu/overlay owns keyboard navigation.
+	bool menuOverlayOpen = false;
+	for (widget::Widget* child : children) {
+		ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(child);
+		if (overlay && overlay->isModal() && child->isVisible() && !child->requestedDelete) {
+			menuOverlayOpen = true;
+			break;
+		}
+	}
+	if (!menuOverlayOpen && (e.action == GLFW_PRESS || e.action == GLFW_RELEASE)) {
 		if (e.key == GLFW_KEY_LEFT) {
 			internal->heldArrowKeys[0] = (e.action == GLFW_PRESS);
 			e.consume(this);

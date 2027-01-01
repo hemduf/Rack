@@ -1,4 +1,5 @@
 #include <app/SubpatchUI.hpp>
+#include <ui/Style.hpp>
 #include <app/PanelDesigner.hpp>
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
@@ -75,12 +76,8 @@ static void ensureOverlayFonts(NVGcontext* vg) {
 	if (vg == gOverlayFontVg && gOverlayFontRegular >= 0)
 		return;
 	gOverlayFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gOverlayFontRegular = regular ? regular->handle : -1;
-	gOverlayFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gOverlayFontSemiBold < 0)
-		gOverlayFontSemiBold = gOverlayFontRegular;
+	gOverlayFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gOverlayFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 

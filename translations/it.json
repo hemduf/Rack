@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "Salva con nome",
 	"MenuBar.file.saveCopy": "Salva una copia",
 	"MenuBar.file.revert": "Ripristina",
-	"MenuBar.file.overwriteTemplate": "Sovrascrivi la patch iniziale",
+	"MenuBar.file.overwriteTemplate": "Salva come modello…",
 	"MenuBar.file.importSelection": "Importa selezione",
 	"MenuBar.file.quit": "Esci",
 	"MenuBar.edit": "Modifica",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "Mostra solo preferiti — fai clic o digita fav: nella ricerca",
 	"Browser.tooltipKeywords": "Parole chiave: ",
 	"Model.keywords": "Parole chiave personalizzate...",
-	"Model.keywordsPrompt": "Parole chiave personalizzate per %s (separate da virgole)"
+	"Model.keywordsPrompt": "Parole chiave personalizzate per %s (separate da virgole)",
+	"Toolbar.more": "Altri strumenti",
+	"Toolbar.manageCableColors": "Modifica colori cavi…",
+	"Toolbar.unbypass": "Riattiva",
+	"MenuBar.help.resources": "Risorse",
+	"MenuBar.help.updates": "Aggiornamenti"
 }

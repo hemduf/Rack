@@ -156,6 +156,8 @@ struct Window {
 	Do not store this reference across screen frames, as the Window may have changed, invalidating the Image.
 	*/
 	std::shared_ptr<Image> loadImage(const std::string& filename);
+	/** Drops cached GL images. Call only while this window's context is current. */
+	void clearImageCache();
 	/** Loads and caches an Svg from a file path.
 	Alias for `Svg::load()`.
 	*/

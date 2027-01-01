@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "Save as",
 	"MenuBar.file.saveCopy": "Save a copy",
 	"MenuBar.file.revert": "Revert",
-	"MenuBar.file.overwriteTemplate": "Overwrite template",
+	"MenuBar.file.overwriteTemplate": "Save as template…",
 	"MenuBar.file.importSelection": "Import selection",
 	"MenuBar.file.quit": "Quit",
 	"MenuBar.edit": "Edit",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "Show favorites only — click or type fav: in search",
 	"Browser.tooltipKeywords": "Keywords: ",
 	"Model.keywords": "Custom keywords...",
-	"Model.keywordsPrompt": "Custom keywords for %s (comma-separated)"
+	"Model.keywordsPrompt": "Custom keywords for %s (comma-separated)",
+	"Toolbar.more": "More tools",
+	"Toolbar.manageCableColors": "Edit cable colors…",
+	"Toolbar.unbypass": "Unbypass",
+	"MenuBar.help.resources": "Resources",
+	"MenuBar.help.updates": "Updates"
 }

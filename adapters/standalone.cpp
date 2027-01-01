@@ -24,8 +24,10 @@
 #include <library.hpp>
 #include <network.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <getopt.h>
 #include <unistd.h> // for getopt
 #include <signal.h> // for signal
@@ -61,6 +63,35 @@ int main(int argc, char* argv[]) {
 		const char* env = std::getenv("RACK_PREVIEW_WORKER");
 		previewWorker = env && *env && std::strcmp(env, "0") != 0;
 	}
+#if !defined ARCH_WIN
+	if (previewWorker) {
+		int parentPid = 0;
+		int lockFd = -1;
+		if (const char* env = std::getenv("RACK_PREVIEW_PARENT_PID"))
+			parentPid = std::atoi(env);
+		if (const char* env = std::getenv("RACK_PREVIEW_LOCK_FD"))
+			lockFd = std::atoi(env);
+		if (parentPid > 1 && static_cast<int>(getppid()) != parentPid)
+			return 0;
+		// The worker only needs stdio and the inherited worker-owner lock fd.
+		int maxFd = getdtablesize();
+		if (maxFd > 65536)
+			maxFd = 65536;
+		for (int fd = 3; fd < maxFd; fd++) {
+			if (fd != lockFd)
+				close(fd);
+		}
+		if (parentPid > 1) {
+			std::thread([parentPid]() {
+				while (true) {
+					if (static_cast<int>(getppid()) != parentPid)
+						_exit(0);
+					std::this_thread::sleep_for(std::chrono::milliseconds(100));
+				}
+			}).detach();
+		}
+	}
+#endif
 #if defined ARCH_WIN
 	// Windows global mutex to prevent multiple instances
 	// Handle will be closed by Windows when the process ends
@@ -200,13 +231,15 @@ int main(int argc, char* argv[]) {
 		exit(1);
 	}
 
-	INFO("Initializing network");
-	network::init();
+	if (!previewWorker) {
+		INFO("Initializing network");
+		network::init();
+	}
 	INFO("Initializing audio");
 	audio::init();
 	rtaudioInit();
 #if defined ARCH_MAC
-	if (rtaudioIsMicrophoneBlocked()) {
+	if (!previewWorker && rtaudioIsMicrophoneBlocked()) {
 		std::string msg = string::f(string::translate("standalone.micPermission"), APP_NAME + " " + APP_VERSION_MAJOR + " " + APP_EDITION_NAME);
 		osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, msg.c_str());
 	}
@@ -218,11 +251,15 @@ int main(int argc, char* argv[]) {
 	gamepad::init();
 	midiloopback::init();
 	INFO("Initializing plugins");
-	plugin::init();
+	if (previewWorker)
+		plugin::initPreviewWorker();
+	else
+		plugin::init();
 	INFO("Initializing browser");
 	app::browserInit();
 	INFO("Initializing library");
-	library::init();
+	if (!previewWorker)
+		library::init();
 	if (!settings::headless) {
 		INFO("Initializing UI");
 		ui::init();
@@ -318,7 +355,8 @@ int main(int argc, char* argv[]) {
 		ui::destroy();
 	}
 	INFO("Destroying library");
-	library::destroy();
+	if (!previewWorker)
+		library::destroy();
 	INFO("Destroying MIDI");
 	midi::destroy();
 	INFO("Destroying audio");
@@ -326,7 +364,8 @@ int main(int argc, char* argv[]) {
 	INFO("Destroying plugins");
 	plugin::destroy();
 	INFO("Destroying network");
-	network::destroy();
+	if (!previewWorker)
+		network::destroy();
 	settings::destroy();
 	INFO("Destroying logger");
 	logger::destroy();

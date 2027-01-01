@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <ui/Style.hpp>
 #include <cctype>
 #include <cmath>
 #include <memory>
@@ -47,18 +48,9 @@ void ensureBrowserFonts(NVGcontext* vg) {
 	if (vg == gBrowserFontVg && gBrowserFontMedium >= 0)
 		return;
 	gBrowserFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
-	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gBrowserFontRegular = regular ? regular->handle : -1;
-	gBrowserFontMedium = medium ? medium->handle : -1;
-	gBrowserFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gBrowserFontRegular < 0)
-		gBrowserFontRegular = gBrowserFontMedium;
-	if (gBrowserFontMedium < 0)
-		gBrowserFontMedium = gBrowserFontRegular;
-	if (gBrowserFontSemiBold < 0)
-		gBrowserFontSemiBold = gBrowserFontMedium;
+	gBrowserFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gBrowserFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	gBrowserFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 int browserFontId(int weight) {

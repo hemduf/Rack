@@ -10,6 +10,8 @@
 #include <app/ScriptPanel.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
+#include <app/Theme.hpp>
+#include <app/CableColors.hpp>
 #include <app/TipWindow.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Button.hpp>
@@ -18,7 +20,7 @@
 #include <ui/MenuSeparator.hpp>
 #include <ui/SequentialLayout.hpp>
 #include <ui/Slider.hpp>
-#include <ui/Label.hpp>
+#include <ui/Style.hpp>
 #include <engine/Engine.hpp>
 #include <window/Window.hpp>
 #include <asset.hpp>
@@ -42,31 +44,44 @@ static MenuButton* menuBarButtonAt(MenuButton* owner, math::Vec pos);
 static bool isActiveMenuButton(MenuButton* owner);
 static void setActiveMenuButton(MenuButton* owner);
 static void clearActiveMenuButton(MenuButton* owner);
+static bool switchMenuBarButton(struct MenuBarOverlay* overlay, int key);
 
 
 struct MenuButton : ui::Button {
 	MenuBar* menuBar = NULL;
 
+	MenuButton() {
+		box.size.y = 28.f;
+	}
+
 	void step() override {
-		float width = bndLabelWidth(APP->window->vg, -1, text.c_str()) + 2.f;
-		ui::IconSpec icon = ui::getIcon(this);
-		if (!icon.name.empty())
-			width += 8.f + icon.size + icon.gap;
-		box.size.x = width;
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		float mediumW = ui::style::measureText(vg, text, 12.5f, ui::style::FONT_MEDIUM);
+		float semiBoldW = ui::style::measureText(vg, text, 12.5f, ui::style::FONT_SEMIBOLD);
+		box.size.x = std::max(32.f, std::max(mediumW, semiBoldW) + 20.f);
+		box.size.y = 28.f;
 		Widget::step();
 	}
+
 	void draw(const DrawArgs& args) override {
-		BNDwidgetState state = BND_DEFAULT;
-		if (APP->event->hoveredWidget == this)
-			state = BND_HOVER;
-		if (APP->event->draggedWidget == this || isActiveMenuButton(this))
-			state = BND_ACTIVE;
-		bndMenuItem(args.vg, 0.0, 0.0, box.size.x, box.size.y, state, -1, "");
-		NVGcolor color = (state == BND_DEFAULT)
-			? bndGetTheme()->menuItemTheme.textColor
-			: bndGetTheme()->menuItemTheme.textSelectedColor;
-		ui::IconSpec icon = ui::getIcon(this);
-		ui::drawIconLabelLeft(args.vg, icon.name, text, math::Rect(math::Vec(), box.size), icon.size, icon.gap, 8.f, color);
+		const theme::Palette p = theme::palette();
+		bool hover = APP->event->hoveredWidget == this;
+		bool pressed = APP->event->draggedWidget == this;
+		bool active = isActiveMenuButton(this);
+
+		if (active || hover || pressed) {
+			NVGcolor bg = active ? p.accentSoft
+				: (pressed ? color::lerp(p.controlHover, p.text, 0.08f) : p.controlHover);
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 0.f, 0.f, box.size.x, box.size.y, 5.f);
+			nvgFillColor(args.vg, bg);
+			nvgFill(args.vg);
+		}
+
+		int weight = active ? ui::style::FONT_SEMIBOLD : ui::style::FONT_MEDIUM;
+		NVGcolor color = (active || hover) ? p.text : color::alpha(p.text, 0.88f);
+		ui::style::drawText(args.vg, text, box.size.x * 0.5f, box.size.y * 0.5f, 12.5f, weight, color,
+			NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 	}
 };
@@ -95,6 +110,10 @@ struct MenuBarOverlay : ui::MenuOverlay {
 			hovered->onAction(ActionEvent());
 		}
 	}
+
+	bool onMenuKeySwitch(int key) override {
+		return switchMenuBarButton(this, key);
+	}
 };
 
 
@@ -119,14 +138,23 @@ static T* withIcon(T* item, const std::string& icon) {
 
 
 struct NotificationIcon : widget::Widget {
+	int count = 0;
+
+	NotificationIcon() {
+		box.size = math::Vec(14.f, 14.f);
+	}
+
 	void draw(const DrawArgs& args) override {
+		if (count <= 0)
+			return;
+		const theme::Palette p = theme::palette();
+		std::string label = count > 9 ? "9+" : string::f("%d", count);
 		nvgBeginPath(args.vg);
-		float radius = 4;
-		nvgCircle(args.vg, radius, radius, radius);
-		nvgFillColor(args.vg, nvgRGBf(1.0, 0.0, 0.0));
+		nvgRoundedRect(args.vg, 0.f, 0.f, box.size.x, 14.f, 7.f);
+		nvgFillColor(args.vg, p.danger);
 		nvgFill(args.vg);
-		nvgStrokeColor(args.vg, nvgRGBf(0.5, 0.0, 0.0));
-		nvgStroke(args.vg);
+		ui::style::drawText(args.vg, label, box.size.x * 0.5f, 7.f, 9.f, ui::style::FONT_SEMIBOLD, nvgRGB(0xff, 0xff, 0xff),
+			NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 	}
 };
 
@@ -140,7 +168,7 @@ struct FileButton : MenuButton {
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
 
 		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.new"), widget::getKeyCommandName(GLFW_KEY_N, RACK_MOD_CTRL), []() {
 			APP->patch->loadTemplateDialog();
@@ -205,7 +233,7 @@ struct EditButton : MenuButton {
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
 
 		struct UndoItem : ui::MenuItem {
 			void step() override {
@@ -476,7 +504,7 @@ struct ViewButton : MenuButton {
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
 
 		menu->addChild(createMenuLabel(string::translate("MenuBar.view.window")));
 
@@ -495,10 +523,10 @@ struct ViewButton : MenuButton {
 			[]() { return getNodalViewMode() == 0; },
 			[]() { setNodalViewMode(0); }
 		), "layout-grid"));
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.nodal"), "",
+		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.nodal"), viewShortcut,
 			[]() { return getNodalViewMode() == 1; },
 			[]() { setNodalViewMode(1); }
-		), "workflow"));
+		), "nodes"));
 		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.split"), "",
 			[]() { return getNodalViewMode() == 2; },
 			[]() { setNodalViewMode(2); }
@@ -513,7 +541,7 @@ struct ViewButton : MenuButton {
 		menu->addChild(withIcon(createCheckMenuItem(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5),
 			[]() { return presentationIsActive(); },
 			[]() { presentationToggle(); }
-		), "layout-template"));
+		), "presentation"));
 
 		menu->addChild(withIcon(createCheckMenuItem(string::translate("Designer.title"), widget::getKeyCommandName(GLFW_KEY_F6),
 			[]() { return panelDesignerIsActive(); },
@@ -538,117 +566,12 @@ struct ViewButton : MenuButton {
 				nodalViewZoomFit();
 			else
 				APP->scene->rackScroll->zoomToModules();
-		}), "maximize"));
+		}), "scan"));
 
 		// Cable colors
-		menu->addChild(createSubmenuItem(string::translate("MenuBar.view.cableColors"), "", [=](ui::Menu* menu) {
-			// TODO Subclass Menu to make an auto-refreshing list so user can Ctrl+click to keep menu open.
-
-			// Add color items
-			for (size_t i = 0; i < settings::cableColors.size(); i++) {
-				NVGcolor color = settings::cableColors[i];
-				std::string label = get(settings::cableLabels, i);
-				std::string labelFallback = (label != "") ? label : string::f("Color #%lld", (long long) (i + 1));
-
-				ui::ColorDotMenuItem* item = createSubmenuItem<ui::ColorDotMenuItem>(labelFallback, "", [=](ui::Menu* menu) {
-					// Helper for launching color dialog
-					auto selectColor = [](NVGcolor& color) -> bool {
-						osdialog_color c = {
-							uint8_t(color.r * 255.f),
-							uint8_t(color.g * 255.f),
-							uint8_t(color.b * 255.f),
-							uint8_t(color.a * 255.f),
-						};
-						if (!osdialog_color_picker(&c, false))
-							return false;
-						color = nvgRGBA(c.r, c.g, c.b, c.a);
-						return true;
-					};
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.setLabel"), "", [=]() {
-						if (i >= settings::cableColors.size())
-							return;
-						char* s = osdialog_prompt(OSDIALOG_INFO, "", label.c_str());
-						if (!s)
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						settings::cableLabels[i] = s;
-						free(s);
-					}, false, true));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.setColor"), "", [=]() {
-						if (i >= settings::cableColors.size())
-							return;
-						NVGcolor newColor = color;
-						if (!selectColor(newColor))
-							return;
-						std::memcpy(&settings::cableColors[i], &newColor, sizeof(newColor));
-					}, false, true));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.newColorAbove"), "", [=]() {
-						if (i >= settings::cableColors.size())
-							return;
-						NVGcolor newColor = color;
-						if (!selectColor(newColor))
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						settings::cableColors.insert(settings::cableColors.begin() + i, newColor);
-						settings::cableLabels.insert(settings::cableLabels.begin() + i, "");
-					}, false, true));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.newColorBelow"), "", [=]() {
-						if (i >= settings::cableColors.size())
-							return;
-						NVGcolor newColor = color;
-						if (!selectColor(newColor))
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						settings::cableColors.insert(settings::cableColors.begin() + i + 1, newColor);
-						settings::cableLabels.insert(settings::cableLabels.begin() + i + 1, "");
-					}, false, true));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.moveUp"), "", [=]() {
-						if (i < 1 || i >= settings::cableColors.size())
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						std::swap(settings::cableColors[i], settings::cableColors[i - 1]);
-						std::swap(settings::cableLabels[i], settings::cableLabels[i - 1]);
-					}, i < 1, true));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.moveDown"), "", [=]() {
-						if (i + 1 >= settings::cableColors.size())
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						std::swap(settings::cableColors[i], settings::cableColors[i + 1]);
-						std::swap(settings::cableLabels[i], settings::cableLabels[i + 1]);
-					}, i + 1 >= settings::cableColors.size()));
-
-					menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.delete"), "", [=]() {
-						if (i >= settings::cableColors.size())
-							return;
-						settings::cableLabels.resize(settings::cableColors.size());
-						settings::cableColors.erase(settings::cableColors.begin() + i);
-						settings::cableLabels.erase(settings::cableLabels.begin() + i);
-					}, settings::cableColors.size() <= 1, true));
-				});
-				item->color = color;
-				menu->addChild(item);
-			}
-
-			menu->addChild(createBoolMenuItem(string::translate("MenuBar.view.cableColors.autoRotate"), "",
-				[=]() -> bool {
-					return settings::cableAutoRotate;
-				},
-				[=](bool s) {
-					settings::cableAutoRotate = s;
-				}
-			));
-			menu->addChild(createMenuItem(string::translate("MenuBar.view.cableColors.restoreFactory"), "", [=]() {
-				if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, string::translate("MenuBar.view.cableColors.overwriteFactory").c_str()))
-					return;
-				settings::resetCables();
-			}, false, true));
-		}));
+		menu->addChild(createSubmenuItem(string::translate("MenuBar.view.cableColors"), "", [](ui::Menu* menu) {
+			appendCableColorQuickMenu(menu);
+		}, false));
 	}
 };
 
@@ -659,6 +582,20 @@ struct ViewButton : MenuButton {
 
 
 struct SampleRateItem : ui::MenuItem {
+	void step() override {
+		text = string::translate("MenuBar.engine.sampleRate");
+		std::string value;
+		if (settings::sampleRate == 0) {
+			float sampleRate = APP->engine->getSampleRate();
+			value = string::translate("MenuBar.engine.sampleRate.auto") + string::f(" (%g kHz)", sampleRate / 1000.f);
+		}
+		else {
+			value = string::f("%g kHz", settings::sampleRate / 1000.f);
+		}
+		rightText = value + "  " + RIGHT_ARROW;
+		MenuItem::step();
+	}
+
 	ui::Menu* createChildMenu() override {
 		ui::Menu* menu = new ui::Menu;
 
@@ -703,7 +640,11 @@ struct EngineButton : MenuButton {
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
+
+		SampleRateItem* sampleRate = new SampleRateItem;
+		ui::setIcon(sampleRate, "sliders-horizontal");
+		menu->addChild(sampleRate);
 
 		std::string cpuMeterText = widget::getKeyCommandName(GLFW_KEY_F3, 0);
 		if (settings::cpuMeter)
@@ -711,6 +652,12 @@ struct EngineButton : MenuButton {
 		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.engine.cpuMeter"), cpuMeterText, [=]() {
 			settings::cpuMeter ^= true;
 		}), "cpu"));
+
+		menu->addChild(new ui::MenuSeparator);
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Settings.engine"), "", []() {
+			openSettingsWindow(2);
+		}), "settings"));
 	}
 };
 
@@ -775,7 +722,9 @@ struct HelpButton : MenuButton {
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
+
+		menu->addChild(createMenuLabel(string::translate("MenuBar.help.resources")));
 
 		menu->addChild(withIcon(createSubmenuItem(string::translate("MenuBar.help.language"), "", [=](ui::Menu* menu) {
 			appendLanguageMenu(menu);
@@ -812,6 +761,7 @@ struct HelpButton : MenuButton {
 		}), "book-open"));
 
 		menu->addChild(new ui::MenuSeparator);
+		menu->addChild(createMenuLabel(string::translate("MenuBar.help.updates")));
 
 		LibraryUpdatesItem* libraryUpdatesItem = new LibraryUpdatesItem;
 		ui::setIcon(libraryUpdatesItem, "library");
@@ -824,8 +774,8 @@ struct HelpButton : MenuButton {
 			}), "download"));
 		}
 		else if (!settings::autoCheckUpdates && !settings::devMode) {
-			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.checkUpdate"), APP_NAME), "", [=]() {
-				std::thread t([&]() {
+			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.checkUpdate"), APP_NAME), "", []() {
+				std::thread t([]() {
 					library::checkAppUpdate();
 				});
 				t.detach();
@@ -834,16 +784,18 @@ struct HelpButton : MenuButton {
 	}
 
 	void step() override {
-		notification->box.pos = math::Vec(0, 0);
-		bool libraryAttention = false;
+		int attention = 0;
 		for (const library::UpdateInfo& update : library::getUpdates()) {
-			if (update.downloaded || update.minRackVersion.empty()) {
-				libraryAttention = true;
-				break;
-			}
+			if (update.downloaded || update.minRackVersion.empty())
+				attention++;
 		}
-		notification->visible = library::isAppUpdateAvailable() || libraryAttention;
+		if (library::isAppUpdateAvailable())
+			attention++;
+		notification->count = attention;
+		notification->box.size = math::Vec(attention > 9 ? 20.f : 14.f, 14.f);
+		notification->visible = attention > 0;
 		MenuButton::step();
+		notification->box.pos = math::Vec(box.size.x - notification->box.size.x, 0.f);
 	}
 };
 
@@ -853,13 +805,11 @@ struct HelpButton : MenuButton {
 ////////////////////
 
 
-struct InfoLabel : ui::Label {
+struct InfoLabel : widget::Widget {
+	std::string text;
 	int frameCount = 0;
 	double frameDurationTotal = 0.0;
 	double frameDurationAvg = NAN;
-	// double uiLastTime = 0.0;
-	// double uiLastThreadTime = 0.0;
-	// double uiFrac = 0.0;
 
 	void step() override {
 		// Compute frame rate
@@ -874,16 +824,6 @@ struct InfoLabel : ui::Label {
 			frameCount = 0;
 		}
 
-		// Compute UI thread CPU
-		// double time = system::getTime();
-		// double uiDuration = time - uiLastTime;
-		// if (uiDuration >= 1.0) {
-		// 	double threadTime = system::getThreadTime();
-		// 	uiFrac = (threadTime - uiLastThreadTime) / uiDuration;
-		// 	uiLastThreadTime = threadTime;
-		// 	uiLastTime = time;
-		// }
-
 		text = "";
 
 		if (box.size.x >= 460) {
@@ -896,7 +836,15 @@ struct InfoLabel : ui::Label {
 
 		text += APP_NAME + " " + APP_EDITION_NAME + " " + APP_VERSION + " " + APP_OS_NAME + " " + APP_CPU_NAME;
 
-		Label::step();
+		Widget::step();
+	}
+
+	void draw(const DrawArgs& args) override {
+		const theme::Palette p = theme::palette();
+		std::string display = ui::style::ellipsize(args.vg, text, 11.f, ui::style::FONT_REGULAR, box.size.x);
+		ui::style::drawText(args.vg, display, box.size.x, box.size.y * 0.5f, 11.f, ui::style::FONT_REGULAR, p.muted,
+			NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		Widget::draw(args);
 	}
 };
 
@@ -905,29 +853,29 @@ struct Footer : widget::OpaqueWidget {
 	InfoLabel* infoLabel;
 
 	Footer() {
-		box.size.y = 26.f;
+		box.size.y = 28.f;
 		infoLabel = new InfoLabel;
-		infoLabel->alignment = ui::Label::RIGHT_ALIGNMENT;
 		addChild(infoLabel);
 	}
 
 	void draw(const DrawArgs& args) override {
-		bndMenuBackground(args.vg, 0.f, 0.f, box.size.x, box.size.y, BND_CORNER_NONE);
-		// Subtle top separator
+		const theme::Palette p = theme::palette();
+		nvgBeginPath(args.vg);
+		nvgRect(args.vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(args.vg, p.panel);
+		nvgFill(args.vg);
 		nvgBeginPath(args.vg);
 		nvgMoveTo(args.vg, 0.f, 0.5f);
 		nvgLineTo(args.vg, box.size.x, 0.5f);
 		nvgStrokeWidth(args.vg, 1.f);
-		nvgStrokeColor(args.vg, color::alpha(bndGetTheme()->menuTheme.textColor, 0.08f));
+		nvgStrokeColor(args.vg, p.separator);
 		nvgStroke(args.vg);
 		Widget::draw(args);
 	}
 
 	void step() override {
-		infoLabel->box.pos = math::Vec(0.f, (box.size.y - infoLabel->box.size.y) * 0.5f);
-		infoLabel->box.size.x = box.size.x - 5.f;
-		// Setting 50% alpha prevents Label from using the default UI theme color, so set the color manually here.
-		infoLabel->color = color::alpha(bndGetTheme()->regularTheme.textColor, 0.5f);
+		infoLabel->box.pos = math::Vec(0.f, 0.f);
+		infoLabel->box.size = math::Vec(box.size.x - 12.f, box.size.y);
 		Widget::step();
 	}
 };
@@ -938,27 +886,25 @@ struct MenuBar : widget::OpaqueWidget {
 	std::vector<MenuButton*> buttons;
 
 	MenuBar() {
-		const float margin = 5;
-		box.size.y = BND_WIDGET_HEIGHT + 2 * margin;
+		box.size.y = 36.f;
 
 		ui::SequentialLayout* layout = new ui::SequentialLayout;
-		layout->margin = math::Vec(margin, margin);
-		layout->spacing = math::Vec(0, 0);
+		layout->margin = math::Vec(8.f, 4.f);
+		layout->spacing = math::Vec(2.f, 0.f);
 		addChild(layout);
 
-		auto addButton = [&](MenuButton* button, const char* labelKey, const char* icon) {
+		auto addButton = [&](MenuButton* button, const char* labelKey) {
 			button->text = string::translate(labelKey);
-			ui::setIcon(button, icon);
 			button->menuBar = this;
 			buttons.push_back(button);
 			layout->addChild(button);
 		};
 
-		addButton(new FileButton, "MenuBar.file", "file-text");
-		addButton(new EditButton, "MenuBar.edit", "pen-line");
-		addButton(new ViewButton, "MenuBar.view", "eye");
-		addButton(new EngineButton, "MenuBar.engine", "cpu");
-		addButton(new HelpButton, "MenuBar.help", "circle-help");
+		addButton(new FileButton, "MenuBar.file");
+		addButton(new EditButton, "MenuBar.edit");
+		addButton(new ViewButton, "MenuBar.view");
+		addButton(new EngineButton, "MenuBar.engine");
+		addButton(new HelpButton, "MenuBar.help");
 	}
 
 	MenuButton* buttonAt(math::Vec pos) {
@@ -973,8 +919,17 @@ struct MenuBar : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		bndMenuBackground(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_ALL);
-		bndBevel(args.vg, 0.0, 0.0, box.size.x, box.size.y);
+		const theme::Palette p = theme::palette();
+		nvgBeginPath(args.vg);
+		nvgRect(args.vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(args.vg, p.panel);
+		nvgFill(args.vg);
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, 0.f, box.size.y - 0.5f);
+		nvgLineTo(args.vg, box.size.x, box.size.y - 0.5f);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStrokeColor(args.vg, p.separator);
+		nvgStroke(args.vg);
 
 		Widget::draw(args);
 	}
@@ -1006,7 +961,78 @@ static void clearActiveMenuButton(MenuButton* owner) {
 }
 
 
+static bool switchMenuBarButton(MenuBarOverlay* overlay, int key) {
+	if (!overlay || !overlay->owner || !overlay->owner->menuBar)
+		return false;
+	MenuBar* menuBar = overlay->owner->menuBar;
+	int count = (int) menuBar->buttons.size();
+	if (count <= 0)
+		return false;
+	int current = -1;
+	for (int i = 0; i < count; i++) {
+		if (menuBar->buttons[i] == overlay->owner) {
+			current = i;
+			break;
+		}
+	}
+	if (current < 0)
+		return false;
+	int delta = key == GLFW_KEY_RIGHT ? 1 : -1;
+	int next = (current + delta + count) % count;
+	MenuButton* target = menuBar->buttons[next];
+	if (!target || target == overlay->owner)
+		return false;
+	overlay->owner = NULL;
+	overlay->requestDelete();
+	widget::Widget::ActionEvent e;
+	target->onAction(e);
+	return true;
+}
+
+
+bool menuBarHandleKey(widget::Widget* menuBarWidget, int key, int mods) {
+	MenuBar* menuBar = dynamic_cast<MenuBar*>(menuBarWidget);
+	if (!menuBar || !APP || !APP->scene)
+		return false;
+
+	// Don't steal keys while any modal overlay is open.
+	for (widget::Widget* child : APP->scene->children) {
+		ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(child);
+		if (overlay && overlay->isModal() && child->isVisible() && !child->requestedDelete)
+			return false;
+	}
+
+	int index = -1;
+	if (key == GLFW_KEY_F10 && mods == 0) {
+		index = 0;
+	}
+	else if ((mods & GLFW_MOD_ALT) && !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER | GLFW_MOD_SHIFT))) {
+		switch (key) {
+			case GLFW_KEY_F: index = 0; break;
+			case GLFW_KEY_E: index = 1; break;
+			case GLFW_KEY_V: index = 2; break;
+			case GLFW_KEY_N: index = 3; break;
+			case GLFW_KEY_H: index = 4; break;
+			default: break;
+		}
+	}
+	if (index < 0 || index >= (int) menuBar->buttons.size())
+		return false;
+	MenuButton* button = menuBar->buttons[index];
+	if (!button || !button->isVisible())
+		return false;
+	widget::Widget::ActionEvent e;
+	button->onAction(e);
+	return true;
+}
+
+
 } // namespace menuBar
+
+
+bool menuBarHandleKey(widget::Widget* menuBar, int key, int mods) {
+	return menuBar::menuBarHandleKey(menuBar, key, mods);
+}
 
 
 widget::Widget* createMenuBar() {

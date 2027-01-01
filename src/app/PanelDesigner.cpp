@@ -1,4 +1,5 @@
 #include <app/PanelDesigner.hpp>
+#include <ui/Style.hpp>
 #include <app/PresentationView.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/Scene.hpp>
@@ -123,9 +124,6 @@ static NVGcontext* gFontVg = NULL;
 static int gFontRegular = -1;
 static int gFontMedium = -1;
 static int gFontSemiBold = -1;
-static std::shared_ptr<window::Font> gFontRegularPtr;
-static std::shared_ptr<window::Font> gFontMediumPtr;
-static std::shared_ptr<window::Font> gFontSemiBoldPtr;
 
 
 static void ensureFonts(NVGcontext* vg) {
@@ -134,18 +132,9 @@ static void ensureFonts(NVGcontext* vg) {
 	if (gFontVg == vg && gFontRegular >= 0)
 		return;
 	gFontVg = vg;
-	gFontRegularPtr = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	gFontMediumPtr = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
-	gFontSemiBoldPtr = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gFontRegular = gFontRegularPtr ? gFontRegularPtr->handle : -1;
-	gFontMedium = gFontMediumPtr ? gFontMediumPtr->handle : -1;
-	gFontSemiBold = gFontSemiBoldPtr ? gFontSemiBoldPtr->handle : -1;
-	if (gFontRegular < 0)
-		gFontRegular = gFontMedium;
-	if (gFontMedium < 0)
-		gFontMedium = gFontRegular;
-	if (gFontSemiBold < 0)
-		gFontSemiBold = gFontMedium;
+	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 

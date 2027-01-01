@@ -1,4 +1,5 @@
 #include <app/SubpatchUI.hpp>
+#include <ui/Style.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
@@ -63,12 +64,8 @@ static void ensureNavFonts(NVGcontext* vg) {
 	if (vg == gNavFontVg && gNavFontRegular >= 0)
 		return;
 	gNavFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gNavFontRegular = regular ? regular->handle : -1;
-	gNavFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gNavFontSemiBold < 0)
-		gNavFontSemiBold = gNavFontRegular;
+	gNavFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gNavFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 

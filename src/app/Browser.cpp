@@ -36,6 +36,7 @@
 #include <widget/TransparentWidget.hpp>
 #include <widget/ZoomWidget.hpp>
 #include <ui/MenuOverlay.hpp>
+#include <ui/MenuHeader.hpp>
 #include <ui/ScrollWidget.hpp>
 #include <ui/SequentialLayout.hpp>
 #include <ui/Label.hpp>
@@ -316,6 +317,10 @@ struct BrowserOverlay : ui::MenuOverlay {
 		MenuOverlay::draw(args);
 	}
 
+	bool isModal() const override {
+		return !settings::browserPinned;
+	}
+
 	void onButton(const ButtonEvent& e) override {
 		if (settings::browserPinned) {
 			OpaqueWidget::onButton(e);
@@ -440,6 +445,32 @@ struct ModelBox : widget::OpaqueWidget {
 	void releasePreview();
 	void draw(const DrawArgs& args) override;
 
+	/** Computes the adaptive favorite badge geometry inside the preview. */
+	bool favoriteBadgeGeometry(float* cxOut, float* cyOut, float* rOut) const {
+		if (!model || box.size.x <= 0.f || box.size.y <= 0.f)
+			return false;
+		float r = math::clamp(std::min(box.size.x * 0.22f, box.size.y * 0.16f), 6.f, 11.f);
+		float cx = box.size.x - r - 3.f;
+		float cy = r + 3.f;
+		if (cx <= r)
+			return false;
+		if (cxOut)
+			*cxOut = cx;
+		if (cyOut)
+			*cyOut = cy;
+		if (rOut)
+			*rOut = r;
+		return true;
+	}
+
+	math::Rect favoriteBadgeRect() const {
+		float cx, cy, r;
+		if (!favoriteBadgeGeometry(&cx, &cy, &r))
+			return math::Rect();
+		float half = std::max(r + 2.f, 9.f);
+		return math::Rect(cx - half, cy - half, half * 2.f, half * 2.f);
+	}
+
 	/** Previews are static images; never step children. */
 	void step() override {}
 
@@ -457,6 +488,14 @@ struct ModelBox : widget::OpaqueWidget {
 
 	void onButton(const ButtonEvent& e) override {
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			math::Rect badge = favoriteBadgeRect();
+			if (badge.size.x > 0.f && badge.contains(e.pos)) {
+				if (model)
+					model->setFavorite(!model->isFavorite());
+				e.consume(this);
+				return;
+			}
+
 			bool pinned = settings::browserPinned;
 			ModuleWidget* mw = chooseModel(model, pinned, pinned);
 
@@ -542,8 +581,10 @@ struct ModelBox : widget::OpaqueWidget {
 	void createContextMenu() {
 		ui::Menu* menu = createMenu();
 
-		menu->addChild(createMenuLabel(model->name));
-		menu->addChild(createMenuLabel(model->plugin->brand));
+		ui::MenuHeader* header = new ui::MenuHeader;
+		header->title = model->name;
+		header->subtitle = model->plugin->brand;
+		menu->addChild(header);
 		model->appendContextMenu(menu, true);
 	}
 };
@@ -1754,7 +1795,7 @@ struct Browser : widget::OpaqueWidget {
 		// GPU texture uploads. Scrolling still starts asynchronous cache loads so
 		// previews are ready as soon as the scroll settles.
 		bool typingSuspended = searchAppliedThisStep || searchPending || stepNow < previewResumeTime;
-		bool interactionSuspended = typingSuspended || scrollActive;
+		bool interactionSuspended = !visibleNow || typingSuspended || scrollActive;
 		// Also pause shared PreviewService renders for other views (e.g. NodalView)
 		// while the browser interaction would otherwise trigger a render.
 		previewSetRenderPaused(interactionSuspended);
@@ -1784,7 +1825,7 @@ struct Browser : widget::OpaqueWidget {
 			// Harvest finished disk cache loads without starting a render.
 			previewStep(0);
 		}
-		if (!typingSuspended)
+		if (visibleNow && !typingSuspended)
 			prepareVisiblePreviews(!scrollActive);
 
 		// Feed the background cache indexing service with the models currently
@@ -2292,6 +2333,13 @@ inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent
 
 inline bool ModelBox::preparePreview(bool allowUpload) {
 	// Rendering cache misses is time-sliced by PreviewService::step(), not here.
+	if (imageHandle >= 0 && (!previewTexture ||
+	    previewTexture->contextGeneration != window::getRenderContextGeneration())) {
+		previewTexture.reset();
+		imageHandle = -1;
+		imageWidth = 0;
+		imageHeight = 0;
+	}
 	if (imageHandle >= 0 || previewFailed || !model || !model->plugin)
 		return false;
 	if (!APP || !APP->window || !APP->window->vg)
@@ -2399,6 +2447,13 @@ inline void ModelBox::releasePreview() {
 
 inline void ModelBox::draw(const DrawArgs& args) {
 	const theme::Palette& p = theme::palette();
+	if (imageHandle >= 0 && (!previewTexture ||
+	    previewTexture->contextGeneration != window::getRenderContextGeneration())) {
+		previewTexture.reset();
+		imageHandle = -1;
+		imageWidth = 0;
+		imageHeight = 0;
+	}
 	bool hovered = APP && APP->event && APP->event->getHoveredWidget() == this;
 	bool selected = browser && browser->selectedBox == this;
 
@@ -2496,22 +2551,29 @@ inline void ModelBox::draw(const DrawArgs& args) {
 		nvgStroke(args.vg);
 	}
 
-	// Adaptive circular favorite badge (keeps narrow modules readable).
-	if (favorite) {
-		float r = math::clamp(std::min(box.size.x * 0.22f, box.size.y * 0.16f), 6.f, 11.f);
-		float cx = box.size.x - r - 3.f;
-		float cy = r + 3.f;
-		if (cx > r) {
-			nvgBeginPath(args.vg);
-			nvgCircle(args.vg, cx, cy, r);
-			nvgFillColor(args.vg, color::alpha(p.panel, 0.92f));
-			nvgFill(args.vg);
-			nvgStrokeWidth(args.vg, 1.2f);
-			nvgStrokeColor(args.vg, color::alpha(componentlibrary::SCHEME_YELLOW, 0.8f));
-			nvgStroke(args.vg);
-			float starSize = r * 1.35f;
-			ui::drawIcon(args.vg, "star-filled", math::Vec(cx - starSize * 0.5f, cy - starSize * 0.5f), starSize, componentlibrary::SCHEME_YELLOW);
-		}
+	// Adaptive favorite badge overlaid on the preview. Favorites are always
+	// visible; hovering any preview reveals an outline star as a direct toggle.
+	float badgeCx, badgeCy, badgeR;
+	if ((favorite || hovered || selected) && favoriteBadgeGeometry(&badgeCx, &badgeCy, &badgeR)) {
+		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
+		bool badgeHover = favoriteBadgeRect().contains(mouse);
+		NVGcolor favoriteColor = componentlibrary::SCHEME_YELLOW;
+		nvgBeginPath(args.vg);
+		nvgCircle(args.vg, badgeCx, badgeCy, badgeR);
+		nvgFillColor(args.vg, color::alpha(p.panel, badgeHover ? 0.98f : 0.90f));
+		nvgFill(args.vg);
+		nvgStrokeWidth(args.vg, badgeHover ? 1.5f : 1.2f);
+		NVGcolor strokeColor = favorite
+			? color::alpha(favoriteColor, badgeHover ? 1.f : 0.8f)
+			: (badgeHover ? color::alpha(p.accent, 0.95f) : color::alpha(p.borderStrong, 0.9f));
+		nvgStrokeColor(args.vg, strokeColor);
+		nvgStroke(args.vg);
+		float starSize = badgeR * (badgeHover ? 1.45f : 1.35f);
+		NVGcolor starColor = favorite
+			? favoriteColor
+			: (badgeHover ? p.text : color::alpha(p.muted, 0.95f));
+		ui::drawIcon(args.vg, favorite ? "star-filled" : "star",
+			math::Vec(badgeCx - starSize * 0.5f, badgeCy - starSize * 0.5f), starSize, starColor);
 	}
 
 	// Discreet badge when the module has custom search keywords.

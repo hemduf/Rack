@@ -1,4 +1,6 @@
 #include <ui/MenuLabel.hpp>
+#include <ui/Style.hpp>
+#include <app/Theme.hpp>
 #include <context.hpp>
 
 
@@ -7,14 +9,14 @@ namespace ui {
 
 
 void MenuLabel::draw(const DrawArgs& args) {
-	bndMenuLabel(args.vg, 0.0, 0.0, box.size.x, box.size.y, -1, text.c_str());
+	const app::theme::Palette p = app::theme::palette();
+	style::drawText(args.vg, text, 12.f, box.size.y * 0.5f, 11.f, style::FONT_MEDIUM, p.muted);
 }
 
 void MenuLabel::step() {
-	// Add 10 more pixels because Retina measurements are sometimes too small
-	const float rightPadding = 10.0;
-	// HACK use APP->window->vg from the window.
-	box.size.x = bndLabelWidth(APP->window->vg, -1, text.c_str()) + rightPadding;
+	box.size.y = 26.f;
+	NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+	box.size.x = style::measureText(vg, text, 11.f, style::FONT_MEDIUM) + 24.f;
 	Widget::step();
 }
 

@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "名前を付けて保存",
 	"MenuBar.file.saveCopy": "コピーを保存",
 	"MenuBar.file.revert": "元に戻す",
-	"MenuBar.file.overwriteTemplate": "テンプレートを上書き",
+	"MenuBar.file.overwriteTemplate": "テンプレートとして保存…",
 	"MenuBar.file.importSelection": "選択部分をインポート",
 	"MenuBar.file.quit": "終了",
 	"MenuBar.edit": "編集",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "お気に入りのみ表示 — クリックまたは検索で fav: を入力",
 	"Browser.tooltipKeywords": "キーワード: ",
 	"Model.keywords": "カスタムキーワード...",
-	"Model.keywordsPrompt": "%s のカスタムキーワード（カンマ区切り）"
+	"Model.keywordsPrompt": "%s のカスタムキーワード（カンマ区切り）",
+	"Toolbar.more": "その他のツール",
+	"Toolbar.manageCableColors": "ケーブルの色を編集…",
+	"Toolbar.unbypass": "バイパス解除",
+	"MenuBar.help.resources": "リソース",
+	"MenuBar.help.updates": "アップデート"
 }

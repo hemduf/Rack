@@ -7,11 +7,13 @@
 #include <app/PanelDesigner.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
+#include <app/CableColors.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/Icon.hpp>
 #include <ui/Menu.hpp>
 #include <ui/MenuItem.hpp>
 #include <ui/MenuSeparator.hpp>
+#include <ui/Style.hpp>
 #include <ui/Tooltip.hpp>
 #include <ui/common.hpp>
 #include <context.hpp>
@@ -22,8 +24,8 @@
 #include <window/Window.hpp>
 #include <helpers.hpp>
 
-#include <osdialog.h>
-
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <functional>
 #include <string>
@@ -34,9 +36,22 @@ namespace rack {
 namespace app {
 
 
+static const float kToolbarHeight = 40.f;
+static const float kToolButtonSize = 30.f;
+static const float kToolButtonGap = 2.f;
+static const float kToolbarMargin = 8.f;
+static const float kGroupSeparatorWidth = 11.f;
+
 
 struct ToolButton : widget::OpaqueWidget {
 	std::string icon;
+	/** Optional visible label (used by the primary "Add module" action). */
+	std::string label;
+	bool labeled = false;
+	bool primary = false;
+	bool segment = false;
+	/** Selection-dependent actions disappear when disabled instead of lingering greyed out. */
+	bool contextual = false;
 	std::function<std::string()> getLabel;
 	std::function<void()> onAction;
 	std::function<bool()> isEnabled;
@@ -44,7 +59,7 @@ struct ToolButton : widget::OpaqueWidget {
 	ui::Tooltip* tooltip = NULL;
 
 	ToolButton() {
-		box.size = math::Vec(26.f, 24.f);
+		box.size = math::Vec(kToolButtonSize, kToolButtonSize);
 	}
 
 	bool enabled() const {
@@ -56,36 +71,81 @@ struct ToolButton : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
+		const theme::Palette pal = theme::palette();
 		bool en = enabled();
 		bool act = active();
 		bool hover = APP->event->getHoveredWidget() == this;
 		bool pressed = APP->event->getDraggedWidget() == this;
 
-		const BNDtheme* theme = bndGetTheme();
-		NVGcolor textColor = theme->menuItemTheme.textColor;
-
-		const theme::Palette pal = theme::palette();
-		if (act) {
-			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
-			nvgFillColor(args.vg, pal.accentSoft);
-			nvgFill(args.vg);
+		if (segment) {
+			if (act) {
+				nvgBeginPath(args.vg);
+				nvgRoundedRect(args.vg, 1.5f, 2.5f, box.size.x - 3.f, box.size.y - 5.f, 4.5f);
+				nvgFillColor(args.vg, pal.accent);
+				nvgFill(args.vg);
+			}
+			else if (en && (hover || pressed)) {
+				nvgBeginPath(args.vg);
+				nvgRoundedRect(args.vg, 1.5f, 2.5f, box.size.x - 3.f, box.size.y - 5.f, 4.5f);
+				nvgFillColor(args.vg, pressed ? color::lerp(pal.controlBg, pal.text, 0.12f) : pal.controlHover);
+				nvgFill(args.vg);
+			}
+			NVGcolor color = !en ? color::alpha(pal.muted, 0.45f) : (act ? pal.accentText : (hover ? pal.text : pal.muted));
+			const float iconSize = 16.f;
+			ui::drawIcon(args.vg, icon, math::Vec((box.size.x - iconSize) * 0.5f, (box.size.y - iconSize) * 0.5f), iconSize, color);
+			return;
 		}
-		else if (en && (hover || pressed)) {
+
+		if (primary) {
+			NVGcolor bg = pal.accent;
+			NVGcolor fg = pal.accentText;
+			if (!en) {
+				bg = color::alpha(pal.controlBg, 0.6f);
+				fg = color::alpha(pal.muted, 0.55f);
+			}
+			else if (pressed)
+				bg = color::lerp(pal.accent, pal.text, 0.20f);
+			else if (hover)
+				bg = color::lerp(pal.accent, pal.text, 0.14f);
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
-			NVGcolor bg = color::alpha(textColor, pressed ? 0.14f : 0.08f);
+			nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 5.f);
+			nvgFillColor(args.vg, bg);
+			nvgFill(args.vg);
+
+			const float iconSize = 16.f;
+			const float gap = 6.f;
+			NVGcontext* vg = args.vg;
+			float textW = ui::style::measureText(vg, label, 12.5f, ui::style::FONT_MEDIUM);
+			float iconW = icon.empty() ? 0.f : iconSize;
+			float totalW = iconW + (iconW > 0.f && textW > 0.f ? gap : 0.f) + textW;
+			float x = (box.size.x - totalW) * 0.5f;
+			float cy = box.size.y * 0.5f;
+			if (!icon.empty()) {
+				ui::drawIcon(vg, icon, math::Vec(x, cy - iconSize * 0.5f), iconSize, fg);
+				x += iconSize + (textW > 0.f ? gap : 0.f);
+			}
+			if (!label.empty())
+				ui::style::drawText(vg, label, x, cy, 12.5f, ui::style::FONT_MEDIUM, fg);
+			return;
+		}
+
+		if (act || (en && (hover || pressed))) {
+			NVGcolor bg = act ? pal.accentSoft : pal.controlHover;
+			if (!act && pressed)
+				bg = color::lerp(pal.controlHover, pal.text, 0.08f);
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 5.f);
 			nvgFillColor(args.vg, bg);
 			nvgFill(args.vg);
 		}
 
 		NVGcolor color;
 		if (!en)
-			color = color::alpha(textColor, 0.30f);
+			color = color::alpha(pal.muted, 0.45f);
 		else if (act)
 			color = pal.accent;
 		else
-			color = textColor;
+			color = hover ? pal.text : color::alpha(pal.text, 0.88f);
 
 		const float iconSize = 16.f;
 		ui::drawIcon(args.vg, icon, math::Vec((box.size.x - iconSize) * 0.5f, (box.size.y - iconSize) * 0.5f), iconSize, color);
@@ -133,6 +193,19 @@ static std::string withShortcut(const std::string& label, const std::string& sho
 }
 
 
+static void splitShortcut(const std::string& raw, std::string& text, std::string& shortcut) {
+	size_t pos = raw.rfind("  (");
+	if (pos != std::string::npos && !raw.empty() && raw.back() == ')') {
+		text = raw.substr(0, pos);
+		shortcut = raw.substr(pos + 3, raw.size() - pos - 4);
+	}
+	else {
+		text = raw;
+		shortcut.clear();
+	}
+}
+
+
 static int selectionCount() {
 	if (!APP || !APP->scene || !APP->scene->rack)
 		return 0;
@@ -157,120 +230,50 @@ static int nextCableColorId() {
 }
 
 
-static std::string cableColorLabel(int index) {
-	if (index >= 0 && index < (int) settings::cableLabels.size() && !settings::cableLabels[index].empty())
-		return settings::cableLabels[index];
-	return string::f("Color #%d", index + 1);
-}
-
-
-static bool pickColor(const NVGcolor& initial, NVGcolor* out) {
-	osdialog_color c = {
-		(uint8_t) std::lround(math::clamp(initial.r, 0.f, 1.f) * 255.f),
-		(uint8_t) std::lround(math::clamp(initial.g, 0.f, 1.f) * 255.f),
-		(uint8_t) std::lround(math::clamp(initial.b, 0.f, 1.f) * 255.f),
-		(uint8_t) std::lround(math::clamp(initial.a, 0.f, 1.f) * 255.f),
-	};
-	if (!osdialog_color_picker(&c, false))
-		return false;
-	*out = nvgRGBA(c.r, c.g, c.b, c.a);
-	return true;
-}
-
-
-/** Toolbar swatch showing the next cable color. Clicking opens the palette and
-allows selecting or editing the next cable color.
+/** Toolbar swatch showing the next cable color. Clicking opens the quick palette;
+all editing lives in Settings > Appearance.
 */
 struct CableColorButton : widget::OpaqueWidget {
 	ui::Tooltip* tooltip = NULL;
 
 	CableColorButton() {
-		box.size = math::Vec(34.f, 24.f);
+		box.size = math::Vec(40.f, kToolButtonSize);
 	}
 
 	void draw(const DrawArgs& args) override {
+		const theme::Palette pal = theme::palette();
 		bool hover = APP->event->getHoveredWidget() == this;
 		bool pressed = APP->event->getDraggedWidget() == this;
-		const BNDtheme* theme = bndGetTheme();
-		NVGcolor textColor = theme->menuItemTheme.textColor;
 
 		if (hover || pressed) {
 			nvgBeginPath(args.vg);
-			nvgRoundedRect(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f, 4.f);
-			nvgFillColor(args.vg, color::alpha(textColor, pressed ? 0.14f : 0.08f));
+			nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 5.f);
+			nvgFillColor(args.vg, pressed ? color::lerp(pal.controlHover, pal.text, 0.08f) : pal.controlHover);
 			nvgFill(args.vg);
 		}
 
 		int id = nextCableColorId();
 		NVGcolor swatch = (id >= 0) ? settings::cableColors[id] : nvgRGB(0x80, 0x80, 0x80);
 		float sw = 14.f;
-		float sx = 4.f;
+		float sx = 6.f;
 		float sy = (box.size.y - sw) * 0.5f;
 		nvgBeginPath(args.vg);
 		nvgRoundedRect(args.vg, sx, sy, sw, sw, 4.f);
 		nvgFillColor(args.vg, swatch);
 		nvgFill(args.vg);
 		nvgStrokeWidth(args.vg, 1.f);
-		nvgStrokeColor(args.vg, color::alpha(textColor, 0.35f));
+		nvgStrokeColor(args.vg, color::alpha(pal.text, 0.35f));
 		nvgStroke(args.vg);
 
-		NVGcolor arrowColor = color::alpha(textColor, 0.65f);
-		ui::drawIcon(args.vg, "chevron-down", math::Vec(box.size.x - 11.f, (box.size.y - 10.f) * 0.5f), 10.f, arrowColor);
+		NVGcolor arrowColor = (hover || pressed) ? pal.text : pal.muted;
+		ui::drawIcon(args.vg, "chevron-down", math::Vec(box.size.x - 15.f, (box.size.y - 10.f) * 0.5f), 10.f, arrowColor);
 	}
 
 	void openMenu() {
 		ui::Menu* menu = createMenu();
-		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0.f, box.size.y + 4.f));
-
 		menu->addChild(createMenuLabel(string::translate("Toolbar.nextCableColor")));
-
-		int currentId = nextCableColorId();
-		for (size_t i = 0; i < settings::cableColors.size(); i++) {
-			int index = (int) i;
-			std::string label = cableColorLabel(index);
-			std::string rightText = (index == currentId) ? CHECKMARK_STRING : "";
-			ui::ColorDotMenuItem* item = createMenuItem<ui::ColorDotMenuItem>(label, rightText, [=]() {
-				if (APP && APP->scene && APP->scene->rack)
-					APP->scene->rack->setNextCableColorId(index);
-			});
-			item->color = settings::cableColors[i];
-			menu->addChild(item);
-		}
-
-		menu->addChild(new ui::MenuSeparator);
-
-		ui::MenuItem* editItem = createMenuItem(string::translate("Toolbar.editColor"), "", [=]() {
-			int id = nextCableColorId();
-			if (id < 0)
-				return;
-			NVGcolor newColor;
-			if (!pickColor(settings::cableColors[id], &newColor))
-				return;
-			settings::cableColors[id] = newColor;
-		}, currentId < 0);
-		ui::setIcon(editItem, "palette");
-		menu->addChild(editItem);
-
-		ui::MenuItem* addItem = createMenuItem(string::translate("Toolbar.addColor"), "", [=]() {
-			int id = nextCableColorId();
-			NVGcolor initial = (id >= 0) ? settings::cableColors[id] : color::WHITE;
-			NVGcolor newColor;
-			if (!pickColor(initial, &newColor))
-				return;
-			settings::cableLabels.resize(settings::cableColors.size());
-			settings::cableColors.push_back(newColor);
-			settings::cableLabels.push_back("");
-			if (APP && APP->scene && APP->scene->rack)
-				APP->scene->rack->setNextCableColorId((int) settings::cableColors.size() - 1);
-		});
-		ui::setIcon(addItem, "plus");
-		menu->addChild(addItem);
-
-		menu->addChild(createBoolMenuItem(string::translate("MenuBar.view.cableColors.autoRotate"), "",
-			[]() { return settings::cableAutoRotate; },
-			[](bool state) { settings::cableAutoRotate = state; }
-		));
+		appendCableColorQuickMenu(menu);
 	}
 
 	void onDragDrop(const DragDropEvent& e) override {
@@ -310,39 +313,75 @@ struct CableColorButton : widget::OpaqueWidget {
 
 
 struct Toolbar : widget::OpaqueWidget {
+	struct Entry {
+		enum Type {
+			BUTTON,
+			COLOR,
+		};
+		Type type = BUTTON;
+		ToolButton* button = NULL;
+		CableColorButton* colorButton = NULL;
+	};
+	struct Group {
+		int priority = 0;
+		bool collapsed = false;
+		std::vector<Entry> entries;
+		Group(int priority = 0) : priority(priority) {}
+	};
+
+	std::vector<Group> groups;
 	std::vector<ToolButton*> buttons;
-	std::vector<float> separators;
+	ToolButton* overflowButton = NULL;
+	std::vector<float> separatorXs;
+	bool hasSegmentRect = false;
+	math::Rect segmentRect;
 	float contentWidth = 0.f;
 
 	Toolbar() {
-		box.size.y = 34.f;
+		box.size.y = kToolbarHeight;
 
-		float x = 6.f;
-		const float buttonW = 26.f;
-		const float gap = 1.f;
+		auto beginGroup = [&](int priority) {
+			groups.push_back(Group(priority));
+		};
 
 		auto add = [&](const std::string& icon, std::function<std::string()> label, std::function<void()> action,
 		               std::function<bool()> enabled = std::function<bool()>(),
-		               std::function<bool()> active = std::function<bool()>()) {
+		               std::function<bool()> active = std::function<bool()>(),
+		               const std::string& visibleLabel = "", bool primary = false, bool segment = false) -> ToolButton* {
 			ToolButton* button = new ToolButton;
 			button->icon = icon;
 			button->getLabel = label;
 			button->onAction = action;
 			button->isEnabled = enabled;
 			button->isActive = active;
-			button->box.pos = math::Vec(x, (box.size.y - button->box.size.y) * 0.5f);
+			button->label = visibleLabel;
+			button->labeled = !visibleLabel.empty();
+			button->primary = primary;
+			button->segment = segment;
 			buttons.push_back(button);
+			Entry entry;
+			entry.type = Entry::BUTTON;
+			entry.button = button;
+			groups.back().entries.push_back(entry);
 			addChild(button);
-			x += buttonW + gap;
+			return button;
 		};
 
-		auto addSeparator = [&]() {
-			x += 2.f;
-			separators.push_back(x);
-			x += 1.f + 2.f;
-		};
+		// Primary action
+		beginGroup(100);
+		add("plus",
+			[]() { return string::translate("Toolbar.addModule"); },
+			[]() {
+				if (getNodalViewMode() != 0)
+					nodalViewPrepareAdd();
+				APP->scene->browser->show();
+			},
+			std::function<bool()>(),
+			std::function<bool()>(),
+			string::translate("Toolbar.addModule"), true);
 
 		// History
+		beginGroup(95);
 		add("undo-2",
 			[]() {
 				bool can = APP->history->canUndo();
@@ -361,40 +400,42 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { APP->history->redo(); },
 			[]() { return APP->history->canRedo(); });
 
-		addSeparator();
-
-		// Selection / clipboard
-		add("copy",
+		// Selection / clipboard (contextual)
+		beginGroup(55);
+		ToolButton* copyButton = add("copy",
 			[]() { return withShortcut(string::translate("RackWidget.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->copyClipboardSelection(); },
 			[]() { return totalSelectionCount() > 0; });
+		copyButton->contextual = true;
 
 		add("clipboard-paste",
 			[]() { return withShortcut(string::translate("RackWidget.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->pasteClipboardAction(); });
 
-		add("copy-plus",
+		ToolButton* duplicateButton = add("copy-plus",
 			[]() { return withShortcut(string::translate("RackWidget.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->cloneSelectionAction(false); },
 			[]() { return totalSelectionCount() > 0; });
+		duplicateButton->contextual = true;
 
-		add("trash-2",
+		ToolButton* deleteButton = add("trash-2",
 			[]() {
 				std::string shortcut = widget::getKeyCommandName(GLFW_KEY_BACKSPACE, 0) + "/" + widget::getKeyCommandName(GLFW_KEY_DELETE, 0);
 				return withShortcut(string::translate("RackWidget.delete"), shortcut);
 			},
 			[]() { APP->scene->rack->deleteSelectionAction(); },
 			[]() { return totalSelectionCount() > 0; });
+		deleteButton->contextual = true;
 
-		addSeparator();
-
-		// Subpatch grouping
-		add("boxes",
+		// Subpatch grouping (contextual)
+		beginGroup(50);
+		ToolButton* groupButton = add("boxes",
 			[]() { return withShortcut(string::translate("Subpatch.group"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL)); },
 			[]() { subpatch::groupSelectionAction(APP->scene->rack); },
 			[]() { return totalSelectionCount() > 0; });
+		groupButton->contextual = true;
 
-		add("folder-open",
+		ToolButton* ungroupButton = add("ungroup",
 			[]() { return withShortcut(string::translate("Subpatch.ungroup"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
 			[]() {
 				subpatch::Manager& m = subpatch::get();
@@ -403,22 +444,28 @@ struct Toolbar : widget::OpaqueWidget {
 					subpatch::ungroupSubpatchAction(APP->scene->rack, id);
 			},
 			[]() { return !subpatch::get().selectedSubpatches.empty(); });
+		ungroupButton->contextual = true;
 
-		addSeparator();
-
-		// Selected modules
-		add("rotate-ccw",
+		// Selected modules (contextual)
+		beginGroup(45);
+		ToolButton* initializeButton = add("rotate-ccw",
 			[]() { return withShortcut(string::translate("RackWidget.initialize"), widget::getKeyCommandName(GLFW_KEY_I, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->resetSelectionAction(); },
 			[]() { return selectionCount() > 0; });
+		initializeButton->contextual = true;
 
-		add("refresh-cw",
+		ToolButton* randomizeButton = add("shuffle",
 			[]() { return withShortcut(string::translate("RackWidget.randomize"), widget::getKeyCommandName(GLFW_KEY_R, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->randomizeSelectionAction(); },
 			[]() { return selectionCount() > 0; });
+		randomizeButton->contextual = true;
 
-		add("power",
-			[]() { return withShortcut(string::translate("RackWidget.bypass"), widget::getKeyCommandName(GLFW_KEY_E, RACK_MOD_CTRL)); },
+		ToolButton* bypassButton = add("power-off",
+			[]() {
+				bool bypassed = selectionCount() > 0 && APP->scene->rack->isSelectionBypassed();
+				std::string label = bypassed ? string::translate("Toolbar.unbypass") : string::translate("RackWidget.bypass");
+				return withShortcut(label, widget::getKeyCommandName(GLFW_KEY_E, RACK_MOD_CTRL));
+			},
 			[]() {
 				int n = selectionCount();
 				bool bypassed = (n > 0) && APP->scene->rack->isSelectionBypassed();
@@ -429,24 +476,17 @@ struct Toolbar : widget::OpaqueWidget {
 				int n = selectionCount();
 				return n > 0 && APP->scene->rack->isSelectionBypassed();
 			});
+		bypassButton->contextual = true;
 
-		add("unplug",
+		ToolButton* disconnectButton = add("unplug",
 			[]() { return withShortcut(string::translate("RackWidget.disconnectCables"), widget::getKeyCommandName(GLFW_KEY_U, RACK_MOD_CTRL)); },
 			[]() { APP->scene->rack->disconnectSelectionAction(); },
 			[]() { return selectionCount() > 0; });
-
-		addSeparator();
+		disconnectButton->contextual = true;
 
 		// Rack
-		add("plus",
-			[]() { return string::translate("Toolbar.addModule"); },
-			[]() {
-				if (getNodalViewMode() != 0)
-					nodalViewPrepareAdd();
-				APP->scene->browser->show();
-			});
-
-		add("maximize",
+		beginGroup(75);
+		add("scan",
 			[]() { return withShortcut(string::translate("MenuBar.view.zoomFit"), widget::getKeyCommandName(GLFW_KEY_F4, 0)); },
 			[]() {
 				if (getNodalViewMode() != 0)
@@ -461,22 +501,22 @@ struct Toolbar : widget::OpaqueWidget {
 			std::function<bool()>(),
 			[]() { return settings::lockModules; });
 
-		addSeparator();
-
 		// Cables
+		beginGroup(65);
 		CableColorButton* colorButton = new CableColorButton;
-		colorButton->box.pos = math::Vec(x, (box.size.y - colorButton->box.size.y) * 0.5f);
+		Entry colorEntry;
+		colorEntry.type = Entry::COLOR;
+		colorEntry.colorButton = colorButton;
+		groups.back().entries.push_back(colorEntry);
 		addChild(colorButton);
-		x += colorButton->box.size.x + gap;
 
 		add("scissors",
 			[]() { return string::translate("MenuBar.edit.clearCables"); },
 			[]() { APP->patch->disconnectDialog(); },
 			[]() { return !APP->scene->rack->getCompleteCables().empty(); });
 
-		addSeparator();
-
-		// Patch view toggle
+		// View modes (segmented)
+		beginGroup(90);
 		add("layout-grid",
 			[]() {
 				return withShortcut(string::translate("Toolbar.viewEurorack"),
@@ -484,79 +524,315 @@ struct Toolbar : widget::OpaqueWidget {
 			},
 			[]() { setNodalViewMode(0); },
 			std::function<bool()>(),
-			[]() { return getNodalViewMode() == 0; });
+			[]() { return getNodalViewMode() == 0; },
+			"", false, true);
 
-		add("workflow",
+		add("nodes",
 			[]() {
 				return withShortcut(string::translate("Toolbar.viewNodal"),
 					widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT));
 			},
 			[]() { setNodalViewMode(1); },
 			std::function<bool()>(),
-			[]() { return getNodalViewMode() == 1; });
+			[]() { return getNodalViewMode() == 1; },
+			"", false, true);
 
 		add("rows-2",
 			[]() { return string::translate("Toolbar.viewSplit"); },
 			[]() { setNodalViewMode(2); },
 			std::function<bool()>(),
-			[]() { return getNodalViewMode() == 2; });
+			[]() { return getNodalViewMode() == 2; },
+			"", false, true);
 
+		// Workspace panels
+		beginGroup(85);
 		add("terminal",
 			[]() { return withShortcut(string::translate("Script.console"), widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)); },
 			[]() { scriptPanelToggle(); },
 			std::function<bool()>(),
 			[]() { return scriptPanelIsVisible(); });
 
-		add("layout-template",
+		add("presentation",
 			[]() { return withShortcut(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5)); },
 			[]() { presentationToggle(); },
 			std::function<bool()>(),
 			[]() { return presentationIsActive(); });
 
-		contentWidth = x;
+		overflowButton = new ToolButton;
+		overflowButton->icon = "more-horizontal";
+		overflowButton->getLabel = []() { return string::translate("Toolbar.more"); };
+		overflowButton->onAction = [this]() { openOverflowMenu(); };
+		overflowButton->box.size = math::Vec(kToolButtonSize, kToolButtonSize);
+		overflowButton->hide();
+		addChild(overflowButton);
+	}
+
+	bool entryAvailable(const Entry& entry) const {
+		if (entry.type == Entry::BUTTON)
+			return !(entry.button->contextual && !entry.button->enabled());
+		return true;
+	}
+
+	float entryWidth(const Entry& entry) const {
+		if (entry.type == Entry::COLOR)
+			return entry.colorButton->box.size.x;
+		return entry.button->box.size.x;
+	}
+
+	int groupVisibleCount(const Group& group) const {
+		int count = 0;
+		for (const Entry& entry : group.entries) {
+			if (entryAvailable(entry))
+				count++;
+		}
+		return count;
+	}
+
+	float groupWidth(const Group& group) const {
+		float width = 0.f;
+		int count = 0;
+		for (const Entry& entry : group.entries) {
+			if (!entryAvailable(entry))
+				continue;
+			if (count > 0)
+				width += kToolButtonGap;
+			width += entryWidth(entry);
+			count++;
+		}
+		return width;
+	}
+
+	float totalWidth() const {
+		float width = 0.f;
+		int visibleGroups = 0;
+		for (const Group& group : groups) {
+			if (group.collapsed || groupVisibleCount(group) == 0)
+				continue;
+			if (visibleGroups > 0)
+				width += kGroupSeparatorWidth;
+			width += groupWidth(group);
+			visibleGroups++;
+		}
+		return width;
+	}
+
+	void openOverflowMenu() {
+		ui::Menu* menu = createMenu();
+		menu->addChild(createMenuLabel(string::translate("Toolbar.more")));
+		bool firstGroup = true;
+		for (Group& group : groups) {
+			if (!group.collapsed || groupVisibleCount(group) == 0)
+				continue;
+			if (!firstGroup)
+				menu->addChild(new ui::MenuSeparator);
+			firstGroup = false;
+			for (Entry& entry : group.entries) {
+				if (!entryAvailable(entry))
+					continue;
+				if (entry.type == Entry::COLOR) {
+					int id = nextCableColorId();
+					std::string right = id >= 0 ? cableColorLabel(id) : "";
+					ui::MenuItem* item = createSubmenuItem(string::translate("Toolbar.nextCableColor"), right, [](ui::Menu* sub) {
+						appendCableColorQuickMenu(sub);
+					});
+					ui::setIcon(item, "palette");
+					menu->addChild(item);
+					continue;
+				}
+				ToolButton* button = entry.button;
+				std::string raw = button->getLabel ? button->getLabel() : "";
+				std::string text, shortcut;
+				splitShortcut(raw, text, shortcut);
+				ui::MenuItem* item;
+				if (button->isActive) {
+					item = createCheckMenuItem(text, shortcut,
+						[button]() { return button->active(); },
+						[button]() { if (button->onAction) button->onAction(); },
+						!button->enabled());
+				}
+				else {
+					item = createMenuItem(text, shortcut,
+						[button]() { if (button->onAction) button->onAction(); },
+						!button->enabled());
+				}
+				if (!button->icon.empty())
+					ui::setIcon(item, button->icon);
+				menu->addChild(item);
+			}
+		}
+	}
+
+	void relayout() {
+		// Show or hide selection-dependent entries, then decide which groups
+		// must collapse into the overflow menu for the current window width.
+		auto setEntryVisible = [](Entry& entry, bool visible) {
+			widget::Widget* widget = entry.type == Entry::BUTTON ? (widget::Widget*) entry.button : (widget::Widget*) entry.colorButton;
+			if (visible)
+				widget->show();
+			else
+				widget->hide();
+		};
+		for (Group& group : groups) {
+			group.collapsed = false;
+			for (Entry& entry : group.entries)
+				setEntryVisible(entry, entryAvailable(entry));
+		}
+
+		float available = std::max(0.f, box.size.x - 2.f * kToolbarMargin);
+		bool needOverflow = totalWidth() > available;
+		overflowButton->hide();
+		if (needOverflow) {
+			float availableWithOverflow = std::max(0.f, available - kToolButtonSize - kToolButtonGap);
+			while (totalWidth() > availableWithOverflow) {
+				int best = -1;
+				int bestPriority = INT_MAX;
+				for (size_t i = 0; i < groups.size(); i++) {
+					Group& group = groups[i];
+					if (group.collapsed || groupVisibleCount(group) == 0)
+						continue;
+					if (group.priority < bestPriority) {
+						bestPriority = group.priority;
+						best = (int) i;
+					}
+				}
+				if (best < 0)
+					break;
+				groups[best].collapsed = true;
+				for (Entry& entry : groups[best].entries)
+					setEntryVisible(entry, false);
+			}
+			overflowButton->box.size = math::Vec(kToolButtonSize, kToolButtonSize);
+			overflowButton->box.pos = math::Vec(box.size.x - kToolbarMargin - kToolButtonSize, (box.size.y - kToolButtonSize) * 0.5f);
+			overflowButton->show();
+		}
+
+		float x = kToolbarMargin;
+		float buttonY = (box.size.y - kToolButtonSize) * 0.5f;
+		separatorXs.clear();
+		hasSegmentRect = false;
+		bool firstVisibleGroup = true;
+
+		for (Group& group : groups) {
+			if (group.collapsed || groupVisibleCount(group) == 0)
+				continue;
+			if (!firstVisibleGroup) {
+				separatorXs.push_back(x + kGroupSeparatorWidth * 0.5f);
+				x += kGroupSeparatorWidth;
+			}
+			firstVisibleGroup = false;
+
+			for (size_t i = 0; i < group.entries.size();) {
+				Entry& entry = group.entries[i];
+				if (!entryAvailable(entry)) {
+					i++;
+					continue;
+				}
+				if (entry.type == Entry::BUTTON && entry.button->segment) {
+					size_t start = i;
+					size_t count = 0;
+					while (i < group.entries.size() && group.entries[i].type == Entry::BUTTON && group.entries[i].button->segment) {
+						if (entryAvailable(group.entries[i]))
+							count++;
+						i++;
+					}
+					const float segW = 30.f;
+					const float segH = 26.f;
+					segmentRect = math::Rect(x, (box.size.y - 30.f) * 0.5f, count * segW + 4.f, 30.f);
+					hasSegmentRect = true;
+					size_t k = 0;
+					for (size_t j = start; j < i; j++) {
+						if (!entryAvailable(group.entries[j]))
+							continue;
+						ToolButton* seg = group.entries[j].button;
+						seg->box.size = math::Vec(segW, segH);
+						seg->box.pos = math::Vec(x + 2.f + k * segW, (box.size.y - segH) * 0.5f);
+						k++;
+					}
+					x = segmentRect.pos.x + segmentRect.size.x + kToolButtonGap;
+					continue;
+				}
+				if (entry.type == Entry::COLOR) {
+					entry.colorButton->box.pos = math::Vec(x, buttonY);
+					x += entry.colorButton->box.size.x + kToolButtonGap;
+				}
+				else {
+					entry.button->box.pos = math::Vec(x, buttonY);
+					x += entry.button->box.size.x + kToolButtonGap;
+				}
+				i++;
+			}
+		}
+		contentWidth = firstVisibleGroup ? 0.f : std::max(0.f, x - kToolButtonGap);
+	}
+
+	void step() override {
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		for (ToolButton* button : buttons) {
+			if (button->labeled) {
+				float textW = ui::style::measureText(vg, button->label, 12.5f, ui::style::FONT_MEDIUM);
+				float width = textW + 16.f + 6.f + 24.f;
+				if (textW <= 0.f)
+					width = 110.f;
+				button->box.size = math::Vec(std::max(width, 96.f), kToolButtonSize);
+			}
+			else if (!button->segment) {
+				button->box.size = math::Vec(kToolButtonSize, kToolButtonSize);
+			}
+		}
+		relayout();
+		Widget::step();
 	}
 
 	void draw(const DrawArgs& args) override {
-		bndMenuBackground(args.vg, 0.f, 0.f, box.size.x, box.size.y, BND_CORNER_NONE);
+		const theme::Palette pal = theme::palette();
+		NVGcontext* vg = args.vg;
 
-		const BNDtheme* theme = bndGetTheme();
-		NVGcolor textColor = theme->menuItemTheme.textColor;
+		// Flat toolbar surface
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(vg, pal.panel);
+		nvgFill(vg);
 
 		// Bottom separator
-		nvgBeginPath(args.vg);
-		nvgMoveTo(args.vg, 0.f, box.size.y - 0.5f);
-		nvgLineTo(args.vg, box.size.x, box.size.y - 0.5f);
-		nvgStrokeWidth(args.vg, 1.f);
-		nvgStrokeColor(args.vg, color::alpha(textColor, 0.08f));
-		nvgStroke(args.vg);
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, 0.f, box.size.y - 0.5f);
+		nvgLineTo(vg, box.size.x, box.size.y - 0.5f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, pal.separator);
+		nvgStroke(vg);
 
 		// Group separators
-		for (float sx : separators) {
-			nvgBeginPath(args.vg);
-			nvgMoveTo(args.vg, sx + 0.5f, 8.f);
-			nvgLineTo(args.vg, sx + 0.5f, box.size.y - 8.f);
-			nvgStrokeWidth(args.vg, 1.f);
-			nvgStrokeColor(args.vg, color::alpha(textColor, 0.14f));
-			nvgStroke(args.vg);
+		for (float sx : separatorXs) {
+			nvgBeginPath(vg);
+			nvgMoveTo(vg, sx, 10.f);
+			nvgLineTo(vg, sx, box.size.y - 10.f);
+			nvgStrokeWidth(vg, 1.f);
+			nvgStrokeColor(vg, pal.separator);
+			nvgStroke(vg);
 		}
+
+		// Segmented view-mode container
+		if (hasSegmentRect)
+			ui::style::drawPanel(vg, segmentRect, 5.f, pal.controlBg, pal.border);
 
 		Widget::draw(args);
 
-		// Selection count on the right
+		// Selection count chip, placed between the toolbar content and the overflow button.
 		int n = totalSelectionCount();
 		if (n > 0) {
 			std::string text = (n == 1)
 				? string::translate("RackWidget.selectedOne")
 				: string::f(string::translate("RackWidget.selectedMany"), n);
-			if (APP && APP->window && APP->window->uiFont) {
-				nvgFontFaceId(args.vg, APP->window->uiFont->handle);
-				nvgFontSize(args.vg, 12.f);
-				nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
-				float textWidth = nvgTextBounds(args.vg, 0.f, 0.f, text.c_str(), NULL, NULL);
-				if (contentWidth + 16.f + textWidth + 12.f <= box.size.x) {
-					nvgFillColor(args.vg, color::alpha(textColor, 0.55f));
-					nvgText(args.vg, box.size.x - 12.f, box.size.y * 0.5f, text.c_str(), NULL);
-				}
+			float textW = ui::style::measureText(vg, text, 11.5f, ui::style::FONT_MEDIUM);
+			float chipW = textW + 18.f;
+			float chipH = 22.f;
+			float rightLimit = (overflowButton && overflowButton->visible) ? overflowButton->box.pos.x - 8.f : box.size.x;
+			float chipX = rightLimit - 10.f - chipW;
+			if (contentWidth + 14.f + chipW <= rightLimit && chipX > contentWidth + 4.f) {
+				math::Rect chip(chipX, (box.size.y - chipH) * 0.5f, chipW, chipH);
+				ui::style::drawPanel(vg, chip, chipH * 0.5f, pal.accentSoft, color::BLACK_TRANSPARENT);
+				ui::style::drawText(vg, text, chip.pos.x + chipW * 0.5f, box.size.y * 0.5f, 11.5f, ui::style::FONT_MEDIUM, pal.text,
+					NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 			}
 		}
 	}

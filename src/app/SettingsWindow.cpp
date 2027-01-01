@@ -1,4 +1,6 @@
 #include <app/SettingsWindow.hpp>
+#include <ui/Style.hpp>
+#include <app/CableColors.hpp>
 #include <app/Theme.hpp>
 #include <library.hpp>
 #include <plugin.hpp>
@@ -108,18 +110,9 @@ static void ensureFonts(NVGcontext* vg) {
 	if (vg == gFontVg && gFontMedium >= 0)
 		return;
 	gFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
-	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gFontRegular = regular ? regular->handle : -1;
-	gFontMedium = medium ? medium->handle : -1;
-	gFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gFontRegular < 0)
-		gFontRegular = gFontMedium;
-	if (gFontMedium < 0)
-		gFontMedium = gFontRegular;
-	if (gFontSemiBold < 0)
-		gFontSemiBold = gFontMedium;
+	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 }
 
 static int fontHandle(int weight) {
@@ -913,9 +906,14 @@ struct SettingRow : widget::OpaqueWidget {
 
 
 struct SettingsPage : widget::Widget {
+	struct ExtraWidget {
+		widget::Widget* widget = NULL;
+		std::function<float()> height;
+	};
 	std::string title;
 	std::string subtitle;
 	std::vector<SettingRow*> rows;
+	std::vector<ExtraWidget> extraWidgets;
 
 	mutable float mPreferredRowWidth = 0.f;
 	mutable uint64_t mPreferredRowWidthRevision = (uint64_t) -1;
@@ -939,6 +937,15 @@ struct SettingsPage : widget::Widget {
 		invalidateLayout();
 	}
 
+	void addExtraWidget(widget::Widget* widget, std::function<float()> height) {
+		ExtraWidget extra;
+		extra.widget = widget;
+		extra.height = height;
+		extraWidgets.push_back(extra);
+		addChild(widget);
+		invalidateLayout();
+	}
+
 	void step() override {
 		float y = 78.f;
 		float width = std::max(0.f, box.size.x - 56.f);
@@ -946,6 +953,14 @@ struct SettingsPage : widget::Widget {
 			row->box.pos = math::Vec(28.f, y);
 			row->box.size = math::Vec(width, row->rowHeight);
 			y += row->rowHeight;
+		}
+		for (ExtraWidget& extra : extraWidgets) {
+			if (!extra.widget)
+				continue;
+			float h = extra.height ? extra.height() : extra.widget->box.size.y;
+			extra.widget->box.pos = math::Vec(28.f, y);
+			extra.widget->box.size = math::Vec(width, h);
+			y += h;
 		}
 		Widget::step();
 	}
@@ -973,6 +988,12 @@ struct SettingsPage : widget::Widget {
 		float y = 66.f;
 		for (SettingRow* row : rows)
 			y += row->rowHeight;
+		for (const ExtraWidget& extra : extraWidgets) {
+			if (extra.height)
+				y += extra.height();
+			else if (extra.widget)
+				y += extra.widget->box.size.y;
+		}
 		mPreferredHeight = y + 12.f;
 		mPreferredHeightStructure = structure;
 		return mPreferredHeight;
@@ -1296,6 +1317,300 @@ static SettingRow* row(const std::string& titleKey, const std::string& descKey, 
 	return new SettingRow(string::translate(titleKey), descKey.empty() ? "" : string::translate(descKey), control, controlWidth, controlHeight, rowHeight);
 }
 
+/** Flat editor for the cable color palette. All color editing lives here so
+the toolbar swatch and View menu only need a quick picker.
+*/
+struct CableColorsEditor : widget::OpaqueWidget {
+	static const int kMaxVisibleRows = 5;
+	float headerH = 24.f;
+	float rowH = 34.f;
+	float footerH = 44.f;
+	float scroll = 0.f;
+
+	int count() const {
+		return (int) settings::cableColors.size();
+	}
+
+	int visibleRows() const {
+		return std::max(1, std::min(count(), kMaxVisibleRows));
+	}
+
+	float preferredHeight() const {
+		return headerH + visibleRows() * rowH + footerH + 8.f;
+	}
+
+	math::Rect cardRect() const {
+		float listH = visibleRows() * rowH;
+		return math::Rect(0.f, headerH, box.size.x, listH + footerH);
+	}
+
+	math::Rect rowRect(int index) const {
+		math::Rect card = cardRect();
+		float y = card.pos.y + index * rowH - scroll;
+		return math::Rect(card.pos.x, y, card.size.x, rowH);
+	}
+
+	math::Rect swatchRect(int index) const {
+		math::Rect r = rowRect(index);
+		return math::Rect(r.pos.x + 14.f, r.pos.y + (rowH - 18.f) * 0.5f, 18.f, 18.f);
+	}
+
+	math::Rect labelRect(int index) const {
+		math::Rect r = rowRect(index);
+		math::Rect sw = swatchRect(index);
+		math::Rect up;
+		computeRowButtons(index, NULL, &up, NULL, NULL);
+		float x = sw.pos.x + sw.size.x + 10.f;
+		return math::Rect(x, r.pos.y, std::max(10.f, up.pos.x - 8.f - x), rowH);
+	}
+
+	void computeRowButtons(int index, math::Rect* up, math::Rect* down, math::Rect* edit, math::Rect* del) const {
+		math::Rect card = cardRect();
+		math::Rect r = rowRect(index);
+		float right = card.pos.x + card.size.x - 16.f;
+		if (del) {
+			*del = math::Rect(right - 28.f, r.pos.y + 3.f, 28.f, 28.f);
+		}
+		right -= 32.f;
+		if (edit) {
+			*edit = math::Rect(right - 28.f, r.pos.y + 3.f, 28.f, 28.f);
+		}
+		right -= 32.f;
+		if (down) {
+			*down = math::Rect(right - 28.f, r.pos.y + 3.f, 28.f, 28.f);
+		}
+		right -= 32.f;
+		if (up) {
+			*up = math::Rect(right - 28.f, r.pos.y + 3.f, 28.f, 28.f);
+		}
+	}
+
+	math::Rect addButtonRect(NVGcontext* vg) const {
+		math::Rect card = cardRect();
+		float w = settingsButtonWidth(vg, string::translate("Toolbar.addColor"), "plus");
+		float listH = visibleRows() * rowH;
+		return math::Rect(card.pos.x + 14.f, card.pos.y + listH + (footerH - 30.f) * 0.5f, w, 30.f);
+	}
+
+	math::Rect restoreButtonRect(NVGcontext* vg) const {
+		math::Rect card = cardRect();
+		float w = settingsButtonWidth(vg, string::translate("MenuBar.view.cableColors.restoreFactory"), "rotate-ccw");
+		float listH = visibleRows() * rowH;
+		return math::Rect(card.pos.x + card.size.x - 14.f - w, card.pos.y + listH + (footerH - 30.f) * 0.5f, w, 30.f);
+	}
+
+	void notifyChanged() {
+		gSettingsStructureRevision++;
+	}
+
+	void clampScroll() {
+		float listH = visibleRows() * rowH;
+		float maxScroll = std::max(0.f, count() * rowH - listH);
+		scroll = math::clamp(scroll, 0.f, maxScroll);
+	}
+
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		float listH = visibleRows() * rowH;
+		float maxScroll = std::max(0.f, count() * rowH - listH);
+		if (maxScroll > 0.f) {
+			scroll = math::clamp(scroll - e.scrollDelta.y, 0.f, maxScroll);
+			e.consume(this);
+		}
+	}
+
+	void drawIconButton(NVGcontext* vg, const math::Rect& r, const std::string& icon, bool hover, bool disabled, bool danger = false) const {
+		const SettingsPalette& p = getPalette();
+		if (hover && !disabled) {
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 5.f);
+			nvgFillColor(vg, p.controlHover);
+			nvgFill(vg);
+		}
+		NVGcolor fg = disabled ? color::alpha(p.muted, 0.35f) : (danger && hover ? p.danger : (hover ? p.text : p.muted));
+		ui::drawIcon(vg, icon, math::Vec(r.pos.x + (r.size.x - 14.f) * 0.5f, r.pos.y + (r.size.y - 14.f) * 0.5f), 14.f, fg);
+	}
+
+	void draw(const DrawArgs& args) override {
+		const SettingsPalette& p = getPalette();
+		NVGcontext* vg = args.vg;
+		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
+		auto hovered = [&](const math::Rect& r) {
+			return r.size.x > 0.f && r.size.y > 0.f && r.contains(mouse);
+		};
+
+		drawText(vg, string::translate("MenuBar.view.cableColors"), 0.f, 13.f, 11.f, FONT_SEMIBOLD, p.muted);
+
+		math::Rect card = cardRect();
+		drawSettingsCard(vg, card, p.card, p.separator);
+
+		float listH = visibleRows() * rowH;
+		nvgSave(vg);
+		nvgScissor(vg, card.pos.x + 1.f, card.pos.y + 1.f, std::max(0.f, card.size.x - 2.f), std::max(0.f, listH - 1.f));
+		int n = count();
+		for (int i = 0; i < n; i++) {
+			math::Rect r = rowRect(i);
+			if (r.pos.y + r.size.y < card.pos.y || r.pos.y > card.pos.y + listH)
+				continue;
+			if (i > 0) {
+				nvgBeginPath(vg);
+				nvgMoveTo(vg, card.pos.x + 14.f, r.pos.y + 0.5f);
+				nvgLineTo(vg, card.pos.x + card.size.x - 14.f, r.pos.y + 0.5f);
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, p.separator);
+				nvgStroke(vg);
+			}
+			math::Rect sw = swatchRect(i);
+			bool swHover = hovered(sw) || hovered(labelRect(i));
+			NVGcolor col = i < (int) settings::cableColors.size() ? settings::cableColors[i] : color::WHITE;
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, sw.pos.x, sw.pos.y, sw.size.x, sw.size.y, 5.f);
+			nvgFillColor(vg, col);
+			nvgFill(vg);
+			nvgStrokeWidth(vg, swHover ? 1.5f : 1.f);
+			nvgStrokeColor(vg, swHover ? p.accent : color::alpha(p.text, 0.35f));
+			nvgStroke(vg);
+
+			math::Rect lr = labelRect(i);
+			std::string label = cableColorLabel(i);
+			bool placeholder = i >= (int) settings::cableLabels.size() || settings::cableLabels[i].empty();
+			NVGcolor labelColor = placeholder ? p.muted : p.text;
+			const std::string& labelText = ellipsizeToWidth(vg, label, 12.5f, FONT_MEDIUM, lr.size.x);
+			drawText(vg, labelText, lr.pos.x, lr.pos.y + rowH * 0.5f, 12.5f, FONT_MEDIUM, labelColor);
+
+			math::Rect up, down, edit, del;
+			computeRowButtons(i, &up, &down, &edit, &del);
+			drawIconButton(vg, up, "arrow-up", hovered(up), i == 0);
+			drawIconButton(vg, down, "arrow-down", hovered(down), i + 1 >= n);
+			drawIconButton(vg, edit, "pencil", hovered(edit), false);
+			drawIconButton(vg, del, "trash-2", hovered(del), n <= 1, true);
+		}
+		nvgRestore(vg);
+
+		if (n > kMaxVisibleRows) {
+			float maxScroll = std::max(1.f, n * rowH - listH);
+			float trackX = card.pos.x + card.size.x - 7.f;
+			float trackY = card.pos.y + 8.f;
+			float trackH = std::max(4.f, listH - 16.f);
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, trackX, trackY, 3.f, trackH, 1.5f);
+			nvgFillColor(vg, p.controlBg);
+			nvgFill(vg);
+			float thumbH = std::max(14.f, trackH * listH / (n * rowH));
+			float thumbY = trackY + (trackH - thumbH) * math::clamp(scroll / maxScroll, 0.f, 1.f);
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, trackX, thumbY, 3.f, thumbH, 1.5f);
+			nvgFillColor(vg, p.muted);
+			nvgFill(vg);
+		}
+
+		// Footer
+		nvgBeginPath(vg);
+		nvgMoveTo(vg, card.pos.x + 14.f, card.pos.y + listH + 0.5f);
+		nvgLineTo(vg, card.pos.x + card.size.x - 14.f, card.pos.y + listH + 0.5f);
+		nvgStrokeWidth(vg, 1.f);
+		nvgStrokeColor(vg, p.separator);
+		nvgStroke(vg);
+
+		math::Rect addRect = addButtonRect(vg);
+		drawSettingsButton(vg, addRect, string::translate("Toolbar.addColor"), "plus", BUTTON_SECONDARY, hovered(addRect), false, false);
+		math::Rect restoreRect = restoreButtonRect(vg);
+		drawSettingsButton(vg, restoreRect, string::translate("MenuBar.view.cableColors.restoreFactory"), "rotate-ccw", BUTTON_GHOST, hovered(restoreRect), false, n <= 0);
+
+		Widget::draw(args);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action != GLFW_PRESS || e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		if (e.isConsumed())
+			return;
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		math::Vec pos = e.pos;
+		int n = count();
+		math::Rect card = cardRect();
+		float listH = visibleRows() * rowH;
+
+		math::Rect addRect = addButtonRect(vg);
+		math::Rect restoreRect = restoreButtonRect(vg);
+		if (addRect.contains(pos)) {
+			NVGcolor initial = settings::cableColors.empty() ? color::WHITE : settings::cableColors.back();
+			NVGcolor newColor;
+			if (pickCableColor(initial, &newColor)) {
+				settings::cableLabels.resize(settings::cableColors.size());
+				settings::cableColors.push_back(newColor);
+				settings::cableLabels.push_back("");
+				notifyChanged();
+				scroll = std::max(0.f, count() * rowH - visibleRows() * rowH);
+			}
+			e.consume(this);
+			return;
+		}
+		if (restoreRect.contains(pos)) {
+			if (osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, string::translate("MenuBar.view.cableColors.overwriteFactory").c_str())) {
+				settings::resetCables();
+				scroll = 0.f;
+				notifyChanged();
+			}
+			e.consume(this);
+			return;
+		}
+
+		if (pos.y < card.pos.y || pos.y >= card.pos.y + listH)
+			return;
+		for (int i = 0; i < n; i++) {
+			math::Rect r = rowRect(i);
+			if (!r.contains(pos))
+				continue;
+			math::Rect up, down, edit, del;
+			computeRowButtons(i, &up, &down, &edit, &del);
+			if (swatchRect(i).contains(pos)) {
+				NVGcolor newColor;
+				if (pickCableColor(settings::cableColors[i], &newColor))
+					settings::cableColors[i] = newColor;
+				e.consume(this);
+				return;
+			}
+			if (labelRect(i).contains(pos) || edit.contains(pos)) {
+				std::string current = (i < (int) settings::cableLabels.size()) ? settings::cableLabels[i] : "";
+				char* s = osdialog_prompt(OSDIALOG_INFO, "", current.c_str());
+				if (s) {
+					settings::cableLabels.resize(settings::cableColors.size());
+					settings::cableLabels[i] = s;
+					free(s);
+				}
+				e.consume(this);
+				return;
+			}
+			if (up.contains(pos) && i > 0) {
+				settings::cableLabels.resize(settings::cableColors.size());
+				std::swap(settings::cableColors[i], settings::cableColors[i - 1]);
+				std::swap(settings::cableLabels[i], settings::cableLabels[i - 1]);
+				e.consume(this);
+				return;
+			}
+			if (down.contains(pos) && i + 1 < n) {
+				settings::cableLabels.resize(settings::cableColors.size());
+				std::swap(settings::cableColors[i], settings::cableColors[i + 1]);
+				std::swap(settings::cableLabels[i], settings::cableLabels[i + 1]);
+				e.consume(this);
+				return;
+			}
+			if (del.contains(pos) && n > 1) {
+				settings::cableLabels.resize(settings::cableColors.size());
+				settings::cableColors.erase(settings::cableColors.begin() + i);
+				settings::cableLabels.erase(settings::cableLabels.begin() + i);
+				notifyChanged();
+				clampScroll();
+				e.consume(this);
+				return;
+			}
+			e.consume(this);
+			return;
+		}
+	}
+};
+
+
 static void buildAppearancePage(SettingsPage* page) {
 	page->title = string::translate("MenuBar.view.appearance");
 	page->subtitle = string::translate("Settings.appearance.desc");
@@ -1332,6 +1647,9 @@ static void buildAppearancePage(SettingsPage* page) {
 	page->addRow(row("MenuBar.view.cableOpacity", "Settings.cableOpacity.desc", makePercentSlider(&settings::cableOpacity, 0.5f), 240.f, 34.f, 40.f));
 	page->addRow(row("MenuBar.view.cableTension", "Settings.cableTension.desc", makePercentSlider(&settings::cableTension, 0.5f), 240.f, 34.f, 40.f));
 	page->addRow(row("MenuBar.view.cableColors.autoRotate", "Settings.cableAutoRotate.desc", makeToggle(&settings::cableAutoRotate), 42.f, 22.f, 34.f));
+
+	CableColorsEditor* colors = new CableColorsEditor;
+	page->addExtraWidget(colors, [colors]() { return colors->preferredHeight(); });
 }
 
 static void buildInterfacePage(SettingsPage* page) {

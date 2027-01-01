@@ -1,6 +1,7 @@
 #include <arch.hpp>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -85,6 +86,139 @@ struct PreviewCacheResult {
 	std::shared_ptr<std::vector<uint8_t>> pixels;
 };
 
+static std::string pluginCacheMarkersDir() {
+	return system::join(asset::user("browser-cache"), "v1", ".plugin-markers");
+}
+
+/** Marker string identifying the loaded plugin build (matches cache key fields). */
+static std::string previewPluginLoadedMarker(plugin::Plugin* plugin) {
+	if (!plugin)
+		return "";
+	return string::f("%s|%s|%.6f", plugin->slug.c_str(), plugin->version.c_str(), plugin->modifiedTimestamp);
+}
+
+static std::string previewPluginMarkerPath(plugin::Plugin* plugin) {
+	if (!plugin || plugin->slug.empty())
+		return "";
+	return system::join(pluginCacheMarkersDir(), plugin->slug + ".marker");
+}
+
+#if !defined ARCH_WIN
+static std::string previewPluginSyncLockPath() {
+	return system::join(asset::user("browser-cache"), "v1", ".plugin-sync.lock");
+}
+
+/** Shared lock serializing preview cache writes against plugin invalidation. */
+struct PreviewSharedLock {
+	int fd = -1;
+
+	bool acquire() {
+		system::createDirectories(system::getDirectory(previewPluginSyncLockPath()));
+		fd = open(previewPluginSyncLockPath().c_str(), O_CREAT | O_RDWR, 0666);
+		if (fd < 0)
+			return false;
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		if (flock(fd, LOCK_SH) != 0) {
+			close(fd);
+			fd = -1;
+			return false;
+		}
+		return true;
+	}
+
+	void release() {
+		if (fd >= 0) {
+			close(fd);
+			fd = -1;
+		}
+	}
+
+	~PreviewSharedLock() {
+		release();
+	}
+};
+
+static bool previewPidAlive(pid_t pid) {
+	if (pid <= 0)
+		return false;
+	return kill(pid, 0) == 0 || errno == EPERM;
+}
+
+
+static void previewCleanupCacheTempFiles() {
+	std::string cacheRoot = system::join(asset::user("browser-cache"), "v1");
+	if (!system::isDirectory(cacheRoot))
+		return;
+	std::vector<std::string> entries = system::getEntries(cacheRoot, 1);
+	for (const std::string& path : entries) {
+		std::string filename = system::getFilename(path);
+		size_t tmpPos = filename.rfind(".tmp-");
+		if (tmpPos == std::string::npos)
+			continue;
+		pid_t tmpPid = static_cast<pid_t>(std::atoi(filename.c_str() + tmpPos + 5));
+		if (tmpPid > 0 && !previewPidAlive(tmpPid))
+			std::remove(path.c_str());
+	}
+}
+
+
+static double previewPathModifiedTimestamp(const std::string& path) {
+	struct stat statbuf;
+	if (stat(path.c_str(), &statbuf) != 0)
+		return -INFINITY;
+#if defined ARCH_MAC
+	return static_cast<double>(statbuf.st_mtimespec.tv_sec) + statbuf.st_mtimespec.tv_nsec * 1e-9;
+#else
+	return static_cast<double>(statbuf.st_mtim.tv_sec) + statbuf.st_mtim.tv_nsec * 1e-9;
+#endif
+}
+
+static bool previewReadManifestVersion(const std::string& pluginPath, std::string* versionOut) {
+	std::string manifestPath = system::join(pluginPath, "plugin.json");
+	std::ifstream in(manifestPath, std::ios::binary);
+	if (!in)
+		return false;
+	std::ostringstream ss;
+	ss << in.rdbuf();
+	std::string content = ss.str();
+	if (content.empty())
+		return false;
+	json_error_t error;
+	json_t* rootJ = json_loads(content.c_str(), 0, &error);
+	if (!rootJ)
+		return false;
+	bool ok = false;
+	json_t* versionJ = json_object_get(rootJ, "version");
+	if (versionJ && json_is_string(versionJ)) {
+		*versionOut = json_string_value(versionJ);
+		ok = !versionOut->empty();
+	}
+	json_decref(rootJ);
+	return ok;
+}
+
+/** Marker derived from on-disk plugin state when possible, so a stale instance
+with an old loaded plugin can never roll back a newer plugin marker.
+*/
+static std::string previewCurrentPluginMarker(plugin::Plugin* plugin, bool* onDiskOut) {
+	if (!plugin)
+		return "";
+	if (onDiskOut)
+		*onDiskOut = false;
+	if (!plugin->path.empty() && system::isDirectory(plugin->path)) {
+		std::string version = plugin->version;
+		previewReadManifestVersion(plugin->path, &version);
+		double timestamp = previewPathModifiedTimestamp(plugin->path);
+		if (!std::isfinite(timestamp))
+			timestamp = plugin->modifiedTimestamp;
+		if (onDiskOut)
+			*onDiskOut = true;
+		return string::f("%s|%s|%.6f", plugin->slug.c_str(), version.c_str(), timestamp);
+	}
+	return previewPluginLoadedMarker(plugin);
+}
+#endif
+
 class PreviewCache {
 	struct PreviewCacheJob {
 		enum Type {
@@ -99,6 +233,8 @@ class PreviewCache {
 		int height = 0;
 		std::shared_ptr<std::vector<uint8_t>> pixels;
 		std::vector<std::string> paths;
+		std::string markerPath;
+		std::string markerExpected;
 	};
 
 public:
@@ -108,13 +244,14 @@ public:
 	}
 
 	/** Synchronously writes one preview cache file. Used by background workers. */
-	static void saveFileNow(const std::string& path, int width, int height,
-		const std::shared_ptr<std::vector<uint8_t>>& pixels) {
+	static bool saveFileNow(const std::string& path, int width, int height,
+		const std::shared_ptr<std::vector<uint8_t>>& pixels,
+		const std::string& markerPath, const std::string& markerExpected) {
 		if (path.empty() || width <= 0 || height <= 0 || !pixels)
-			return;
+			return false;
 		ZSTD_CCtx* cctx = ZSTD_createCCtx();
 		if (!cctx)
-			return;
+			return false;
 		static std::atomic<uint64_t> jobCounter{1};
 		PreviewCacheJob job;
 		job.type = PreviewCacheJob::SAVE;
@@ -123,8 +260,11 @@ public:
 		job.width = width;
 		job.height = height;
 		job.pixels = pixels;
-		saveFile(job, cctx);
+		job.markerPath = markerPath;
+		job.markerExpected = markerExpected;
+		bool ok = saveFile(job, cctx);
 		ZSTD_freeCCtx(cctx);
+		return ok;
 	}
 
 	struct ThreadDctx {
@@ -192,7 +332,8 @@ public:
 		return true;
 	}
 
-	void enqueueSave(const std::string& path, int width, int height, std::shared_ptr<std::vector<uint8_t>>&& pixels) {
+	void enqueueSave(const std::string& path, int width, int height, std::shared_ptr<std::vector<uint8_t>>&& pixels,
+		const std::string& markerPath, const std::string& markerExpected) {
 		PreviewCacheJob job;
 		job.type = PreviewCacheJob::SAVE;
 		job.id = nextId_.fetch_add(1, std::memory_order_relaxed);
@@ -200,6 +341,8 @@ public:
 		job.width = width;
 		job.height = height;
 		job.pixels = std::move(pixels);
+		job.markerPath = markerPath;
+		job.markerExpected = markerExpected;
 		size_t bytes = job.pixels ? job.pixels->size() : 0;
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
@@ -294,17 +437,38 @@ private:
 		return result;
 	}
 
-	static void saveFile(const PreviewCacheJob& job, ZSTD_CCtx* cctx) {
+	static bool saveFile(const PreviewCacheJob& job, ZSTD_CCtx* cctx) {
 		if (job.width <= 0 || job.height <= 0 || !job.pixels)
-			return;
-		size_t pixelBytes = static_cast<size_t>(job.width) * static_cast<size_t>(job.height) * 4;
-		if (job.pixels->size() != pixelBytes || pixelBytes == 0)
-			return;
+			return false;
+		size_t pixelCount = static_cast<size_t>(job.width) * static_cast<size_t>(job.height);
+		if (pixelCount == 0 || pixelCount > kPreviewCacheMaxPixels)
+			return false;
+		size_t pixelBytes = pixelCount * 4;
+		if (job.pixels->size() != pixelBytes)
+			return false;
+#if !defined ARCH_WIN
+		// Serialize with plugin cache invalidation and re-check the marker while
+		// holding the shared lock so stale previews cannot be resurrected.
+		PreviewSharedLock sharedLock;
+		bool locked = sharedLock.acquire();
+		if (!job.markerExpected.empty()) {
+			if (!locked)
+				return false;
+			std::string existing;
+			{
+				std::ifstream in(job.markerPath);
+				if (in)
+					std::getline(in, existing);
+			}
+			if (!existing.empty() && existing != job.markerExpected)
+				return false;
+		}
+#endif
 		size_t bound = ZSTD_compressBound(pixelBytes);
 		std::vector<uint8_t> compressed(bound);
 		size_t compressedSize = ZSTD_compressCCtx(cctx, compressed.data(), compressed.size(), job.pixels->data(), pixelBytes, 1);
 		if (ZSTD_isError(compressedSize))
-			return;
+			return false;
 
 		std::string dir = system::getDirectory(job.path);
 		system::createDirectories(dir);
@@ -316,7 +480,7 @@ private:
 		std::string tmpPath = job.path + string::f(".tmp-%d-%llu", pid, static_cast<unsigned long long>(job.id));
 		std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
 		if (!out)
-			return;
+			return false;
 		uint32_t header[4] = {
 			kPreviewCacheMagic,
 			static_cast<uint32_t>(job.width),
@@ -328,13 +492,16 @@ private:
 		out.close();
 		if (!out) {
 			std::remove(tmpPath.c_str());
-			return;
+			return false;
 		}
 		if (!system::rename(tmpPath, job.path)) {
 			std::remove(job.path.c_str());
-			if (!system::rename(tmpPath, job.path))
+			if (!system::rename(tmpPath, job.path)) {
 				std::remove(tmpPath.c_str());
+				return false;
+			}
 		}
+		return true;
 	}
 
 	void popSaveLocked(PreviewCacheJob* out) {
@@ -532,6 +699,16 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 	fb->step();
 
 	float zoom = std::pow(2.f, settings::browserZoom);
+	// Reject previews larger than the cache format can load before allocating
+	// the framebuffer/pixel buffer.
+	float effectiveDpr = (APP && APP->window) ? std::fmax(1.f, std::floor(APP->window->pixelRatio)) : 1.f;
+	double estW = std::ceil(static_cast<double>(mw->box.size.x) * zoom * effectiveDpr);
+	double estH = std::ceil(static_cast<double>(mw->box.size.y) * zoom * effectiveDpr);
+	if (!std::isfinite(estW) || !std::isfinite(estH) || estW <= 0.0 || estH <= 0.0 ||
+	    estW * estH > static_cast<double>(kPreviewCacheMaxPixels)) {
+		delete fb;
+		return false;
+	}
 	// FramebufferWidget::render() applies the window pixel ratio itself.
 	fb->render(math::Vec(zoom, zoom));
 	NVGLUframebuffer* framebuffer = fb->getFramebuffer();
@@ -542,7 +719,7 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 	math::Vec sizeF = fb->getFramebufferSize();
 	int width = static_cast<int>(std::lround(sizeF.x));
 	int height = static_cast<int>(std::lround(sizeF.y));
-	if (width <= 0 || height <= 0) {
+	if (width <= 0 || height <= 0 || static_cast<size_t>(width) * static_cast<size_t>(height) > kPreviewCacheMaxPixels) {
 		delete fb;
 		return false;
 	}
@@ -900,7 +1077,8 @@ private:
 		entry->fromCache = false;
 		insertReady(entry->path, entry->width, entry->height, entry->pixels);
 		std::shared_ptr<std::vector<uint8_t>> savePixels = entry->pixels;
-		PreviewCache::get().enqueueSave(entry->path, entry->width, entry->height, std::move(savePixels));
+		PreviewCache::get().enqueueSave(entry->path, entry->width, entry->height, std::move(savePixels),
+			previewPluginMarkerPath(entry->model->plugin), previewPluginLoadedMarker(entry->model->plugin));
 		detachPending(entry);
 	}
 
@@ -939,7 +1117,8 @@ bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::
 	*width = rendered.width;
 	*height = rendered.height;
 	*pixels = *rendered.pixels;
-	PreviewCache::get().enqueueSave(path, *width, *height, std::move(rendered.pixels));
+	PreviewCache::get().enqueueSave(path, *width, *height, std::move(rendered.pixels),
+		previewPluginMarkerPath(model->plugin), previewPluginLoadedMarker(model->plugin));
 	return true;
 }
 
@@ -1098,7 +1277,7 @@ static bool previewWarmSupported() {
 	static int supported = -1;
 	if (supported >= 0)
 		return supported == 1;
-	if (previewWorkerProcess() || settings::safeMode || settings::isPlugin ||
+	if (previewWorkerProcess() || settings::safeMode || settings::devMode || settings::isPlugin ||
 	    asset::bundlePath.find(".vst3") != std::string::npos) {
 		supported = 0;
 		return false;
@@ -1108,8 +1287,19 @@ static bool previewWarmSupported() {
 }
 
 
-static std::string pluginCacheMarkersDir() {
-	return system::join(asset::user("browser-cache"), "v1", ".plugin-markers");
+static bool previewMoveDirToTrash(const std::string& dir, const std::string& cacheRoot,
+	std::vector<std::string>* trashOut) {
+	if (!system::isDirectory(dir))
+		return true;
+	static std::atomic<uint64_t> counter{1};
+	std::string trashPath = system::join(cacheRoot,
+		string::f(".trash-%d-%llu", static_cast<int>(getpid()),
+			static_cast<unsigned long long>(counter.fetch_add(1, std::memory_order_relaxed))));
+	if (!system::rename(dir, trashPath))
+		return false;
+	if (trashOut)
+		trashOut->push_back(trashPath);
+	return true;
 }
 
 
@@ -1117,19 +1307,24 @@ static std::string pluginCacheMarkersDir() {
 changed, or whose marker is missing (migration keeps existing cache files).
 Must be called with the cross-process plugin cache lock held.
 */
-static bool syncPluginPreviewCacheLocked() {
+static bool syncPluginPreviewCacheLocked(bool* changedOut, std::vector<std::string>* trashOut) {
+	if (changedOut)
+		*changedOut = false;
 	if (settings::safeMode)
-		return false;
+		return true;
+	bool ok = true;
 	bool changedAny = false;
 	std::string cacheRoot = system::join(asset::user("browser-cache"), "v1");
 	std::string markersDir = pluginCacheMarkersDir();
-	system::createDirectories(markersDir);
+	if (!system::createDirectories(markersDir))
+		return false;
 
 	struct PluginMarker {
 		std::string slug;
 		std::string marker;
 	};
 	std::vector<PluginMarker> current;
+	std::unordered_set<std::string> loadedSlugs;
 	{
 		plugin::PluginLock pluginLock;
 		for (plugin::Plugin* plugin : plugin::plugins) {
@@ -1137,7 +1332,11 @@ static bool syncPluginPreviewCacheLocked() {
 				continue;
 			PluginMarker pm;
 			pm.slug = plugin->slug;
-			pm.marker = string::f("%s|%s|%.6f", plugin->slug.c_str(), plugin->version.c_str(), plugin->modifiedTimestamp);
+			bool onDisk = false;
+			pm.marker = previewCurrentPluginMarker(plugin, &onDisk);
+			if (pm.marker.empty())
+				continue;
+			loadedSlugs.insert(pm.slug);
 			current.push_back(std::move(pm));
 		}
 	}
@@ -1149,22 +1348,64 @@ static bool syncPluginPreviewCacheLocked() {
 			if (in)
 				std::getline(in, existing);
 		}
-		bool changed = !existing.empty() && existing != pm.marker;
-		if (changed) {
-			std::string pluginDir = system::join(cacheRoot, pm.slug);
-			if (system::isDirectory(pluginDir))
-				system::removeRecursively(pluginDir);
-			INFO("Invalidated preview cache for plugin %s", pm.slug.c_str());
-			changedAny = true;
+		if (existing == pm.marker)
+			continue;
+		// Write the new marker first: in-flight preview saves take the shared
+		// sync lock and re-check this marker, so they cannot resurrect old files.
+		if (!writeTextFileAtomic(markerPath, pm.marker + "\n")) {
+			ok = false;
+			continue;
 		}
-		if (existing != pm.marker) {
-			writeTextFileAtomic(markerPath, pm.marker + "\n");
-			// A missing marker is a first sighting (new plugin or migration);
-			// notify the cache indexing service as well.
-			changedAny = true;
+		changedAny = true;
+		if (!existing.empty()) {
+			std::string pluginDir = system::join(cacheRoot, pm.slug);
+			if (!previewMoveDirToTrash(pluginDir, cacheRoot, trashOut)) {
+				WARN("Could not retire preview cache for plugin %s", pm.slug.c_str());
+				ok = false;
+			}
+			else {
+				INFO("Invalidated preview cache for plugin %s", pm.slug.c_str());
+			}
 		}
 	}
-	return changedAny;
+
+	// Remove markers/cache for plugins that were uninstalled from disk. Installed
+	// but not-yet-loaded plugins (e.g. staged VST3 plugins) keep their cache.
+	std::vector<std::string> markerFiles = system::getEntries(markersDir);
+	for (const std::string& markerPath : markerFiles) {
+		if (system::getExtension(markerPath) != ".marker")
+			continue;
+		std::string filename = system::getFilename(markerPath);
+		std::string slug = system::getStem(filename);
+		if (slug.empty() || loadedSlugs.count(slug))
+			continue;
+		if (system::isDirectory(system::join(plugin::pluginsPath, slug)))
+			continue;
+		if (system::isDirectory(system::join(asset::user("plugins"), slug)))
+			continue;
+		if (!system::remove(markerPath)) {
+			ok = false;
+			continue;
+		}
+		std::string pluginDir = system::join(cacheRoot, slug);
+		if (!previewMoveDirToTrash(pluginDir, cacheRoot, trashOut)) {
+			ok = false;
+			continue;
+		}
+		changedAny = true;
+		INFO("Removed preview cache for uninstalled plugin %s", slug.c_str());
+	}
+
+	// Pick up any leftover trash directories from interrupted cleanups.
+	std::vector<std::string> cacheEntries = system::getEntries(cacheRoot);
+	for (const std::string& entry : cacheEntries) {
+		if (string::startsWith(system::getFilename(entry), ".trash-"))
+			trashOut->push_back(entry);
+	}
+
+	if (changedOut)
+		*changedOut = changedAny;
+	return ok;
 }
 
 
@@ -1174,19 +1415,37 @@ void pluginsChanged() {
 	if (previewWorkerProcess())
 		return;
 	static std::atomic<int> lastSyncedRevision{-1};
+	static std::atomic<bool> pendingNotification{false};
 	int revision = plugin::getPluginsRevision();
-	if (revision == lastSyncedRevision.load(std::memory_order_acquire))
+	if (revision == lastSyncedRevision.load(std::memory_order_acquire) && !pendingNotification.load(std::memory_order_acquire))
 		return;
-	std::string lockPath = system::join(asset::user("browser-cache"), "v1", ".plugin-sync.lock");
+	std::string lockPath = previewPluginSyncLockPath();
 	PreviewFileLock lock;
 	if (!lock.acquire(lockPath, true))
 		return;
-	bool changed = syncPluginPreviewCacheLocked();
-	lastSyncedRevision.store(revision, std::memory_order_release);
-	if (changed) {
+	bool syncOk = true;
+	std::vector<std::string> trash;
+	if (revision != lastSyncedRevision.load(std::memory_order_acquire)) {
+		bool changed = false;
+		syncOk = syncPluginPreviewCacheLocked(&changed, &trash);
+		if (changed)
+			pendingNotification.store(true, std::memory_order_release);
+		if (syncOk)
+			lastSyncedRevision.store(revision, std::memory_order_release);
+	}
+	lock.release();
+	if (!trash.empty()) {
+		std::thread([trash]() {
+			for (const std::string& dir : trash)
+				system::removeRecursively(dir);
+		}).detach();
+	}
+	if (pendingNotification.load(std::memory_order_acquire)) {
 		std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
 		system::createDirectories(previewWarmDir());
-		writeTextFileAtomic(notifyPath, string::f("%.6f\n", system::getUnixTime()));
+		std::string content = string::f("%d %.6f\n", static_cast<int>(getpid()), system::getUnixTime());
+		if (writeTextFileAtomic(notifyPath, content))
+			pendingNotification.store(false, std::memory_order_release);
 	}
 }
 
@@ -1206,7 +1465,7 @@ struct PreviewWarmService {
 	pid_t workerPid = 0;
 	double lastSpawnAttempt = -100.0;
 	double spawnBlockedUntil = 0.0;
-	double notificationSeen = -1.0;
+	std::string notificationSeen;
 	double restartAt = 0.0;
 	bool notificationSeeded = false;
 	bool initialized = false;
@@ -1283,13 +1542,29 @@ static uint64_t warmConfigHash() {
 }
 
 
-static void warmStopWorker(PreviewWarmService& service) {
-	if (service.workerPid > 0) {
-		kill(service.workerPid, SIGKILL);
+static bool warmStopWorker(PreviewWarmService& service) {
+	if (service.workerPid <= 0)
+		return true;
+	kill(service.workerPid, SIGKILL);
+	for (int i = 0; i < 40; i++) {
 		int status = 0;
-		waitpid(service.workerPid, &status, 0);
-		service.workerPid = 0;
+		pid_t r = waitpid(service.workerPid, &status, WNOHANG);
+		if (r == service.workerPid) {
+			service.workerPid = 0;
+			return true;
+		}
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			if (errno == ECHILD) {
+				service.workerPid = 0;
+				return true;
+			}
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	}
+	return false;
 }
 
 
@@ -1326,6 +1601,7 @@ static void warmSpawnWorker(PreviewWarmService& service) {
 	std::map<std::string, std::string> overrides;
 	overrides["RACK_PREVIEW_WORKER"] = "1";
 	overrides["RACK_PREVIEW_PARENT_PID"] = string::f("%d", static_cast<int>(getpid()));
+	overrides["RACK_PREVIEW_LOCK_FD"] = string::f("%d", service.lockFd);
 	overrides["RACK_USER_DIR"] = userDir;
 	overrides["RACK_SYSTEM_DIR"] = systemDir;
 
@@ -1377,6 +1653,7 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	if (!service.initialized) {
 		service.initialized = true;
 		system::createDirectories(previewClientsDir());
+		previewCleanupCacheTempFiles();
 	}
 	auto it = service.clients.find(clientId);
 	if (it == service.clients.end()) {
@@ -1408,22 +1685,72 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 }
 
 
+static void warmReleaseOwnerLock(PreviewWarmService& service) {
+	if (service.lockFd >= 0) {
+		close(service.lockFd);
+		service.lockFd = -1;
+	}
+}
+
+
+static void warmWaitReapIfReady(PreviewWarmService& service, double now) {
+	if (service.workerPid <= 0)
+		return;
+	int status = 0;
+	pid_t r;
+	do {
+		r = waitpid(service.workerPid, &status, WNOHANG);
+	} while (r < 0 && errno == EINTR);
+	if (r == service.workerPid) {
+		service.workerPid = 0;
+		if (status != 0)
+			service.spawnBlockedUntil = now + 20.0;
+	}
+}
+
+
 void previewWarmServiceTick() {
 	if (previewWorkerProcess() || !previewWarmSupported())
 		return;
 	PreviewWarmService& service = warmService();
-	if (!service.initialized || service.clients.empty())
+	if (!service.initialized)
 		return;
 	double now = system::getTime();
 	double wallNow = system::getUnixTime();
+	if (service.clients.empty()) {
+		if (warmStopWorker(service)) {
+			warmReleaseOwnerLock(service);
+			if (service.lockFd >= 0)
+				service.lockFd = -1;
+			service.initialized = false;
+			service.notificationSeeded = false;
+			service.restartAt = 0.0;
+			service.lastCleanup = 0.0;
+			service.spawnBlockedUntil = 0.0;
+		}
+		return;
+	}
 
-	// Clean up request files left behind by instances that crashed.
+	// Clean up stale/dead client files and orphan temp files.
 	if (now - service.lastCleanup > 5.0) {
 		service.lastCleanup = now;
 		std::vector<std::string> files = system::getEntries(previewClientsDir());
 		for (const std::string& path : files) {
+			std::string filename = system::getFilename(path);
+			size_t tmpPos = filename.rfind(".tmp-");
+			if (tmpPos != std::string::npos) {
+				pid_t tmpPid = static_cast<pid_t>(std::atoi(filename.c_str() + tmpPos + 5));
+				if (tmpPid > 0 && !previewPidAlive(tmpPid))
+					std::remove(path.c_str());
+				continue;
+			}
 			if (system::getExtension(path) != ".req")
 				continue;
+			pid_t filePid = static_cast<pid_t>(std::atoi(filename.c_str()));
+			if (filePid > 0 && !previewPidAlive(filePid)) {
+				std::remove(path.c_str());
+				continue;
+			}
 			std::ifstream in(path);
 			std::string first;
 			if (!in || !std::getline(in, first))
@@ -1431,54 +1758,53 @@ void previewWarmServiceTick() {
 			double stamp = 0.0;
 			if (first.size() > 2 && first[0] == 'T' && first[1] == ' ')
 				stamp = std::atof(first.c_str() + 2);
-			if (stamp > 0.0 && wallNow - stamp > 30.0)
+			if (stamp > 0.0 && (wallNow - stamp > 30.0 || stamp > wallNow + 5.0))
 				std::remove(path.c_str());
 		}
 	}
 
 	// Notifications are written by any Rack instance (including VST3) after a
-	// plugin install/update. Restart the worker so it reloads the new plugin set.
+	// plugin install/update. Compare content so clock steps cannot lose updates.
 	std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
-	double notification = 0.0;
+	std::string notification;
 	{
-		std::ifstream in(notifyPath);
-		if (in)
-			in >> notification;
+		std::ifstream in(notifyPath, std::ios::binary);
+		if (in) {
+			std::ostringstream ss;
+			ss << in.rdbuf();
+			notification = ss.str();
+		}
 	}
 	if (!service.notificationSeeded) {
 		service.notificationSeeded = true;
 		service.notificationSeen = notification;
 	}
-	else if (notification > service.notificationSeen + 1e-6) {
+	else if (!notification.empty() && notification != service.notificationSeen) {
 		service.notificationSeen = notification;
 		// Debounce bursts from multiple instances committing plugins together.
 		service.restartAt = now + 0.75;
 	}
 	if (service.restartAt > 0.0 && now >= service.restartAt) {
-		service.restartAt = 0.0;
-		warmStopWorker(service);
-		service.spawnBlockedUntil = 0.0;
-		// Drop priority hashes so clients rewrite their requests with fresh
-		// configuration for the new plugin set.
-		for (auto& kv : service.clients) {
-			kv.second.lastWrite = 0.0;
-			kv.second.bodyDirty = true;
+		if (warmStopWorker(service)) {
+			service.restartAt = 0.0;
+			service.spawnBlockedUntil = 0.0;
+			// Drop priority hashes so clients rewrite their requests with fresh
+			// configuration for the new plugin set.
+			for (auto& kv : service.clients) {
+				kv.second.lastWrite = 0.0;
+				kv.second.bodyDirty = true;
+			}
+			INFO("Preview cache service notified of plugin changes");
 		}
-		INFO("Preview cache service notified of plugin changes");
+		else {
+			service.restartAt = now + 0.1;
+		}
 	}
 
 	for (auto& kv : service.clients)
 		warmWriteClient(kv.second, now);
 
-	if (service.workerPid > 0) {
-		int status = 0;
-		pid_t r = waitpid(service.workerPid, &status, WNOHANG);
-		if (r == service.workerPid) {
-			service.workerPid = 0;
-			if (status != 0)
-				service.spawnBlockedUntil = now + 20.0;
-		}
-	}
+	warmWaitReapIfReady(service, now);
 	if (service.workerPid == 0)
 		warmSpawnWorker(service);
 }
@@ -1539,44 +1865,50 @@ bool previewWorkerRun() {
 static bool previewWorkerPluginMarkerCurrent(plugin::Plugin* plugin) {
 	if (!plugin || plugin->slug.empty())
 		return true;
-	std::string markerPath = system::join(pluginCacheMarkersDir(), plugin->slug + ".marker");
+	std::string markerPath = previewPluginMarkerPath(plugin);
 	std::ifstream in(markerPath);
 	if (!in)
 		return true;
 	std::string existing;
 	if (!std::getline(in, existing) || existing.empty())
 		return true;
-	std::string current = string::f("%s|%s|%.6f", plugin->slug.c_str(), plugin->version.c_str(), plugin->modifiedTimestamp);
-	return existing == current;
+	return existing == previewPluginLoadedMarker(plugin);
 }
 
 
-static bool previewWorkerRenderModel(plugin::Model* model) {
+/** Returns 0 on render/save failure, 1 on saved preview, 2 when skipped because
+the plugin marker changed concurrently (stale plugin; not a failure).
+*/
+static int previewWorkerRenderModel(plugin::Model* model) {
 	if (!model || !model->plugin)
-		return false;
-	if (!previewWorkerPluginMarkerCurrent(model->plugin)) {
-		// The plugin was updated/removed by another instance; do not resurrect
-		// stale cache files after the per-plugin invalidation.
-		return false;
-	}
+		return 0;
+	if (!previewWorkerPluginMarkerCurrent(model->plugin))
+		return 2;
 	std::string path = previewCachePathForModel(model);
 	if (path.empty())
-		return false;
+		return 0;
 	try {
 		RenderedPreview rendered;
 		if (!renderPreviewPixels(model, &rendered) || !rendered.pixels || rendered.width <= 0 || rendered.height <= 0)
-			return false;
-		PreviewCache::saveFileNow(path, rendered.width, rendered.height, rendered.pixels);
-		return true;
+			return 0;
+		std::string markerPath = previewPluginMarkerPath(model->plugin);
+		std::string markerExpected = previewPluginLoadedMarker(model->plugin);
+		if (!previewWorkerPluginMarkerCurrent(model->plugin))
+			return 2;
+		if (PreviewCache::saveFileNow(path, rendered.width, rendered.height, rendered.pixels,
+			markerPath, markerExpected))
+			return 1;
+		return previewWorkerPluginMarkerCurrent(model->plugin) ? 0 : 2;
 	}
 	catch (...) {
-		return false;
+		return 0;
 	}
 }
 
 
 bool previewWorkerRun() {
 	setpriority(PRIO_PROCESS, 0, 10);
+	previewCleanupCacheTempFiles();
 
 	struct WorkerConfig {
 		double zoom = 0.0;
@@ -1584,7 +1916,9 @@ bool previewWorkerRun() {
 		float dpr = 1.f;
 	};
 	auto configKey = [](const WorkerConfig& cfg) {
-		return string::f("%.6f|%d|%.6f", cfg.zoom, cfg.dark ? 1 : 0, cfg.dpr);
+		// Match the fields/precision used by previewCachePathForModel().
+		return string::f("%.4f|%d|%.4f", static_cast<float>(cfg.zoom), cfg.dark ? 1 : 0,
+			previewEffectivePixelRatio(cfg.dpr));
 	};
 	double appliedZoom = std::nan("");
 	bool appliedDark = false;
@@ -1611,6 +1945,11 @@ bool previewWorkerRun() {
 			for (plugin::Model* model : plugin->models) {
 				if (!model || model->hidden)
 					continue;
+				const settings::ModuleInfo* mi = settings::getModuleInfo(plugin->slug, model->slug);
+				if (mi && !mi->enabled)
+					continue;
+				if (!settings::isModuleWhitelisted(plugin->slug, model->slug))
+					continue;
 				allModels.push_back(model);
 				modelByKey[plugin->slug + "/" + model->slug] = model;
 			}
@@ -1619,11 +1958,13 @@ bool previewWorkerRun() {
 
 	struct ConfigState {
 		size_t scanCursor = 0;
+		bool scanIdle = false;
 		std::unordered_set<std::string> failed;
 	};
 	std::map<std::string, ConfigState> states;
 	std::string clientsDir = previewClientsDir();
 	size_t configRotate = 0;
+	size_t clientRotate = 0;
 	unsigned int parentPid = 0;
 	{
 		const char* env = std::getenv("RACK_PREVIEW_PARENT_PID");
@@ -1649,6 +1990,10 @@ bool previewWorkerRun() {
 			entries = system::getEntries(clientsDir);
 		for (const std::string& path : entries) {
 			if (system::getExtension(path) != ".req")
+				continue;
+			std::string filename = system::getFilename(path);
+			pid_t clientPid = static_cast<pid_t>(std::atoi(filename.c_str()));
+			if (clientPid > 0 && !previewPidAlive(clientPid))
 				continue;
 			std::ifstream in(path);
 			if (!in)
@@ -1683,7 +2028,7 @@ bool previewWorkerRun() {
 						client.priorityKeys.push_back(line.substr(0, tab) + "/" + line.substr(tab + 1));
 				}
 			}
-			if (!haveStamp || wallNow - stamp > 6.0)
+			if (!haveStamp || stamp > wallNow + 5.0 || wallNow - stamp > 6.0)
 				continue;
 			client.config = cfg;
 			fileConfigsByKey[configKey(cfg)] = cfg;
@@ -1711,8 +2056,11 @@ bool previewWorkerRun() {
 
 		bool didWork = false;
 
-		// Priority requests (currently visible browser rows) first.
-		for (const ActiveClient& client : activeClients) {
+		// Priority requests (currently visible browser rows) first, round-robin
+		// across instances so one instance cannot starve another's viewport.
+		size_t activeCount = activeClients.size();
+		for (size_t ci = 0; ci < activeCount && !didWork; ci++) {
+			const ActiveClient& client = activeClients[(clientRotate + ci) % activeCount];
 			applyConfig(client.config);
 			std::string key = configKey(client.config);
 			ConfigState& state = states[key];
@@ -1721,19 +2069,24 @@ bool previewWorkerRun() {
 				if (it == modelByKey.end() || !it->second)
 					continue;
 				plugin::Model* model = it->second;
+				if (!previewWorkerPluginMarkerCurrent(model->plugin))
+					continue;
 				std::string path = previewCachePathForModel(model);
 				if (path.empty() || system::isFile(path) || state.failed.count(path))
 					continue;
-				if (previewWorkerRenderModel(model)) {
+				int result = previewWorkerRenderModel(model);
+				if (result == 1) {
 					didWork = true;
+					clientRotate++;
+				}
+				else if (result == 0) {
+					state.failed.insert(path);
 				}
 				else {
-					state.failed.insert(path);
+					continue;
 				}
 				break;
 			}
-			if (didWork)
-				break;
 		}
 
 		// Drop states for configurations no instance requested anymore.
@@ -1758,7 +2111,10 @@ bool previewWorkerRun() {
 					continue;
 				applyConfig(cfgIt->second);
 				ConfigState& state = stateIt->second;
+				if (state.scanIdle)
+					continue;
 				size_t count = allModels.size();
+				bool foundPending = false;
 				for (size_t tries = 0; tries < count; tries++) {
 					plugin::Model* model = allModels[state.scanCursor % count];
 					state.scanCursor++;
@@ -1767,28 +2123,37 @@ bool previewWorkerRun() {
 					std::string path = previewCachePathForModel(model);
 					if (path.empty() || system::isFile(path) || state.failed.count(path))
 						continue;
-					if (previewWorkerRenderModel(model)) {
+					if (!previewWorkerPluginMarkerCurrent(model->plugin))
+						continue;
+					foundPending = true;
+					int result = previewWorkerRenderModel(model);
+					if (result == 1) {
 						didWork = true;
 					}
-					else {
+					else if (result == 0) {
 						state.failed.insert(path);
 					}
 					break;
 				}
+				if (!foundPending)
+					state.scanIdle = true;
 			}
 			configRotate++;
 		}
 
 		if (didWork) {
 			renderedCount++;
-			if ((renderedCount % 128) == 0)
+			if ((renderedCount % 128) == 0) {
 				window::clearSvgCache();
+				if (APP && APP->window)
+					APP->window->clearImageCache();
+			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(12));
 		}
 		else {
 			// Nothing missing for the active configurations; idle cheaply while
 			// still reacting to freshly written priority requests.
-			std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+			std::this_thread::sleep_for(std::chrono::milliseconds(250));
 		}
 	}
 	return true;

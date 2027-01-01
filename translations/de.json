@@ -91,7 +91,7 @@
 	"MenuBar.file.saveAs": "Speichern unter",
 	"MenuBar.file.saveCopy": "Kopie speichern",
 	"MenuBar.file.revert": "Zurücksetzen",
-	"MenuBar.file.overwriteTemplate": "Vorlage überschreiben",
+	"MenuBar.file.overwriteTemplate": "Als Vorlage speichern…",
 	"MenuBar.file.importSelection": "Auswahl importieren",
 	"MenuBar.file.quit": "Beenden",
 	"MenuBar.edit": "Bearbeiten",
@@ -816,5 +816,10 @@
 	"Browser.favoritesFilterHint": "Nur Favoriten anzeigen — klicken oder fav: in die Suche eingeben",
 	"Browser.tooltipKeywords": "Schlüsselwörter: ",
 	"Model.keywords": "Benutzerdefinierte Schlüsselwörter...",
-	"Model.keywordsPrompt": "Benutzerdefinierte Schlüsselwörter für %s (kommagetrennt)"
+	"Model.keywordsPrompt": "Benutzerdefinierte Schlüsselwörter für %s (kommagetrennt)",
+	"Toolbar.more": "Weitere Werkzeuge",
+	"Toolbar.manageCableColors": "Kabelfarben bearbeiten…",
+	"Toolbar.unbypass": "Bypass aufheben",
+	"MenuBar.help.resources": "Ressourcen",
+	"MenuBar.help.updates": "Updates"
 }

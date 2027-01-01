@@ -1,4 +1,5 @@
 #include <app/ScriptPanel.hpp>
+#include <ui/Style.hpp>
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
 #include <app/McpServer.hpp>
@@ -145,20 +146,11 @@ static void ensureFonts(NVGcontext* vg) {
 	if (gFontVg == vg && gFontRegular >= 0)
 		return;
 	gFontVg = vg;
-	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
-	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
-	std::shared_ptr<window::Font> semibold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
+	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 	gFontMonoPtr = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
-	gFontRegular = regular ? regular->handle : -1;
-	gFontMedium = medium ? medium->handle : -1;
-	gFontSemiBold = semibold ? semibold->handle : -1;
 	gFontMono = gFontMonoPtr ? gFontMonoPtr->handle : -1;
-	if (gFontRegular < 0)
-		gFontRegular = gFontMedium;
-	if (gFontMedium < 0)
-		gFontMedium = gFontRegular;
-	if (gFontSemiBold < 0)
-		gFontSemiBold = gFontMedium;
 	if (gFontMono < 0)
 		gFontMono = gFontRegular;
 }

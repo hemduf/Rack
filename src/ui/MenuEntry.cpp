@@ -6,7 +6,7 @@ namespace ui {
 
 
 MenuEntry::MenuEntry() {
-	box.size = math::Vec(0, BND_WIDGET_HEIGHT);
+	box.size = math::Vec(0, 30.f);
 }
 
 

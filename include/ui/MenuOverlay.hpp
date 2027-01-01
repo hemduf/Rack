@@ -17,6 +17,16 @@ struct MenuOverlay : widget::OpaqueWidget {
 	void onButton(const ButtonEvent& e) override;
 	void onHoverKey(const HoverKeyEvent& e) override;
 	void onAction(const ActionEvent& e) override;
+	/** Returns false for docked, non-modal overlays (like a pinned browser). */
+	virtual bool isModal() const {
+		return true;
+	}
+	/** Called on Left/Right when the focused menu has no submenu to leave.
+	Subclasses (like the menu bar overlay) can switch top-level menus.
+	*/
+	virtual bool onMenuKeySwitch(int key) {
+		return false;
+	}
 };
 
 
