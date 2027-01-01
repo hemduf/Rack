@@ -1,4 +1,5 @@
 #include <app/CableColors.hpp>
+#include <app/Commands.hpp>
 #include <app/Scene.hpp>
 #include <app/SettingsWindow.hpp>
 #include <ui/Menu.hpp>
@@ -39,44 +40,59 @@ bool pickCableColor(const NVGcolor& initial, NVGcolor* out) {
 }
 
 
-void appendCableColorQuickMenu(ui::Menu* menu) {
-	if (!menu)
-		return;
+static int currentCableColorId() {
+	if (!APP || !APP->scene || !APP->scene->rack || settings::cableColors.empty())
+		return -1;
+	int id = APP->scene->rack->getNextCableColorId();
+	if (id < 0 || id >= (int) settings::cableColors.size())
+		id = 0;
+	return id;
+}
 
-	int currentId = -1;
-	if (APP && APP->scene && APP->scene->rack && !settings::cableColors.empty()) {
-		currentId = APP->scene->rack->getNextCableColorId();
-		if (currentId < 0 || currentId >= (int) settings::cableColors.size())
-			currentId = 0;
-	}
 
+void appendCableColorMenu(commands::MenuSink& menu) {
 	for (size_t i = 0; i < settings::cableColors.size(); i++) {
 		int index = (int) i;
-		ui::ColorDotMenuItem* item = createMenuItem<ui::ColorDotMenuItem>(
+		commands::Command command = commands::makeCommand(
+			"cableColors.color." + std::to_string(index),
 			cableColorLabel(index),
-			index == currentId ? CHECKMARK_STRING : "",
 			[=]() {
 				if (APP && APP->scene && APP->scene->rack)
 					APP->scene->rack->setNextCableColorId(index);
 			});
-		item->color = settings::cableColors[i];
-		menu->addChild(item);
+		command.hasSwatch = true;
+		command.swatch = settings::cableColors[i];
+		command.checkable = true;
+		command.checked = [=]() { return currentCableColorId() == index; };
+		menu.addCommand(command);
 	}
 
-	menu->addChild(new ui::MenuSeparator);
+	menu.addSeparator();
 
-	menu->addChild(createBoolMenuItem(string::translate("MenuBar.view.cableColors.autoRotate"), "",
-		[]() { return settings::cableAutoRotate; },
-		[](bool state) { settings::cableAutoRotate = state; }
-	));
+	commands::Command autoRotate = commands::makeCommand(
+		"cableColors.autoRotate",
+		string::translate("MenuBar.view.cableColors.autoRotate"),
+		[]() { settings::cableAutoRotate = !settings::cableAutoRotate; });
+	autoRotate.checkable = true;
+	autoRotate.checked = []() { return settings::cableAutoRotate; };
+	menu.addCommand(autoRotate);
 
-	menu->addChild(new ui::MenuSeparator);
+	menu.addSeparator();
 
-	ui::MenuItem* editItem = createMenuItem(string::translate("Toolbar.manageCableColors"), "", []() {
-		openSettingsWindow(0);
-	});
-	ui::setIcon(editItem, "settings");
-	menu->addChild(editItem);
+	commands::Command edit = commands::makeCommand(
+		"cableColors.manage",
+		string::translate("Toolbar.manageCableColors"),
+		[]() { openSettingsWindow(0); });
+	edit.icon = "settings";
+	menu.addCommand(edit);
+}
+
+
+void appendCableColorQuickMenu(ui::Menu* menu) {
+	if (!menu)
+		return;
+	commands::UiMenuSink sink(menu);
+	appendCableColorMenu(sink);
 }
 
 

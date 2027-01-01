@@ -1760,89 +1760,147 @@ void RackWidget::setSelectionPosNearest(math::Vec delta) {
 }
 
 void RackWidget::appendSelectionContextMenu(ui::Menu* menu) {
-	int n = getSelected().size();
+	commands::UiMenuSink sink(menu);
+	appendSelectionMenu(sink);
+}
+
+
+void RackWidget::appendSelectionMenu(commands::MenuSink& menu) {
+	int n = (int) getSelected().size();
 	subpatch::Manager& sm = subpatch::get();
 	bool hasSubSelection = !sm.selectedSubpatches.empty();
 	int totalSelected = n + (int) sm.selectedSubpatches.size();
-	menu->addChild(createMenuLabel(totalSelected == 1 ? string::translate("RackWidget.selectedOne") : string::f(string::translate("RackWidget.selectedMany"), totalSelected)));
+	menu.addLabel(totalSelected == 1 ? string::translate("RackWidget.selectedOne") : string::f(string::translate("RackWidget.selectedMany"), totalSelected));
 
 	// Subpatch grouping
-	menu->addChild(createMenuItem(string::translate("Subpatch.group"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL), [=]() {
-		subpatch::groupSelectionAction(APP->scene->rack);
-	}, !(n > 0 || hasSubSelection)));
-	menu->addChild(createMenuItem(string::translate("Subpatch.ungroup"), widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [=]() {
-		subpatch::Manager& mm = subpatch::get();
-		std::vector<int64_t> ids(mm.selectedSubpatches.begin(), mm.selectedSubpatches.end());
-		for (int64_t id : ids)
-			subpatch::ungroupSubpatchAction(APP->scene->rack, id);
-	}, !hasSubSelection));
-	menu->addChild(new ui::MenuSeparator);
-
-	// Enable alwaysConsume of menu items if the number of selected modules changes
+	{
+		commands::Command cmd = commands::makeCommand("selection.group", string::translate("Subpatch.group"),
+			[=]() { subpatch::groupSelectionAction(APP->scene->rack); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL);
+		cmd.icon = "boxes";
+		cmd.enabled = [=]() { return n > 0 || hasSubSelection; };
+		menu.addCommand(cmd);
+	}
+	{
+		commands::Command cmd = commands::makeCommand("selection.ungroup", string::translate("Subpatch.ungroup"),
+			[=]() {
+				subpatch::Manager& mm = subpatch::get();
+				std::vector<int64_t> ids(mm.selectedSubpatches.begin(), mm.selectedSubpatches.end());
+				for (int64_t id : ids)
+					subpatch::ungroupSubpatchAction(APP->scene->rack, id);
+			});
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		cmd.icon = "ungroup";
+		cmd.enabled = [=]() { return hasSubSelection; };
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
 
 	// Select all
-	menu->addChild(createMenuItem(string::translate("RackWidget.selectAll"), widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL), [=]() {
-		selectAll();
-	}, false, true));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.selectAll", string::translate("RackWidget.selectAll"),
+			[=]() { selectAll(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL);
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
 	// Deselect
-	menu->addChild(createMenuItem(string::translate("RackWidget.deselect"), widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [=]() {
-		deselectAll();
-	}, n == 0, true));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.deselect", string::translate("RackWidget.deselect"),
+			[=]() { deselectAll(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_A, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		cmd.enabled = [=]() { return n == 0; };
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
 	// Copy
-	menu->addChild(createMenuItem(string::translate("RackWidget.copy"), widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL), [=]() {
-		copyClipboardSelection();
-	}, totalSelected == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.copy", string::translate("RackWidget.copy"),
+			[=]() { copyClipboardSelection(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_C, RACK_MOD_CTRL);
+		cmd.enabled = [=]() { return totalSelected != 0; };
+		menu.addCommand(cmd);
+	}
 	// Paste
-	menu->addChild(createMenuItem(string::translate("RackWidget.paste"), widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL), [=]() {
-		pasteClipboardAction();
-	}, false, true));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.paste", string::translate("RackWidget.paste"),
+			[=]() { pasteClipboardAction(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL);
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
 	// Save
-	menu->addChild(createMenuItem(string::translate("RackWidget.saveAs"), "", [=]() {
-		saveSelectionDialog();
-	}, n == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.saveAs", string::translate("RackWidget.saveAs"),
+			[=]() { saveSelectionDialog(); });
+		cmd.enabled = [=]() { return n != 0; };
+		menu.addCommand(cmd);
+	}
 	// Initialize
-	menu->addChild(createMenuItem(string::translate("RackWidget.initialize"), widget::getKeyCommandName(GLFW_KEY_I, RACK_MOD_CTRL), [=]() {
-		resetSelectionAction();
-	}, n == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.initialize", string::translate("RackWidget.initialize"),
+			[=]() { resetSelectionAction(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_I, RACK_MOD_CTRL);
+		cmd.enabled = [=]() { return n != 0; };
+		menu.addCommand(cmd);
+	}
 	// Randomize
-	menu->addChild(createMenuItem(string::translate("RackWidget.randomize"), widget::getKeyCommandName(GLFW_KEY_R, RACK_MOD_CTRL), [=]() {
-		randomizeSelectionAction();
-	}, n == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.randomize", string::translate("RackWidget.randomize"),
+			[=]() { randomizeSelectionAction(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_R, RACK_MOD_CTRL);
+		cmd.enabled = [=]() { return n != 0; };
+		menu.addCommand(cmd);
+	}
 	// Disconnect cables
-	menu->addChild(createMenuItem(string::translate("RackWidget.disconnectCables"), widget::getKeyCommandName(GLFW_KEY_U, RACK_MOD_CTRL), [=]() {
-		disconnectSelectionAction();
-	}, n == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.disconnectCables", string::translate("RackWidget.disconnectCables"),
+			[=]() { disconnectSelectionAction(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_U, RACK_MOD_CTRL);
+		cmd.enabled = [=]() { return n != 0; };
+		menu.addCommand(cmd);
+	}
 	// Bypass
-	std::string bypassText = widget::getKeyCommandName(GLFW_KEY_E, RACK_MOD_CTRL);
-	bool bypassed = (n > 0) && isSelectionBypassed();
-	if (bypassed)
-		bypassText += " " CHECKMARK_STRING;
-	menu->addChild(createMenuItem(string::translate("RackWidget.bypass"), bypassText, [=]() {
-		bypassSelectionAction(!bypassed);
-	}, n == 0, true));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.bypass", string::translate("RackWidget.bypass"),
+			[=]() {
+				if (n > 0)
+					bypassSelectionAction(!isSelectionBypassed());
+			});
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_E, RACK_MOD_CTRL);
+		cmd.checkable = true;
+		cmd.checked = [=]() { return n > 0 && isSelectionBypassed(); };
+		cmd.enabled = [=]() { return n != 0; };
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
 	// Duplicate
-	menu->addChild(createMenuItem(string::translate("RackWidget.duplicate"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL), [=]() {
-		cloneSelectionAction(false);
-	}, totalSelected == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.duplicate", string::translate("RackWidget.duplicate"),
+			[=]() { cloneSelectionAction(false); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL);
+		cmd.enabled = [=]() { return totalSelected != 0; };
+		menu.addCommand(cmd);
+	}
 	// Duplicate with cables
-	menu->addChild(createMenuItem("└ " + string::translate("RackWidget.duplicateWithCables"), widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL | GLFW_MOD_SHIFT), [=]() {
-		cloneSelectionAction(true);
-	}, totalSelected == 0));
-
+	{
+		commands::Command cmd = commands::makeCommand("selection.duplicateWithCables",
+			"└ " + string::translate("RackWidget.duplicateWithCables"),
+			[=]() { cloneSelectionAction(true); });
+		cmd.paletteTitle = string::translate("RackWidget.duplicateWithCables");
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_D, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		cmd.enabled = [=]() { return totalSelected != 0; };
+		menu.addCommand(cmd);
+	}
 	// Delete
-	menu->addChild(createMenuItem(string::translate("RackWidget.delete"), widget::getKeyCommandName(GLFW_KEY_BACKSPACE, 0) + "/" + widget::getKeyCommandName(GLFW_KEY_DELETE, 0), [=]() {
-		deleteSelectionAction();
-	}, totalSelected == 0, true));
+	{
+		commands::Command cmd = commands::makeCommand("selection.delete", string::translate("RackWidget.delete"),
+			[=]() { deleteSelectionAction(); });
+		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_BACKSPACE, 0) + "/" + widget::getKeyCommandName(GLFW_KEY_DELETE, 0);
+		cmd.enabled = [=]() { return totalSelected != 0; };
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
 }
 
 void RackWidget::clearCables() {

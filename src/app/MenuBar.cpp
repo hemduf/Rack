@@ -1,10 +1,12 @@
 #include <thread>
+#include <cmath>
 #include <utility>
 #include <algorithm>
 
 #include <osdialog.h>
 
 #include <app/MenuBar.hpp>
+#include <app/Commands.hpp>
 #include <app/SettingsWindow.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
@@ -132,12 +134,6 @@ static TMenu* createBarMenu(MenuButton* owner) {
 }
 
 
-template <class T>
-static T* withIcon(T* item, const std::string& icon) {
-	ui::setIcon(item, icon);
-	return item;
-}
-
 
 struct NotificationIcon : widget::Widget {
 	int count = 0;
@@ -161,6 +157,582 @@ struct NotificationIcon : widget::Widget {
 };
 
 
+
+////////////////////
+// Menu command builders
+////////////////////
+
+
+using commands::Command;
+using commands::MenuSink;
+using commands::Submenu;
+
+static ui::Slider* createZoomSlider();
+
+static std::string shortcutText(int key, int mods) {
+	return widget::getKeyCommandName(key, mods);
+}
+
+static Command makeMenuItem(const char* id, const char* titleKey, const char* icon, std::string shortcut, std::function<void()> run) {
+	Command command = commands::makeCommand(id, string::translate(titleKey), std::move(run));
+	if (icon && *icon)
+		command.icon = icon;
+	command.shortcut = std::move(shortcut);
+	return command;
+}
+
+
+static void buildFileMenu(MenuSink& menu) {
+	{
+		Command cmd = makeMenuItem("file.new", "MenuBar.file.new", "file-plus", shortcutText(GLFW_KEY_N, RACK_MOD_CTRL), []() {
+			APP->patch->loadTemplateDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("file.open", "MenuBar.file.open", "folder-open", shortcutText(GLFW_KEY_O, RACK_MOD_CTRL), []() {
+			APP->patch->loadDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Submenu submenu;
+		submenu.title = string::translate("MenuBar.file.openRecent");
+		submenu.icon = "folder-open";
+		submenu.enabled = []() { return !settings::recentPatchPaths.empty(); };
+		menu.addSubmenu(submenu, [](MenuSink& sub) {
+			int index = 0;
+			for (const std::string& path : settings::recentPatchPaths) {
+				std::string pathCopy = path;
+				Command cmd = commands::makeCommand("file.recent." + std::to_string(index), system::getStem(pathCopy), [pathCopy]() {
+					APP->patch->loadPathDialog(pathCopy);
+				});
+				cmd.detail = pathCopy;
+				sub.addCommand(cmd);
+				index++;
+			}
+		});
+	}
+	{
+		Command cmd = makeMenuItem("file.save", "MenuBar.file.save", "save", shortcutText(GLFW_KEY_S, RACK_MOD_CTRL), []() {
+			APP->patch->saveDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("file.saveAs", "MenuBar.file.saveAs", "save-all", shortcutText(GLFW_KEY_S, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			APP->patch->saveAsDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("file.saveCopy", "MenuBar.file.saveCopy", "copy", "", []() {
+			APP->patch->saveAsDialog(false);
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("file.revert", "MenuBar.file.revert", "rotate-ccw", shortcutText(GLFW_KEY_O, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			APP->patch->revertDialog();
+		});
+		cmd.enabled = []() { return APP && APP->patch && !APP->patch->path.empty(); };
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("file.overwriteTemplate", "MenuBar.file.overwriteTemplate", "save", "", []() {
+			APP->patch->saveTemplateDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("file.importSelection", "MenuBar.file.importSelection", "download", "", []() {
+			APP->scene->rack->loadSelectionDialog();
+		});
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("file.quit", "MenuBar.file.quit", "log-out", shortcutText(GLFW_KEY_Q, RACK_MOD_CTRL), []() {
+			if (scriptPanelConfirmQuit())
+				APP->window->close();
+		});
+		menu.addCommand(cmd);
+	}
+}
+
+
+static void buildEditMenu(MenuSink& menu) {
+	{
+		Command cmd = makeMenuItem("edit.undo", "MenuBar.edit.undo", "undo-2", shortcutText(GLFW_KEY_Z, RACK_MOD_CTRL), []() {
+			if (APP && APP->history)
+				APP->history->undo();
+		});
+		cmd.dynamicTitle = []() {
+			return (APP && APP->history && APP->history->canUndo())
+				? string::f(string::translate("MenuBar.edit.undoAction"), APP->history->getUndoName())
+				: string::translate("MenuBar.edit.undo");
+		};
+		cmd.enabled = []() { return APP && APP->history && APP->history->canUndo(); };
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("edit.redo", "MenuBar.edit.redo", "redo-2", shortcutText(GLFW_KEY_Z, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			if (APP && APP->history)
+				APP->history->redo();
+		});
+		cmd.dynamicTitle = []() {
+			return (APP && APP->history && APP->history->canRedo())
+				? string::f(string::translate("MenuBar.edit.redoAction"), APP->history->getRedoName())
+				: string::translate("MenuBar.edit.redo");
+		};
+		cmd.enabled = []() { return APP && APP->history && APP->history->canRedo(); };
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("edit.clearCables", "MenuBar.edit.clearCables", "unplug", "", []() {
+			APP->patch->disconnectDialog();
+		});
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	if (APP && APP->scene && APP->scene->rack)
+		APP->scene->rack->appendSelectionMenu(menu);
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("edit.settings", "MenuBar.edit.settings", "settings", shortcutText(GLFW_KEY_COMMA, RACK_MOD_CTRL), []() {
+			openSettingsWindow(0);
+		});
+		cmd.detail = string::translate("Tools.cmd.settingsDetail");
+		menu.addCommand(cmd);
+	}
+}
+
+
+static void buildViewMenu(MenuSink& menu) {
+	menu.addLabel(string::translate("MenuBar.view.window"));
+	{
+		Command cmd = makeMenuItem("view.fullscreen", "MenuBar.view.fullscreen", "maximize", shortcutText(GLFW_KEY_F11, 0), []() {
+			if (APP && APP->window)
+				APP->window->setFullScreen(!APP->window->isFullScreen());
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return APP && APP->window && APP->window->isFullScreen(); };
+		cmd.dynamicIcon = []() {
+			return (APP && APP->window && APP->window->isFullScreen()) ? "minimize" : "maximize";
+		};
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	{
+		std::string viewShortcut = shortcutText(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		Command cmd = makeMenuItem("view.eurorack", "MenuBar.view.eurorack", "layout-grid", viewShortcut, []() {
+			setNodalViewMode(0);
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return getNodalViewMode() == 0; };
+		menu.addCommand(cmd);
+	}
+	{
+		std::string viewShortcut = shortcutText(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		Command cmd = makeMenuItem("view.nodal", "MenuBar.view.nodal", "nodes", viewShortcut, []() {
+			setNodalViewMode(1);
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return getNodalViewMode() == 1; };
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.split", "MenuBar.view.split", "rows-2", "", []() {
+			setNodalViewMode(2);
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return getNodalViewMode() == 2; };
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.scripting", "Script.console", "terminal", shortcutText(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			scriptPanelToggle();
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return scriptPanelIsVisible(); };
+		cmd.detail = string::translate("Tools.cmd.consoleDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.presentation", "Presentation.mode", "presentation", shortcutText(GLFW_KEY_F5, 0), []() {
+			presentationToggle();
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return presentationIsActive(); };
+		cmd.detail = string::translate("Tools.cmd.presentationDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.panelDesigner", "Designer.title", "pencil", shortcutText(GLFW_KEY_F6, 0), []() {
+			if (panelDesignerIsActive())
+				panelDesignerClose();
+			else {
+				presentationSetActive(false);
+				panelDesignerOpen(true, 0);
+			}
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return panelDesignerIsActive(); };
+		cmd.detail = string::translate("Tools.cmd.designerDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.commandPalette", "MenuBar.view.commandPalette", "search", shortcutText(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			toolLauncherOpen();
+		});
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	menu.addCustom([](ui::Menu* menu) {
+		menu->addChild(createZoomSlider());
+	});
+	{
+		Command cmd = makeMenuItem("view.zoomFit", "MenuBar.view.zoomFit", "scan", shortcutText(GLFW_KEY_F4, 0), []() {
+			if (getNodalViewMode() != 0)
+				nodalViewZoomFit();
+			else
+				APP->scene->rackScroll->zoomToModules();
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Submenu submenu;
+		submenu.title = string::translate("MenuBar.view.cableColors");
+		menu.addSubmenu(submenu, [](MenuSink& sub) {
+			appendCableColorMenu(sub);
+		});
+	}
+}
+
+
+static void buildToolsMenu(MenuSink& menu) {
+	{
+		Command cmd = makeMenuItem("tools.manage", "Tools.menu.manage", "boxes", shortcutText(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			toolsManagerOpen(0);
+		});
+		cmd.detail = string::translate("Tools.cmd.manageDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("tools.patch", "Tools.sidebar.patch", "workflow", "", []() {
+			toolsManagerOpen(2);
+		});
+		cmd.detail = string::translate("Tools.cmd.patchDetail");
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+
+	std::vector<toolsui::ToolSummary> all = toolsui::listTools();
+	std::vector<std::string> favorites;
+	for (const toolsui::ToolSummary& t : all) {
+		if (!t.builtin && t.favorite)
+			favorites.push_back(t.name);
+	}
+	std::sort(favorites.begin(), favorites.end());
+	{
+		Submenu submenu;
+		submenu.title = string::translate("Tools.menu.favorites");
+		submenu.icon = "star";
+		menu.addSubmenu(submenu, [favorites](MenuSink& sub) {
+			if (favorites.empty()) {
+				sub.addLabel(string::translate("Tools.menu.noFavorites"));
+				return;
+			}
+			for (int i = 0; i < (int) favorites.size(); i++) {
+				Command cmd = commands::makeCommand("tools.favorite." + favorites[i], favorites[i], [i]() {
+					toolRunFavorite(i);
+				});
+				if (i < 9)
+					cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_1 + i, RACK_MOD_CTRL | GLFW_MOD_ALT);
+				sub.addCommand(cmd);
+			}
+		});
+	}
+
+	std::vector<std::string> recent = toolsui::recentTools();
+	std::vector<std::string> existingRecent;
+	for (const std::string& name : recent) {
+		for (const toolsui::ToolSummary& t : all) {
+			if (!t.builtin && t.name == name) {
+				existingRecent.push_back(name);
+				break;
+			}
+		}
+		if (existingRecent.size() >= 8)
+			break;
+	}
+	{
+		Submenu submenu;
+		submenu.title = string::translate("Tools.menu.recent");
+		submenu.icon = "rotate-ccw";
+		menu.addSubmenu(submenu, [existingRecent](MenuSink& sub) {
+			if (existingRecent.empty()) {
+				sub.addLabel(string::translate("Tools.menu.noRecent"));
+				return;
+			}
+			for (const std::string& name : existingRecent) {
+				std::string nameCopy = name;
+				Command cmd = commands::makeCommand("tools.recent." + nameCopy, nameCopy, [nameCopy]() {
+					toolRunByName(nameCopy, false);
+				});
+				sub.addCommand(cmd);
+			}
+		});
+	}
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("tools.new", "Script.toolsNew", "file-plus", "", []() {
+			scriptPanelNewTool();
+		});
+		cmd.detail = string::translate("Tools.cmd.newDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("tools.import", "Script.toolsImport", "download", "", []() {
+			toolsImportDialog();
+		});
+		cmd.detail = string::translate("Tools.cmd.importDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("tools.examples", "Tools.action.browseExamples", "file-text", "", []() {
+			toolsManagerOpen(1);
+		});
+		cmd.detail = string::translate("Tools.cmd.examplesDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("tools.folder", "Tools.menu.folder", "folder-open", "", []() {
+			system::openDirectory(scriptrepo::userDir());
+		});
+		cmd.detail = string::translate("Tools.cmd.folderDetail");
+		menu.addCommand(cmd);
+	}
+}
+
+
+static void buildEngineMenu(MenuSink& menu) {
+	{
+		Submenu submenu;
+		submenu.title = string::translate("MenuBar.engine.sampleRate");
+		submenu.icon = "sliders-horizontal";
+		submenu.dynamicRightText = []() {
+			if (!APP || !APP->engine)
+				return std::string();
+			if (settings::sampleRate == 0) {
+				float sampleRate = APP->engine->getSampleRate();
+				return string::f("%g kHz", sampleRate / 1000.f);
+			}
+			return string::f("%g kHz", settings::sampleRate / 1000.f);
+		};
+		menu.addSubmenu(submenu, [](MenuSink& sub) {
+			{
+				Command cmd = commands::makeCommand("engine.sampleRate.auto", string::translate("MenuBar.engine.sampleRate.auto"), []() {
+					settings::sampleRate = 0;
+				});
+				cmd.checkable = true;
+				cmd.checked = []() { return settings::sampleRate == 0; };
+				sub.addCommand(cmd);
+			}
+			for (int i = -2; i <= 4; i++) {
+				for (int j = 0; j < 2; j++) {
+					float oversample = std::pow(2.f, i);
+					float sampleRate = (j == 0) ? 44100.f : 48000.f;
+					sampleRate *= oversample;
+					std::string text = string::f("%g kHz", sampleRate / 1000.f);
+					std::string right;
+					if (oversample > 1.f)
+						right = string::f("(%.0fx)", oversample);
+					else if (oversample < 1.f)
+						right = string::f("(1/%.0fx)", 1.f / oversample);
+					Command cmd = commands::makeCommand("engine.sampleRate." + std::to_string((int) std::lround(sampleRate)), text, [=]() {
+						settings::sampleRate = sampleRate;
+					});
+					cmd.shortcut = right;
+					cmd.checkable = true;
+					cmd.checked = [=]() { return settings::sampleRate == sampleRate; };
+					sub.addCommand(cmd);
+				}
+			}
+		});
+	}
+	{
+		Command cmd = makeMenuItem("engine.cpuMeter", "MenuBar.engine.cpuMeter", "cpu", shortcutText(GLFW_KEY_F3, 0), []() {
+			settings::cpuMeter ^= true;
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return settings::cpuMeter; };
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("engine.settings", "Settings.engine", "settings", "", []() {
+			openSettingsWindow(3);
+		});
+		menu.addCommand(cmd);
+	}
+}
+
+
+static void libraryUpdatesPresentation(std::string* titleOut, std::string* rightOut) {
+	int pendingCount = 0;
+	int downloadedCount = 0;
+	for (const library::UpdateInfo& update : library::getUpdates()) {
+		if (update.downloaded)
+			downloadedCount++;
+		else if (update.minRackVersion.empty())
+			pendingCount++;
+	}
+	bool syncing = library::isSyncing();
+	bool hasState = pendingCount > 0 || downloadedCount > 0 || syncing;
+	std::string title;
+	std::string right;
+	if (hasState) {
+		title = string::translate("MenuBar.help.libraryUpdates");
+		if (syncing) {
+			right = string::translate("MenuBar.library.updating");
+		}
+		else if (pendingCount == 1) {
+			right = string::translate("Settings.library.statusUpdatesOne");
+		}
+		else if (pendingCount > 1) {
+			right = string::f(string::translate("Settings.library.statusUpdatesMany"), pendingCount);
+		}
+		if (downloadedCount > 0) {
+			if (!right.empty())
+				right += "  ·  ";
+			right += string::translate("Settings.library.downloaded");
+		}
+	}
+	else {
+		title = string::translate("MenuBar.help.checkLibraryUpdates");
+	}
+	if (titleOut)
+		*titleOut = title;
+	if (rightOut)
+		*rightOut = right;
+}
+
+
+static void buildHelpMenu(MenuSink& menu) {
+	menu.addLabel(string::translate("MenuBar.help.resources"));
+	{
+		Submenu submenu;
+		submenu.title = string::translate("MenuBar.help.language");
+		submenu.icon = "globe";
+		menu.addSubmenu(submenu, [](MenuSink& sub) {
+			appendLanguageMenu(sub);
+		});
+	}
+	{
+		Command cmd = makeMenuItem("help.tips", "MenuBar.help.tips", "circle-help", "", []() {
+			APP->scene->addChild(tipWindowCreate());
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("help.manual", "MenuBar.help.manual", "book-open", shortcutText(GLFW_KEY_F1, 0), []() {
+			system::openBrowser("https://vcvrack.com/manual");
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("help.support", "MenuBar.help.support", "message-circle", "", []() {
+			system::openBrowser("https://vcvrack.com/support");
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = commands::makeCommand("help.website", "VCVRack.com", []() {
+			system::openBrowser("https://vcvrack.com/");
+		});
+		cmd.icon = "external-link";
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	{
+		Command cmd = makeMenuItem("help.userFolder", "MenuBar.help.userFolder", "folder-open", "", []() {
+			system::openDirectory(asset::user(""));
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("help.changelog", "MenuBar.help.changelog", "file-text", "", []() {
+			system::openBrowser("https://github.com/VCVRack/Rack/blob/v2/CHANGELOG.md");
+		});
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("help.licenses", "MenuBar.help.licenses", "book-open", "", []() {
+			system::openBrowser(asset::system("res/THIRD_PARTY_NOTICES.txt"));
+		});
+		menu.addCommand(cmd);
+	}
+	menu.addSeparator();
+	menu.addLabel(string::translate("MenuBar.help.updates"));
+	{
+		Command cmd = makeMenuItem("help.libraryUpdates", "MenuBar.help.libraryUpdates", "library", "", []() {
+			openSettingsWindow(5);
+		});
+		cmd.detail = string::translate("MenuBar.help.libraryUpdates");
+		cmd.dynamicTitle = []() {
+			std::string title;
+			libraryUpdatesPresentation(&title, NULL);
+			return title;
+		};
+		cmd.dynamicRightText = []() {
+			std::string right;
+			libraryUpdatesPresentation(NULL, &right);
+			return right;
+		};
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
+	if (library::isAppUpdateAvailable()) {
+		std::string appDownloadUrl = library::getAppDownloadUrl();
+		Command cmd = commands::makeCommand("help.update", string::f(string::translate("MenuBar.help.update"), APP_NAME), [=]() {
+			system::openBrowser(appDownloadUrl);
+		});
+		cmd.icon = "download";
+		cmd.shortcut = APP_VERSION + " → " + library::getAppVersion();
+		menu.addCommand(cmd);
+	}
+	else if (!settings::autoCheckUpdates && !settings::devMode) {
+		Command cmd = commands::makeCommand("help.checkUpdate", string::f(string::translate("MenuBar.help.checkUpdate"), APP_NAME), []() {
+			std::thread t([]() {
+				library::checkAppUpdate();
+			});
+			t.detach();
+		});
+		cmd.icon = "refresh-cw";
+		cmd.alwaysConsume = true;
+		menu.addCommand(cmd);
+	}
+}
+
+
+void appendMenuCommands(MenuSink& sink) {
+	auto addMenu = [&sink](const char* titleKey, const std::function<void(MenuSink&)>& build) {
+		Submenu submenu;
+		submenu.title = string::translate(titleKey);
+		sink.addSubmenu(submenu, build);
+	};
+	addMenu("MenuBar.file", buildFileMenu);
+	addMenu("MenuBar.edit", buildEditMenu);
+	addMenu("MenuBar.view", buildViewMenu);
+	addMenu("MenuBar.tools", buildToolsMenu);
+	addMenu("MenuBar.engine", buildEngineMenu);
+	addMenu("MenuBar.help", buildHelpMenu);
+}
+
+
 ////////////////////
 // File
 ////////////////////
@@ -171,57 +743,8 @@ struct FileButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.new"), widget::getKeyCommandName(GLFW_KEY_N, RACK_MOD_CTRL), []() {
-			APP->patch->loadTemplateDialog();
-		}), "file-plus"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.open"), widget::getKeyCommandName(GLFW_KEY_O, RACK_MOD_CTRL), []() {
-			APP->patch->loadDialog();
-		}), "folder-open"));
-
-		menu->addChild(withIcon(createSubmenuItem(string::translate("MenuBar.file.openRecent"), "", [](ui::Menu* menu) {
-			for (const std::string& path : settings::recentPatchPaths) {
-				std::string name = system::getStem(path);
-				menu->addChild(createMenuItem(name, "", [=]() {
-					APP->patch->loadPathDialog(path);
-				}));
-			}
-		}, settings::recentPatchPaths.empty()), "folder-open"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.save"), widget::getKeyCommandName(GLFW_KEY_S, RACK_MOD_CTRL), []() {
-			APP->patch->saveDialog();
-		}), "save"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.saveAs"), widget::getKeyCommandName(GLFW_KEY_S, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
-			APP->patch->saveAsDialog();
-		}), "save-all"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.saveCopy"), "", []() {
-			APP->patch->saveAsDialog(false);
-		}), "copy"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.revert"), widget::getKeyCommandName(GLFW_KEY_O, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
-			APP->patch->revertDialog();
-		}, APP->patch->path == ""), "rotate-ccw"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.overwriteTemplate"), "", []() {
-			APP->patch->saveTemplateDialog();
-		}), "save"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		// Load selection
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.importSelection"), "", [=]() {
-			APP->scene->rack->loadSelectionDialog();
-		}, false, true), "download"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.file.quit"), widget::getKeyCommandName(GLFW_KEY_Q, RACK_MOD_CTRL), []() {
-			if (scriptPanelConfirmQuit())
-				APP->window->close();
-		}), "log-out"));
+		commands::UiMenuSink sink(menu);
+		buildFileMenu(sink);
 	}
 };
 
@@ -236,46 +759,8 @@ struct EditButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		struct UndoItem : ui::MenuItem {
-			void step() override {
-				bool canUndo = APP->history->canUndo();
-				text = canUndo ? string::f(string::translate("MenuBar.edit.undoAction"), APP->history->getUndoName()) : string::translate("MenuBar.edit.undo");
-				disabled = !canUndo;
-				MenuItem::step();
-			}
-			void onAction(const ActionEvent& e) override {
-				APP->history->undo();
-			}
-		};
-		menu->addChild(withIcon(createMenuItem<UndoItem>("", widget::getKeyCommandName(GLFW_KEY_Z, RACK_MOD_CTRL)), "undo-2"));
-
-		struct RedoItem : ui::MenuItem {
-			void step() override {
-				bool canRedo = APP->history->canRedo();
-				text = canRedo ? string::f(string::translate("MenuBar.edit.redoAction"), APP->history->getRedoName()) : string::translate("MenuBar.edit.redo");
-				disabled = !canRedo;
-				MenuItem::step();
-			}
-			void onAction(const ActionEvent& e) override {
-				APP->history->redo();
-			}
-		};
-		menu->addChild(withIcon(createMenuItem<RedoItem>("", widget::getKeyCommandName(GLFW_KEY_Z, RACK_MOD_CTRL | GLFW_MOD_SHIFT)), "redo-2"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.edit.clearCables"), "", [=]() {
-			APP->patch->disconnectDialog();
-		}), "unplug"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		APP->scene->rack->appendSelectionContextMenu(menu);
-
-		menu->addChild(new ui::MenuSeparator);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.edit.settings"), widget::getKeyCommandName(GLFW_KEY_COMMA, RACK_MOD_CTRL), []() {
-			openSettingsWindow(0);
-		}), "settings"));
+		commands::UiMenuSink sink(menu);
+		buildEditMenu(sink);
 	}
 };
 
@@ -322,6 +807,13 @@ struct ZoomSlider : ui::Slider {
 		delete quantity;
 	}
 };
+
+
+static ui::Slider* createZoomSlider() {
+	ZoomSlider* zoomSlider = new ZoomSlider;
+	zoomSlider->box.size.x = 250.0;
+	return zoomSlider;
+}
 
 
 struct CableOpacityQuantity : Quantity {
@@ -507,78 +999,8 @@ struct ViewButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		menu->addChild(createMenuLabel(string::translate("MenuBar.view.window")));
-
-		bool fullscreen = APP->window->isFullScreen();
-		std::string fullscreenText = widget::getKeyCommandName(GLFW_KEY_F11, 0);
-		if (fullscreen)
-			fullscreenText += " " CHECKMARK_STRING;
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.view.fullscreen"), fullscreenText, [=]() {
-			APP->window->setFullScreen(!fullscreen);
-		}), fullscreen ? "minimize" : "maximize"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		std::string viewShortcut = widget::getKeyCommandName(GLFW_KEY_V, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.eurorack"), viewShortcut,
-			[]() { return getNodalViewMode() == 0; },
-			[]() { setNodalViewMode(0); }
-		), "layout-grid"));
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.nodal"), viewShortcut,
-			[]() { return getNodalViewMode() == 1; },
-			[]() { setNodalViewMode(1); }
-		), "nodes"));
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("MenuBar.view.split"), "",
-			[]() { return getNodalViewMode() == 2; },
-			[]() { setNodalViewMode(2); }
-		), "rows-2"));
-
-		std::string scriptShortcut = widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("Script.console"), scriptShortcut,
-			[]() { return scriptPanelIsVisible(); },
-			[]() { scriptPanelToggle(); }
-		), "terminal"));
-
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5),
-			[]() { return presentationIsActive(); },
-			[]() { presentationToggle(); }
-		), "presentation"));
-
-		menu->addChild(withIcon(createCheckMenuItem(string::translate("Designer.title"), widget::getKeyCommandName(GLFW_KEY_F6),
-			[]() { return panelDesignerIsActive(); },
-			[]() {
-				if (panelDesignerIsActive())
-					panelDesignerClose();
-				else {
-					presentationSetActive(false);
-					panelDesignerOpen(true, 0);
-				}
-			}
-		), "pencil"));
-
-		std::string commandPaletteShortcut = widget::getKeyCommandName(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.view.commandPalette"), commandPaletteShortcut, []() {
-			toolLauncherOpen();
-		}), "search"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		ZoomSlider* zoomSlider = new ZoomSlider;
-		zoomSlider->box.size.x = 250.0;
-		menu->addChild(zoomSlider);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.view.zoomFit"), widget::getKeyCommandName(GLFW_KEY_F4, 0), [=]() {
-			if (getNodalViewMode() != 0)
-				nodalViewZoomFit();
-			else
-				APP->scene->rackScroll->zoomToModules();
-		}), "scan"));
-
-		// Cable colors
-		menu->addChild(createSubmenuItem(string::translate("MenuBar.view.cableColors"), "", [](ui::Menu* menu) {
-			appendCableColorQuickMenu(menu);
-		}, false));
+		commands::UiMenuSink sink(menu);
+		buildViewMenu(sink);
 	}
 };
 
@@ -588,79 +1010,8 @@ struct ToolsButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		std::string manageShortcut = widget::getKeyCommandName(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.manage"), manageShortcut, []() {
-			toolsManagerOpen(0);
-		}), "boxes"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Tools.sidebar.patch"), "", []() {
-			toolsManagerOpen(2);
-		}), "workflow"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		std::vector<toolsui::ToolSummary> all = toolsui::listTools();
-		std::vector<std::string> favorites;
-		for (const toolsui::ToolSummary& t : all) {
-			if (!t.builtin && t.favorite)
-				favorites.push_back(t.name);
-		}
-		std::sort(favorites.begin(), favorites.end());
-		menu->addChild(withIcon(createSubmenuItem(string::translate("Tools.menu.favorites"), "", [favorites](ui::Menu* menu) {
-			if (favorites.empty()) {
-				menu->addChild(createMenuLabel(string::translate("Tools.menu.noFavorites")));
-				return;
-			}
-			for (int i = 0; i < (int) favorites.size(); i++) {
-				std::string right = i < 9 ? widget::getKeyCommandName(GLFW_KEY_1 + i, RACK_MOD_CTRL | GLFW_MOD_ALT) : "";
-				menu->addChild(createMenuItem(favorites[i], right, [i]() {
-					toolRunFavorite(i);
-				}));
-			}
-		}), "star"));
-
-		std::vector<std::string> recent = toolsui::recentTools();
-		std::vector<std::string> existingRecent;
-		for (const std::string& name : recent) {
-			for (const toolsui::ToolSummary& t : all) {
-				if (!t.builtin && t.name == name) {
-					existingRecent.push_back(name);
-					break;
-				}
-			}
-			if (existingRecent.size() >= 8)
-				break;
-		}
-		menu->addChild(withIcon(createSubmenuItem(string::translate("Tools.menu.recent"), "", [existingRecent](ui::Menu* menu) {
-			if (existingRecent.empty()) {
-				menu->addChild(createMenuLabel(string::translate("Tools.menu.noRecent")));
-				return;
-			}
-			for (const std::string& name : existingRecent) {
-				menu->addChild(createMenuItem(name, "", [name]() {
-					toolRunByName(name, false);
-				}));
-			}
-		}), "rotate-ccw"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Script.toolsNew"), "", []() {
-			scriptPanelNewTool();
-		}), "file-plus"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Script.toolsImport"), "", []() {
-			toolsImportDialog();
-		}), "download"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Tools.action.browseExamples"), "", []() {
-			toolsManagerOpen(1);
-		}), "file-text"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.folder"), "", []() {
-			system::openDirectory(scriptrepo::userDir());
-		}), "folder-open"));
+		commands::UiMenuSink sink(menu);
+		buildToolsMenu(sink);
 	}
 };
 
@@ -670,59 +1021,6 @@ struct ToolsButton : MenuButton {
 ////////////////////
 
 
-struct SampleRateItem : ui::MenuItem {
-	void step() override {
-		text = string::translate("MenuBar.engine.sampleRate");
-		std::string value;
-		if (settings::sampleRate == 0) {
-			float sampleRate = APP->engine->getSampleRate();
-			value = string::translate("MenuBar.engine.sampleRate.auto") + string::f(" (%g kHz)", sampleRate / 1000.f);
-		}
-		else {
-			value = string::f("%g kHz", settings::sampleRate / 1000.f);
-		}
-		rightText = value + "  " + RIGHT_ARROW;
-		MenuItem::step();
-	}
-
-	ui::Menu* createChildMenu() override {
-		ui::Menu* menu = new ui::Menu;
-
-		// Auto sample rate
-		std::string rightText;
-		if (settings::sampleRate == 0) {
-			float sampleRate = APP->engine->getSampleRate();
-			rightText += string::f("(%g kHz) ", sampleRate / 1000.f);
-		}
-		menu->addChild(createCheckMenuItem(string::translate("MenuBar.engine.sampleRate.auto"), rightText,
-			[=]() {return settings::sampleRate == 0;},
-			[=]() {settings::sampleRate = 0;}
-		));
-
-		// Power-of-2 oversample times 44.1kHz or 48kHz
-		for (int i = -2; i <= 4; i++) {
-			for (int j = 0; j < 2; j++) {
-				float oversample = std::pow(2.f, i);
-				float sampleRate = (j == 0) ? 44100.f : 48000.f;
-				sampleRate *= oversample;
-
-				std::string text = string::f("%g kHz", sampleRate / 1000.f);
-				std::string rightText;
-				if (oversample > 1.f) {
-					rightText += string::f("(%.0fx)", oversample);
-				}
-				else if (oversample < 1.f) {
-					rightText += string::f("(1/%.0fx)", 1.f / oversample);
-				}
-				menu->addChild(createCheckMenuItem(text, rightText,
-					[=]() {return settings::sampleRate == sampleRate;},
-					[=]() {settings::sampleRate = sampleRate;}
-				));
-			}
-		}
-		return menu;
-	}
-};
 
 
 struct EngineButton : MenuButton {
@@ -730,23 +1028,8 @@ struct EngineButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		SampleRateItem* sampleRate = new SampleRateItem;
-		ui::setIcon(sampleRate, "sliders-horizontal");
-		menu->addChild(sampleRate);
-
-		std::string cpuMeterText = widget::getKeyCommandName(GLFW_KEY_F3, 0);
-		if (settings::cpuMeter)
-			cpuMeterText += " " CHECKMARK_STRING;
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.engine.cpuMeter"), cpuMeterText, [=]() {
-			settings::cpuMeter ^= true;
-		}), "cpu"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("Settings.engine"), "", []() {
-			openSettingsWindow(3);
-		}), "settings"));
+		commands::UiMenuSink sink(menu);
+		buildEngineMenu(sink);
 	}
 };
 
@@ -756,49 +1039,6 @@ struct EngineButton : MenuButton {
 ////////////////////
 
 
-struct LibraryUpdatesItem : ui::MenuItem {
-	void step() override {
-		int pendingCount = 0;
-		int downloadedCount = 0;
-		for (const library::UpdateInfo& update : library::getUpdates()) {
-			if (update.downloaded)
-				downloadedCount++;
-			else if (update.minRackVersion.empty())
-				pendingCount++;
-		}
-		bool syncing = library::isSyncing();
-		bool hasState = pendingCount > 0 || downloadedCount > 0 || syncing;
-		if (hasState) {
-			text = string::translate("MenuBar.help.libraryUpdates");
-			std::string status;
-			if (syncing) {
-				status = string::translate("MenuBar.library.updating");
-			}
-			else if (pendingCount == 1) {
-				status = string::translate("Settings.library.statusUpdatesOne");
-			}
-			else if (pendingCount > 1) {
-				status = string::f(string::translate("Settings.library.statusUpdatesMany"), pendingCount);
-			}
-			if (downloadedCount > 0) {
-				if (!status.empty())
-					status += "  ·  ";
-				status += string::translate("Settings.library.downloaded");
-			}
-			rightText = status;
-		}
-		else {
-			text = string::translate("MenuBar.help.checkLibraryUpdates");
-			rightText = "";
-		}
-		MenuItem::step();
-	}
-
-	void onAction(const ActionEvent& e) override {
-		openSettingsWindow(5);
-		e.consume(this);
-	}
-};
 
 struct HelpButton : MenuButton {
 	NotificationIcon* notification;
@@ -812,64 +1052,8 @@ struct HelpButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		menu->addChild(createMenuLabel(string::translate("MenuBar.help.resources")));
-
-		menu->addChild(withIcon(createSubmenuItem(string::translate("MenuBar.help.language"), "", [=](ui::Menu* menu) {
-			appendLanguageMenu(menu);
-		}), "globe"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.tips"), "", [=]() {
-			APP->scene->addChild(tipWindowCreate());
-		}), "circle-help"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.manual"), widget::getKeyCommandName(GLFW_KEY_F1, 0), [=]() {
-			system::openBrowser("https://vcvrack.com/manual");
-		}), "book-open"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.support"), "", [=]() {
-			system::openBrowser("https://vcvrack.com/support");
-		}), "message-circle"));
-
-		menu->addChild(withIcon(createMenuItem("VCVRack.com", "", [=]() {
-			system::openBrowser("https://vcvrack.com/");
-		}), "external-link"));
-
-		menu->addChild(new ui::MenuSeparator);
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.userFolder"), "", [=]() {
-			system::openDirectory(asset::user(""));
-		}), "folder-open"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.changelog"), "", [=]() {
-			system::openBrowser("https://github.com/VCVRack/Rack/blob/v2/CHANGELOG.md");
-		}), "file-text"));
-
-		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.help.licenses"), "", [=]() {
-			system::openBrowser(asset::system("res/THIRD_PARTY_NOTICES.txt"));
-		}), "book-open"));
-
-		menu->addChild(new ui::MenuSeparator);
-		menu->addChild(createMenuLabel(string::translate("MenuBar.help.updates")));
-
-		LibraryUpdatesItem* libraryUpdatesItem = new LibraryUpdatesItem;
-		ui::setIcon(libraryUpdatesItem, "library");
-		menu->addChild(libraryUpdatesItem);
-
-		if (library::isAppUpdateAvailable()) {
-			std::string appDownloadUrl = library::getAppDownloadUrl();
-			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.update"), APP_NAME), APP_VERSION + " → " + library::getAppVersion(), [=]() {
-				system::openBrowser(appDownloadUrl);
-			}), "download"));
-		}
-		else if (!settings::autoCheckUpdates && !settings::devMode) {
-			menu->addChild(withIcon(createMenuItem(string::f(string::translate("MenuBar.help.checkUpdate"), APP_NAME), "", []() {
-				std::thread t([]() {
-					library::checkAppUpdate();
-				});
-				t.detach();
-			}, false, true), "refresh-cw"));
-		}
+		commands::UiMenuSink sink(menu);
+		buildHelpMenu(sink);
 	}
 
 	void step() override {
@@ -1137,26 +1321,39 @@ widget::Widget* createFooter() {
 }
 
 
-void appendLanguageMenu(ui::Menu* menu) {
+void appendLanguageMenu(commands::MenuSink& menu) {
 	for (const std::string& language : string::getLanguages()) {
-		menu->addChild(createCheckMenuItem(string::translate("language", language), "", [=]() {
-			return settings::language == language;
-		}, [=]() {
-			if (settings::language == language)
-				return;
-			std::string oldLang = settings::language;
-			settings::language = language;
-			// Request restart
-			std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language"));
-			if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
-				APP->window->close();
-				settings::restart = true;
-			}
-			else {
-				settings::language = oldLang;
-			}
-		}));
+		std::string languageCopy = language;
+		commands::Command cmd = commands::makeCommand(
+			"help.language." + languageCopy,
+			string::translate("language", languageCopy),
+			[languageCopy]() {
+				if (settings::language == languageCopy)
+					return;
+				std::string oldLang = settings::language;
+				settings::language = languageCopy;
+				// Request restart
+				std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language", languageCopy));
+				if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
+					APP->window->close();
+					settings::restart = true;
+				}
+				else {
+					settings::language = oldLang;
+				}
+			});
+		cmd.checkable = true;
+		cmd.checked = [languageCopy]() { return settings::language == languageCopy; };
+		menu.addCommand(cmd);
 	}
+}
+
+
+void appendLanguageMenu(ui::Menu* menu) {
+	if (!menu)
+		return;
+	commands::UiMenuSink sink(menu);
+	appendLanguageMenu(sink);
 }
 
 

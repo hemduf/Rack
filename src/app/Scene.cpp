@@ -662,7 +662,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			}
 		}
 		bool navRack = settings::navigation.shortcutsRack;
-		bool navFigma = settings::navigation.shortcutsFigma;
+		bool navModern = settings::navigation.shortcutsModern;
 		bool navZoomOut = false;
 		bool navZoomIn = false;
 		bool navZoom100 = false;
@@ -680,7 +680,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL);
 			navFitAll |= e.isKeyCommand(GLFW_KEY_F4);
 		}
-		if (navFigma) {
+		if (navModern) {
 			navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_SHIFT);
 			navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, GLFW_MOD_SHIFT) || e.isKeyCommand('+', GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_ADD, GLFW_MOD_SHIFT);
 			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, GLFW_MOD_SHIFT);

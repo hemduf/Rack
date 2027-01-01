@@ -666,6 +666,11 @@ static void loadTranslations() {
 }
 
 
+std::string getLanguage() {
+	return settings::language;
+}
+
+
 std::string translate(const std::string& id) {
 	std::string s = translate(id, settings::language);
 	if (!s.empty())

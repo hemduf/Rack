@@ -6,6 +6,7 @@
 #include <app/RailWidget.hpp>
 #include <app/ModuleWidget.hpp>
 #include <app/CableWidget.hpp>
+#include <app/Commands.hpp>
 #include <app/PortWidget.hpp>
 #include <app/ParamWidget.hpp>
 #include <history.hpp>
@@ -110,6 +111,8 @@ struct RackWidget : widget::OpaqueWidget {
 	bool requestSelectionPos(math::Vec delta);
 	void setSelectionPosNearest(math::Vec delta);
 	void appendSelectionContextMenu(ui::Menu* menu);
+	/** Appends selection commands to a shared MenuSink (menu bar, Command Palette). */
+	void appendSelectionMenu(commands::MenuSink& menu);
 
 	// Cable methods
 

@@ -230,8 +230,8 @@ static NVGcolor alpha(NVGcolor c, float a) {
 }
 
 
-// Local Figma-like dark chrome palette: neutral greys, blue accent, white text.
-// Independent from the Rack theme so the editor keeps its Figma look everywhere.
+// Local Modern-like dark chrome palette: neutral greys, blue accent, white text.
+// Independent from the Rack theme so the editor keeps its Modern look everywhere.
 namespace figma {
 static const NVGcolor canvas = nvgRGB(0x1e, 0x1e, 0x1e);
 static const NVGcolor panel = nvgRGB(0x2c, 0x2c, 0x2c);
@@ -3969,7 +3969,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		openImportImageMenu(fileName, bytes, format, width, height);
 	}
 
-	// Compact Figma-like value field with −/+ segments (no free typing of numbers).
+	// Compact Modern-like value field with −/+ segments (no free typing of numbers).
 	void addStepField(float x, float y, float w, float h, const std::string& prefix, double value,
 	                  double step, double minV, double maxV, std::function<void(double)> onSet, bool stepper = true,
 	                  const std::string& display = "") {
@@ -4482,7 +4482,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		float W = box.size.x, H = box.size.y;
 		lastBoxW = W;
 		lastBoxH = H;
-		// Figma-like chrome: full-height left sidebar (Pages + Layers/Patch), full-height right inspector, center canvas.
+		// Modern-like chrome: full-height left sidebar (Pages + Layers/Patch), full-height right inspector, center canvas.
 		paletteRect = math::Rect(0.f, topH, paletteW, std::max(60.f, H - topH));
 		inspectorRect = math::Rect(W - inspectorW, topH, inspectorW, std::max(60.f, H - topH));
 		float centerX = paletteW;
@@ -4586,7 +4586,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		}
 
-		// Pages panel (top of left sidebar, Figma-style)
+		// Pages panel (top of left sidebar, Modern-style)
 		json_t* viewsJ = design ? json_object_get(design, "views") : NULL;
 		int viewCount = viewsJ && json_is_array(viewsJ) ? (int) json_array_size(viewsJ) : 0;
 		float pagesMax = std::max(86.f, std::min(340.f, H * 0.38f));
@@ -5846,7 +5846,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			fg = b.enabled ? figma::danger : alpha(figma::danger, 0.45f);
 		}
 		else if (b.style == 4) {
-			// Underline tab (Figma style)
+			// Underline tab (Modern style)
 			fg = b.active ? figma::text : (hovered ? figma::text : figma::secondary);
 			if (hovered && !b.active)
 				drawRoundRect(vg, x + 2.f, y + 2.f, w - 4.f, h - 4.f, 4.f, alpha(figma::field, 0.55f));
@@ -6057,7 +6057,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void drawViewsStrip(NVGcontext* vg) {
-		// Pages panel in the left sidebar (Figma-style page list with thumbnails)
+		// Pages panel in the left sidebar (Modern-style page list with thumbnails)
 		drawText(vg, tr("Designer.pages"), 12.f, viewsRect.pos.y + 17.f, 10.5f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2);
 		nvgBeginPath(vg);
 		nvgMoveTo(vg, 0.f, viewsRect.pos.y + viewsRect.size.y + 1.f);
@@ -6298,7 +6298,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 					pm->setView(presentation ? 0 : subpatchId, viewName);
 			}
 		}
-		// Soft Figma-like drop shadow behind the artboard
+		// Soft Modern-like drop shadow behind the artboard
 		if (design) {
 			math::Vec a = logicalToLocal(0.0, 0.0);
 			math::Vec b = logicalToLocal(designW, designH);
@@ -6505,7 +6505,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			drawRoundRect(vg, tx, 10.f, tw + 18.f, 20.f, 5.f, figma::field);
 			drawText(vg, tgt, tx + 9.f, topH * 0.5f + 0.5f, 10.f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
-		// Left sidebar + right inspector (full height, neutral Figma chrome)
+		// Left sidebar + right inspector (full height, neutral Modern chrome)
 		drawRoundRect(vg, 0.f, topH, paletteW, H - topH, 0.f, figma::panel);
 		drawRoundRect(vg, paletteW - 1.f, topH, 1.f, H - topH, 0.f, figma::separator);
 		drawRoundRect(vg, W - inspectorW, topH, inspectorW, H - topH, 0.f, figma::panel);
@@ -7202,7 +7202,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				return;
 			}
 			if (viewportRect.contains(e.pos)) {
-				if (settings::navigation.shortcutsFigma && APP && APP->scene && APP->scene->isZoomToolHeld()) {
+				if (settings::navigation.shortcutsModern && APP && APP->scene && APP->scene->isZoomToolHeld()) {
 					int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
 					updateMapping();
 					zoomCanvasStep(dir, e.pos);
@@ -7571,10 +7571,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
-		// Canvas navigation shortcuts (shared Rack/Figma profiles)
+		// Canvas navigation shortcuts (shared Rack/Modern profiles)
 		{
 			bool navRack = settings::navigation.shortcutsRack;
-			bool navFigma = settings::navigation.shortcutsFigma;
+			bool navModern = settings::navigation.shortcutsModern;
 			bool navZoomOut = false;
 			bool navZoomIn = false;
 			bool navZoom100 = false;
@@ -7589,7 +7589,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				navZoom100 |= e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL);
 				navFitAll |= e.isKeyCommand(GLFW_KEY_F4);
 			}
-			if (navFigma) {
+			if (navModern) {
 				navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_SHIFT);
 				navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, GLFW_MOD_SHIFT) || e.isKeyCommand('+', GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_ADD, GLFW_MOD_SHIFT);
 				navZoom100 |= e.isKeyCommand(GLFW_KEY_0, GLFW_MOD_SHIFT);

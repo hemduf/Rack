@@ -1,4 +1,5 @@
 #include <app/SettingsWindow.hpp>
+#include <app/SettingsAdapter.hpp>
 #include <ui/Style.hpp>
 #include <app/CableColors.hpp>
 #include <app/Theme.hpp>
@@ -23,7 +24,6 @@
 #include <osdialog.h>
 
 #include <algorithm>
-#include <thread>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -143,14 +143,14 @@ static uint64_t metricsRevision(NVGcontext* vg) {
 		gFontMedium != gMetricsFontMedium ||
 		gFontSemiBold != gMetricsFontSemiBold ||
 		ui::themeGeneration() != gMetricsThemeGeneration ||
-		settings::language != gMetricsLanguage) {
+		string::getLanguage() != gMetricsLanguage) {
 		gMetricsInitialized = true;
 		gMetricsVg = vg;
 		gMetricsFontRegular = gFontRegular;
 		gMetricsFontMedium = gFontMedium;
 		gMetricsFontSemiBold = gFontSemiBold;
 		gMetricsThemeGeneration = ui::themeGeneration();
-		gMetricsLanguage = settings::language;
+		gMetricsLanguage = string::getLanguage();
 		gMetricsRevision++;
 	}
 	return gMetricsRevision;
@@ -515,7 +515,8 @@ struct SettingsTextField : ui::TextField {
 
 
 struct ToggleSwitch : widget::OpaqueWidget {
-	bool* value = NULL;
+	std::function<bool()> getter;
+	std::function<void(bool)> setter;
 	std::function<void(bool)> onChange;
 
 	ToggleSwitch() {
@@ -524,7 +525,7 @@ struct ToggleSwitch : widget::OpaqueWidget {
 
 	void draw(const DrawArgs& args) override {
 		const SettingsPalette& p = getPalette();
-		bool on = value && *value;
+		bool on = getter && getter();
 		bool hover = APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this;
 		float r = box.size.y * 0.5f;
 
@@ -546,10 +547,12 @@ struct ToggleSwitch : widget::OpaqueWidget {
 
 	void onButton(const ButtonEvent& e) override {
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			if (value)
-				*value = !*value;
-			if (onChange)
-				onChange(value ? *value : false);
+			if (getter && setter) {
+				bool value = !getter();
+				setter(value);
+				if (onChange)
+					onChange(value);
+			}
 			e.consume(this);
 		}
 	}
@@ -1272,15 +1275,20 @@ struct SettingsPanel : widget::OpaqueWidget {
 
 struct SettingsOverlay : ui::MenuOverlay {
 	SettingsPanel* panel = NULL;
+	SettingsAdapter* adapter = NULL;
 
-	SettingsOverlay(int page = 0) {
+	SettingsOverlay(int page = 0, SettingsAdapter* adapter_ = NULL) {
 		bgColor = getPalette().overlay;
+		adapter = adapter_ ? adapter_ : new GlobalSettingsAdapter;
 		panel = new SettingsPanel(page);
 		addChild(panel);
 	}
 
 	~SettingsOverlay() {
-		settings::save();
+		if (adapter) {
+			adapter->save();
+			delete adapter;
+		}
 	}
 
 	void step() override {
@@ -1295,17 +1303,20 @@ struct SettingsOverlay : ui::MenuOverlay {
 ////////////////////
 
 
-static ToggleSwitch* makeToggle(bool* value, std::function<void(bool)> onChange = std::function<void(bool)>()) {
+static ToggleSwitch* makeToggle(SettingsAdapter* adapter, bool (SettingsAdapter::*getter)() const, void (SettingsAdapter::*setter)(bool),
+                                std::function<void(bool)> onChange = std::function<void(bool)>()) {
 	ToggleSwitch* t = new ToggleSwitch;
-	t->value = value;
+	t->getter = [adapter, getter]() { return (adapter->*getter)(); };
+	t->setter = [adapter, setter](bool v) { (adapter->*setter)(v); };
 	t->onChange = onChange;
 	return t;
 }
 
-static SettingsSlider* makePercentSlider(float* value, float defaultValue) {
+static SettingsSlider* makePercentSlider(SettingsAdapter* adapter, float (SettingsAdapter::*getter)() const, void (SettingsAdapter::*setter)(float),
+                                         float defaultValue) {
 	SettingsSlider* s = new SettingsSlider;
-	s->getter = [=]() { return *value; };
-	s->setter = [=](float v) { *value = math::clamp(v, 0.f, 1.f); };
+	s->getter = [adapter, getter]() { return (adapter->*getter)(); };
+	s->setter = [adapter, setter](float v) { (adapter->*setter)(math::clamp(v, 0.f, 1.f)); };
 	s->minValue = 0.f;
 	s->maxValue = 1.f;
 	s->defaultValue = defaultValue;
@@ -1322,13 +1333,16 @@ the toolbar swatch and View menu only need a quick picker.
 */
 struct CableColorsEditor : widget::OpaqueWidget {
 	static const int kMaxVisibleRows = 5;
+	SettingsAdapter* adapter = NULL;
 	float headerH = 24.f;
 	float rowH = 34.f;
 	float footerH = 44.f;
 	float scroll = 0.f;
 
+	explicit CableColorsEditor(SettingsAdapter* adapter_) : adapter(adapter_) {}
+
 	int count() const {
-		return (int) settings::cableColors.size();
+		return (int) adapter->getCableColors().size();
 	}
 
 	int visibleRows() const {
@@ -1444,6 +1458,8 @@ struct CableColorsEditor : widget::OpaqueWidget {
 		drawSettingsCard(vg, card, p.card, p.separator);
 
 		float listH = visibleRows() * rowH;
+		std::vector<NVGcolor> colors = adapter->getCableColors();
+		std::vector<std::string> labels = adapter->getCableLabels();
 		nvgSave(vg);
 		nvgScissor(vg, card.pos.x + 1.f, card.pos.y + 1.f, std::max(0.f, card.size.x - 2.f), std::max(0.f, listH - 1.f));
 		int n = count();
@@ -1461,7 +1477,7 @@ struct CableColorsEditor : widget::OpaqueWidget {
 			}
 			math::Rect sw = swatchRect(i);
 			bool swHover = hovered(sw) || hovered(labelRect(i));
-			NVGcolor col = i < (int) settings::cableColors.size() ? settings::cableColors[i] : color::WHITE;
+			NVGcolor col = i < (int) colors.size() ? colors[i] : color::WHITE;
 			nvgBeginPath(vg);
 			nvgRoundedRect(vg, sw.pos.x, sw.pos.y, sw.size.x, sw.size.y, 5.f);
 			nvgFillColor(vg, col);
@@ -1471,8 +1487,8 @@ struct CableColorsEditor : widget::OpaqueWidget {
 			nvgStroke(vg);
 
 			math::Rect lr = labelRect(i);
-			std::string label = cableColorLabel(i);
-			bool placeholder = i >= (int) settings::cableLabels.size() || settings::cableLabels[i].empty();
+			bool placeholder = i >= (int) labels.size() || labels[i].empty();
+			std::string label = placeholder ? string::f("Color #%d", i + 1) : labels[i];
 			NVGcolor labelColor = placeholder ? p.muted : p.text;
 			const std::string& labelText = ellipsizeToWidth(vg, label, 12.5f, FONT_MEDIUM, lr.size.x);
 			drawText(vg, labelText, lr.pos.x, lr.pos.y + rowH * 0.5f, 12.5f, FONT_MEDIUM, labelColor);
@@ -1533,12 +1549,11 @@ struct CableColorsEditor : widget::OpaqueWidget {
 		math::Rect addRect = addButtonRect(vg);
 		math::Rect restoreRect = restoreButtonRect(vg);
 		if (addRect.contains(pos)) {
-			NVGcolor initial = settings::cableColors.empty() ? color::WHITE : settings::cableColors.back();
+			std::vector<NVGcolor> colors = adapter->getCableColors();
+			NVGcolor initial = colors.empty() ? color::WHITE : colors.back();
 			NVGcolor newColor;
 			if (pickCableColor(initial, &newColor)) {
-				settings::cableLabels.resize(settings::cableColors.size());
-				settings::cableColors.push_back(newColor);
-				settings::cableLabels.push_back("");
+				adapter->addCableColor(newColor);
 				notifyChanged();
 				scroll = std::max(0.f, count() * rowH - visibleRows() * rowH);
 			}
@@ -1547,7 +1562,7 @@ struct CableColorsEditor : widget::OpaqueWidget {
 		}
 		if (restoreRect.contains(pos)) {
 			if (osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, string::translate("MenuBar.view.cableColors.overwriteFactory").c_str())) {
-				settings::resetCables();
+				adapter->resetCables();
 				scroll = 0.f;
 				notifyChanged();
 			}
@@ -1564,41 +1579,38 @@ struct CableColorsEditor : widget::OpaqueWidget {
 			math::Rect up, down, edit, del;
 			computeRowButtons(i, &up, &down, &edit, &del);
 			if (swatchRect(i).contains(pos)) {
-				NVGcolor newColor;
-				if (pickCableColor(settings::cableColors[i], &newColor))
-					settings::cableColors[i] = newColor;
+				std::vector<NVGcolor> colors = adapter->getCableColors();
+				if (i < (int) colors.size()) {
+					NVGcolor newColor;
+					if (pickCableColor(colors[i], &newColor))
+						adapter->setCableColor(i, newColor);
+				}
 				e.consume(this);
 				return;
 			}
 			if (labelRect(i).contains(pos) || edit.contains(pos)) {
-				std::string current = (i < (int) settings::cableLabels.size()) ? settings::cableLabels[i] : "";
+				std::vector<std::string> labels = adapter->getCableLabels();
+				std::string current = (i < (int) labels.size()) ? labels[i] : "";
 				char* s = osdialog_prompt(OSDIALOG_INFO, "", current.c_str());
 				if (s) {
-					settings::cableLabels.resize(settings::cableColors.size());
-					settings::cableLabels[i] = s;
+					adapter->setCableLabel(i, s);
 					free(s);
 				}
 				e.consume(this);
 				return;
 			}
 			if (up.contains(pos) && i > 0) {
-				settings::cableLabels.resize(settings::cableColors.size());
-				std::swap(settings::cableColors[i], settings::cableColors[i - 1]);
-				std::swap(settings::cableLabels[i], settings::cableLabels[i - 1]);
+				adapter->swapCableColors(i, i - 1);
 				e.consume(this);
 				return;
 			}
 			if (down.contains(pos) && i + 1 < n) {
-				settings::cableLabels.resize(settings::cableColors.size());
-				std::swap(settings::cableColors[i], settings::cableColors[i + 1]);
-				std::swap(settings::cableLabels[i], settings::cableLabels[i + 1]);
+				adapter->swapCableColors(i, i + 1);
 				e.consume(this);
 				return;
 			}
 			if (del.contains(pos) && n > 1) {
-				settings::cableLabels.resize(settings::cableColors.size());
-				settings::cableColors.erase(settings::cableColors.begin() + i);
-				settings::cableLabels.erase(settings::cableLabels.begin() + i);
+				adapter->removeCableColor(i);
 				notifyChanged();
 				clampScroll();
 				e.consume(this);
@@ -1611,7 +1623,7 @@ struct CableColorsEditor : widget::OpaqueWidget {
 };
 
 
-static void buildAppearancePage(SettingsPage* page) {
+static void buildAppearancePage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("MenuBar.view.appearance");
 	page->subtitle = string::translate("Settings.appearance.desc");
 
@@ -1625,34 +1637,42 @@ static void buildAppearancePage(SettingsPage* page) {
 	};
 	theme->options = themeLabels;
 	theme->fitWidth();
-	theme->getSelected = [=]() -> int {
+	theme->getSelected = [adapter, themes]() -> int {
+		std::string current = adapter->getUiTheme();
 		for (size_t i = 0; i < themes.size(); i++) {
-			if (settings::uiTheme == themes[i])
+			if (current == themes[i])
 				return (int) i;
 		}
 		return -1;
 	};
-	theme->onSelect = [=](int i) {
+	theme->onSelect = [adapter, themes](int i) {
 		if (i < 0 || i >= (int) themes.size())
 			return;
-		settings::uiTheme = themes[i];
+		adapter->setUiTheme(themes[i]);
 		ui::refreshTheme();
 	};
 	page->addRow(row("MenuBar.view.uiTheme", "Settings.uiTheme.desc", theme, theme->box.size.x, 26.f, 34.f));
 
-	page->addRow(row("MenuBar.view.preferDarkPanels", "Settings.preferDarkPanels.desc", makeToggle(&settings::preferDarkPanels), 42.f, 22.f, 34.f));
-	page->addRow(row("MenuBar.view.showTooltips", "Settings.showTooltips.desc", makeToggle(&settings::tooltips), 42.f, 22.f, 34.f));
-	page->addRow(row("MenuBar.view.roomBrightness", "Settings.rackBrightness.desc", makePercentSlider(&settings::rackBrightness, 1.f), 240.f, 34.f, 40.f));
-	page->addRow(row("MenuBar.view.lightBloom", "Settings.haloBrightness.desc", makePercentSlider(&settings::haloBrightness, 0.25f), 240.f, 34.f, 40.f));
-	page->addRow(row("MenuBar.view.cableOpacity", "Settings.cableOpacity.desc", makePercentSlider(&settings::cableOpacity, 0.5f), 240.f, 34.f, 40.f));
-	page->addRow(row("MenuBar.view.cableTension", "Settings.cableTension.desc", makePercentSlider(&settings::cableTension, 0.5f), 240.f, 34.f, 40.f));
-	page->addRow(row("MenuBar.view.cableColors.autoRotate", "Settings.cableAutoRotate.desc", makeToggle(&settings::cableAutoRotate), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.preferDarkPanels", "Settings.preferDarkPanels.desc",
+		makeToggle(adapter, &SettingsAdapter::getPreferDarkPanels, &SettingsAdapter::setPreferDarkPanels), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.showTooltips", "Settings.showTooltips.desc",
+		makeToggle(adapter, &SettingsAdapter::getTooltips, &SettingsAdapter::setTooltips), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.roomBrightness", "Settings.rackBrightness.desc",
+		makePercentSlider(adapter, &SettingsAdapter::getRackBrightness, &SettingsAdapter::setRackBrightness, 1.f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.lightBloom", "Settings.haloBrightness.desc",
+		makePercentSlider(adapter, &SettingsAdapter::getHaloBrightness, &SettingsAdapter::setHaloBrightness, 0.25f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableOpacity", "Settings.cableOpacity.desc",
+		makePercentSlider(adapter, &SettingsAdapter::getCableOpacity, &SettingsAdapter::setCableOpacity, 0.5f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableTension", "Settings.cableTension.desc",
+		makePercentSlider(adapter, &SettingsAdapter::getCableTension, &SettingsAdapter::setCableTension, 0.5f), 240.f, 34.f, 40.f));
+	page->addRow(row("MenuBar.view.cableColors.autoRotate", "Settings.cableAutoRotate.desc",
+		makeToggle(adapter, &SettingsAdapter::getCableAutoRotate, &SettingsAdapter::setCableAutoRotate), 42.f, 22.f, 34.f));
 
-	CableColorsEditor* colors = new CableColorsEditor;
+	CableColorsEditor* colors = new CableColorsEditor(adapter);
 	page->addExtraWidget(colors, [colors]() { return colors->preferredHeight(); });
 }
 
-static void buildInterfacePage(SettingsPage* page) {
+static void buildInterfacePage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("Settings.interface");
 	page->subtitle = string::translate("Settings.interface.desc");
 
@@ -1664,28 +1684,29 @@ static void buildInterfacePage(SettingsPage* page) {
 		languageLabels.push_back(string::translate("language", code));
 	language->options = languageLabels;
 	language->fitWidth();
-	language->getSelected = [=]() -> int {
+	language->getSelected = [adapter, languageCodes]() -> int {
+		std::string current = adapter->getLanguage();
 		for (size_t i = 0; i < languageCodes.size(); i++) {
-			if (settings::language == languageCodes[i])
+			if (current == languageCodes[i])
 				return (int) i;
 		}
 		return -1;
 	};
-	language->onSelect = [=](int i) {
+	language->onSelect = [adapter, languageCodes](int i) {
 		if (i < 0 || i >= (int) languageCodes.size())
 			return;
 		std::string lang = languageCodes[i];
-		if (settings::language == lang)
+		if (adapter->getLanguage() == lang)
 			return;
-		std::string oldLang = settings::language;
-		settings::language = lang;
+		std::string oldLang = adapter->getLanguage();
+		adapter->setLanguage(lang);
 		std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language"));
 		if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
 			APP->window->close();
-			settings::restart = true;
+			adapter->requestRestart();
 		}
 		else {
-			settings::language = oldLang;
+			adapter->setLanguage(oldLang);
 		}
 	};
 	page->addRow(row("MenuBar.help.language", "Settings.language.desc", language, language->box.size.x, 26.f, 42.f));
@@ -1708,23 +1729,24 @@ static void buildInterfacePage(SettingsPage* page) {
 		addFrameRate(rate);
 	for (int i = 1; i <= 6; i++)
 		addFrameRate(monitorRate / i);
-	addFrameRate(settings::frameRateLimit);
+	addFrameRate(adapter->getFrameRateLimit());
 	std::sort(frameRates.begin(), frameRates.end());
 	std::vector<std::string> frameRateLabels;
 	for (float rate : frameRates)
 		frameRateLabels.push_back(string::f("%.1f Hz", rate));
 	frameRate->options = frameRateLabels;
 	frameRate->fitWidth();
-	frameRate->getSelected = [=]() -> int {
+	frameRate->getSelected = [adapter, frameRates]() -> int {
+		float current = adapter->getFrameRateLimit();
 		for (size_t i = 0; i < frameRates.size(); i++) {
-			if (std::fabs(settings::frameRateLimit - frameRates[i]) < 0.5f)
+			if (std::fabs(current - frameRates[i]) < 0.5f)
 				return (int) i;
 		}
 		return -1;
 	};
-	frameRate->onSelect = [=](int i) {
+	frameRate->onSelect = [adapter, frameRates](int i) {
 		if (i >= 0 && i < (int) frameRates.size())
-			settings::frameRateLimit = frameRates[i];
+			adapter->setFrameRateLimit(frameRates[i]);
 	};
 	page->addRow(row("MenuBar.view.frameRate", "Settings.frameRate.desc", frameRate, frameRate->box.size.x, 26.f, 42.f));
 
@@ -1736,16 +1758,17 @@ static void buildInterfacePage(SettingsPage* page) {
 		pixelRatioLabels.push_back(ratio == 0.f ? string::translate("MenuBar.view.pixelRatio.auto") : string::f("%.0f%%", ratio * 100.f));
 	pixelRatio->options = pixelRatioLabels;
 	pixelRatio->fitWidth();
-	pixelRatio->getSelected = [=]() -> int {
+	pixelRatio->getSelected = [adapter, pixelRatios]() -> int {
+		float current = adapter->getPixelRatio();
 		for (size_t i = 0; i < pixelRatios.size(); i++) {
-			if (std::fabs(settings::pixelRatio - pixelRatios[i]) < 0.01f)
+			if (std::fabs(current - pixelRatios[i]) < 0.01f)
 				return (int) i;
 		}
 		return -1;
 	};
-	pixelRatio->onSelect = [=](int i) {
+	pixelRatio->onSelect = [adapter, pixelRatios](int i) {
 		if (i >= 0 && i < (int) pixelRatios.size())
-			settings::pixelRatio = pixelRatios[i];
+			adapter->setPixelRatio(pixelRatios[i]);
 	};
 	page->addRow(row("MenuBar.view.pixelRatio", "Settings.pixelRatio.desc", pixelRatio, pixelRatio->box.size.x, 26.f, 42.f));
 
@@ -1757,26 +1780,28 @@ static void buildInterfacePage(SettingsPage* page) {
 		string::translate("MenuBar.view.knob.absRotary"),
 		string::translate("MenuBar.view.knob.relRotary"),
 	};
-	knob->getSelected = [=]() -> int {
+	knob->getSelected = [adapter, knobModes]() -> int {
+		int current = (int) adapter->getKnobMode();
 		for (size_t i = 0; i < knobModes.size(); i++) {
-			if ((int) settings::knobMode == knobModes[i])
+			if (current == knobModes[i])
 				return (int) i;
 		}
 		return -1;
 	};
-	knob->onSelect = [=](int i) {
+	knob->onSelect = [adapter, knobModes](int i) {
 		if (i >= 0 && i < (int) knobModes.size())
-			settings::knobMode = (settings::KnobMode) knobModes[i];
+			adapter->setKnobMode((settings::KnobMode) knobModes[i]);
 	};
 	knob->fitWidth();
 	page->addRow(row("MenuBar.view.knob", "Settings.knobMode.desc", knob, knob->box.size.x, 26.f, 42.f));
 
-	page->addRow(row("MenuBar.view.knobScroll", "Settings.knobScroll.desc", makeToggle(&settings::knobScroll), 42.f, 22.f, 42.f));
+	page->addRow(row("MenuBar.view.knobScroll", "Settings.knobScroll.desc",
+		makeToggle(adapter, &SettingsAdapter::getKnobScroll, &SettingsAdapter::setKnobScroll), 42.f, 22.f, 42.f));
 
 	// Wheel sensitivity
 	SettingsSlider* sensitivity = new SettingsSlider;
-	sensitivity->getter = []() { return settings::knobScrollSensitivity; };
-	sensitivity->setter = [](float v) { settings::knobScrollSensitivity = math::clamp(v, 1e-4f, 1e-2f); };
+	sensitivity->getter = [adapter]() { return adapter->getKnobScrollSensitivity(); };
+	sensitivity->setter = [adapter](float v) { adapter->setKnobScrollSensitivity(math::clamp(v, 1e-4f, 1e-2f)); };
 	sensitivity->minValue = 1e-4f;
 	sensitivity->maxValue = 1e-2f;
 	sensitivity->defaultValue = 1e-3f;
@@ -1784,27 +1809,41 @@ static void buildInterfacePage(SettingsPage* page) {
 	sensitivity->formatter = [](float v) { return string::f("%.2f×", v / 1e-3f); };
 	page->addRow(row("MenuBar.view.wheelSensitivity", "Settings.wheelSensitivity.desc", sensitivity, 240.f, 34.f, 52.f));
 
-	page->addRow(row("MenuBar.view.lockCursor", "Settings.cursorLock.desc", makeToggle(&settings::allowCursorLock), 42.f, 22.f, 42.f));
+	page->addRow(row("MenuBar.view.lockCursor", "Settings.cursorLock.desc",
+		makeToggle(adapter, &SettingsAdapter::getAllowCursorLock, &SettingsAdapter::setAllowCursorLock), 42.f, 22.f, 42.f));
 }
 
-static void buildNavigationPage(SettingsPage* page) {
+static void buildNavigationPage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("MenuBar.view.navigation");
 	page->subtitle = string::translate("Settings.navigation.desc");
 
-	auto markCustom = [](bool) {
-		nav::markCustom(settings::navigation);
+	auto navToggle = [adapter](bool nav::Settings::*field) -> ToggleSwitch* {
+		ToggleSwitch* t = new ToggleSwitch;
+		t->getter = [adapter, field]() {
+			nav::Settings s = adapter->getNavigation();
+			return s.*field;
+		};
+		t->setter = [adapter, field](bool v) {
+			nav::Settings s = adapter->getNavigation();
+			s.*field = v;
+			nav::markCustom(s);
+			adapter->setNavigation(s);
+		};
+		return t;
 	};
 
 	// Profile
 	SegmentedControl* profile = new SegmentedControl;
 	profile->options = {
 		string::translate("Settings.navigation.profile.rack"),
-		string::translate("Settings.navigation.profile.figma"),
+		string::translate("Settings.navigation.profile.modern"),
 		string::translate("Settings.navigation.profile.custom"),
 	};
-	profile->getSelected = []() -> int { return (int) settings::navigation.preset; };
-	profile->onSelect = [](int i) {
-		nav::applyPreset(settings::navigation, i);
+	profile->getSelected = [adapter]() -> int { return (int) adapter->getNavigation().preset; };
+	profile->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		nav::applyPreset(s, i);
+		adapter->setNavigation(s);
 	};
 	profile->fitWidth();
 	page->addRow(row("Settings.navigation.profile", "Settings.navigation.profile.desc", profile, profile->box.size.x, 26.f, 48.f));
@@ -1815,17 +1854,19 @@ static void buildNavigationPage(SettingsPage* page) {
 		string::f(string::translate("MenuBar.view.mouseWheelZoom.scroll"), RACK_MOD_CTRL_NAME),
 		string::f(string::translate("MenuBar.view.mouseWheelZoom.zoom"), RACK_MOD_CTRL_NAME),
 	};
-	wheel->getSelected = []() -> int {
-		return settings::navigation.wheelMode == nav::WHEEL_ZOOM ? 1 : 0;
+	wheel->getSelected = [adapter]() -> int {
+		return adapter->getNavigation().wheelMode == nav::WHEEL_ZOOM ? 1 : 0;
 	};
-	wheel->onSelect = [markCustom](int i) {
-		settings::navigation.wheelMode = (i == 1) ? nav::WHEEL_ZOOM : nav::WHEEL_PAN;
-		markCustom(false);
+	wheel->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.wheelMode = (i == 1) ? nav::WHEEL_ZOOM : nav::WHEEL_PAN;
+		nav::markCustom(s);
+		adapter->setNavigation(s);
 	};
 	wheel->fitWidth();
 	page->addRow(row("MenuBar.view.mouseWheelZoom", "Settings.mouseWheelZoom.desc", wheel, wheel->box.size.x, 26.f, 42.f));
 
-	page->addRow(row("MenuBar.view.invertZoom", "Settings.navigation.invertZoom.desc", makeToggle(&settings::navigation.invertZoom, markCustom), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.invertZoom", "Settings.navigation.invertZoom.desc", navToggle(&nav::Settings::invertZoom), 42.f, 22.f, 34.f));
 
 	// Zoom pivot
 	SegmentedControl* pivot = new SegmentedControl;
@@ -1833,26 +1874,28 @@ static void buildNavigationPage(SettingsPage* page) {
 		string::translate("Settings.navigation.zoomPivot.pointer"),
 		string::translate("Settings.navigation.zoomPivot.center"),
 	};
-	pivot->getSelected = []() -> int {
-		return settings::navigation.zoomPivot == nav::PIVOT_CENTER ? 1 : 0;
+	pivot->getSelected = [adapter]() -> int {
+		return adapter->getNavigation().zoomPivot == nav::PIVOT_CENTER ? 1 : 0;
 	};
-	pivot->onSelect = [markCustom](int i) {
-		settings::navigation.zoomPivot = (i == 1) ? nav::PIVOT_CENTER : nav::PIVOT_POINTER;
-		markCustom(false);
+	pivot->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.zoomPivot = (i == 1) ? nav::PIVOT_CENTER : nav::PIVOT_POINTER;
+		nav::markCustom(s);
+		adapter->setNavigation(s);
 	};
 	pivot->fitWidth();
 	page->addRow(row("Settings.navigation.zoomPivot", "Settings.navigation.zoomPivot.desc", pivot, pivot->box.size.x, 26.f, 42.f));
 
 	// Pan gestures
-	page->addRow(row("Settings.navigation.panMiddle", "Settings.navigation.panMiddle.desc", makeToggle(&settings::navigation.panMiddleDrag, markCustom), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.panRight", "Settings.navigation.panRight.desc", makeToggle(&settings::navigation.panRightDrag, markCustom), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.panSpace", "Settings.navigation.panSpace.desc", makeToggle(&settings::navigation.panSpaceDrag, markCustom), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.handTool", "Settings.navigation.handTool.desc", makeToggle(&settings::navigation.handTool, markCustom), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.arrowPan", "Settings.navigation.arrowPan.desc", makeToggle(&settings::navigation.arrowPan, markCustom), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.panMiddle", "Settings.navigation.panMiddle.desc", navToggle(&nav::Settings::panMiddleDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.panRight", "Settings.navigation.panRight.desc", navToggle(&nav::Settings::panRightDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.panSpace", "Settings.navigation.panSpace.desc", navToggle(&nav::Settings::panSpaceDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.handTool", "Settings.navigation.handTool.desc", navToggle(&nav::Settings::handTool), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.arrowPan", "Settings.navigation.arrowPan.desc", navToggle(&nav::Settings::arrowPan), 42.f, 22.f, 34.f));
 
 	// Keyboard shortcuts
-	page->addRow(row("Settings.navigation.shortcutsRack", "Settings.navigation.shortcutsRack.desc", makeToggle(&settings::navigation.shortcutsRack, markCustom), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.shortcutsFigma", "Settings.navigation.shortcutsFigma.desc", makeToggle(&settings::navigation.shortcutsFigma, markCustom), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.shortcutsRack", "Settings.navigation.shortcutsRack.desc", navToggle(&nav::Settings::shortcutsRack), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.shortcutsModern", "Settings.navigation.shortcutsModern.desc", navToggle(&nav::Settings::shortcutsModern), 42.f, 22.f, 34.f));
 
 	// Zoom range
 	SegmentedControl* range = new SegmentedControl;
@@ -1860,16 +1903,18 @@ static void buildNavigationPage(SettingsPage* page) {
 		string::translate("Settings.navigation.zoomRange.standard"),
 		string::translate("Settings.navigation.zoomRange.wide"),
 	};
-	range->getSelected = []() -> int { return settings::navigation.zoomRangeWide ? 1 : 0; };
-	range->onSelect = [markCustom](int i) {
-		settings::navigation.zoomRangeWide = (i == 1);
-		markCustom(false);
+	range->getSelected = [adapter]() -> int { return adapter->getNavigation().zoomRangeWide ? 1 : 0; };
+	range->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.zoomRangeWide = (i == 1);
+		nav::markCustom(s);
+		adapter->setNavigation(s);
 	};
 	range->fitWidth();
 	page->addRow(row("Settings.navigation.zoomRange", "Settings.navigation.zoomRange.desc", range, range->box.size.x, 26.f, 42.f));
 }
 
-static void buildEnginePage(SettingsPage* page) {
+static void buildEnginePage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("Settings.engine");
 	page->subtitle = string::translate("Settings.engine.desc");
 
@@ -1894,16 +1939,17 @@ static void buildEnginePage(SettingsPage* page) {
 	}
 	sampleRate->options = sampleRateLabels;
 	sampleRate->fitWidth();
-	sampleRate->getSelected = [=]() -> int {
+	sampleRate->getSelected = [adapter, sampleRates]() -> int {
+		float current = adapter->getSampleRate();
 		for (size_t i = 0; i < sampleRates.size(); i++) {
-			if (std::fabs(settings::sampleRate - sampleRates[i]) < 0.5f)
+			if (std::fabs(current - sampleRates[i]) < 0.5f)
 				return (int) i;
 		}
 		return -1;
 	};
-	sampleRate->onSelect = [=](int i) {
+	sampleRate->onSelect = [adapter, sampleRates](int i) {
 		if (i >= 0 && i < (int) sampleRates.size())
-			settings::sampleRate = sampleRates[i];
+			adapter->setSampleRate(sampleRates[i]);
 	};
 	page->addRow(row("MenuBar.engine.sampleRate", "Settings.sampleRate.desc", sampleRate, sampleRate->box.size.x, 26.f, 42.f));
 
@@ -1911,8 +1957,8 @@ static void buildEnginePage(SettingsPage* page) {
 	int logicalCores = std::max(2, system::getLogicalCoreCount());
 	int recommendedThreads = std::max(1, logicalCores / 2);
 	SettingsSlider* threads = new SettingsSlider;
-	threads->getter = []() { return (float) settings::threadCount; };
-	threads->setter = [](float v) { settings::threadCount = (int) std::round(v); };
+	threads->getter = [adapter]() { return (float) adapter->getThreadCount(); };
+	threads->setter = [adapter](float v) { adapter->setThreadCount((int) std::round(v)); };
 	threads->minValue = 1.f;
 	threads->maxValue = (float) logicalCores;
 	threads->defaultValue = (float) recommendedThreads;
@@ -1925,16 +1971,20 @@ static void buildEnginePage(SettingsPage* page) {
 	};
 	page->addRow(row("MenuBar.engine.threads", "Settings.threads.desc", threads, 240.f, 34.f, 52.f));
 
-	page->addRow(row("MenuBar.engine.cpuMeter", "Settings.cpuMeter.desc", makeToggle(&settings::cpuMeter), 42.f, 22.f, 42.f));
+	page->addRow(row("MenuBar.engine.cpuMeter", "Settings.cpuMeter.desc",
+		makeToggle(adapter, &SettingsAdapter::getCpuMeter, &SettingsAdapter::setCpuMeter), 42.f, 22.f, 42.f));
 }
 
-static void buildModulesPage(SettingsPage* page) {
+static void buildModulesPage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("MenuBar.view.modules");
 	page->subtitle = string::translate("Settings.modules.desc");
 
-	page->addRow(row("MenuBar.view.lockModules", "Settings.lockModules.desc", makeToggle(&settings::lockModules), 42.f, 22.f, 34.f));
-	page->addRow(row("MenuBar.view.squeezeModules", "Settings.squeezeModules.desc", makeToggle(&settings::squeezeModules), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.mcpServer", "Settings.mcpServer.desc", makeToggle(&settings::mcpEnabled), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.lockModules", "Settings.lockModules.desc",
+		makeToggle(adapter, &SettingsAdapter::getLockModules, &SettingsAdapter::setLockModules), 42.f, 22.f, 34.f));
+	page->addRow(row("MenuBar.view.squeezeModules", "Settings.squeezeModules.desc",
+		makeToggle(adapter, &SettingsAdapter::getSqueezeModules, &SettingsAdapter::setSqueezeModules), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.mcpServer", "Settings.mcpServer.desc",
+		makeToggle(adapter, &SettingsAdapter::getMcpEnabled, &SettingsAdapter::setMcpEnabled), 42.f, 22.f, 34.f));
 }
 
 
@@ -2004,6 +2054,7 @@ struct LibraryUpdateLayout {
 };
 
 struct LibraryContentView : widget::OpaqueWidget {
+	SettingsAdapter* adapter = NULL;
 	bool addFormOpen = false;
 	std::string editingProviderId;
 	std::string addFormError;
@@ -2058,7 +2109,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 	SettingsTextField* editUrlField = NULL;
 	SettingsTextField* editTokenField = NULL;
 
-	LibraryContentView() {
+	explicit LibraryContentView(SettingsAdapter* adapter_) : adapter(adapter_) {
 		loginEmailField = new SettingsTextField;
 		loginEmailField->placeholder = string::translate("MenuBar.library.email");
 		loginPasswordField = new SettingsTextField;
@@ -2137,7 +2188,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 		editUrlField->hide();
 		editTokenField->hide();
 
-		wasLoggedIn = library::isLoggedIn();
+		wasLoggedIn = adapter->isLoggedIn();
 	}
 
 	void showField(SettingsTextField* field, bool show) {
@@ -2202,7 +2253,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 	}
 
 	void startEditProvider(const settings::LibraryProvider& provider) {
-		if (provider.builtin || library::isLegacyProvider(provider.id))
+		if (provider.builtin || adapter->isLegacyProvider(provider.id))
 			return;
 		closeAddForm();
 		editingProviderId = provider.id;
@@ -2244,13 +2295,9 @@ struct LibraryContentView : widget::OpaqueWidget {
 	}
 
 	void triggerProviderCheck(const std::string& providerId) {
-		if (settings::devMode || providerId.empty())
+		if (adapter->isDevMode() || providerId.empty())
 			return;
-		std::thread t([providerId]() {
-			system::setThreadName("Library");
-			library::checkUpdates(providerId);
-		});
-		t.detach();
+		adapter->checkUpdatesAsync(providerId);
 	}
 
 	void submitAddProvider() {
@@ -2265,13 +2312,13 @@ struct LibraryContentView : widget::OpaqueWidget {
 			return;
 		}
 		addFormError = "";
-		std::string id = library::addProvider(addNameField->text, addUrlField->text, addTokenField->text);
+		std::string id = adapter->addProvider(addNameField->text, addUrlField->text, addTokenField->text);
 		if (id.empty()) {
 			addFormError = string::translate("Settings.library.errorUrl");
 			pendingFocus = addUrlField;
 			return;
 		}
-		settings::save();
+		adapter->save();
 		closeAddForm();
 		triggerProviderCheck(id);
 	}
@@ -2291,18 +2338,18 @@ struct LibraryContentView : widget::OpaqueWidget {
 		}
 		editFormError = "";
 		std::string id = editingProviderId;
-		if (!library::updateProvider(id, editNameField->text, editUrlField->text, editTokenField->text)) {
+		if (!adapter->updateProvider(id, editNameField->text, editUrlField->text, editTokenField->text)) {
 			editFormError = string::translate("Settings.library.errorUrl");
 			pendingFocus = editUrlField;
 			return;
 		}
-		settings::save();
+		adapter->save();
 		cancelEditProvider();
 		triggerProviderCheck(id);
 	}
 
 	void submitLogin() {
-		if (library::isLoggingIn())
+		if (adapter->isLoggingIn())
 			return;
 		std::string email = string::trim(loginEmailField->text);
 		std::string password = loginPasswordField->text;
@@ -2312,76 +2359,58 @@ struct LibraryContentView : widget::OpaqueWidget {
 			return;
 		}
 		loginFormError = "";
-		std::thread t([email, password]() {
-			system::setThreadName("Library");
-			library::logIn(email, password);
-			if (library::isLoggedIn())
-				library::checkUpdates(library::legacyProviderId());
-		});
-		t.detach();
+		adapter->logInAsync(email, password);
 	}
 
 	void logoutVcv() {
-		library::logOut();
-		settings::save();
+		adapter->logOut();
+		adapter->save();
 		loginFormError = "";
 		clearField(loginPasswordField);
 	}
 
 	void toggleProvider(const settings::LibraryProvider& provider, bool enabled) {
-		library::setProviderEnabled(provider.id, enabled);
-		settings::save();
-		if (enabled && !settings::devMode && (!provider.builtin || library::isLoggedIn()))
+		adapter->setProviderEnabled(provider.id, enabled);
+		adapter->save();
+		if (enabled && !adapter->isDevMode() && (!provider.builtin || adapter->isLoggedIn()))
 			triggerProviderCheck(provider.id);
 	}
 
 	void removeProvider(const settings::LibraryProvider& provider) {
-		if (provider.builtin || library::isLegacyProvider(provider.id))
+		if (provider.builtin || adapter->isLegacyProvider(provider.id))
 			return;
 		std::string message = string::f(string::translate("Settings.library.removeConfirm"), provider.name.c_str());
 		if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, message.c_str()))
 			return;
-		library::removeProvider(provider.id);
-		settings::save();
+		adapter->removeProvider(provider.id);
+		adapter->save();
 		if (editingProviderId == provider.id)
 			cancelEditProvider();
 	}
 
 	void checkNow() {
-		if (settings::devMode)
+		if (adapter->isDevMode())
 			return;
-		std::thread t([]() {
-			system::setThreadName("Library");
-			library::checkUpdates();
-		});
-		t.detach();
+		adapter->checkUpdatesAsync("");
 	}
 
 	void updateAll() {
-		if (settings::devMode)
+		if (adapter->isDevMode())
 			return;
-		std::thread t([]() {
-			system::setThreadName("Library");
-			library::syncUpdates();
-		});
-		t.detach();
+		adapter->syncUpdatesAsync();
 	}
 
 	void updateOne(const std::string& providerId, const std::string& slug) {
-		if (settings::devMode || library::isSyncing())
+		if (adapter->isDevMode() || adapter->isSyncing())
 			return;
-		std::thread t([providerId, slug]() {
-			system::setThreadName("Library");
-			library::syncUpdate(providerId, slug);
-		});
-		t.detach();
+		adapter->syncUpdateAsync(providerId, slug);
 	}
 
 	void restartNow() {
-		if (settings::isPlugin)
+		if (adapter->isPlugin())
 			return;
 		APP->window->close();
-		settings::restart = true;
+		adapter->requestRestart();
 	}
 
 	void openUrl(const std::string& url) {
@@ -2557,15 +2586,15 @@ struct LibraryContentView : widget::OpaqueWidget {
 			y += cardH + gap;
 		}
 
-		bool loggedIn = library::isLoggedIn();
-		std::string loginMessage = !loginFormError.empty() ? loginFormError : library::getLoginStatus();
-		bool loggingIn = library::isLoggingIn();
+		bool loggedIn = adapter->isLoggedIn();
+		std::string loginMessage = !loginFormError.empty() ? loginFormError : adapter->getLoginStatus();
+		bool loggingIn = adapter->isLoggingIn();
 		int loginMessageTone = loggingIn ? TONE_MUTED : TONE_DANGER;
 		if (loginMessage.empty() && loggingIn)
 			loginMessage = string::translate("library.loggingIn");
 
 		for (const settings::LibraryProvider& provider : providers) {
-			bool builtin = provider.builtin || library::isLegacyProvider(provider.id);
+			bool builtin = provider.builtin || adapter->isLegacyProvider(provider.id);
 			bool editing = !builtin && editingProviderId == provider.id;
 			auto stIt = statuses.find(provider.id);
 			library::ProviderStatus status = (stIt != statuses.end()) ? stIt->second : library::ProviderStatus();
@@ -2591,7 +2620,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 				pl.statusMaxWidth = pl.bodyW;
 				y = pl.bodyTop + 20.f + pad;
 			}
-			else if (builtin && settings::devMode) {
+			else if (builtin && adapter->isDevMode()) {
 				pl.bodyKind = PROVIDER_BODY_DEV_MODE;
 				pl.statusText = string::translate("MenuBar.library.devMode");
 				pl.statusTone = TONE_MUTED;
@@ -2793,13 +2822,13 @@ struct LibraryContentView : widget::OpaqueWidget {
 					anyEligible = true;
 			}
 		}
-		bool syncing = library::isSyncing();
+		bool syncing = adapter->isSyncing();
 		bool hasPendingUpdates = false;
 		for (const library::UpdateInfo& update : updates) {
 			if (!update.downloaded && update.minRackVersion.empty())
 				hasPendingUpdates = true;
 		}
-		bool devMode = settings::devMode;
+		bool devMode = adapter->isDevMode();
 
 		y += 8.f;
 		updatesHeaderY = y;
@@ -2839,12 +2868,12 @@ struct LibraryContentView : widget::OpaqueWidget {
 		// Restart banner
 		restartButtonVisible = false;
 		restartTextY = 0.f;
-		if (library::hasDownloadedUpdates()) {
-			bool stacked = !settings::isPlugin && W < 460.f;
+		if (adapter->hasDownloadedUpdates()) {
+			bool stacked = !adapter->isPlugin() && W < 460.f;
 			float bannerH = stacked ? 82.f : 46.f;
 			restartBanner = math::Rect(0.f, y, W, bannerH);
 			restartTextY = y + (stacked ? 18.f : bannerH * 0.5f);
-			if (!settings::isPlugin) {
+			if (!adapter->isPlugin()) {
 				restartButtonVisible = true;
 				float restartW = settingsButtonWidth(vg, string::translate("Settings.library.restartNow"));
 				float buttonY = stacked ? y + 44.f : y + 9.f;
@@ -2930,8 +2959,8 @@ struct LibraryContentView : widget::OpaqueWidget {
 
 	void step() override {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
-		providers = library::getProviders();
-		updates = library::getUpdates();
+		providers = adapter->getProviders();
+		updates = adapter->getUpdates();
 		std::sort(updates.begin(), updates.end(), [](const library::UpdateInfo& a, const library::UpdateInfo& b) {
 			if (a.name != b.name)
 				return a.name < b.name;
@@ -2939,11 +2968,11 @@ struct LibraryContentView : widget::OpaqueWidget {
 		});
 		statuses.clear();
 		for (const settings::LibraryProvider& provider : providers)
-			statuses[provider.id] = library::getProviderStatus(provider.id);
+			statuses[provider.id] = adapter->getProviderStatus(provider.id);
 		if (!editingProviderId.empty()) {
 			bool found = false;
 			for (const settings::LibraryProvider& provider : providers) {
-				if (provider.id == editingProviderId && !provider.builtin && !library::isLegacyProvider(provider.id)) {
+				if (provider.id == editingProviderId && !provider.builtin && !adapter->isLegacyProvider(provider.id)) {
 					found = true;
 					break;
 				}
@@ -2951,7 +2980,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 			if (!found)
 				cancelEditProvider();
 		}
-		bool loggedIn = library::isLoggedIn();
+		bool loggedIn = adapter->isLoggedIn();
 		if (loggedIn && !wasLoggedIn) {
 			loginFormError = "";
 			clearField(loginPasswordField);
@@ -2962,8 +2991,8 @@ struct LibraryContentView : widget::OpaqueWidget {
 		std::string emailNow = loginEmailField->text;
 		std::string passwordNow = loginPasswordField->text;
 		if (emailNow != observedLoginEmail || passwordNow != observedLoginPassword) {
-			if (!library::isLoggingIn() && !library::getLoginStatus().empty())
-				library::clearLoginStatus();
+			if (!adapter->isLoggingIn() && !adapter->getLoginStatus().empty())
+				adapter->clearLoginStatus();
 			observedLoginEmail = emailNow;
 			observedLoginPassword = passwordNow;
 		}
@@ -3001,7 +3030,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 	std::string emptyUpdatesText(bool* upToDateOut) const {
 		if (upToDateOut)
 			*upToDateOut = false;
-		if (settings::devMode)
+		if (adapter->isDevMode())
 			return string::translate("MenuBar.library.devMode");
 		bool anyChecking = false;
 		bool anyEnabled = false;
@@ -3031,7 +3060,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 			return string::translate("Settings.library.statusChecking");
 		if (!anyEnabled)
 			return string::translate("Settings.library.noProvidersEnabled");
-		if (legacyEnabled && !library::isLoggedIn() && !anyCustomEnabled)
+		if (legacyEnabled && !adapter->isLoggedIn() && !anyCustomEnabled)
 			return string::translate("Settings.library.signInHint");
 		if (anySuccess && !anyError) {
 			if (upToDateOut)
@@ -3068,13 +3097,13 @@ struct LibraryContentView : widget::OpaqueWidget {
 		}
 
 		// Provider cards
-		bool loggingIn = library::isLoggingIn();
+		bool loggingIn = adapter->isLoggingIn();
 		for (const settings::LibraryProvider& provider : providers) {
 			auto layoutIt = providerLayouts.find(provider.id);
 			if (layoutIt == providerLayouts.end())
 				continue;
 			const LibraryProviderLayout& pl = layoutIt->second;
-			bool builtin = provider.builtin || library::isLegacyProvider(provider.id);
+			bool builtin = provider.builtin || adapter->isLegacyProvider(provider.id);
 			bool disabled = !provider.enabled;
 			NVGcolor cardBorder = pl.bodyKind == PROVIDER_BODY_EDIT ? color::alpha(p.accent, 0.55f) : p.separator;
 			drawSettingsCard(vg, pl.card, p.card, cardBorder);
@@ -3150,7 +3179,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 		// Restart banner
 		if (restartBanner.size.x > 0.f) {
 			drawSettingsCard(vg, restartBanner, color::alpha(p.accent, 0.10f), color::alpha(p.accent, 0.35f));
-			std::string restartText = string::translate(settings::isPlugin ? "Settings.library.restartBannerDaw" : "Settings.library.restartBanner");
+			std::string restartText = string::translate(adapter->isPlugin() ? "Settings.library.restartBannerDaw" : "Settings.library.restartBanner");
 			float textMaxW = restartBanner.size.x - 28.f;
 			if (restartButtonVisible && restartButton.pos.y < restartTextY + 12.f)
 				textMaxW = std::max(80.f, restartButton.pos.x - 12.f - 14.f);
@@ -3160,11 +3189,11 @@ struct LibraryContentView : widget::OpaqueWidget {
 		}
 
 		// Syncing progress
-		bool syncing = library::isSyncing();
+		bool syncing = adapter->isSyncing();
 		if (syncing && updatesProgressRect.size.x > 0.f) {
-			float progress = math::clamp(library::getUpdateProgress(), 0.f, 1.f);
-			std::string slug = library::getUpdateSlug();
-			std::string providerId = library::getUpdateProviderId();
+			float progress = math::clamp(adapter->getUpdateProgress(), 0.f, 1.f);
+			std::string slug = adapter->getUpdateSlug();
+			std::string providerId = adapter->getUpdateProviderId();
 			std::string pluginName = slug;
 			for (const library::UpdateInfo& update : updates) {
 				if (update.providerId == providerId && update.slug == slug) {
@@ -3225,7 +3254,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 				drawTruncatedText(vg, ul.detailText, 14.f, rowY + 37.f, 11.f, FONT_REGULAR, p.muted, ul.textMaxWidth);
 				if (ul.updateButton.size.x > 0.f) {
 					drawSettingsButton(vg, ul.updateButton, string::translate("Settings.library.update"), "", BUTTON_SECONDARY,
-						hovered(ul.updateButton), false, syncing || settings::devMode);
+						hovered(ul.updateButton), false, syncing || adapter->isDevMode());
 				}
 				if (ul.changelogButton.size.x > 0.f)
 					drawSettingsButton(vg, ul.changelogButton, string::translate("MenuBar.library.changelog"), "", BUTTON_GHOST, hovered(ul.changelogButton), false, false);
@@ -3279,7 +3308,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 				return;
 			}
 			if (hit(pl.loginButton)) {
-				if (!library::isLoggingIn())
+				if (!adapter->isLoggingIn())
 					submitLogin();
 				return;
 			}
@@ -3331,7 +3360,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 		for (const auto& pair : updateLayouts) {
 			const LibraryUpdateLayout& ul = pair.second;
 			if (hit(ul.updateButton)) {
-				if (!library::isSyncing() && !settings::devMode)
+				if (!adapter->isSyncing() && !adapter->isDevMode())
 					updateOne(ul.providerId, ul.slug);
 				return;
 			}
@@ -3345,15 +3374,16 @@ struct LibraryContentView : widget::OpaqueWidget {
 
 
 struct LibraryPage : SettingsPage {
+	SettingsAdapter* adapter = NULL;
 	ui::ScrollWidget* scroll = NULL;
 	LibraryContentView* content = NULL;
 	bool wasVisible = false;
 
-	LibraryPage() {
+	explicit LibraryPage(SettingsAdapter* adapter_) : adapter(adapter_) {
 		title = string::translate("Settings.library");
 		subtitle = string::translate("Settings.library.desc");
 		scroll = new ui::ScrollWidget;
-		content = new LibraryContentView;
+		content = new LibraryContentView(adapter);
 		scroll->container->addChild(content);
 		content->scroll = scroll;
 		addChild(scroll);
@@ -3368,13 +3398,9 @@ struct LibraryPage : SettingsPage {
 	}
 
 	void step() override {
-		if (visible && !wasVisible && !settings::devMode) {
+		if (visible && !wasVisible && !adapter->isDevMode()) {
 			// Refresh library status when the page becomes visible.
-			std::thread t([]() {
-				system::setThreadName("Library");
-				library::checkUpdates();
-			});
-			t.detach();
+			adapter->checkUpdatesAsync("");
 		}
 		wasVisible = visible;
 		float contentW = std::max(160.f, box.size.x - 56.f - 18.f);
@@ -3431,37 +3457,38 @@ void closeSettingsWindow() {
 }
 
 
-void openSettingsWindow(int page) {
+void openSettingsWindow(int page, SettingsAdapter* adapter) {
 	if (!APP || !APP->scene)
 		return;
 
 	// Close any existing settings overlay first.
 	closeSettingsWindow();
 
-	SettingsOverlay* overlay = new SettingsOverlay(page);
+	SettingsOverlay* overlay = new SettingsOverlay(page, adapter);
 	SettingsPanel* panel = overlay->panel;
+	SettingsAdapter* data = overlay->adapter;
 
 	SettingsPage* appearance = new SettingsPage;
-	buildAppearancePage(appearance);
+	buildAppearancePage(appearance, data);
 	panel->addPage(0, appearance);
 
 	SettingsPage* interfacePage = new SettingsPage;
-	buildInterfacePage(interfacePage);
+	buildInterfacePage(interfacePage, data);
 	panel->addPage(1, interfacePage);
 
 	SettingsPage* navigationPage = new SettingsPage;
-	buildNavigationPage(navigationPage);
+	buildNavigationPage(navigationPage, data);
 	panel->addPage(2, navigationPage);
 
 	SettingsPage* enginePage = new SettingsPage;
-	buildEnginePage(enginePage);
+	buildEnginePage(enginePage, data);
 	panel->addPage(3, enginePage);
 
 	SettingsPage* modulesPage = new SettingsPage;
-	buildModulesPage(modulesPage);
+	buildModulesPage(modulesPage, data);
 	panel->addPage(4, modulesPage);
 
-	LibraryPage* libraryPage = new LibraryPage;
+	LibraryPage* libraryPage = new LibraryPage(data);
 	panel->addPage(5, libraryPage);
 
 	panel->setPage(page);

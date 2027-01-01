@@ -20,7 +20,13 @@ Tools are managed outside the Scripting panel:
   Test, Sync patch copy, and interface entries for current panels/presentation.
 - **Command Palette** (**View → Command Palette…**, `Ctrl/Cmd+Shift+P`):
   fuzzy-search Tools and commands; `Enter` runs, `Ctrl/Cmd+Enter` uses in
-  patch, `Alt/Shift+Enter` opens the editor, results show inline.
+  patch, `Alt/Shift+Enter` opens the editor, results show inline. Every menu
+  bar command (File, Edit including selection actions, View, Tools, Engine,
+  Help including dynamic submenus such as recent files, favorites, cable
+  colors, languages and sample rates) is collected from the same
+  `MenuSink`/`Command` definitions as the menus, so there is no duplicate
+  command list. Checkable entries show their state (`✓`), unavailable entries
+  are shown as Unavailable and cannot run.
 - **Scripting** remains Console + Editor (tabs `console`/`editor`); the old
   Library/API tabs and the `res/scripts` user folder were replaced.
 

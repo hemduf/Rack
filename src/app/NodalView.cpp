@@ -4440,7 +4440,7 @@ struct NodalView : widget::OpaqueWidget {
 		}
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			if (settings::navigation.shortcutsFigma && APP->scene && APP->scene->isZoomToolHeld()) {
+			if (settings::navigation.shortcutsModern && APP->scene && APP->scene->isZoomToolHeld()) {
 				int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
 				zoomAt(nav::steppedZoom(zoom, dir), e.pos);
 				pressedPort = NULL;

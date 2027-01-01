@@ -96,7 +96,8 @@ the default rendering best practices required by the agent skills.
 9. **Tools, scripts, editor & debugger**: Tools live in `<Rack>/tools`
    (bundled examples in `res/tools/examples`), managed by the Tools menu /
    manager (`Ctrl/Cmd+Shift+T`) and **View → Command Palette…**
-   (`Ctrl/Cmd+Shift+P`).
+   (`Ctrl/Cmd+Shift+P`, which also exposes every menu bar command from shared
+   `Command`/`MenuSink` definitions).
    Over MCP use `rack_list_tools`, `rack_read_script`/`rack_write_script`/
    `rack_write_new_tool`, `rack_duplicate_tool`, `rack_import_tool`,
    `rack_set_tool_metadata`, `rack_run_tool`, `rack_use_tool`,

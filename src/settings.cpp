@@ -237,7 +237,7 @@ json_t* toJson() {
 	json_object_set_new(navigationJ, "handTool", json_boolean(navigation.handTool));
 	json_object_set_new(navigationJ, "arrowPan", json_boolean(navigation.arrowPan));
 	json_object_set_new(navigationJ, "shortcutsRack", json_boolean(navigation.shortcutsRack));
-	json_object_set_new(navigationJ, "shortcutsFigma", json_boolean(navigation.shortcutsFigma));
+	json_object_set_new(navigationJ, "shortcutsModern", json_boolean(navigation.shortcutsModern));
 	json_object_set_new(navigationJ, "zoomRangeWide", json_boolean(navigation.zoomRangeWide));
 	json_object_set_new(rootJ, "navigation", navigationJ);
 
@@ -532,9 +532,11 @@ void fromJson(json_t* rootJ) {
 		v = json_object_get(navigationJ, "shortcutsRack");
 		if (v)
 			navigation.shortcutsRack = json_boolean_value(v);
-		v = json_object_get(navigationJ, "shortcutsFigma");
+		v = json_object_get(navigationJ, "shortcutsModern");
+		if (!v)
+			v = json_object_get(navigationJ, "shortcutsFigma"); // migration from early builds
 		if (v)
-			navigation.shortcutsFigma = json_boolean_value(v);
+			navigation.shortcutsModern = json_boolean_value(v);
 		v = json_object_get(navigationJ, "zoomRangeWide");
 		if (v)
 			navigation.zoomRangeWide = json_boolean_value(v);

@@ -248,8 +248,8 @@ void RackScrollWidget::onButton(const ButtonEvent& e) {
 	}
 
 	if (e.action == GLFW_PRESS) {
-		// Figma Z+click zoom tool
-		if (settings::navigation.shortcutsFigma && APP->scene && APP->scene->isZoomToolHeld() && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+		// Modern Z+click zoom tool
+		if (settings::navigation.shortcutsModern && APP->scene && APP->scene->isZoomToolHeld() && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
 			setZoom(nav::steppedZoom(getZoom(), dir), e.pos);
 			e.consume(this);

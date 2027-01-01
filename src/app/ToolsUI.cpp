@@ -1,4 +1,5 @@
 #include <app/ToolsUI.hpp>
+#include <app/Commands.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/Document.hpp>
@@ -84,14 +85,9 @@ struct ToolsPalette {
 };
 
 
-static const ToolsPalette& getPalette() {
-	static ToolsPalette p;
-	static uint64_t cachedGeneration = (uint64_t) -1;
-	static bool cachedValid = false;
-	uint64_t generation = ui::themeGeneration();
-	if (cachedValid && cachedGeneration == generation)
-		return p;
+static ToolsPalette getPalette() {
 	const theme::Palette t = theme::palette();
+	ToolsPalette p;
 	p.overlay = t.overlay;
 	p.panel = t.panel;
 	p.panelBorder = t.borderStrong;
@@ -113,8 +109,6 @@ static const ToolsPalette& getPalette() {
 	p.warning = settings::uiTheme == "light" ? nvgRGB(0xa8, 0x60, 0x00) : nvgRGB(0xff, 0xd7, 0x14);
 	p.success = settings::uiTheme == "light" ? nvgRGB(0x2f, 0x8a, 0x3f) : nvgRGB(0x90, 0xc7, 0x3e);
 	p.shadow = t.shadow;
-	cachedGeneration = generation;
-	cachedValid = true;
 	return p;
 }
 
@@ -260,17 +254,12 @@ static std::string prefsPath() {
 }
 
 
-static std::vector<std::string> gRecentTools;
-static bool gRecentLoaded = false;
-
-
-static void loadRecent() {
-	if (gRecentLoaded)
-		return;
-	gRecentLoaded = true;
-	gRecentTools.clear();
+// Recent tools are read from/written to the user preferences file on demand so
+// no process-global state is shared between Rack contexts (multi-instance VST3).
+static std::vector<std::string> loadRecent() {
+	std::vector<std::string> recent;
 	if (!system::isFile(prefsPath()) || system::getFileSize(prefsPath()) > 256u * 1024u)
-		return;
+		return recent;
 	try {
 		std::vector<uint8_t> data = system::readFile(prefsPath());
 		std::string text(data.begin(), data.end());
@@ -280,10 +269,10 @@ static void loadRecent() {
 			json_t* arr = json_object_get(root, "recent");
 			if (arr && json_is_array(arr)) {
 				size_t n = json_array_size(arr);
-				for (size_t i = 0; i < n && gRecentTools.size() < 12; i++) {
+				for (size_t i = 0; i < n && recent.size() < 12; i++) {
 					json_t* v = json_array_get(arr, i);
 					if (v && json_is_string(v))
-						gRecentTools.push_back(json_string_value(v));
+						recent.push_back(json_string_value(v));
 				}
 			}
 		}
@@ -292,13 +281,14 @@ static void loadRecent() {
 	}
 	catch (...) {
 	}
+	return recent;
 }
 
 
-static void saveRecent() {
+static void saveRecent(const std::vector<std::string>& recent) {
 	json_t* root = json_object();
 	json_t* arr = json_array();
-	for (const std::string& name : gRecentTools)
+	for (const std::string& name : recent)
 		json_array_append_new(arr, json_string(name.c_str()));
 	json_object_set_new(root, "recent", arr);
 	char* dumped = json_dumps(root, JSON_COMPACT);
@@ -319,12 +309,12 @@ static void saveRecent() {
 static void recordRecent(const std::string& name) {
 	if (name.empty())
 		return;
-	loadRecent();
-	gRecentTools.erase(std::remove(gRecentTools.begin(), gRecentTools.end(), name), gRecentTools.end());
-	gRecentTools.insert(gRecentTools.begin(), name);
-	if (gRecentTools.size() > 12)
-		gRecentTools.resize(12);
-	saveRecent();
+	std::vector<std::string> recent = loadRecent();
+	recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
+	recent.insert(recent.begin(), name);
+	if (recent.size() > 12)
+		recent.resize(12);
+	saveRecent(recent);
 }
 
 
@@ -714,10 +704,6 @@ static bool removePatchScript(const std::string& name) {
 ////////////////////
 
 
-struct ToolsToast;
-static ToolsToast* gToasts = NULL;
-
-
 struct ToolsToast : widget::OpaqueWidget {
 	std::string title;
 	std::string detail;
@@ -731,11 +717,6 @@ struct ToolsToast : widget::OpaqueWidget {
 		detail = detail_;
 		error = error_;
 		endTime = system::getTime() + (error ? 6.0 : 3.8);
-	}
-
-	~ToolsToast() override {
-		if (gToasts == this)
-			gToasts = NULL;
 	}
 
 	void updateGeometry() {
@@ -789,12 +770,11 @@ struct ToolsToast : widget::OpaqueWidget {
 static void showToast(const std::string& title, const std::string& detail, bool error = false) {
 	if (!APP || !APP->scene)
 		return;
-	if (gToasts) {
-		gToasts->requestDelete();
-		gToasts = NULL;
+	for (widget::Widget* child : APP->scene->children) {
+		if (ToolsToast* oldToast = dynamic_cast<ToolsToast*>(child))
+			oldToast->requestDelete();
 	}
 	ToolsToast* toast = new ToolsToast(title, detail, error);
-	gToasts = toast;
 	APP->scene->addChild(toast);
 }
 
@@ -1040,8 +1020,7 @@ std::vector<ToolSummary> listTools() {
 
 
 std::vector<std::string> recentTools() {
-	loadRecent();
-	return gRecentTools;
+	return loadRecent();
 }
 
 
@@ -2919,8 +2898,11 @@ struct LauncherRow {
 	std::string key;
 	std::string title;
 	std::string detail;
-	std::string commandId;
+	std::string category;
 	std::string icon;
+	int commandIndex = -1;
+	bool checked = false;
+	bool disabled = false;
 	bool favorite = false;
 	bool inPatch = false;
 	bool patchEnabled = false;
@@ -2944,24 +2926,13 @@ struct LauncherResult {
 };
 
 
-static const char* kLauncherCommands[][4] = {
-	{"manage", "Tools.menu.manage", "Tools.cmd.manageDetail", "library"},
-	{"new", "Script.toolsNew", "Tools.cmd.newDetail", "file-plus"},
-	{"import", "Script.toolsImport", "Tools.cmd.importDetail", "download"},
-	{"examples", "Tools.action.browseExamples", "Tools.cmd.examplesDetail", "file-text"},
-	{"patch", "Script.tab.patch", "Tools.cmd.patchDetail", "workflow"},
-	{"folder", "Tools.menu.folder", "Tools.cmd.folderDetail", "folder-open"},
-	{"console", "Tools.cmd.console", "Tools.cmd.consoleDetail", "terminal"},
-	{"designer", "Script.patchDesigner", "Tools.cmd.designerDetail", "pencil"},
-	{"settings", "Tools.cmd.settings", "Tools.cmd.settingsDetail", "settings"},
-	{"presentation", "Tools.cmd.presentation", "Tools.cmd.presentationDetail", "presentation"},
-};
 
 
 struct ToolLauncherPanel : widget::OpaqueWidget {
 	ToolsTextField* searchField = NULL;
 	std::string query;
 	Snapshot snapshot;
+	std::vector<commands::Command> paletteCommands;
 	std::vector<LauncherRow> rows;
 	std::vector<LauncherHit> hits;
 	int selected = 0;
@@ -3034,10 +3005,14 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			}
 			return false;
 		};
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		snapshot = loadSnapshot();
+		refreshPaletteCommands();
 		rebuild();
+	}
+
+	void refreshPaletteCommands() {
+		paletteCommands = commands::collect();
 	}
 
 	void closeSelf() {
@@ -3075,8 +3050,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		rows.clear();
 		std::string q = trim(query);
 		std::vector<std::string> tokens = splitQuery(q);
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		std::vector<std::pair<int, LauncherRow>> ranked;
 		for (const ToolItem& t : snapshot.tools) {
 			std::string hay = t.name + " " + t.description + " " + t.tags;
@@ -3109,10 +3083,13 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			r.icon = "file-text";
 			ranked.push_back({score, r});
 		}
-		for (const auto& cmd : kLauncherCommands) {
-			std::string title = string::translate(cmd[1]);
-			std::string detail = string::translate(cmd[2]);
-			int score = matchScore(title + " " + detail + " " + cmd[0], title, q);
+		for (int ci = 0; ci < (int) paletteCommands.size(); ci++) {
+			const commands::Command& cmd = paletteCommands[ci];
+			std::string title = cmd.displayPaletteTitle();
+			std::string detail = cmd.displayDetail();
+			std::string right = cmd.displayRightText();
+			std::string hay = title + " " + detail + " " + right + " " + cmd.category + " " + cmd.id;
+			int score = matchScore(hay, title, q);
 			if (score < 0)
 				continue;
 			if (q.empty())
@@ -3121,10 +3098,19 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 				score -= 30;
 			LauncherRow r;
 			r.command = true;
-			r.commandId = cmd[0];
+			r.commandIndex = ci;
 			r.title = title;
 			r.detail = detail;
-			r.icon = cmd[3];
+			if (!right.empty()) {
+				if (r.detail.empty())
+					r.detail = right;
+				else
+					r.detail = right + "  ·  " + r.detail;
+			}
+			r.category = cmd.category;
+			r.checked = cmd.isChecked();
+			r.disabled = !cmd.isEnabled();
+			r.icon = cmd.displayIcon();
 			ranked.push_back({score, r});
 		}
 		std::stable_sort(ranked.begin(), ranked.end(), [&](const std::pair<int, LauncherRow>& a, const std::pair<int, LauncherRow>& b) {
@@ -3162,29 +3148,16 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			return;
 		const LauncherRow& row = rows[idx];
 		if (row.command) {
-			closeSelf();
-			if (row.commandId == "manage")
-				toolsManagerOpen(0);
-			else if (row.commandId == "new")
-				scriptPanelNewTool();
-			else if (row.commandId == "import")
-				toolsImportDialog();
-			else if (row.commandId == "examples")
-				toolsManagerOpen(1);
-			else if (row.commandId == "patch")
-				toolsManagerOpen(2);
-			else if (row.commandId == "folder")
-				system::openDirectory(scriptrepo::userDir());
-			else if (row.commandId == "console")
-				scriptPanelShowTab(0);
-			else if (row.commandId == "designer") {
-				presentationSetActive(false);
-				panelDesignerOpen(true, 0);
+			if (row.commandIndex < 0 || row.commandIndex >= (int) paletteCommands.size())
+				return;
+			const commands::Command cmd = paletteCommands[row.commandIndex];
+			if (!cmd.isEnabled()) {
+				setResult(cmd.displayPaletteTitle(), string::translate("Tools.launcher.unavailable"), true);
+				return;
 			}
-			else if (row.commandId == "settings")
-				openSettingsWindow(0);
-			else if (row.commandId == "presentation")
-				presentationToggle();
+			closeSelf();
+			if (cmd.run)
+				cmd.run();
 			return;
 		}
 		std::string name = row.key;
@@ -3210,6 +3183,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 				logConsole(detail, true);
 				setResult(string::translate("Script.toolsUse"), detail, true);
 				snapshot = loadSnapshot();
+				refreshPaletteCommands();
 				rebuild();
 			}
 			return;
@@ -3231,9 +3205,9 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			return;
 		}
 		setResult(string::f(string::translate("Tools.feedback.runTitle"), name.c_str(), rr.ms), detail, !rr.ok);
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		snapshot = loadSnapshot();
+		refreshPaletteCommands();
 		rebuild();
 	}
 
@@ -3319,20 +3293,34 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 					drawIcon(vg, "star-filled", math::Vec(iconX, rr.pos.y + 12.f), 14.f, p.warning);
 					iconX += 18.f;
 				}
+				NVGcolor iconColor = (row.command && row.disabled) ? color::alpha(p.muted, 0.55f) : (row.command ? p.muted : p.accent);
 				drawIcon(vg, row.icon.empty() ? (row.command ? "terminal" : "file-text") : row.icon,
-					math::Vec(iconX, rr.pos.y + 12.f), 14.f, row.command ? p.muted : p.accent);
+					math::Vec(iconX, rr.pos.y + 12.f), 14.f, iconColor);
 				float textX = iconX + 22.f;
-				std::string right = string::translate(row.command ? "Tools.launcher.categoryCommand" : "Tools.launcher.categoryTool");
-				if (!row.command && row.inPatch)
-					right = string::translate(row.patchEnabled ? "Script.patchActive" : "Script.patchInactive") + " · " + right;
+				std::string right;
+				if (row.command) {
+					if (row.disabled)
+						right = string::translate("Tools.launcher.unavailable");
+					else {
+						right = row.category.empty() ? string::translate("Tools.launcher.categoryCommand") : row.category;
+						if (row.checked)
+							right += "  " CHECKMARK_STRING;
+					}
+				}
+				else {
+					right = string::translate("Tools.launcher.categoryTool");
+					if (row.inPatch)
+						right = string::translate(row.patchEnabled ? "Script.patchActive" : "Script.patchInactive") + " · " + right;
+				}
 				float rightW = measureText(vg, right, 10.f, FONT_MEDIUM);
+				NVGcolor titleColor = (row.command && row.disabled) ? color::alpha(p.muted, 0.7f) : p.text;
 				std::string title = ellipsize(vg, row.title, 12.5f, FONT_SEMIBOLD, std::max(40.f, box.size.x - textX - 20.f - rightW - 12.f));
-				drawText(vg, title, textX, rr.pos.y + 14.f, 12.5f, FONT_SEMIBOLD, p.text);
+				drawText(vg, title, textX, rr.pos.y + 14.f, 12.5f, FONT_SEMIBOLD, titleColor);
 				std::string detail = row.detail;
 				if (!row.command && row.hasBuildPanel)
 					detail += std::string(detail.empty() ? "" : "  ·  ") + string::translate("Tools.cap.interfaceShort");
 				if (!row.command && row.hasOnTick)
-					detail += std::string(detail.empty() ? "" : "  ·  ") + "onTick";
+					detail += std::string(detail.empty() ? "" : "  ·  ") + string::translate("Tools.cap.onTick");
 				drawText(vg, ellipsize(vg, detail, 10.5f, FONT_REGULAR, std::max(30.f, box.size.x - textX - 20.f - rightW - 12.f)),
 					textX, rr.pos.y + 29.f, 10.5f, FONT_REGULAR, p.muted);
 				drawText(vg, right, box.size.x - 14.f, rr.pos.y + 14.f, 10.f, FONT_MEDIUM, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
@@ -3363,9 +3351,9 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		}
 		// Footer hints
 		float footerY = box.size.y - 16.f;
-		static std::string enterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, 0);
-		static std::string ctrlEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_CTRL);
-		static std::string altEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_ALT);
+		std::string enterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, 0);
+		std::string ctrlEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_CTRL);
+		std::string altEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_ALT);
 		std::string hints = enterKey + " " + string::translate("Tools.launcher.hintRun") +
 			"   " + ctrlEnterKey + " " + string::translate("Tools.launcher.hintUse") +
 			"   " + altEnterKey + " " + string::translate("Tools.launcher.hintEdit") +
@@ -3544,7 +3532,6 @@ bool toolRunByName(const std::string& rawName, bool builtin) {
 
 
 bool toolRunFavorite(int index) {
-	loadRecent();
 	std::vector<ToolSummary> all = listTools();
 	std::vector<std::string> favorites;
 	for (const ToolSummary& t : all) {
