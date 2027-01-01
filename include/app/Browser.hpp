@@ -15,8 +15,8 @@ namespace app {
 
 
 PRIVATE void browserInit();
-/** Rebuilds the search index after custom module keywords changed. */
-PRIVATE void browserKeywordsChanged();
+/** Incrementally updates the search index after a model's custom keywords changed. */
+PRIVATE void browserKeywordsChanged(plugin::Model* model);
 /** Refreshes open browsers after favorite flags changed. */
 PRIVATE void browserFavoritesChanged();
 /** Sidebar layout helpers shared by Scene and the resize handle. */

@@ -275,7 +275,7 @@ static std::string normalizeKeywords(const std::string& input) {
 void Model::setKeywords(const std::string& keywords) {
 	settings::ModuleInfo& mi = settings::moduleInfos[plugin->slug][slug];
 	mi.keywords = normalizeKeywords(keywords);
-	app::browserKeywordsChanged();
+	app::browserKeywordsChanged(this);
 }
 
 

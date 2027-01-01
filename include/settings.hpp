@@ -127,6 +127,8 @@ struct ModuleInfo {
 };
 /** pluginSlug -> (moduleSlug -> ModuleInfo) */
 extern std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
+/** Bumped when moduleInfos/moduleWhitelist are replaced by settings load or library sync. */
+extern int moduleRevision;
 /** Returns a ModuleInfo if exists for the given slugs.
 */
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug);

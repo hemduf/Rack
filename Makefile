@@ -145,9 +145,25 @@ $(BROWSER_SEARCH_TEST): tests/browser_search_test.cpp src/app/BrowserSearch.cpp 
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -o $@ tests/browser_search_test.cpp src/app/BrowserSearch.cpp
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST)
+# Module browser indexed search engine (pure C++).
+BROWSER_INDEX_TEST := build/tests/browser_search_index_test
+$(BROWSER_INDEX_TEST): tests/browser_search_index_test.cpp src/app/BrowserSearchIndex.cpp src/app/BrowserSearchIndex.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -o $@ tests/browser_search_index_test.cpp src/app/BrowserSearchIndex.cpp
+
+BROWSER_SEARCH_BENCH := build/tests/browser_search_bench
+$(BROWSER_SEARCH_BENCH): tests/browser_search_bench.cpp src/app/BrowserSearchIndex.cpp src/app/BrowserSearchIndex.hpp tests/data/browser_models.tsv
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -o $@ tests/browser_search_bench.cpp src/app/BrowserSearchIndex.cpp
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH)
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
+	./$(BROWSER_INDEX_TEST)
+	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv
+
+bench-browser: $(BROWSER_SEARCH_BENCH)
+	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv
 
 EDITOR_BENCH := build/tests/code_editor_benchmark
 $(EDITOR_BENCH): tests/code_editor_benchmark.cpp src/app/CodeEditorModel.cpp include/app/CodeEditorModel.hpp

@@ -720,6 +720,7 @@ static bool checkProviderLocked(const settings::LibraryProvider& provider) {
 		}
 
 		settings::moduleWhitelist = moduleWhitelist;
+		settings::moduleRevision++;
 	}
 
 	bool valid = false;

@@ -82,6 +82,7 @@ float browserSidebarWidth = 380.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
+int moduleRevision = 0;
 std::vector<LibraryProvider> libraryProviders;
 
 
@@ -761,6 +762,7 @@ void fromJson(json_t* rootJ) {
 			}
 		}
 	}
+	moduleRevision++;
 }
 
 void save(std::string path) {

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -61,7 +62,7 @@
 #include <system.hpp>
 #include <tag.hpp>
 #include <helpers.hpp>
-#include <FuzzySearchDatabase.hpp>
+#include "BrowserSearchIndex.hpp"
 #include <componentlibrary.hpp>
 
 #include "BrowserInternal.hpp"
@@ -72,52 +73,94 @@ namespace app {
 namespace browser {
 
 
-static fuzzysearch::Database<plugin::Model*> modelDb;
+static SearchIndex modelIndex;
+static std::vector<plugin::Model*> modelById;
+static std::unordered_map<plugin::Model*, uint32_t> modelIdByPtr;
 /** Incremented by browserInit() so open browsers rebuild their model boxes. */
 static int modelDbGeneration = 0;
-/** Incremented when only search fields or filters change (e.g. custom keywords, favorites). */
+/** Incremented when search fields or filter-relevant settings change. */
 static int modelDbRevision = 0;
 
 constexpr float kResizeGutter = 9.f;
 
 
-static void modelDbInit() {
-	plugin::PluginLock pluginLock;
-	modelDb = fuzzysearch::Database<plugin::Model*>();
-	modelDb.setWeights({0.9f, 0.75f, 1.0f, 0.8f, 0.9f, 1.0f});
-	modelDb.setThreshold(0.5f);
-
-	// Iterate plugins
-	for (plugin::Plugin* plugin : plugin::plugins) {
-		// Iterate model in plugin
-		for (plugin::Model* model : plugin->models) {
-			// Get search fields for model
-			std::string tagStr;
-			for (int tagId : model->tagIds) {
-				// If non-English, add translation of tag before English tags
-				if (settings::language != "en") {
-					tagStr += string::translate("tag." + tag::getTag(tagId), settings::language);
-					tagStr += " ";
-				}
-				// Add all aliases of a tag
-				for (const std::string& tagAlias : tag::tagAliases[tagId]) {
-					tagStr += tagAlias;
-					tagStr += " ";
-				}
-			}
-			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
-			std::string keywords = mi ? mi->keywords : "";
-			std::vector<std::string> fields = {
-				model->plugin->brand,
-				model->plugin->name,
-				model->name,
-				model->description,
-				tagStr,
-				keywords,
-			};
-			modelDb.addEntry(model, fields);
+static void buildModelSearchFields(plugin::Model* model, std::string fields[SEARCH_FIELD_COUNT]) {
+	std::string tagStr;
+	for (int tagId : model->tagIds) {
+		if (settings::language != "en") {
+			tagStr += string::translate("tag." + tag::getTag(tagId), settings::language);
+			tagStr += " ";
+		}
+		for (const std::string& tagAlias : tag::tagAliases[tagId]) {
+			tagStr += tagAlias;
+			tagStr += " ";
 		}
 	}
+	const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
+	fields[SEARCH_FIELD_BRAND] = model->plugin->brand;
+	fields[SEARCH_FIELD_PLUGIN] = model->plugin->name;
+	fields[SEARCH_FIELD_NAME] = model->name;
+	fields[SEARCH_FIELD_DESCRIPTION] = model->description;
+	fields[SEARCH_FIELD_TAGS] = tagStr;
+	fields[SEARCH_FIELD_KEYWORDS] = mi ? mi->keywords : "";
+}
+
+
+static void indexModelEntry(uint32_t id, plugin::Model* model) {
+	std::string fields[SEARCH_FIELD_COUNT];
+	buildModelSearchFields(model, fields);
+	modelIndex.setEntry(id, fields);
+}
+
+
+static void modelDbInit() {
+	plugin::PluginLock pluginLock;
+	modelIndex.clear();
+	modelById.clear();
+	modelIdByPtr.clear();
+	size_t totalModels = 0;
+	for (plugin::Plugin* plugin : plugin::plugins)
+		totalModels += plugin->models.size();
+	modelById.reserve(totalModels);
+	modelIdByPtr.reserve(totalModels * 2 + 1);
+	modelIndex.beginBatch(totalModels, 16384);
+	uint32_t id = 0;
+	for (plugin::Plugin* plugin : plugin::plugins) {
+		for (plugin::Model* model : plugin->models) {
+			indexModelEntry(id, model);
+			modelById.push_back(model);
+			modelIdByPtr[model] = id;
+			id++;
+		}
+	}
+	modelIndex.endBatch();
+}
+
+
+static uint32_t ensureModelIndexed(plugin::Model* model) {
+	auto it = modelIdByPtr.find(model);
+	if (it != modelIdByPtr.end())
+		return it->second;
+	uint32_t id = static_cast<uint32_t>(modelById.size());
+	modelById.push_back(model);
+	modelIdByPtr[model] = id;
+	indexModelEntry(id, model);
+	return id;
+}
+
+
+static void modelKeywordsChanged(plugin::Model* model) {
+	if (model && model->plugin) {
+		auto it = modelIdByPtr.find(model);
+		if (it != modelIdByPtr.end()) {
+			std::string keywords = model->getKeywords();
+			modelIndex.updateField(it->second, SEARCH_FIELD_KEYWORDS, keywords);
+		}
+		else {
+			ensureModelIndexed(model);
+		}
+	}
+	modelDbRevision++;
 }
 
 
@@ -126,6 +169,7 @@ static ModuleWidget* chooseModel(plugin::Model* model, bool keepBrowser = false,
 	settings::ModuleInfo& mi = settings::moduleInfos[model->plugin->slug][model->slug];
 	mi.added++;
 	mi.lastAdded = system::getUnixTime();
+	modelDbRevision++;
 
 	history::ComplexAction* h = new history::ComplexAction;
 	h->name = string::translate("Browser.history.addModule");
@@ -309,9 +353,11 @@ struct ModelBox : widget::OpaqueWidget {
 	uint64_t randomKey = 0;
 	/** Actual module width at zoom 1, once known. Kept when the preview is evicted. */
 	float realWidth = 0.f;
-	/** Cached settings::getModuleInfo() pointer, updated by Browser::refresh(). */
-	const settings::ModuleInfo* moduleInfo = NULL;
 	bool favorite = false;
+	bool hasKeywords = false;
+	/** Stable SearchIndex entry id and cached base visibility. */
+	uint32_t searchId = 0;
+	bool baseVisible = false;
 
 	// Precomputed sort keys (avoid tuple/string copies in sort comparators).
 	std::string sortBrand;
@@ -689,7 +735,33 @@ struct ModelContainer : ui::SequentialLayout {
 		if (!layoutDirty)
 			return;
 		layoutDirty = false;
-		ui::SequentialLayout::step();
+		if (!visibleOrder || alignment != LEFT_ALIGNMENT || orientation != HORIZONTAL_ORIENTATION) {
+			ui::SequentialLayout::step();
+			return;
+		}
+		const std::vector<ModelBox*>& boxes = *visibleOrder;
+		float boundWidth = std::max(0.f, box.size.x - 2.f * margin.x);
+		float x = margin.x;
+		float y = margin.y;
+		float rowHeight = 0.f;
+		bool rowEmpty = true;
+		for (ModelBox* child : boxes) {
+			if (!child || !child->isVisible())
+				continue;
+			float w = child->box.size.x;
+			if (!rowEmpty && x + w > margin.x + boundWidth) {
+				x = margin.x;
+				y += rowHeight + spacing.y;
+				rowHeight = 0.f;
+				rowEmpty = true;
+			}
+			child->box.pos = math::Vec(x, y);
+			x += w + spacing.x;
+			if (child->box.size.y > rowHeight)
+				rowHeight = child->box.size.y;
+			rowEmpty = false;
+		}
+		box.size.y = boxes.empty() ? margin.y : (y + rowHeight + margin.y);
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -740,6 +812,7 @@ struct Browser : widget::OpaqueWidget {
 	float headerHeight = 0.f;
 	float footerHeight = 30.f;
 	bool headerCompact = true;
+	int settingsModuleRevision_ = -1;
 
 	// Persistent preview cache scan state (coverage + real module widths).
 	uint64_t cacheScanId = 0;
@@ -759,8 +832,6 @@ struct Browser : widget::OpaqueWidget {
 
 	std::string search;
 	std::string pendingSearch;
-	bool searchDebounceActive = false;
-	double searchDebounceDeadline = 0.0;
 	std::string brand;
 	std::set<int> tagIds = {};
 	bool favorite = false;
@@ -773,7 +844,6 @@ struct Browser : widget::OpaqueWidget {
 
 	std::string countText;
 	int resultCount = 0;
-	int favoriteCount = 0;
 	ModelBox* selectedBox = NULL;
 	float modelFitWidth = 0.f;
 
@@ -785,12 +855,30 @@ struct Browser : widget::OpaqueWidget {
 	std::set<int> visibleTags;
 	float lastModelContainerWidth = 0.f;
 
-	// Cached fuzzy search results for the current query.
-	std::string cachedSearchQuery;
-	bool searchCacheValid = false;
-	std::unordered_map<plugin::Model*, float> cachedSearchScores;
+	// Flat per-revision filter metadata indexed by SearchIndex entry id.
+	struct SearchMeta {
+		ModelBox* box = NULL;
+		uint8_t baseVisible = 0;
+		uint8_t favorite = 0;
+	};
+	std::vector<SearchMeta> metaBySearchId;
+	std::vector<SearchHit> searchHits;
+	bool scrollToSelectionPending = false;
+	bool searchPending = false;
+	bool searchTrace = false;
+	double searchInputTime = 0.0;
+	bool searchAppliedThisStep = false;
+	double previewResumeTime = 0.0;
+	double lastStepTime = 0.0;
+	double maxTypingFrameMs = 0.0;
+	double lastStepWorkMs = 0.0;
+	double lastDrawMs = 0.0;
+	bool typingWindowActive = false;
+	int previewUploadBudget = 0;
 
 	Browser() {
+		const char* traceEnv = std::getenv("RACK_BROWSER_SEARCH_TRACE");
+		searchTrace = traceEnv && *traceEnv && std::strcmp(traceEnv, "0") != 0;
 		const float margin = 10;
 
 		// Header: search + favorites/pin/close, then brand/tags (+ contextual reset).
@@ -867,7 +955,9 @@ struct Browser : widget::OpaqueWidget {
 		moreButton->tooltipText = string::translate("Browser.moreActions");
 		footerLayout->addChild(moreButton);
 
+		settingsModuleRevision_ = settings::moduleRevision;
 		resetModelBoxes();
+		refreshMetadata();
 		clear();
 		modelDbGeneration_ = modelDbGeneration;
 		modelDbRevision_ = modelDbRevision;
@@ -1014,10 +1104,10 @@ struct Browser : widget::OpaqueWidget {
 		modelContainer->clearChildren();
 		activePreviews.clear();
 		visibleOrder.clear();
-		searchCacheValid = false;
-		cachedSearchScores.clear();
+		metaBySearchId.clear();
 		modelContainer->markDirty();
 		plugin::PluginLock pluginLock;
+		searchHits.reserve(modelById.size());
 		for (plugin::Plugin* plugin : plugin::plugins) {
 			int modelIndex = 0;
 			for (plugin::Model* model : plugin->models) {
@@ -1026,11 +1116,38 @@ struct Browser : widget::OpaqueWidget {
 				modelBox->setModel(model);
 				modelBox->updateZoom();
 				modelBox->modelIndex = modelIndex;
+				modelBox->searchId = ensureModelIndexed(model);
 				modelContainer->addChild(modelBox);
+				modelBox->setVisible(false);
 				modelBox->childIt = std::prev(modelContainer->children.end());
 				modelIndex++;
 			}
 		}
+	}
+
+	void refreshMetadata() {
+		size_t count = std::max<size_t>(modelById.size(), 1);
+		metaBySearchId.assign(count, SearchMeta());
+		for (Widget* w : modelContainer->children) {
+			ModelBox* m = reinterpret_cast<ModelBox*>(w);
+			if (!m || !m->model || !m->model->plugin)
+				continue;
+			plugin::Model* model = m->model;
+			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
+			m->favorite = mi && mi->favorite;
+			m->hasKeywords = !model->getKeywords().empty();
+			m->sortAdded = mi ? mi->added : 0;
+			m->sortLastUsed = (mi && std::isfinite(mi->lastAdded)) ? mi->lastAdded : -INFINITY;
+			m->baseVisible = !model->hidden && (!mi || mi->enabled) &&
+			                 settings::isModuleWhitelisted(model->plugin->slug, model->slug);
+			if (m->searchId >= metaBySearchId.size())
+				metaBySearchId.resize(m->searchId + 1, SearchMeta());
+			SearchMeta& meta = metaBySearchId[m->searchId];
+			meta.box = m;
+			meta.favorite = m->favorite ? 1 : 0;
+			meta.baseVisible = m->baseVisible ? 1 : 0;
+		}
+		modelContainer->markDirty();
 	}
 
 	void updateZoom() {
@@ -1235,7 +1352,7 @@ struct Browser : widget::OpaqueWidget {
 		searchField->setText("");
 		search.clear();
 		pendingSearch.clear();
-		searchDebounceActive = false;
+		searchPending = false;
 		selectedBox = NULL;
 		refresh();
 	}
@@ -1298,6 +1415,23 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void step() override {
+		double stepNow = system::getTime();
+		double frameMs = lastStepTime > 0.0 ? (stepNow - lastStepTime) * 1000.0 : 0.0;
+		lastStepTime = stepNow;
+		bool typingActive = stepNow < previewResumeTime;
+		if (typingActive) {
+			if (searchTrace && frameMs > 32.0 && frameMs < 2000.0)
+				INFO("BROWSER_TYPING_SPIKE frame=%.3f step=%.3f draw=%.3f query=%s", frameMs, lastStepWorkMs, lastDrawMs, search.c_str());
+			if (frameMs > 0.0 && frameMs < 2000.0 && frameMs > maxTypingFrameMs)
+				maxTypingFrameMs = frameMs;
+			typingWindowActive = true;
+		}
+		else if (typingWindowActive) {
+			if (searchTrace)
+				INFO("BROWSER_TYPING_SUMMARY %.3f", maxTypingFrameMs);
+			maxTypingFrameMs = 0.0;
+			typingWindowActive = false;
+		}
 		bool pinned = settings::browserPinned;
 		bool visibleNow = isVisible() && parent && parent->isVisible();
 		if (visibleNow && (!wasVisible || (pinned && !wasPinned)))
@@ -1305,23 +1439,28 @@ struct Browser : widget::OpaqueWidget {
 		wasVisible = visibleNow;
 		wasPinned = pinned;
 
+		searchAppliedThisStep = false;
 		// Plugins may finish loading in the background after this browser was
 		// created (e.g. Rack VST3). Rebuild the model boxes when the global
 		// model database changes.
+		if (settingsModuleRevision_ != settings::moduleRevision) {
+			settingsModuleRevision_ = settings::moduleRevision;
+			refreshMetadata();
+			refresh(true);
+		}
 		if (modelDbGeneration_ != modelDbGeneration) {
 			modelDbGeneration_ = modelDbGeneration;
 			modelDbRevision_ = modelDbRevision;
 			resetModelBoxes();
+			refreshMetadata();
 			refresh();
 		}
 		else if (modelDbRevision_ != modelDbRevision) {
 			modelDbRevision_ = modelDbRevision;
-			searchCacheValid = false;
-			cachedSearchQuery.clear();
+			refreshMetadata();
 			refresh(true);
 		}
-		if (searchDebounceActive && system::getTime() >= searchDebounceDeadline)
-			flushPendingSearch();
+		flushPendingSearch();
 
 		if (parent) {
 			if (pinned) {
@@ -1371,6 +1510,11 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->step();
 			modelMargin->box.size.y = modelContainer->box.size.y + margin;
 		}
+		if (scrollToSelectionPending) {
+			scrollToSelectionPending = false;
+			if (selectedBox)
+				modelScroll->scrollTo(selectedBox->box);
+		}
 
 		// Check if preferDarkPanels has changed
 		if (settings::preferDarkPanels != lastPreferDarkPanels) {
@@ -1380,10 +1524,21 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->onDirty(eDirty);
 		}
 
-		// Poll worker cache loads and render at most one cache miss this frame.
-		previewStep(1);
-		prepareVisiblePreviews();
+		// Keep search/typing frames free of preview renders and texture uploads.
+		bool previewsSuspended = searchAppliedThisStep || searchPending || system::getTime() < previewResumeTime;
+		previewUploadBudget = previewsSuspended ? 0 : 4;
+		if (!previewsSuspended) {
+			previewStep(1);
+			prepareVisiblePreviews();
+		}
 		OpaqueWidget::step();
+		if (searchInputTime > 0.0) {
+			double latencyMs = (system::getTime() - searchInputTime) * 1000.0;
+			searchInputTime = 0.0;
+			if (searchTrace)
+				INFO("BROWSER_SEARCH_LATENCY %.3f", latencyMs);
+		}
+		lastStepWorkMs = (system::getTime() - stepNow) * 1000.0;
 	}
 
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
@@ -1412,6 +1567,7 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
+		double drawStart = system::getTime();
 		const theme::Palette& p = theme::palette();
 		bool pinned = settings::browserPinned;
 		float w = box.size.x;
@@ -1461,58 +1617,35 @@ struct Browser : widget::OpaqueWidget {
 		Widget::draw(args);
 		if (resultCount == 0)
 			drawEmptyState(args, contentW);
+		lastDrawMs = (system::getTime() - drawStart) * 1000.0;
 	}
 
-	bool isModelVisible(plugin::Model* model, const std::string& brand, std::set<int> tagIds, bool favorite) {
-		// Filter hidden
-		if (model->hidden)
-			return false;
-
-		// Filter moduleInfo setting if enabled is false
-		settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
-		if (mi && !mi->enabled)
-			return false;
-
-		// Filter if not whitelisted by library
-		if (!settings::isModuleWhitelisted(model->plugin->slug, model->slug))
-			return false;
-
-		// Filter favorites
-		if (favorite) {
-			if (!mi || !mi->favorite)
-				return false;
-		}
-
-		// Filter brand
-		if (!brand.empty()) {
-			if (model->plugin->brand != brand)
-				return false;
-		}
-
-		// Filter tag
-		for (int tagId : tagIds) {
-			auto it = std::find(model->tagIds.begin(), model->tagIds.end(), tagId);
-			if (it == model->tagIds.end())
-				return false;
-		}
-
-		return true;
-	};
-
 	void scheduleSearch(const std::string& value) {
+		double now = system::getTime();
+		bool newTypingBurst = now >= previewResumeTime;
+		if (!searchPending)
+			searchInputTime = now;
+		if (newTypingBurst) {
+			// Do not charge the frame preceding the first keystroke to the typing window.
+			maxTypingFrameMs = 0.0;
+			lastStepTime = 0.0;
+		}
+		// Suspend expensive preview renders/uploads while the user is typing.
+		previewResumeTime = now + 0.35;
 		pendingSearch = value;
-		searchDebounceActive = true;
-		searchDebounceDeadline = system::getTime() + 0.12;
+		searchPending = true;
 	}
 
 	void flushPendingSearch() {
-		if (!searchDebounceActive)
+		if (!searchPending)
 			return;
-		searchDebounceActive = false;
-		if (pendingSearch != search) {
-			search = pendingSearch;
-			refresh();
-		}
+		bool changed = pendingSearch != search;
+		searchPending = false;
+		if (!changed)
+			return;
+		search = pendingSearch;
+		refresh();
+		searchAppliedThisStep = true;
 	}
 
 	void clearFavoriteQuery() {
@@ -1521,7 +1654,7 @@ struct Browser : widget::OpaqueWidget {
 			searchField->setText(query);
 			search = query;
 			pendingSearch = query;
-			searchDebounceActive = false;
+			searchPending = false;
 		}
 		else {
 			flushPendingSearch();
@@ -1531,15 +1664,14 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void refresh(bool preserveView = false) {
-		// Apply any pending debounced query so filter actions use current text.
-		if (searchDebounceActive) {
+		if (searchPending) {
+			searchPending = false;
 			search = pendingSearch;
-			searchDebounceActive = false;
+			if (searchInputTime <= 0.0)
+				searchInputTime = system::getTime();
 		}
 		math::Vec oldOffset = modelScroll->offset;
 		ModelBox* oldSelected = selectedBox;
-		// Reset scroll position unless this is a non-filter revision refresh
-		// (e.g. Ctrl-click favorite or keyword edit).
 		if (!preserveView)
 			modelScroll->offset = math::Vec();
 
@@ -1548,56 +1680,23 @@ struct Browser : widget::OpaqueWidget {
 		favoriteQuery = queryFavorites;
 		bool favoriteFilter = favorite || queryFavorites;
 		bool hasSearch = !query.empty();
-		if (hasSearch) {
-			if (!searchCacheValid || cachedSearchQuery != query) {
-				cachedSearchScores.clear();
-				auto results = modelDb.search(query);
-				cachedSearchScores.reserve(results.size() * 2 + 16);
-				for (auto& result : results)
-					cachedSearchScores[result.key] = result.score;
-				cachedSearchQuery = query;
-				searchCacheValid = true;
-			}
-		}
 
+		// Hide only boxes from the previous visible result set.
+		for (ModelBox* m : visibleOrder)
+			m->setVisible(false);
 		visibleBrands.clear();
 		visibleBrandCounts.clear();
 		visibleTags.clear();
 		visibleOrder.clear();
-		visibleOrder.reserve(modelContainer->children.size());
 		int count = 0;
-		favoriteCount = 0;
 
-		for (Widget* w : modelContainer->children) {
-			ModelBox* m = reinterpret_cast<ModelBox*>(w);
+		auto consider = [&](const SearchMeta& meta, float score) {
+			ModelBox* m = meta.box;
+			if (!m || !m->model || !m->model->plugin)
+				return;
 			plugin::Model* model = m->model;
-			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
-			m->moduleInfo = mi;
-			m->favorite = mi && mi->favorite;
-			m->sortAdded = mi ? mi->added : 0;
-			m->sortLastUsed = (mi && std::isfinite(mi->lastAdded)) ? mi->lastAdded : -INFINITY;
-			bool baseVisible = !model->hidden && (!mi || mi->enabled) &&
-			                   settings::isModuleWhitelisted(model->plugin->slug, model->slug);
-			if (baseVisible && mi && mi->favorite)
-				favoriteCount++;
-			float score = 0.f;
-			bool searchMatch = true;
-			if (hasSearch) {
-				auto it = cachedSearchScores.find(model);
-				if (it == cachedSearchScores.end())
-					searchMatch = false;
-				else
-					score = it->second;
-				if (mi && !mi->keywords.empty() && keywordsMatchQuery(mi->keywords, query)) {
-					if (!searchMatch) {
-						searchMatch = true;
-						score = 1.5f;
-					}
-					if (keywordsContainExact(mi->keywords, query))
-						score += 2.f; // exact custom-keyword matches rank first
-				}
-			}
-			bool favoriteOk = !favoriteFilter || (mi && mi->favorite);
+			bool baseVisible = meta.baseVisible != 0;
+			bool favoriteOk = !favoriteFilter || meta.favorite != 0;
 			bool tagMatch = true;
 			for (int tagId : tagIds) {
 				if (std::find(model->tagIds.begin(), model->tagIds.end(), tagId) == model->tagIds.end()) {
@@ -1606,11 +1705,11 @@ struct Browser : widget::OpaqueWidget {
 				}
 			}
 			bool brandMatch = brand.empty() || model->plugin->brand == brand;
-			bool visible = baseVisible && searchMatch && favoriteOk && tagMatch && brandMatch;
+			bool visible = baseVisible && favoriteOk && tagMatch && brandMatch;
 			m->searchScore = score;
 			m->setVisible(visible);
 
-			if (baseVisible && searchMatch && favoriteOk) {
+			if (baseVisible && favoriteOk) {
 				if (tagMatch) {
 					visibleBrands.insert(model->plugin->brand);
 					visibleBrandCounts[model->plugin->brand]++;
@@ -1625,16 +1724,25 @@ struct Browser : widget::OpaqueWidget {
 				visibleOrder.push_back(m);
 				count++;
 			}
-		}
+		};
 
-		// Sort only the visible boxes. Hidden boxes are kept at the end of the
-		// container and skipped by SequentialLayout.
 		if (hasSearch) {
-			std::stable_sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-				return a->searchScore > b->searchScore;
-			});
+			searchHits.clear();
+			modelIndex.search(query, &searchHits);
+			for (const SearchHit& hit : searchHits) {
+				if (hit.id >= metaBySearchId.size())
+					continue;
+				const SearchMeta& meta = metaBySearchId[hit.id];
+				if (!meta.box || !meta.baseVisible)
+					continue;
+				consider(meta, hit.score);
+			}
+			// SearchIndex returns hits sorted by score, so filtering preserves order.
 		}
 		else {
+			for (const SearchMeta& meta : metaBySearchId)
+				consider(meta, 0.f);
+
 			switch (settings::browserSort) {
 				case settings::BROWSER_SORT_UPDATED:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
@@ -1713,31 +1821,31 @@ struct Browser : widget::OpaqueWidget {
 			}
 		}
 
-		// Reorder modelContainer's children by splicing existing list nodes:
-		// visible sorted boxes first, then hidden boxes. No allocations and
-		// no sorting of thousands of hidden boxes.
-		std::list<Widget*> ordered;
-		for (ModelBox* m : visibleOrder)
-			ordered.splice(ordered.end(), modelContainer->children, m->childIt);
-		ordered.splice(ordered.end(), modelContainer->children);
-		modelContainer->children.swap(ordered);
-
 		modelContainer->markDirty();
 
-		if (preserveView) {
-			modelScroll->offset = oldOffset;
-			selectedBox = NULL;
-			if (oldSelected) {
-				for (ModelBox* m : visibleOrder) {
-					if (m == oldSelected) {
-						selectedBox = oldSelected;
-						break;
-					}
+		bool selectedStillVisible = false;
+		if (oldSelected) {
+			for (ModelBox* m : visibleOrder) {
+				if (m == oldSelected) {
+					selectedStillVisible = true;
+					break;
 				}
 			}
 		}
+		if (preserveView) {
+			modelScroll->offset = oldOffset;
+			selectedBox = selectedStillVisible ? oldSelected : NULL;
+		}
+		else if (selectedStillVisible && oldSelected) {
+			selectedBox = oldSelected;
+			// Keep the preserved keyboard selection in view without reusing a
+			// stale raw scroll offset from a different result set.
+			scrollToSelectionPending = true;
+		}
 		else {
 			selectedBox = NULL;
+			modelScroll->offset = math::Vec();
+			scrollToSelectionPending = false;
 		}
 		resultCount = count;
 		countText = (count == 1) ? string::translate("Browser.modulesOne") : string::f(string::translate("Browser.modulesMany"), count);
@@ -1746,11 +1854,12 @@ struct Browser : widget::OpaqueWidget {
 	void clear() {
 		search = "";
 		pendingSearch.clear();
-		searchDebounceActive = false;
+		searchPending = false;
 		searchField->setText("");
 		search = "";
 		pendingSearch.clear();
-		searchDebounceActive = false;
+		searchPending = false;
+		searchInputTime = 0.0;
 		brand = "";
 		tagIds = {};
 		favorite = false;
@@ -1903,6 +2012,9 @@ inline bool ModelBox::preparePreview(bool allowRender) {
 		return false;
 	if (!APP || !APP->window || !APP->window->vg)
 		return false;
+	// Bound texture uploads per frame; zero during a search input frame.
+	if (browser && browser->previewUploadBudget <= 0)
+		return false;
 
 	if (previewRequestId == 0) {
 		previewRequestId = previewRequest(model);
@@ -1930,6 +2042,8 @@ inline bool ModelBox::preparePreview(bool allowRender) {
 		return false;
 	}
 
+	if (browser && browser->previewUploadBudget > 0)
+		browser->previewUploadBudget--;
 	float zoom = std::pow(2.f, settings::browserZoom);
 	float dpr = previewPixelRatio();
 	imageHandle = handle;
@@ -2066,7 +2180,7 @@ inline void ModelBox::draw(const DrawArgs& args) {
 	}
 
 	// Discreet badge when the module has custom search keywords.
-	if (moduleInfo && !moduleInfo->keywords.empty() && box.size.x >= 30.f) {
+	if (hasKeywords && box.size.x >= 30.f) {
 		float r = 7.f;
 		float cx = r + 3.f;
 		float cy = box.size.y - r - 3.f;
@@ -2568,9 +2682,8 @@ void browserInit() {
 }
 
 
-void browserKeywordsChanged() {
-	browser::modelDbInit();
-	browser::modelDbRevision++;
+void browserKeywordsChanged(plugin::Model* model) {
+	browser::modelKeywordsChanged(model);
 }
 
 
