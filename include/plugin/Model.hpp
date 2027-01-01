@@ -83,6 +83,9 @@ struct Model {
 	void appendContextMenu(ui::Menu* menu, bool inBrowser = false);
 	bool isFavorite();
 	void setFavorite(bool favorite);
+	/** User-defined search keywords / aliases for this module. */
+	std::string getKeywords();
+	void setKeywords(const std::string& keywords);
 };
 
 

@@ -163,10 +163,13 @@ index.
 Canonical interface ids: `rack`, `nodal`, `split`, `presentation`,
 `presentation-split`, `designer`, `browser`, `script`, `settings`, `tips`.
 `rack_navigate` also accepts aliases and `next`/`prev` to cycle.
+When the Module Browser is pinned as a docked sidebar (`browserPinned: true`),
+it stays visible alongside the workspace and the active interface remains
+`rack`/`nodal`/`split`; the `browser` interface id refers to the modal overlay.
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_interface` | *(none)* | Return current top-level interface, view mode, presentation state/view, designer/browser/Script/Settings/Tips visibility, active Settings page (`settingsPage`, `settingsPageIndex`) and available interfaces. |
+| `rack_get_interface` | *(none)* | Return current top-level interface, view mode, presentation state/view, designer/browser/Script/Settings/Tips visibility, `browserVisible`/`browserPinned`, active Settings page (`settingsPage`, `settingsPageIndex`) and available interfaces. |
 | `rack_list_interfaces` | *(none)* | List all top-level interfaces with id, label, description, availability, aliases and active state. |
 | `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `interface`, `name` and `target` are accepted interface keys, `tab` selects Script tabs (`console`/`editor`/`library`/`api`), `view` a presentation page, `page` Settings pages (`appearance`/`interface`/`engine`/`modules`/`library`; aliases `audio`, `audio-engine`, `libraries`, `providers`, `provider`, `plugins`, `updates`), `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state (`target`, `fallback`). Navigating to `designer` on a script-authored panel falls back to the Script editor with `fallback:true` and `interface:"script"`. |
 | `rack_screenshot` | `path? includeData:bool?` | Capture only the VCV Rack window framebuffer as PNG (never the OS desktop), up to 24 megapixels. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`; `path` saves the PNG. |

@@ -248,15 +248,36 @@ void Scene::updateLayout() {
 	}
 	float contentBottom = footerTop - panelH;
 	float contentHeight = std::max(0.f, contentBottom - contentTop);
+
+	// Reserve a docked column when the module browser is pinned.
+	float contentX = 0.f;
+	float contentWidth = box.size.x;
+	if (settings::browserPinned && browser && browser->isVisible()) {
+		float sidebarTop = contentTop;
+		if (fullscreen) {
+			// Keep the docked sidebar below the auto-revealed top chrome.
+			sidebarTop = 0.f;
+			if (menuBar->isVisible())
+				sidebarTop += menuBar->box.size.y;
+			if (internal->toolbar->isVisible())
+				sidebarTop += internal->toolbar->box.size.y;
+		}
+		float sidebarWidth = browserSidebarWidth(box.size.x);
+		float sidebarHeight = std::max(0.f, contentBottom - sidebarTop);
+		browser->box = math::Rect(0.f, sidebarTop, sidebarWidth, sidebarHeight);
+		contentX = sidebarWidth;
+		contentWidth = std::max(0.f, box.size.x - sidebarWidth);
+	}
+
 	int viewMode = getNodalViewMode();
 	internal->splitter->contentTop = contentTop;
 	internal->splitter->contentHeight = contentHeight;
-	internal->subpatchNav->box.pos = math::Vec(12.f, contentTop + 12.f);
+	internal->subpatchNav->box.pos = math::Vec(contentX + 12.f, contentTop + 12.f);
 	internal->subpatchNav->show();
 
 	if (viewMode == 1) {
 		rackScroll->hide();
-		internal->nodalView->box = math::Rect(0.f, contentTop, box.size.x, contentHeight);
+		internal->nodalView->box = math::Rect(contentX, contentTop, contentWidth, contentHeight);
 		internal->nodalView->show();
 		internal->splitter->hide();
 	}
@@ -264,15 +285,15 @@ void Scene::updateLayout() {
 		float splitterH = internal->splitter->box.size.y;
 		float usable = std::max(0.f, contentHeight - splitterH);
 		float topH = usable * internal->splitRatio;
-		rackScroll->box = math::Rect(0.f, contentTop, box.size.x, topH);
-		internal->nodalView->box = math::Rect(0.f, contentTop + topH + splitterH, box.size.x, usable - topH);
-		internal->splitter->box = math::Rect(0.f, contentTop + topH, box.size.x, splitterH);
+		rackScroll->box = math::Rect(contentX, contentTop, contentWidth, topH);
+		internal->nodalView->box = math::Rect(contentX, contentTop + topH + splitterH, contentWidth, usable - topH);
+		internal->splitter->box = math::Rect(contentX, contentTop + topH, contentWidth, splitterH);
 		rackScroll->show();
 		internal->nodalView->show();
 		internal->splitter->show();
 	}
 	else {
-		rackScroll->box = math::Rect(0.f, contentTop, box.size.x, contentHeight);
+		rackScroll->box = math::Rect(contentX, contentTop, contentWidth, contentHeight);
 		rackScroll->show();
 		internal->nodalView->hide();
 		internal->splitter->hide();

@@ -1,4 +1,8 @@
 #include <algorithm>
+#include <cstdlib>
+#include <vector>
+
+#include <osdialog.h>
 
 #include <plugin/Model.hpp>
 #include <plugin.hpp>
@@ -11,6 +15,7 @@
 #include <ui/MenuSeparator.hpp>
 #include <helpers.hpp>
 #include <window/Window.hpp>
+#include <app/Browser.hpp>
 
 
 namespace rack {
@@ -140,6 +145,20 @@ void Model::appendContextMenu(ui::Menu* menu, bool inBrowser) {
 		}
 	}
 
+	// Custom keywords / aliases
+	std::string keywords = getKeywords();
+	std::string keywordsRightText = keywords.empty() ? "" : string::ellipsize(keywords, 32);
+	menu->addChild(createMenuItem(string::translate("Model.keywords"), keywordsRightText, [=]() {
+		std::string message = string::f(string::translate("Model.keywordsPrompt"), name.c_str());
+		char* result = osdialog_prompt(OSDIALOG_INFO, message.c_str(), keywords.c_str());
+		if (!result)
+			return;
+		std::string input = result;
+		std::free(result);
+		setKeywords(input);
+		settings::save();
+	}));
+
 	menu->addChild(new ui::MenuSeparator);
 
 	// VCV Library page
@@ -220,6 +239,43 @@ bool Model::isFavorite() {
 void Model::setFavorite(bool favorite) {
 	settings::ModuleInfo& mi = settings::moduleInfos[plugin->slug][slug];
 	mi.favorite = favorite;
+	app::browserFavoritesChanged();
+}
+
+
+std::string Model::getKeywords() {
+	const settings::ModuleInfo* mi = settings::getModuleInfo(plugin->slug, slug);
+	return mi ? mi->keywords : "";
+}
+
+
+static std::string normalizeKeywords(const std::string& input) {
+	std::string replaced = input;
+	for (char& c : replaced) {
+		if (c == ';' || c == '\n' || c == '\r' || c == '\t')
+			c = ',';
+	}
+	std::vector<std::string> tokens = string::split(replaced, ",");
+	std::vector<std::string> unique;
+	std::vector<std::string> seen;
+	for (const std::string& raw : tokens) {
+		std::string token = string::trim(raw);
+		if (token.empty())
+			continue;
+		std::string lower = string::lowercase(token);
+		if (std::find(seen.begin(), seen.end(), lower) != seen.end())
+			continue;
+		seen.push_back(lower);
+		unique.push_back(token);
+	}
+	return string::join(unique, ", ");
+}
+
+
+void Model::setKeywords(const std::string& keywords) {
+	settings::ModuleInfo& mi = settings::moduleInfos[plugin->slug][slug];
+	mi.keywords = normalizeKeywords(keywords);
+	app::browserKeywordsChanged();
 }
 
 

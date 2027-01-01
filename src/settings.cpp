@@ -77,6 +77,8 @@ bool designerSnapGrid = true;
 int designerGridSize = 8;
 BrowserSort browserSort = BROWSER_SORT_UPDATED;
 float browserZoom = -1.f;
+bool browserPinned = false;
+float browserSidebarWidth = 380.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
@@ -319,6 +321,10 @@ json_t* toJson() {
 
 	json_object_set_new(rootJ, "browserZoom", json_real(browserZoom));
 
+	json_object_set_new(rootJ, "browserPinned", json_boolean(browserPinned));
+
+	json_object_set_new(rootJ, "browserSidebarWidth", json_real(browserSidebarWidth));
+
 	// Merge pluginSettings instead of replace so plugins that fail to load don't cause their settings to be deleted.
 	if (!pluginSettingsJ)
 		pluginSettingsJ = json_object();
@@ -343,6 +349,8 @@ json_t* toJson() {
 					json_object_set_new(moduleJ, "added", json_integer(m.added));
 				if (std::isfinite(m.lastAdded))
 					json_object_set_new(moduleJ, "lastAdded", json_real(m.lastAdded));
+				if (!m.keywords.empty())
+					json_object_set_new(moduleJ, "keywords", json_string(m.keywords.c_str()));
 			}
 			if (json_object_size(moduleJ))
 				json_object_set_new(pluginJ, modulePair.first.c_str(), moduleJ);
@@ -679,6 +687,14 @@ void fromJson(json_t* rootJ) {
 	if (browserZoomJ)
 		browserZoom = json_number_value(browserZoomJ);
 
+	json_t* browserPinnedJ = json_object_get(rootJ, "browserPinned");
+	if (browserPinnedJ)
+		browserPinned = json_boolean_value(browserPinnedJ);
+
+	json_t* browserSidebarWidthJ = json_object_get(rootJ, "browserSidebarWidth");
+	if (browserSidebarWidthJ)
+		browserSidebarWidth = math::clamp((float) json_number_value(browserSidebarWidthJ), 280.f, 720.f);
+
 	// Delete previous pluginSettings object
 	if (pluginSettingsJ) {
 		json_decref(pluginSettingsJ);
@@ -714,6 +730,10 @@ void fromJson(json_t* rootJ) {
 				json_t* lastAddedJ = json_object_get(moduleJ, "lastAdded");
 				if (lastAddedJ)
 					m.lastAdded = json_number_value(lastAddedJ);
+
+				json_t* keywordsJ = json_object_get(moduleJ, "keywords");
+				if (keywordsJ && json_is_string(keywordsJ))
+					m.keywords = json_string_value(keywordsJ);
 
 				moduleInfos[pluginSlug][moduleSlug] = m;
 			}

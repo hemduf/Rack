@@ -187,7 +187,8 @@ def test_direct(discovery, wait):
         _, text = client.call("rack_get_interface")
         interface_state = json.loads(text)
         check(isinstance(interface_state, dict) and interface_state.get("interface") in
-              {e.get("id") for e in interface_state.get("interfaces", [])},
+              {e.get("id") for e in interface_state.get("interfaces", [])} and
+              "browserVisible" in interface_state and "browserPinned" in interface_state,
               "rack_get_interface returns current interface state")
         _, text = client.call("rack_list_interfaces")
         interfaces = json.loads(text)
@@ -201,7 +202,8 @@ def test_direct(discovery, wait):
         target_interface = "nodal" if initial_interface.get("interface") == "rack" else "rack"
         _, text = client.call("rack_navigate", {"target": target_interface})
         nav = json.loads(text)
-        check(nav.get("ok") is True and nav.get("interface") == target_interface and nav.get("fallback") is False,
+        check(nav.get("ok") is True and nav.get("interface") == target_interface and nav.get("fallback") is False and
+              "browserVisible" in nav and "browserPinned" in nav,
               f"rack_navigate switches to {target_interface} via the target alias")
 
         _, text = client.call("rack_run_script", {

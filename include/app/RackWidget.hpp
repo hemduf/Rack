@@ -60,6 +60,8 @@ struct RackWidget : widget::OpaqueWidget {
 	*/
 	void addModule(ModuleWidget* mw);
 	void addModuleAtMouse(ModuleWidget* mw);
+	/** Adds a module at the center of the visible rack viewport. */
+	void addModuleAtCenter(ModuleWidget* mw);
 	/** Removes the module and transfers ownership to the caller.
 	*/
 	void removeModule(ModuleWidget* mw);

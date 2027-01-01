@@ -15,6 +15,13 @@ namespace app {
 
 
 PRIVATE void browserInit();
+/** Rebuilds the search index after custom module keywords changed. */
+PRIVATE void browserKeywordsChanged();
+/** Refreshes open browsers after favorite flags changed. */
+PRIVATE void browserFavoritesChanged();
+/** Sidebar layout helpers shared by Scene and the resize handle. */
+PRIVATE float browserSidebarMaxWidth(float sceneWidth);
+PRIVATE float browserSidebarWidth(float sceneWidth);
 PRIVATE widget::Widget* browserCreate();
 /** Loads or renders a module preview image synchronously (RGBA, premultiplied, top-down).
 Compatibility only: UI hot paths should use the asynchronous request API below.

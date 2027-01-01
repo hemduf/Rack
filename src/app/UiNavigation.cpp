@@ -14,6 +14,7 @@
 #include <context.hpp>
 #include <system.hpp>
 #include <string.hpp>
+#include <settings.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -118,7 +119,7 @@ static std::string currentInterface(doc::Document* doc) {
 		return "designer";
 	if (presentationIsActive())
 		return presentationSplitActive() ? "presentation-split" : "presentation";
-	if (APP->scene->browser && APP->scene->browser->isVisible())
+	if (APP->scene->browser && APP->scene->browser->isVisible() && !settings::browserPinned)
 		return "browser";
 	if (scriptPanelIsVisible())
 		return "script";
@@ -392,6 +393,7 @@ json_t* stateJson(doc::Document* document) {
 
 	bool browserVisible = APP && APP->scene && APP->scene->browser && APP->scene->browser->isVisible();
 	json_object_set_new(obj, "browserVisible", json_boolean(browserVisible));
+	json_object_set_new(obj, "browserPinned", json_boolean(settings::browserPinned));
 
 	int sTab = scriptPanelTab();
 	bool scriptVisible = scriptPanelIsVisible();
@@ -548,7 +550,7 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 		panelDesignerClose();
 	if (target != "presentation" && target != "presentation-split" && presentationIsActive())
 		presentationSetActive(false);
-	if (target != "browser" && APP->scene->browser && APP->scene->browser->isVisible())
+	if (target != "browser" && APP->scene->browser && APP->scene->browser->isVisible() && !settings::browserPinned)
 		APP->scene->browser->hide();
 	bool keepScript = (target == "script" || target == "presentation-split");
 	if (!keepScript && scriptPanelIsVisible())

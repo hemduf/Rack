@@ -2,12 +2,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <list>
@@ -62,6 +64,8 @@
 #include <FuzzySearchDatabase.hpp>
 #include <componentlibrary.hpp>
 
+#include "BrowserInternal.hpp"
+
 
 namespace rack {
 namespace app {
@@ -71,424 +75,16 @@ namespace browser {
 static fuzzysearch::Database<plugin::Model*> modelDb;
 /** Incremented by browserInit() so open browsers rebuild their model boxes. */
 static int modelDbGeneration = 0;
+/** Incremented when only search fields or filters change (e.g. custom keywords, favorites). */
+static int modelDbRevision = 0;
 
-
-// Persistent module-preview cache.
-//
-// Previews are expensive to construct and render (ModuleWidget + SVG + NanoVG),
-// so rendered framebuffers are saved to disk compressed with zstd and loaded
-// asynchronously on later sessions. All disk I/O and compression run on a
-// dedicated worker thread; the UI thread only uploads finished textures within
-// its per-frame preview budget.
-
-constexpr uint32_t kPreviewCacheMagic = 0x31504B52; // "RKP1"
-constexpr uint32_t kPreviewCacheFormatVersion = 2;
-constexpr size_t kPreviewCacheMaxPixels = 2048ull * 2048ull;
-constexpr size_t kPreviewCacheMaxCompressed = 64ull * 1024ull * 1024ull;
-constexpr size_t kPreviewCacheMaxQueuedSaveBytes = 96ull * 1024ull * 1024ull;
-constexpr size_t kPreviewCacheMaxQueuedSaves = 512;
-
-struct PreviewCacheResult {
-	bool hit = false;
-	int width = 0;
-	int height = 0;
-	std::shared_ptr<std::vector<uint8_t>> pixels;
-};
-
-struct PreviewCacheScanResult {
-	std::vector<uint8_t> exists;
-	std::vector<int> widths;
-	std::vector<int> heights;
-};
-
-class PreviewCache {
-	struct PreviewCacheJob {
-		enum Type {
-			SAVE,
-			SCAN,
-			LOAD,
-		};
-		Type type = SAVE;
-		uint64_t id = 0;
-		std::string path;
-		int width = 0;
-		int height = 0;
-		std::shared_ptr<std::vector<uint8_t>> pixels;
-		std::vector<std::string> paths;
-	};
-
-public:
-	static PreviewCache& get() {
-		static PreviewCache cache;
-		return cache;
-	}
-
-	struct ThreadDctx {
-		ZSTD_DCtx* ctx = NULL;
-		ThreadDctx() { ctx = ZSTD_createDCtx(); }
-		~ThreadDctx() {
-			if (ctx)
-				ZSTD_freeDCtx(ctx);
-		}
-	};
-
-	/** Loads a cached preview synchronously on the calling thread. */
-	std::shared_ptr<PreviewCacheResult> loadSync(const std::string& path) {
-		static thread_local ThreadDctx threadCtx;
-		return loadFile(path, threadCtx.ctx);
-	}
-
-	uint64_t requestLoad(const std::string& path) {
-		uint64_t id = nextId_.fetch_add(1, std::memory_order_relaxed);
-		PreviewCacheJob job;
-		job.type = PreviewCacheJob::LOAD;
-		job.id = id;
-		job.path = path;
-		{
-			std::lock_guard<std::mutex> lock(mutex_);
-			loads_.push_back(std::move(job));
-		}
-		cv_.notify_one();
-		return id;
-	}
-
-	bool pollLoad(uint64_t id, std::shared_ptr<PreviewCacheResult>* out) {
-		std::lock_guard<std::mutex> lock(mutex_);
-		auto it = loadResults_.find(id);
-		if (it == loadResults_.end())
-			return false;
-		if (out)
-			*out = std::move(it->second);
-		loadResults_.erase(it);
-		return true;
-	}
-
-	uint64_t requestScan(const std::vector<std::string>& paths) {
-		uint64_t id = nextId_.fetch_add(1, std::memory_order_relaxed);
-		PreviewCacheJob job;
-		job.type = PreviewCacheJob::SCAN;
-		job.id = id;
-		job.paths = paths;
-		{
-			std::lock_guard<std::mutex> lock(mutex_);
-			scans_.push_back(std::move(job));
-		}
-		cv_.notify_one();
-		return id;
-	}
-
-	bool pollScan(uint64_t id, std::shared_ptr<PreviewCacheScanResult>* out) {
-		std::lock_guard<std::mutex> lock(mutex_);
-		auto it = scanResults_.find(id);
-		if (it == scanResults_.end())
-			return false;
-		if (out)
-			*out = std::move(it->second);
-		scanResults_.erase(it);
-		return true;
-	}
-
-	void enqueueSave(const std::string& path, int width, int height, std::shared_ptr<std::vector<uint8_t>>&& pixels) {
-		PreviewCacheJob job;
-		job.type = PreviewCacheJob::SAVE;
-		job.id = nextId_.fetch_add(1, std::memory_order_relaxed);
-		job.path = path;
-		job.width = width;
-		job.height = height;
-		job.pixels = std::move(pixels);
-		size_t bytes = job.pixels ? job.pixels->size() : 0;
-		{
-			std::lock_guard<std::mutex> lock(mutex_);
-			if (saves_.size() >= kPreviewCacheMaxQueuedSaves || queuedSaveBytes_ + bytes > kPreviewCacheMaxQueuedSaveBytes)
-				return;
-			queuedSaveBytes_ += bytes;
-			saves_.push_back(std::move(job));
-		}
-		cv_.notify_one();
-	}
-
-	void cancel(uint64_t id) {
-		std::lock_guard<std::mutex> lock(mutex_);
-		auto scanIt = scanResults_.find(id);
-		if (scanIt != scanResults_.end()) {
-			scanResults_.erase(scanIt);
-			return;
-		}
-		auto loadIt = loadResults_.find(id);
-		if (loadIt != loadResults_.end()) {
-			loadResults_.erase(loadIt);
-			return;
-		}
-		cancelled_.insert(id);
-	}
-
-	// Statistics for diagnostics/benchmarks.
-	std::atomic<int> saves{0};
-
-private:
-	PreviewCache() {
-		// Two workers hide external-disk latency for batch prefetches while
-		// keeping compression/decompression off the UI thread.
-		for (int i = 0; i < 2; i++)
-			workers_.emplace_back([this]() { run(); });
-	}
-
-	~PreviewCache() {
-		{
-			std::lock_guard<std::mutex> lock(mutex_);
-			stop_ = true;
-		}
-		cv_.notify_all();
-		for (std::thread& worker : workers_) {
-			if (worker.joinable())
-				worker.join();
-		}
-	}
-
-	PreviewCache(const PreviewCache&) = delete;
-	PreviewCache& operator=(const PreviewCache&) = delete;
-
-	static std::shared_ptr<PreviewCacheResult> loadFile(const std::string& path, ZSTD_DCtx* dctx) {
-		std::ifstream in(path, std::ios::binary);
-		if (!in)
-			return NULL;
-		uint32_t header[4] = {};
-		if (!in.read(reinterpret_cast<char*>(header), sizeof(header)))
-			return NULL;
-		if (header[0] != kPreviewCacheMagic)
-			return NULL;
-		int width = static_cast<int>(header[1]);
-		int height = static_cast<int>(header[2]);
-		if (width <= 0 || height <= 0)
-			return NULL;
-		size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-		if (pixelCount == 0 || pixelCount > kPreviewCacheMaxPixels)
-			return NULL;
-		size_t pixelBytes = pixelCount * 4;
-		in.seekg(0, std::ios::end);
-		std::streamoff end = in.tellg();
-		if (end <= static_cast<std::streamoff>(sizeof(header)))
-			return NULL;
-		size_t compressedSize = static_cast<size_t>(end) - sizeof(header);
-		if (compressedSize > kPreviewCacheMaxCompressed)
-			return NULL;
-		in.seekg(sizeof(header), std::ios::beg);
-		std::vector<uint8_t> compressed(compressedSize);
-		if (!in.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(compressedSize)))
-			return NULL;
-
-		if (!dctx)
-			return NULL;
-		std::shared_ptr<PreviewCacheResult> result = std::make_shared<PreviewCacheResult>();
-		result->width = width;
-		result->height = height;
-		result->pixels = std::make_shared<std::vector<uint8_t>>(pixelBytes);
-		size_t decompressedSize = ZSTD_decompressDCtx(dctx, result->pixels->data(), pixelBytes, compressed.data(), compressedSize);
-		if (ZSTD_isError(decompressedSize) || decompressedSize != pixelBytes)
-			return NULL;
-		result->hit = true;
-		return result;
-	}
-
-	static void saveFile(const PreviewCacheJob& job, ZSTD_CCtx* cctx) {
-		if (job.width <= 0 || job.height <= 0 || !job.pixels)
-			return;
-		size_t pixelBytes = static_cast<size_t>(job.width) * static_cast<size_t>(job.height) * 4;
-		if (job.pixels->size() != pixelBytes || pixelBytes == 0)
-			return;
-		size_t bound = ZSTD_compressBound(pixelBytes);
-		std::vector<uint8_t> compressed(bound);
-		size_t compressedSize = ZSTD_compressCCtx(cctx, compressed.data(), compressed.size(), job.pixels->data(), pixelBytes, 1);
-		if (ZSTD_isError(compressedSize))
-			return;
-
-		std::string dir = system::getDirectory(job.path);
-		system::createDirectories(dir);
-#if defined ARCH_WIN
-		int pid = _getpid();
-#else
-		int pid = static_cast<int>(getpid());
-#endif
-		std::string tmpPath = job.path + string::f(".tmp-%d-%llu", pid, static_cast<unsigned long long>(job.id));
-		std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-		if (!out)
-			return;
-		uint32_t header[4] = {
-			kPreviewCacheMagic,
-			static_cast<uint32_t>(job.width),
-			static_cast<uint32_t>(job.height),
-			0,
-		};
-		out.write(reinterpret_cast<const char*>(header), sizeof(header));
-		out.write(reinterpret_cast<const char*>(compressed.data()), static_cast<std::streamsize>(compressedSize));
-		out.close();
-		if (!out) {
-			std::remove(tmpPath.c_str());
-			return;
-		}
-		if (!system::rename(tmpPath, job.path)) {
-			std::remove(job.path.c_str());
-			if (!system::rename(tmpPath, job.path))
-				std::remove(tmpPath.c_str());
-		}
-	}
-
-	void popSaveLocked(PreviewCacheJob* out) {
-		*out = std::move(saves_.front());
-		saves_.pop_front();
-		size_t bytes = out->pixels ? out->pixels->size() : 0;
-		if (queuedSaveBytes_ >= bytes)
-			queuedSaveBytes_ -= bytes;
-		else
-			queuedSaveBytes_ = 0;
-	}
-
-	void run() {
-		system::setThreadName("Rack preview cache");
-		ZSTD_CCtx* cctx = ZSTD_createCCtx();
-		ZSTD_DCtx* dctx = ZSTD_createDCtx();
-		while (true) {
-			PreviewCacheJob job;
-			{
-				std::unique_lock<std::mutex> lock(mutex_);
-				cv_.wait(lock, [&]() { return stop_ || !scans_.empty() || !loads_.empty() || !saves_.empty(); });
-				if (stop_) {
-					// Flush pending cache saves on shutdown, drop scans/loads.
-					if (saves_.empty())
-						break;
-					popSaveLocked(&job);
-				}
-				else if (!scans_.empty()) {
-					job = std::move(scans_.front());
-					scans_.pop_front();
-				}
-				else if (!loads_.empty()) {
-					job = std::move(loads_.front());
-					loads_.pop_front();
-				}
-				else {
-					popSaveLocked(&job);
-				}
-			}
-			if (job.type == PreviewCacheJob::SCAN) {
-				{
-					std::lock_guard<std::mutex> lock(mutex_);
-					if (cancelled_.erase(job.id))
-						continue;
-				}
-				std::shared_ptr<PreviewCacheScanResult> result = std::make_shared<PreviewCacheScanResult>();
-				result->exists.assign(job.paths.size(), 0);
-				result->widths.assign(job.paths.size(), 0);
-				result->heights.assign(job.paths.size(), 0);
-				bool aborted = false;
-				for (size_t i = 0; i < job.paths.size(); i++) {
-					if ((i & 63) == 0) {
-						std::lock_guard<std::mutex> lock(mutex_);
-						if (cancelled_.count(job.id)) {
-							aborted = true;
-							break;
-						}
-					}
-					// Only read the 16-byte header. Full validation happens on load.
-					std::ifstream in(job.paths[i], std::ios::binary);
-					if (!in)
-						continue;
-					uint32_t header[4] = {};
-					if (!in.read(reinterpret_cast<char*>(header), sizeof(header)))
-						continue;
-					if (header[0] != kPreviewCacheMagic)
-						continue;
-					int width = static_cast<int>(header[1]);
-					int height = static_cast<int>(header[2]);
-					if (width <= 0 || height <= 0)
-						continue;
-					size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-					if (pixelCount == 0 || pixelCount > kPreviewCacheMaxPixels)
-						continue;
-					result->exists[i] = 1;
-					result->widths[i] = width;
-					result->heights[i] = height;
-				}
-				{
-					std::lock_guard<std::mutex> lock(mutex_);
-					if (aborted || cancelled_.erase(job.id))
-						continue;
-					scanResults_[job.id] = std::move(result);
-				}
-			}
-			else if (job.type == PreviewCacheJob::LOAD) {
-				{
-					std::lock_guard<std::mutex> lock(mutex_);
-					if (cancelled_.erase(job.id))
-						continue;
-				}
-				std::shared_ptr<PreviewCacheResult> result = loadFile(job.path, dctx);
-				{
-					std::lock_guard<std::mutex> lock(mutex_);
-					if (cancelled_.erase(job.id))
-						continue;
-					loadResults_[job.id] = std::move(result);
-				}
-			}
-			else {
-				saves.fetch_add(1, std::memory_order_relaxed);
-				saveFile(job, cctx);
-			}
-		}
-		if (cctx)
-			ZSTD_freeCCtx(cctx);
-		if (dctx)
-			ZSTD_freeDCtx(dctx);
-	}
-
-	std::mutex mutex_;
-	std::condition_variable cv_;
-	std::deque<PreviewCacheJob> scans_;
-	std::deque<PreviewCacheJob> loads_;
-	std::deque<PreviewCacheJob> saves_;
-	size_t queuedSaveBytes_ = 0;
-	std::unordered_map<uint64_t, std::shared_ptr<PreviewCacheScanResult>> scanResults_;
-	std::unordered_map<uint64_t, std::shared_ptr<PreviewCacheResult>> loadResults_;
-	std::unordered_set<uint64_t> cancelled_;
-	bool stop_ = false;
-	std::atomic<uint64_t> nextId_{1};
-	std::vector<std::thread> workers_;
-};
-
-static uint64_t previewCacheHash(const std::string& key) {
-	uint64_t hash = 1469598103934665603ull;
-	for (unsigned char c : key) {
-		hash ^= c;
-		hash *= 1099511628211ull;
-	}
-	return hash;
-}
-
-static std::string previewCachePathForModel(plugin::Model* model) {
-	if (!model || !model->plugin)
-		return "";
-	float dpr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
-	std::string key = string::f("%u|%s|%s|%s|%s|%.6f|%d|%.4f|%.4f|%s",
-		kPreviewCacheFormatVersion,
-		APP_VERSION,
-		model->plugin->slug.c_str(),
-		model->slug.c_str(),
-		model->plugin->version.c_str(),
-		model->plugin->modifiedTimestamp,
-		settings::preferDarkPanels ? 1 : 0,
-		settings::browserZoom,
-		dpr,
-		"en"); // Module previews are language-independent; keep the cache shared across UI languages.
-	uint64_t hash = previewCacheHash(key);
-	return system::join(asset::user("browser-cache"), "v1", model->plugin->slug,
-		string::f("%s-%016llx.rkp", model->slug.c_str(), static_cast<unsigned long long>(hash)));
-}
+constexpr float kResizeGutter = 9.f;
 
 
 static void modelDbInit() {
 	plugin::PluginLock pluginLock;
 	modelDb = fuzzysearch::Database<plugin::Model*>();
-	modelDb.setWeights({0.9f, 0.75f, 1.0f, 0.8f, 0.9f});
+	modelDb.setWeights({0.9f, 0.75f, 1.0f, 0.8f, 0.9f, 1.0f});
 	modelDb.setThreshold(0.5f);
 
 	// Iterate plugins
@@ -509,21 +105,23 @@ static void modelDbInit() {
 					tagStr += " ";
 				}
 			}
+			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
+			std::string keywords = mi ? mi->keywords : "";
 			std::vector<std::string> fields = {
 				model->plugin->brand,
 				model->plugin->name,
 				model->name,
 				model->description,
 				tagStr,
+				keywords,
 			};
-			// DEBUG("%s; %s; %s; %s; %s", fields[0].c_str(), fields[1].c_str(), fields[2].c_str(), fields[3].c_str(), fields[4].c_str());
 			modelDb.addEntry(model, fields);
 		}
 	}
 }
 
 
-static ModuleWidget* chooseModel(plugin::Model* model) {
+static ModuleWidget* chooseModel(plugin::Model* model, bool keepBrowser = false, bool addAtCenter = false) {
 	// Record usage
 	settings::ModuleInfo& mi = settings::moduleInfos[model->plugin->slug][model->slug];
 	mi.added++;
@@ -542,7 +140,10 @@ static ModuleWidget* chooseModel(plugin::Model* model) {
 
 	APP->scene->rack->deselectAll();
 	APP->scene->rack->updateModuleOldPositions();
-	APP->scene->rack->addModuleAtMouse(moduleWidget);
+	if (addAtCenter)
+		APP->scene->rack->addModuleAtCenter(moduleWidget);
+	else
+		APP->scene->rack->addModuleAtMouse(moduleWidget);
 	h->push(APP->scene->rack->getModuleDragAction());
 
 	// Load template preset
@@ -556,8 +157,9 @@ static ModuleWidget* chooseModel(plugin::Model* model) {
 
 	APP->history->push(h);
 
-	// Hide Module Browser
-	APP->scene->browser->hide();
+	// Hide the modal Module Browser; keep a pinned sidebar open.
+	if (!keepBrowser)
+		APP->scene->browser->hide();
 
 	return moduleWidget;
 }
@@ -569,11 +171,125 @@ static ModuleWidget* chooseModel(plugin::Model* model) {
 struct Browser;
 
 
+struct BrowserSidebarResize : widget::OpaqueWidget {
+	void draw(const DrawArgs& args) override {
+		// Same rendering as Scene::ViewSplitter and the Script console splitter,
+		// rotated for a vertical docked sidebar.
+		const BNDtheme* theme = bndGetTheme();
+		NVGcolor bg = theme->menuTheme.innerColor;
+		NVGcolor fg = theme->menuItemTheme.textColor;
+		bool active = APP && APP->event && (APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this);
+
+		nvgBeginPath(args.vg);
+		nvgRect(args.vg, 0.f, 0.f, box.size.x, box.size.y);
+		nvgFillColor(args.vg, bg);
+		nvgFill(args.vg);
+
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, 0.5f, 0.f);
+		nvgLineTo(args.vg, 0.5f, box.size.y);
+		nvgMoveTo(args.vg, box.size.x - 0.5f, 0.f);
+		nvgLineTo(args.vg, box.size.x - 0.5f, box.size.y);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStrokeColor(args.vg, color::alpha(fg, 0.10f));
+		nvgStroke(args.vg);
+
+		NVGcolor handle = active ? theme::palette().accent : color::alpha(fg, 0.28f);
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, box.size.x * 0.5f - 2.f, box.size.y * 0.5f - 28.f, 4.f, 56.f, 2.f);
+		nvgFillColor(args.vg, handle);
+		nvgFill(args.vg);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			e.consume(this);
+			return;
+		}
+		OpaqueWidget::onButton(e);
+	}
+
+	void onDragStart(const DragStartEvent& e) override {
+		if (e.button == GLFW_MOUSE_BUTTON_LEFT)
+			e.consume(this);
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		float delta = e.mouseDelta.x / getAbsoluteZoom();
+		float maxWidth = 720.f;
+		if (APP && APP->scene)
+			maxWidth = browserSidebarMaxWidth(APP->scene->box.size.x);
+		float minWidth = std::min(280.f, maxWidth);
+		settings::browserSidebarWidth = math::clamp(settings::browserSidebarWidth + delta, minWidth, maxWidth);
+		e.consume(this);
+	}
+
+	void onDragEnd(const DragEndEvent& e) override {
+		if (e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			settings::save();
+			e.consume(this);
+		}
+	}
+
+	void onDoubleClick(const DoubleClickEvent& e) override {
+		settings::browserSidebarWidth = 380.f;
+		settings::save();
+		e.consume(this);
+	}
+};
+
+
 struct BrowserOverlay : ui::MenuOverlay {
+	BrowserSidebarResize* resizeHandle = NULL;
+
 	void step() override {
-		// Only step if visible, since there are potentially thousands of descendants that don't need to be stepped.
-		if (isVisible())
+		if (!isVisible()) {
+			if (resizeHandle)
+				resizeHandle->hide();
+			return;
+		}
+		if (settings::browserPinned) {
+			if (resizeHandle) {
+				resizeHandle->box = math::Rect(std::max(0.f, box.size.x - kResizeGutter), 0.f, kResizeGutter, box.size.y);
+				resizeHandle->show();
+			}
+			Widget::step();
+		}
+		else {
+			if (resizeHandle)
+				resizeHandle->hide();
 			MenuOverlay::step();
+		}
+	}
+
+	void draw(const DrawArgs& args) override {
+		if (settings::browserPinned) {
+			Widget::draw(args);
+			return;
+		}
+		MenuOverlay::draw(args);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (settings::browserPinned) {
+			OpaqueWidget::onButton(e);
+			return;
+		}
+		MenuOverlay::onButton(e);
+	}
+
+	void onHoverKey(const HoverKeyEvent& e) override {
+		if (!settings::browserPinned) {
+			MenuOverlay::onHoverKey(e);
+			return;
+		}
+		Widget::onHoverKey(e);
+		if (!e.isConsumed() && e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			hide();
+			e.consume(this);
+		}
 	}
 
 	void onHide(const HideEvent& e) override;
@@ -583,449 +299,6 @@ struct BrowserOverlay : ui::MenuOverlay {
 		hide();
 	}
 };
-
-
-struct ModuleWidgetContainer : widget::Widget {
-	void draw(const DrawArgs& args) override {
-		Widget::draw(args);
-		Widget::drawLayer(args, 1);
-	}
-};
-
-
-struct RenderedPreview {
-	int width = 0;
-	int height = 0;
-	std::shared_ptr<std::vector<uint8_t>> pixels;
-};
-
-/** Renders one module preview to an offscreen framebuffer on the UI thread. */
-static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
-	if (!model || !APP || !APP->window || !APP->window->vg || !APP->window->fbVg)
-		return false;
-	widget::FramebufferWidget* fb = new widget::FramebufferWidget;
-	fb->dirtyOnSubpixelChange = false;
-	if (APP->window->pixelRatio < 2.0)
-		fb->oversample = 2.0;
-	ModuleWidgetContainer* mwc = new ModuleWidgetContainer;
-	fb->addChild(mwc);
-	ModuleWidget* mw = model->createModuleWidget(NULL);
-	if (!mw) {
-		delete fb;
-		return false;
-	}
-	mwc->box.size = mw->box.size;
-	fb->box.size = mw->box.size;
-	mwc->addChild(mw);
-	fb->step();
-
-	float zoom = std::pow(2.f, settings::browserZoom);
-	// FramebufferWidget::render() applies the window pixel ratio itself.
-	fb->render(math::Vec(zoom, zoom));
-	NVGLUframebuffer* framebuffer = fb->getFramebuffer();
-	if (!framebuffer) {
-		delete fb;
-		return false;
-	}
-	math::Vec sizeF = fb->getFramebufferSize();
-	int width = static_cast<int>(std::lround(sizeF.x));
-	int height = static_cast<int>(std::lround(sizeF.y));
-	if (width <= 0 || height <= 0) {
-		delete fb;
-		return false;
-	}
-	std::shared_ptr<std::vector<uint8_t>> pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-	nvgluBindFramebuffer(framebuffer);
-	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels->data());
-	nvgluBindFramebuffer(NULL);
-
-	// Flip rows to top-down order (same convention as NanoVG images).
-	std::vector<uint8_t> row(static_cast<size_t>(width) * 4);
-	for (int y = 0; y < height / 2; y++) {
-		uint8_t* top = pixels->data() + static_cast<size_t>(y) * width * 4;
-		uint8_t* bottom = pixels->data() + static_cast<size_t>(height - 1 - y) * width * 4;
-		std::memcpy(row.data(), top, row.size());
-		std::memcpy(top, bottom, row.size());
-		std::memcpy(bottom, row.data(), row.size());
-	}
-
-	delete fb;
-	out->width = width;
-	out->height = height;
-	out->pixels = std::move(pixels);
-	return true;
-}
-
-
-/** Asynchronous module preview coordinator shared by Browser and NodalView.
-All methods are called on the UI thread. Disk/zstd loading runs on PreviewCache
-worker threads; cache-miss framebuffer rendering is time-sliced to at most one
-render per frame on the UI thread.
-*/
-class PreviewService {
-public:
-	enum {
-		kMaxRequests = 256,
-		kMaxReadyEntries = 512,
-		kMaxReadyBytes = 48 * 1024 * 1024,
-	};
-
-	struct Entry {
-		enum State {
-			LOADING,
-			MISS,
-			READY,
-			FAILED,
-		};
-		std::string path;
-		plugin::Model* model = NULL;
-		float expectedHeight = 0.f;
-		uint64_t cacheLoadId = 0;
-		State state = LOADING;
-		int width = 0;
-		int height = 0;
-		std::shared_ptr<std::vector<uint8_t>> pixels;
-		bool fromCache = false;
-		bool queuedForRender = false;
-		std::unordered_set<uint64_t> requests;
-	};
-
-	struct ReadyItem {
-		int width = 0;
-		int height = 0;
-		std::shared_ptr<std::vector<uint8_t>> pixels;
-	};
-	typedef std::pair<std::string, ReadyItem> ReadyEntry;
-	typedef std::list<ReadyEntry> ReadyList;
-
-	static PreviewService& get() {
-		static PreviewService service;
-		return service;
-	}
-
-	uint64_t request(plugin::Model* model) {
-		if (!model || !model->plugin)
-			return 0;
-		if (!APP || !APP->window || !APP->window->vg)
-			return 0;
-		if (requests_.size() >= static_cast<size_t>(kMaxRequests))
-			return 0;
-		std::string path = previewCachePathForModel(model);
-		if (path.empty())
-			return 0;
-		float zoom = std::pow(2.f, settings::browserZoom);
-		float dpr = std::fmax(1.f, APP->window->pixelRatio);
-		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
-
-		// Serve a recent ready result (shared pixel buffer, no disk or GL work).
-		auto readyIt = readyMap_.find(path);
-		if (readyIt != readyMap_.end()) {
-			ReadyItem& item = readyIt->second->second;
-			if (item.pixels && item.width > 0 && item.height > 0 &&
-			    std::fabs(static_cast<float>(item.height) - expectedHeight) <= 2.f) {
-				readyLru_.splice(readyLru_.begin(), readyLru_, readyIt->second);
-				std::shared_ptr<Entry> entry = std::make_shared<Entry>();
-				entry->path = path;
-				entry->model = model;
-				entry->state = Entry::READY;
-				entry->width = item.width;
-				entry->height = item.height;
-				entry->pixels = item.pixels;
-				entry->fromCache = true;
-				return addRequest(std::move(entry));
-			}
-			removeReady(readyIt);
-		}
-
-		std::shared_ptr<Entry> entry;
-		auto pendingIt = pendingByPath_.find(path);
-		if (pendingIt != pendingByPath_.end()) {
-			// Coalesce requests for the same preview.
-			entry = pendingIt->second;
-		}
-		else {
-			entry = std::make_shared<Entry>();
-			entry->path = path;
-			entry->model = model;
-			entry->expectedHeight = expectedHeight;
-			entry->state = Entry::LOADING;
-			entry->cacheLoadId = PreviewCache::get().requestLoad(path);
-			pendingByPath_[path] = entry;
-		}
-		return addRequest(std::move(entry));
-	}
-
-	bool poll(uint64_t id, ModulePreviewResult* out) {
-		if (out)
-			*out = ModulePreviewResult();
-		if (id == 0)
-			return false;
-		auto it = requests_.find(id);
-		if (it == requests_.end()) {
-			if (out)
-				out->failed = true;
-			return true;
-		}
-		std::shared_ptr<Entry> entry = it->second;
-		if (entry->state == Entry::LOADING || entry->state == Entry::MISS)
-			return false;
-		requests_.erase(it);
-		entry->requests.erase(id);
-		if (out) {
-			if (entry->state == Entry::READY && entry->pixels &&
-			    entry->width > 0 && entry->height > 0) {
-				out->ready = true;
-				out->fromCache = entry->fromCache;
-				out->width = entry->width;
-				out->height = entry->height;
-				out->pixels = entry->pixels;
-			}
-			else {
-				out->failed = true;
-			}
-		}
-		return true;
-	}
-
-	void cancel(uint64_t id) {
-		if (id == 0)
-			return;
-		auto it = requests_.find(id);
-		if (it == requests_.end())
-			return;
-		std::shared_ptr<Entry> entry = it->second;
-		requests_.erase(it);
-		entry->requests.erase(id);
-		if (!entry->requests.empty())
-			return;
-		if (entry->state == Entry::LOADING) {
-			if (entry->cacheLoadId != 0) {
-				PreviewCache::get().cancel(entry->cacheLoadId);
-				entry->cacheLoadId = 0;
-			}
-			detachPending(entry);
-		}
-		else if (entry->state == Entry::MISS) {
-			detachPending(entry);
-		}
-	}
-
-	void step(int maxRenders) {
-		pollLoads();
-		pruneRenderQueue();
-		if (maxRenders <= 0)
-			return;
-		if (maxRenders > 1)
-			maxRenders = 1;
-		double frameTime = (APP && APP->window) ? APP->window->getFrameTime() : std::numeric_limits<double>::quiet_NaN();
-		if (std::isfinite(frameTime) && lastRenderFrameTime_ == frameTime)
-			return;
-		int attempted = 0;
-		while (attempted < maxRenders) {
-			std::shared_ptr<Entry> entry = nextRenderable();
-			if (!entry)
-				break;
-			if (std::isfinite(frameTime))
-				lastRenderFrameTime_ = frameTime;
-			renderEntry(entry);
-			attempted++;
-		}
-	}
-
-private:
-	PreviewService() {}
-	PreviewService(const PreviewService&) = delete;
-	PreviewService& operator=(const PreviewService&) = delete;
-
-	uint64_t addRequest(std::shared_ptr<Entry> entry) {
-		uint64_t id = nextRequestId_++;
-		if (id == 0)
-			id = nextRequestId_++;
-		entry->requests.insert(id);
-		requests_[id] = std::move(entry);
-		return id;
-	}
-
-	void detachPending(const std::shared_ptr<Entry>& entry) {
-		auto it = pendingByPath_.find(entry->path);
-		if (it != pendingByPath_.end() && it->second == entry)
-			pendingByPath_.erase(it);
-	}
-
-	void removeReady(std::unordered_map<std::string, ReadyList::iterator>::iterator it) {
-		ReadyList::iterator listIt = it->second;
-		size_t bytes = (listIt->second.pixels && !listIt->second.pixels->empty()) ? listIt->second.pixels->size() : 0;
-		if (readyBytes_ >= bytes)
-			readyBytes_ -= bytes;
-		else
-			readyBytes_ = 0;
-		readyMap_.erase(it);
-		readyLru_.erase(listIt);
-	}
-
-	void insertReady(const std::string& path, int width, int height,
-		const std::shared_ptr<std::vector<uint8_t>>& pixels) {
-		if (!pixels || width <= 0 || height <= 0)
-			return;
-		size_t bytes = pixels->size();
-		if (bytes == 0 || bytes > static_cast<size_t>(kMaxReadyBytes))
-			return;
-		auto it = readyMap_.find(path);
-		if (it != readyMap_.end())
-			removeReady(it);
-		ReadyItem item;
-		item.width = width;
-		item.height = height;
-		item.pixels = pixels;
-		readyLru_.push_front(ReadyEntry(path, item));
-		readyMap_[path] = readyLru_.begin();
-		readyBytes_ += bytes;
-		while ((readyBytes_ > static_cast<size_t>(kMaxReadyBytes) ||
-		        readyLru_.size() > static_cast<size_t>(kMaxReadyEntries)) &&
-		       !readyLru_.empty()) {
-			ReadyList::iterator back = std::prev(readyLru_.end());
-			size_t backBytes = back->second.pixels ? back->second.pixels->size() : 0;
-			if (readyBytes_ >= backBytes)
-				readyBytes_ -= backBytes;
-			else
-				readyBytes_ = 0;
-			readyMap_.erase(back->first);
-			readyLru_.erase(back);
-		}
-	}
-
-	void pollLoads() {
-		for (auto it = pendingByPath_.begin(); it != pendingByPath_.end(); ) {
-			std::shared_ptr<Entry> entry = it->second;
-			if (!entry || entry->state != Entry::LOADING || entry->cacheLoadId == 0) {
-				++it;
-				continue;
-			}
-			std::shared_ptr<PreviewCacheResult> result;
-			if (!PreviewCache::get().pollLoad(entry->cacheLoadId, &result)) {
-				++it;
-				continue;
-			}
-			entry->cacheLoadId = 0;
-			bool valid = result && result->hit && result->pixels &&
-				result->width > 0 && result->height > 0 &&
-				std::fabs(static_cast<float>(result->height) - entry->expectedHeight) <= 2.f;
-			if (valid) {
-				entry->state = Entry::READY;
-				entry->width = result->width;
-				entry->height = result->height;
-				entry->pixels = result->pixels;
-				entry->fromCache = true;
-				insertReady(entry->path, entry->width, entry->height, entry->pixels);
-				it = pendingByPath_.erase(it);
-			}
-			else {
-				entry->state = Entry::MISS;
-				if (!entry->queuedForRender) {
-					entry->queuedForRender = true;
-					renderQueue_.push_back(entry);
-				}
-				++it;
-			}
-		}
-	}
-
-	void pruneRenderQueue() {
-		if (renderQueue_.size() <= static_cast<size_t>(kMaxRequests * 2))
-			return;
-		std::deque<std::weak_ptr<Entry>> kept;
-		for (const std::weak_ptr<Entry>& weak : renderQueue_) {
-			std::shared_ptr<Entry> entry = weak.lock();
-			if (!entry || !entry->queuedForRender || entry->state != Entry::MISS || entry->requests.empty())
-				continue;
-			kept.push_back(weak);
-		}
-		renderQueue_.swap(kept);
-	}
-
-	std::shared_ptr<Entry> nextRenderable() {
-		while (!renderQueue_.empty()) {
-			std::shared_ptr<Entry> entry = renderQueue_.front().lock();
-			renderQueue_.pop_front();
-			if (!entry)
-				continue;
-			entry->queuedForRender = false;
-			if (entry->state != Entry::MISS || entry->requests.empty())
-				continue;
-			auto it = pendingByPath_.find(entry->path);
-			if (it == pendingByPath_.end() || it->second != entry)
-				continue;
-			return entry;
-		}
-		return NULL;
-	}
-
-	void renderEntry(const std::shared_ptr<Entry>& entry) {
-		if (!entry->model || !entry->model->plugin ||
-		    previewCachePathForModel(entry->model) != entry->path) {
-			entry->state = Entry::FAILED;
-			detachPending(entry);
-			return;
-		}
-		INFO("Creating module widget %s", entry->model->getFullName().c_str());
-		RenderedPreview rendered;
-		if (!renderPreviewPixels(entry->model, &rendered) ||
-		    !rendered.pixels || rendered.width <= 0 || rendered.height <= 0) {
-			entry->state = Entry::FAILED;
-			detachPending(entry);
-			return;
-		}
-		entry->state = Entry::READY;
-		entry->width = rendered.width;
-		entry->height = rendered.height;
-		entry->pixels = rendered.pixels;
-		entry->fromCache = false;
-		insertReady(entry->path, entry->width, entry->height, entry->pixels);
-		std::shared_ptr<std::vector<uint8_t>> savePixels = entry->pixels;
-		PreviewCache::get().enqueueSave(entry->path, entry->width, entry->height, std::move(savePixels));
-		detachPending(entry);
-	}
-
-	std::unordered_map<uint64_t, std::shared_ptr<Entry>> requests_;
-	std::unordered_map<std::string, std::shared_ptr<Entry>> pendingByPath_;
-	std::deque<std::weak_ptr<Entry>> renderQueue_;
-	ReadyList readyLru_;
-	std::unordered_map<std::string, ReadyList::iterator> readyMap_;
-	size_t readyBytes_ = 0;
-	uint64_t nextRequestId_ = 1;
-	double lastRenderFrameTime_ = std::numeric_limits<double>::quiet_NaN();
-};
-
-
-bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels) {
-	if (!model || !model->plugin || !width || !height || !pixels)
-		return false;
-	if (!APP || !APP->window || !APP->window->vg)
-		return false;
-	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = std::fmax(1.f, APP->window->pixelRatio);
-	float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
-	std::string path = previewCachePathForModel(model);
-
-	std::shared_ptr<PreviewCacheResult> cached = PreviewCache::get().loadSync(path);
-	if (cached && cached->hit && cached->pixels && std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
-		*width = cached->width;
-		*height = cached->height;
-		*pixels = std::move(*cached->pixels);
-		return true;
-	}
-
-	RenderedPreview rendered;
-	if (!renderPreviewPixels(model, &rendered) || !rendered.pixels)
-		return false;
-	*width = rendered.width;
-	*height = rendered.height;
-	*pixels = *rendered.pixels;
-	PreviewCache::get().enqueueSave(path, *width, *height, std::move(rendered.pixels));
-	return true;
-}
-
 
 struct ModelBox : widget::OpaqueWidget {
 	Browser* browser = NULL;
@@ -1038,6 +311,7 @@ struct ModelBox : widget::OpaqueWidget {
 	float realWidth = 0.f;
 	/** Cached settings::getModuleInfo() pointer, updated by Browser::refresh(). */
 	const settings::ModuleInfo* moduleInfo = NULL;
+	bool favorite = false;
 
 	// Precomputed sort keys (avoid tuple/string copies in sort comparators).
 	std::string sortBrand;
@@ -1085,18 +359,7 @@ struct ModelBox : widget::OpaqueWidget {
 		}
 	}
 
-	void updateZoom() {
-		float zoom = std::pow(2.f, settings::browserZoom);
-		if (realWidth > 0.f) {
-			box.size.x = realWidth * zoom;
-		}
-		else {
-			// Approximate size as 12HP before we know the actual size.
-			box.size.x = 12 * RACK_GRID_WIDTH * zoom;
-		}
-		box.size.y = RACK_GRID_HEIGHT * zoom;
-		box.size = box.size.ceil();
-	}
+	void updateZoom();
 
 	bool preparePreview(bool allowRender);
 	void releasePreview();
@@ -1119,7 +382,8 @@ struct ModelBox : widget::OpaqueWidget {
 
 	void onButton(const ButtonEvent& e) override {
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
-			ModuleWidget* mw = chooseModel(model);
+			bool pinned = settings::browserPinned;
+			ModuleWidget* mw = chooseModel(model, pinned, pinned);
 
 			// Pretend the moduleWidget was clicked so it can be dragged in the RackWidget
 			e.consume(mw);
@@ -1165,6 +429,13 @@ struct ModelBox : widget::OpaqueWidget {
 		if (model->description != "") {
 			text += "\n" + model->description;
 		}
+		// Custom keywords/aliases
+		std::string keywords = model->getKeywords();
+		if (!keywords.empty()) {
+			text += "\n";
+			text += string::translate("Browser.tooltipKeywords");
+			text += keywords;
+		}
 		// Tags
 		text += "\n\n";
 		text += string::translate("Browser.tooltipTags");
@@ -1203,87 +474,87 @@ struct ModelBox : widget::OpaqueWidget {
 };
 
 
-/** Button that sizes itself to its icon + label. */
+/** Button drawn with the shared browser chrome style. */
 struct AutoButton : ui::Button {
-	float paddingX = 12.f;
+	std::string tooltipText;
+	ui::Tooltip* tooltip = NULL;
 
-	void fitWidth(const std::string& label) {
-		float width = paddingX * 2.f + bndLabelWidth(APP->window->vg, -1, label.c_str());
+	virtual bool isActive() const { return false; }
+
+	void draw(const DrawArgs& args) override {
+		const theme::Palette& p = theme::palette();
+		bool hover = APP->event->getHoveredWidget() == this;
+		bool pressed = APP->event->getDraggedWidget() == this;
 		ui::IconSpec icon = ui::getIcon(this);
-		if (!icon.name.empty())
-			width += icon.size + icon.gap;
-		box.size.x = width;
+		drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), text, icon.name, hover, pressed, isActive(), false, false, p.accent);
 	}
 
-	void step() override {
-		std::string label = text;
-		if (label.empty() && quantity)
-			label = quantity->getLabel();
-		fitWidth(label);
-		Widget::step();
+	void onEnter(const EnterEvent& e) override {
+		if (!tooltipText.empty())
+			showBrowserTooltip(&tooltip, tooltipText);
 	}
-};
-
-
-/** Label that sizes itself to its text. */
-struct AutoLabel : ui::Label {
-	void step() override {
-		box.size.x = bndLabelWidth(APP->window->vg, -1, text.c_str()) + 16.f;
-		Widget::step();
+	void onLeave(const LeaveEvent& e) override {
+		hideBrowserTooltip(&tooltip);
+	}
+	void onHide(const HideEvent& e) override {
+		hideBrowserTooltip(&tooltip);
+		OpaqueWidget::onHide(e);
 	}
 };
 
 
-/** Choice button with a clean single chevron and a width fitted to its content.
-Replaces Blendish's up/down arrow and avoids oversized fixed-width dropdowns.
-*/
+/** Label showing the number of modules matching the current filters. */
+struct CountLabel : widget::OpaqueWidget {
+	Browser* browser = NULL;
+
+	void draw(const DrawArgs& args) override;
+};
+
+
+/** Preview cache progress chip shown in the header. */
+struct CacheStatusWidget : widget::OpaqueWidget {
+	Browser* browser = NULL;
+	bool compact = false;
+
+	void draw(const DrawArgs& args) override;
+};
+
+
+/** Choice button styled like the rest of the browser chrome. */
 struct HeaderChoiceButton : ui::ChoiceButton {
 	void step() override {
-		std::string label = text;
-		if (label.empty() && quantity)
-			label = quantity->getLabel();
-		float width = 10.f + bndLabelWidth(APP->window->vg, -1, label.c_str()) + 6.f + 12.f + 10.f;
-		ui::IconSpec icon = ui::getIcon(this);
-		if (!icon.name.empty())
-			width += icon.size + icon.gap;
-		box.size.x = std::max(44.f, width);
 		Widget::step();
 	}
 
 	void draw(const DrawArgs& args) override {
-		BNDwidgetState state = BND_DEFAULT;
-		if (APP->event->getHoveredWidget() == this)
-			state = BND_HOVER;
-		if (APP->event->getDraggedWidget() == this)
-			state = BND_ACTIVE;
-
-		std::string label = this->text;
+		const theme::Palette& p = theme::palette();
+		bool hover = APP->event->getHoveredWidget() == this;
+		bool pressed = APP->event->getDraggedWidget() == this;
+		std::string label = text;
 		if (label.empty() && quantity)
 			label = quantity->getLabel();
-
-		const BNDtheme* theme = bndGetTheme();
-		float cr[4];
-		bndSelectCorners(cr, BND_OPTION_RADIUS, BND_CORNER_NONE);
-		bndBevelInset(args.vg, 0.f, 0.f, box.size.x, box.size.y, cr[2], cr[3]);
-		NVGcolor shade_top, shade_down;
-		bndInnerColors(&shade_top, &shade_down, &theme->choiceTheme, state, 1);
-		bndInnerBox(args.vg, 0.f, 0.f, box.size.x, box.size.y, cr[0], cr[1], cr[2], cr[3], shade_top, shade_down);
-		bndOutlineBox(args.vg, 0.f, 0.f, box.size.x, box.size.y, cr[0], cr[1], cr[2], cr[3],
-			bndTransparent(theme->choiceTheme.outlineColor));
-
-		NVGcolor color = bndTextColor(&theme->choiceTheme, state);
 		ui::IconSpec icon = ui::getIcon(this);
-		ui::drawIconLabelLeft(args.vg, icon.name, label, math::Rect(math::Vec(), box.size), icon.size, icon.gap, 10.f, color);
-
-		NVGcolor arrowColor = color;
-		arrowColor.a *= 0.65f;
-		ui::drawIcon(args.vg, "chevron-down", math::Vec(box.size.x - 10.f - 12.f, (box.size.y - 12.f) * 0.5f), 12.f, arrowColor);
+		drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), label, icon.name, hover, pressed, false, false, true, p.accent);
 		Widget::draw(args);
 	}
 };
 
 
 struct FavoriteButton : ui::Button {
+	Browser* browser = NULL;
+	ui::Tooltip* tooltip = NULL;
+
+	std::string label();
+	float preferredWidth(NVGcontext* vg);
+	void draw(const DrawArgs& args) override;
+	void onAction(const ActionEvent& e) override;
+	void onEnter(const EnterEvent& e) override;
+	void onLeave(const LeaveEvent& e) override;
+	void onHide(const HideEvent& e) override;
+};
+
+
+struct PinButton : ui::Button {
 	Browser* browser = NULL;
 	ui::Tooltip* tooltip = NULL;
 
@@ -1295,21 +566,45 @@ struct FavoriteButton : ui::Button {
 };
 
 
-struct BrowserSearchField : ui::TextField {
-	Browser* browser;
+struct CloseButton : ui::Button {
+	ui::Tooltip* tooltip = NULL;
 
-	void step() override {
-		// Steal focus when step is called
-		APP->event->setSelectedWidget(this);
-		TextField::step();
+	void draw(const DrawArgs& args) override;
+	void onAction(const ActionEvent& e) override;
+	void onEnter(const EnterEvent& e) override;
+	void onLeave(const LeaveEvent& e) override;
+	void onHide(const HideEvent& e) override;
+};
+
+
+struct BrowserSearchField : ui::TextField {
+	Browser* browser = NULL;
+	bool clearHover = false;
+
+	float iconPadding() const { return box.size.x < 130.f ? 26.f : 32.f; }
+	float rightPadding() const {
+		if (box.size.x < 130.f)
+			return text.empty() ? 8.f : 26.f;
+		return text.empty() ? 12.f : 30.f;
 	}
 
+	BrowserSearchField() {
+		box.size.y = 30.f;
+	}
+
+	void step() override;
+	void draw(const DrawArgs& args) override;
+	int getTextPosition(math::Vec mousePos) override;
+	void onHover(const HoverEvent& e) override;
+	void onLeave(const LeaveEvent& e) override;
+	void onButton(const ButtonEvent& e) override;
 	void onSelectKey(const SelectKeyEvent& e) override;
 	void onChange(const ChangeEvent& e) override;
 	void onAction(const ActionEvent& e) override;
 
 	void onHide(const HideEvent& e) override {
-		APP->event->setSelectedWidget(NULL);
+		if (APP && APP->event && APP->event->getSelectedWidget() == this)
+			APP->event->setSelectedWidget(NULL);
 		ui::TextField::onHide(e);
 	}
 
@@ -1320,30 +615,15 @@ struct BrowserSearchField : ui::TextField {
 };
 
 
-struct CacheProgressQuantity : Quantity {
-	Browser* browser;
-	float getValue() override;
-	float getMaxValue() override { return 1.f; }
-	std::string getString() override;
-};
-
-
 struct ClearButton : AutoButton {
-	Browser* browser;
+	Browser* browser = NULL;
 	void onAction(const ActionEvent& e) override;
-};
-
-
-struct BrandItem : ui::MenuItem {
-	Browser* browser;
-	std::string brand;
-	void onAction(const ActionEvent& e) override;
-	void step() override;
 };
 
 
 struct BrandButton : HeaderChoiceButton {
-	Browser* browser;
+	Browser* browser = NULL;
+	bool compact = false;
 
 	void onAction(const ActionEvent& e) override;
 	void step() override;
@@ -1351,15 +631,16 @@ struct BrandButton : HeaderChoiceButton {
 
 
 struct TagItem : ui::MenuItem {
-	Browser* browser;
-	int tagId;
+	Browser* browser = NULL;
+	int tagId = -1;
 	void onAction(const ActionEvent& e) override;
 	void step() override;
 };
 
 
 struct TagButton : HeaderChoiceButton {
-	Browser* browser;
+	Browser* browser = NULL;
+	bool compact = false;
 
 	void onAction(const ActionEvent& e) override;
 	void step() override;
@@ -1375,31 +656,45 @@ static std::vector<std::string> getSortNames() {
 		string::translate("Browser.sort.moduleName"),
 		string::translate("Browser.sort.random"),
 	};
-};
+}
 
 
 struct SortButton : HeaderChoiceButton {
-	Browser* browser;
+	Browser* browser = NULL;
+	bool compact = false;
+	bool iconCompactApplied = false;
+	bool iconCompactState = false;
 
 	void onAction(const ActionEvent& e) override;
 
 	void step() override {
-		text = string::translate("Browser.sort");
-		text += getSortNames()[settings::browserSort];
-		text = string::ellipsize(text, 20);
+		int sortId = math::clamp((int) settings::browserSort, 0, (int) settings::BROWSER_SORT_RANDOM);
+		text = compact ? getSortNames()[sortId] : (string::translate("Browser.sort") + getSortNames()[sortId]);
+		if (!iconCompactApplied || iconCompactState != compact) {
+			iconCompactApplied = true;
+			iconCompactState = compact;
+			ui::setIcon(this, compact ? "" : "arrow-up-down");
+		}
 		HeaderChoiceButton::step();
 	}
 };
 
 
 struct ZoomButton : HeaderChoiceButton {
-	Browser* browser;
+	Browser* browser = NULL;
+	bool compact = false;
 
 	void onAction(const ActionEvent& e) override;
 
 	void step() override {
-		text = string::translate("Browser.zoom");
-		text += string::f("%.0f%%", std::pow(2.f, settings::browserZoom) * 100.f);
+		float zoom = std::pow(2.f, settings::browserZoom);
+		if (compact) {
+			text = string::f("%.0f%%", zoom * 100.f);
+		}
+		else {
+			text = string::translate("Browser.zoom");
+			text += string::f("%.0f%%", zoom * 100.f);
+		}
 		HeaderChoiceButton::step();
 	}
 };
@@ -1461,16 +756,22 @@ struct ModelContainer : ui::SequentialLayout {
 
 
 struct Browser : widget::OpaqueWidget {
-	ui::SequentialLayout* headerLayout;
+	widget::OpaqueWidget* headerLayout;
 	BrowserSearchField* searchField;
 	int modelDbGeneration_ = -1;
 	BrandButton* brandButton;
 	TagButton* tagButton;
+	SortButton* sortButton;
+	ZoomButton* zoomButton;
+	UrlButton* libraryButton;
 	FavoriteButton* favoriteButton;
+	PinButton* pinButton;
+	CloseButton* closeButton;
 	ClearButton* clearButton;
-	AutoLabel* countLabel;
-	CacheProgressQuantity* cacheProgressQuantity = NULL;
-	ui::ProgressBar* cacheProgressBar = NULL;
+	CountLabel* countLabel;
+	CacheStatusWidget* cacheWidget;
+	float headerHeight = 0.f;
+	bool headerCompact = true;
 
 	// Persistent preview cache scan state (coverage + real module widths).
 	uint64_t cacheScanId = 0;
@@ -1483,8 +784,6 @@ struct Browser : widget::OpaqueWidget {
 	float cacheWarmKeyDpr = 0.f;
 	int cacheWarmKeyGeneration = -1;
 	int cacheWarmKeyPluginsRevision = -1;
-	bool cacheProgressIconInit = false;
-	bool cacheProgressIconReady = false;
 
 	ui::ScrollWidget* modelScroll;
 	widget::Widget* modelMargin;
@@ -1497,12 +796,26 @@ struct Browser : widget::OpaqueWidget {
 	std::string brand;
 	std::set<int> tagIds = {};
 	bool favorite = false;
+	bool favoriteQuery = false;
 	bool lastPreferDarkPanels = false;
+	int modelDbRevision_ = -1;
+	bool searchFocusRequested = false;
+	bool wasVisible = false;
+	bool wasPinned = false;
+
+	std::string countText;
+	int resultCount = 0;
+	int favoriteCount = 0;
+	ModelBox* selectedBox = NULL;
+	float modelFitWidth = 0.f;
+	int visiblePreviewTotal = 0;
+	int visiblePreviewReady = 0;
 
 	// Preview cache: only keep textures near the viewport to bound GPU memory.
 	std::vector<ModelBox*> activePreviews;
 	std::vector<ModelBox*> visibleOrder;
 	std::set<std::string> visibleBrands;
+	std::unordered_map<std::string, int> visibleBrandCounts;
 	std::set<int> visibleTags;
 	float lastModelContainerWidth = 0.f;
 
@@ -1514,21 +827,27 @@ struct Browser : widget::OpaqueWidget {
 	Browser() {
 		const float margin = 10;
 
-		// Header
-		headerLayout = new ui::SequentialLayout;
+		// Header (laid out manually in layoutHeader() for responsive rows).
+		headerLayout = new widget::OpaqueWidget;
 		headerLayout->box.pos = math::Vec(0, 0);
-		headerLayout->box.size.y = 0;
-		headerLayout->margin = math::Vec(margin, margin);
-		headerLayout->spacing = math::Vec(6, 6);
+		headerLayout->box.size = math::Vec(0, 0);
 		addChild(headerLayout);
 
 		searchField = new BrowserSearchField;
-		searchField->box.size.x = 210;
 		searchField->placeholder = string::translate("Browser.searchModules");
-		ui::setIcon(searchField, "search");
-		ui::setIconPadding(searchField, 24.f);
 		searchField->browser = this;
 		headerLayout->addChild(searchField);
+
+		favoriteButton = new FavoriteButton;
+		favoriteButton->browser = this;
+		headerLayout->addChild(favoriteButton);
+
+		pinButton = new PinButton;
+		pinButton->browser = this;
+		headerLayout->addChild(pinButton);
+
+		closeButton = new CloseButton;
+		headerLayout->addChild(closeButton);
 
 		brandButton = new BrandButton;
 		ui::setIcon(brandButton, "sliders-horizontal");
@@ -1540,47 +859,37 @@ struct Browser : widget::OpaqueWidget {
 		tagButton->browser = this;
 		headerLayout->addChild(tagButton);
 
-		favoriteButton = new FavoriteButton;
-		favoriteButton->browser = this;
-		favoriteButton->box.size.x = 32;
-		headerLayout->addChild(favoriteButton);
-
-		clearButton = new ClearButton;
-		clearButton->text = string::translate("Browser.resetFilters");
-		ui::setIcon(clearButton, "rotate-ccw");
-		clearButton->browser = this;
-		headerLayout->addChild(clearButton);
-
-		countLabel = new AutoLabel;
-		headerLayout->addChild(countLabel);
-
-		SortButton* sortButton = new SortButton;
+		sortButton = new SortButton;
 		ui::setIcon(sortButton, "arrow-up-down");
 		sortButton->browser = this;
 		headerLayout->addChild(sortButton);
 
-		ZoomButton* zoomButton = new ZoomButton;
+		clearButton = new ClearButton;
+		ui::setIcon(clearButton, "rotate-ccw");
+		clearButton->browser = this;
+		headerLayout->addChild(clearButton);
+
+		countLabel = new CountLabel;
+		countLabel->browser = this;
+		headerLayout->addChild(countLabel);
+
+		zoomButton = new ZoomButton;
 		ui::setIcon(zoomButton, "zoom-in");
 		zoomButton->browser = this;
 		headerLayout->addChild(zoomButton);
 
-		UrlButton* libraryButton = new UrlButton;
-		libraryButton->text = string::translate("Browser.browseLibrary");
+		libraryButton = new UrlButton;
 		ui::setIcon(libraryButton, "external-link");
 		libraryButton->url = "https://library.vcvrack.com/";
 		headerLayout->addChild(libraryButton);
 
-		cacheProgressQuantity = new CacheProgressQuantity;
-		cacheProgressQuantity->browser = this;
-		cacheProgressBar = new ui::ProgressBar;
-		cacheProgressBar->box.size.x = 140;
-		ui::setIcon(cacheProgressBar, "database");
-		cacheProgressBar->quantity = cacheProgressQuantity;
-		headerLayout->addChild(cacheProgressBar);
+		cacheWidget = new CacheStatusWidget;
+		cacheWidget->browser = this;
+		headerLayout->addChild(cacheWidget);
 
 		// Model container
 		modelScroll = new ui::ScrollWidget;
-		modelScroll->box.pos.y = BND_WIDGET_HEIGHT;
+		modelScroll->verticalScrollbar->box.size.x = 18.f;
 		addChild(modelScroll);
 
 		modelMargin = new widget::Widget;
@@ -1588,27 +897,27 @@ struct Browser : widget::OpaqueWidget {
 
 		modelContainer = new ModelContainer;
 		modelContainer->visibleOrder = &visibleOrder;
-		// Add 2 pixels for favorites border
-		modelContainer->margin = math::Vec(margin, 2);
-		modelContainer->spacing = math::Vec(margin, margin);
+		// Small top padding; horizontal margins are handled by SequentialLayout.
+		modelContainer->margin = math::Vec(margin, 4);
+		modelContainer->spacing = math::Vec(12, 12);
 		modelMargin->addChild(modelContainer);
 
 		resetModelBoxes();
 		clear();
 		modelDbGeneration_ = modelDbGeneration;
+		modelDbRevision_ = modelDbRevision;
 	}
 
 	~Browser() {
 		if (cacheScanId != 0) {
-			PreviewCache::get().cancel(cacheScanId);
+			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
-		delete cacheProgressQuantity;
 	}
 
 	void resetCacheWarmup() {
 		if (cacheScanId != 0) {
-			PreviewCache::get().cancel(cacheScanId);
+			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
 		cacheWarmBoxes.clear();
@@ -1630,10 +939,10 @@ struct Browser : widget::OpaqueWidget {
 		activePreviews.clear();
 		if (cacheWarmBoxes.empty())
 			return;
-		cacheScanId = PreviewCache::get().requestScan(paths);
+		cacheScanId = previewRequestCacheScan(paths);
 	}
 
-	void applyScanResult(const std::shared_ptr<PreviewCacheScanResult>& result) {
+	void applyScanResult(const std::shared_ptr<PreviewScanResult>& result) {
 		cacheWarmTotal = static_cast<int>(cacheWarmBoxes.size());
 		cacheWarmReady = 0;
 		if (!result || result->exists.size() != cacheWarmBoxes.size()) {
@@ -1645,7 +954,7 @@ struct Browser : widget::OpaqueWidget {
 			return;
 		}
 		float zoom = std::pow(2.f, settings::browserZoom);
-		float dpr = (APP && APP->window) ? std::fmax(1.f, APP->window->pixelRatio) : 1.f;
+		float dpr = previewPixelRatio();
 		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
 		bool widthChanged = false;
 		for (size_t i = 0; i < cacheWarmBoxes.size(); i++) {
@@ -1687,15 +996,7 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void updateCacheWarmup() {
-		if (cacheProgressBar) {
-			bool ready = cacheWarmTotal > 0 && cacheWarmReady >= cacheWarmTotal;
-			if (!cacheProgressIconInit || cacheProgressIconReady != ready) {
-				ui::setIcon(cacheProgressBar, ready ? "circle-check" : "database");
-				cacheProgressIconInit = true;
-				cacheProgressIconReady = ready;
-			}
-		}
-		float dpr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
+		float dpr = previewPixelRatio();
 		int gen = modelDbGeneration_;
 		int rev = plugin::getPluginsRevision();
 		bool keyChanged = !cacheWarmKeyValid ||
@@ -1714,8 +1015,8 @@ struct Browser : widget::OpaqueWidget {
 			resetCacheWarmup();
 		}
 		if (cacheScanId != 0) {
-			std::shared_ptr<PreviewCacheScanResult> result;
-			if (PreviewCache::get().pollScan(cacheScanId, &result)) {
+			std::shared_ptr<PreviewScanResult> result;
+			if (previewPollCacheScan(cacheScanId, &result)) {
 				cacheScanId = 0;
 				applyScanResult(result);
 			}
@@ -1739,7 +1040,7 @@ struct Browser : widget::OpaqueWidget {
 
 	void resetModelBoxes() {
 		if (cacheScanId != 0) {
-			PreviewCache::get().cancel(cacheScanId);
+			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
 		cacheWarmBoxes.clear();
@@ -1758,6 +1059,7 @@ struct Browser : widget::OpaqueWidget {
 				ModelBox* modelBox = new ModelBox;
 				modelBox->browser = this;
 				modelBox->setModel(model);
+				modelBox->updateZoom();
 				modelBox->modelIndex = modelIndex;
 				modelContainer->addChild(modelBox);
 				modelBox->childIt = std::prev(modelContainer->children.end());
@@ -1785,8 +1087,16 @@ struct Browser : widget::OpaqueWidget {
 	at most once per frame, so the UI never stalls on a burst of renders.
 	*/
 	void prepareVisiblePreviews() {
-		if (visibleOrder.empty() || modelScroll->box.size.y <= 0.f)
+		if (visibleOrder.empty() || modelScroll->box.size.y <= 0.f) {
+			for (ModelBox* mb : activePreviews) {
+				if (mb->inActivePreviews)
+					mb->releasePreview();
+			}
+			activePreviews.clear();
+			visiblePreviewTotal = 0;
+			visiblePreviewReady = 0;
 			return;
+		}
 		float margin = 10.f;
 		float viewTop = modelScroll->offset.y;
 		float viewBottom = viewTop + modelScroll->box.size.y;
@@ -1804,6 +1114,8 @@ struct Browser : widget::OpaqueWidget {
 				else
 					hi = mid;
 			}
+			int previewTotal = 0;
+			int previewReady = 0;
 			for (size_t i = lo; i < boxes.size(); i++) {
 				ModelBox* mb = boxes[i];
 				if (mb->box.pos.y > viewBottom)
@@ -1812,11 +1124,16 @@ struct Browser : widget::OpaqueWidget {
 					continue;
 				if (mb->box.getBottom() < viewTop)
 					continue;
-				float oldWidth = mb->box.size.x;
+				math::Vec oldSize = mb->box.size;
 				mb->preparePreview(true);
-				if (mb->box.size.x != oldWidth)
+				if (mb->box.size.x != oldSize.x || mb->box.size.y != oldSize.y)
 					layoutChanged = true;
+				previewTotal++;
+				if (mb->imageHandle >= 0 || mb->previewFailed)
+					previewReady++;
 			}
+			visiblePreviewTotal = previewTotal;
+			visiblePreviewReady = previewReady;
 
 			// Release textures far outside the viewport to bound GPU memory.
 			size_t out = 0;
@@ -1840,38 +1157,277 @@ struct Browser : widget::OpaqueWidget {
 		}
 	}
 
+	bool shouldShowCacheChip() const {
+		if (visiblePreviewTotal <= 0 || visiblePreviewReady >= visiblePreviewTotal)
+			return false;
+		bool pinned = settings::browserPinned;
+		float contentW = std::max(0.f, box.size.x - (pinned ? kResizeGutter : 0.f));
+		bool tight = contentW < 340.f;
+		float margin = tight ? 8.f : 10.f;
+		float innerW = std::max(0.f, contentW - margin * 2.f);
+		return innerW >= 200.f;
+	}
+
+	void layoutHeader() {
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		bool pinned = settings::browserPinned;
+		float contentW = std::max(0.f, box.size.x - (pinned ? kResizeGutter : 0.f));
+		headerCompact = pinned || contentW < 760.f;
+		bool tight = contentW < 340.f;
+		float margin = tight ? 8.f : 10.f;
+		float gapX = tight ? 4.f : 6.f;
+		float gapY = 6.f;
+		float innerW = std::max(0.f, contentW - margin * 2.f);
+		float x0 = margin;
+		float y = margin;
+
+		// Row 1: search + favorites + pin + close
+		const float row1H = 30.f;
+		float iconBtnW = tight ? 28.f : 30.f;
+		favoriteButton->box.size.y = row1H;
+		pinButton->box.size.y = row1H;
+		closeButton->box.size.y = row1H;
+		pinButton->box.size.x = iconBtnW;
+		closeButton->box.size.x = iconBtnW;
+
+		float favW = favoriteButton->preferredWidth(vg);
+		favW = math::clamp(favW, 64.f, headerCompact ? 126.f : 160.f);
+		if (tight)
+			favW = math::clamp(innerW * 0.34f, 56.f, 96.f);
+		else if (innerW < 360.f)
+			favW = math::clamp(innerW * 0.40f, 58.f, 110.f);
+		float maxFavW = std::max(48.f, innerW - 60.f - iconBtnW * 2.f - gapX * 3.f);
+		favW = std::min(favW, maxFavW);
+		float searchW = std::max(60.f, innerW - favW - iconBtnW * 2.f - gapX * 3.f);
+		float x = x0;
+		searchField->box.pos = math::Vec(x, y);
+		searchField->box.size = math::Vec(searchW, row1H);
+		x += searchW + gapX;
+		favoriteButton->box.pos = math::Vec(x, y);
+		favoriteButton->box.size = math::Vec(favW, row1H);
+		x += favW + gapX;
+		pinButton->box.pos = math::Vec(x, y);
+		x += iconBtnW + gapX;
+		closeButton->box.pos = math::Vec(x, y);
+		y += row1H + gapY;
+
+		// Row 2: brand + tags + sort
+		const float row2H = 28.f;
+		float choiceW = std::floor((innerW - gapX * 2.f) / 3.f);
+		if (!headerCompact)
+			choiceW = std::min(choiceW, 300.f);
+		brandButton->box = math::Rect(x0, y, choiceW, row2H);
+		tagButton->box = math::Rect(x0 + choiceW + gapX, y, choiceW, row2H);
+		sortButton->box = math::Rect(x0 + (choiceW + gapX) * 2.f, y, choiceW, row2H);
+		y += row2H + gapY;
+
+		// Row 3: count + secondary actions + cache status
+		const float row3H = 28.f;
+		clearButton->text = headerCompact ? "" : string::translate("Browser.resetFilters");
+		clearButton->tooltipText = string::translate("Browser.resetFilters");
+		libraryButton->text = headerCompact ? "" : string::translate("Browser.browseLibrary");
+		libraryButton->tooltipText = string::translate("Browser.browseLibrary");
+		zoomButton->compact = headerCompact;
+		brandButton->compact = headerCompact;
+		tagButton->compact = headerCompact;
+		sortButton->compact = headerCompact;
+
+		bool showCache = shouldShowCacheChip();
+		cacheWidget->compact = headerCompact;
+
+		float wClear = headerCompact ? iconBtnW : (browserMeasure(vg, clearButton->text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f);
+		float wLibrary = headerCompact ? iconBtnW : (browserMeasure(vg, libraryButton->text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f);
+		float wZoom;
+		if (headerCompact) {
+			wZoom = tight ? 78.f : 88.f;
+		}
+		else {
+			std::string zoomLabel = string::translate("Browser.zoom") + string::f("%.0f%%", std::pow(2.f, settings::browserZoom) * 100.f);
+			wZoom = std::max(96.f, browserMeasure(vg, zoomLabel, 11.5f, B_FONT_MEDIUM) + 64.f);
+		}
+		float wCache = headerCompact ? (tight ? 50.f : 56.f) : 136.f;
+		if (showCache && innerW < 200.f)
+			showCache = false;
+		if (cacheWidget->isVisible() != showCache)
+			cacheWidget->setVisible(showCache);
+
+		float rx = x0 + innerW;
+		auto placeRight = [&](widget::Widget* w, float width) {
+			rx -= width;
+			w->box.pos = math::Vec(std::max(x0, rx), y);
+			w->box.size = math::Vec(width, row3H);
+			rx -= gapX;
+		};
+		if (showCache)
+			placeRight(cacheWidget, wCache);
+		placeRight(libraryButton, wLibrary);
+		placeRight(zoomButton, wZoom);
+		placeRight(clearButton, wClear);
+		float countW = std::max(0.f, rx + gapX - x0);
+		countLabel->box.pos = math::Vec(x0, y);
+		countLabel->box.size = math::Vec(countW, row3H);
+		y += row3H + margin;
+
+		headerHeight = y;
+		headerLayout->box.pos = math::Vec(0, 0);
+		headerLayout->box.size = math::Vec(contentW, headerHeight);
+	}
+
+	void removeActivePreview(ModelBox* mb) {
+		if (!mb)
+			return;
+		activePreviews.erase(std::remove(activePreviews.begin(), activePreviews.end(), mb), activePreviews.end());
+	}
+
+	void releaseAllPreviews() {
+		for (ModelBox* mb : activePreviews) {
+			if (mb && mb->inActivePreviews)
+				mb->releasePreview();
+		}
+		activePreviews.clear();
+		visiblePreviewTotal = 0;
+		visiblePreviewReady = 0;
+	}
+
+	void clearTooltips() {
+		hideBrowserTooltip(&favoriteButton->tooltip);
+		hideBrowserTooltip(&pinButton->tooltip);
+		hideBrowserTooltip(&closeButton->tooltip);
+		hideBrowserTooltip(&clearButton->tooltip);
+		hideBrowserTooltip(&libraryButton->tooltip);
+		if (modelContainer) {
+			for (Widget* w : modelContainer->children) {
+				ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+				if (mb)
+					mb->setTooltip(NULL);
+			}
+		}
+	}
+
+	void clearSearch() {
+		searchField->setText("");
+		search.clear();
+		pendingSearch.clear();
+		searchDebounceActive = false;
+		selectedBox = NULL;
+		refresh();
+	}
+
+	void handleEscape() {
+		flushPendingSearch();
+		if (!searchField->text.empty() || !search.empty()) {
+			clearSearch();
+			return;
+		}
+		if (APP && APP->scene && APP->scene->browser)
+			APP->scene->browser->hide();
+	}
+
+	void moveKeyboardSelection(int delta) {
+		flushPendingSearch();
+		if (visibleOrder.empty()) {
+			selectedBox = NULL;
+			return;
+		}
+		int n = (int) visibleOrder.size();
+		int idx = -1;
+		if (selectedBox) {
+			for (int i = 0; i < n; i++) {
+				if (visibleOrder[i] == selectedBox) {
+					idx = i;
+					break;
+				}
+			}
+		}
+		if (idx < 0)
+			idx = delta > 0 ? 0 : n - 1;
+		else
+			idx = math::clamp(idx + delta, 0, n - 1);
+		selectedBox = visibleOrder[idx];
+		if (modelScroll && selectedBox)
+			modelScroll->scrollTo(selectedBox->box);
+	}
+
+	void activateKeyboardSelection() {
+		flushPendingSearch();
+		ModelBox* mb = selectedBox;
+		if (mb) {
+			bool stillVisible = false;
+			for (ModelBox* m : visibleOrder) {
+				if (m == mb) {
+					stillVisible = true;
+					break;
+				}
+			}
+			if (!stillVisible)
+				mb = NULL;
+		}
+		if (!mb && !visibleOrder.empty())
+			mb = visibleOrder[0];
+		if (!mb || !mb->model)
+			return;
+		bool pinned = settings::browserPinned;
+		chooseModel(mb->model, pinned, pinned);
+	}
+
 	void step() override {
+		bool pinned = settings::browserPinned;
+		bool visibleNow = isVisible() && parent && parent->isVisible();
+		if (visibleNow && (!wasVisible || (pinned && !wasPinned)))
+			searchFocusRequested = true;
+		wasVisible = visibleNow;
+		wasPinned = pinned;
+
 		// Plugins may finish loading in the background after this browser was
 		// created (e.g. Rack VST3). Rebuild the model boxes when the global
 		// model database changes.
 		if (modelDbGeneration_ != modelDbGeneration) {
 			modelDbGeneration_ = modelDbGeneration;
+			modelDbRevision_ = modelDbRevision;
 			resetModelBoxes();
 			refresh();
+		}
+		else if (modelDbRevision_ != modelDbRevision) {
+			modelDbRevision_ = modelDbRevision;
+			searchCacheValid = false;
+			cachedSearchQuery.clear();
+			refresh(true);
 		}
 		if (searchDebounceActive && system::getTime() >= searchDebounceDeadline)
 			flushPendingSearch();
 
-		box = parent->box.zeroPos().grow(math::Vec(-40, -40));
+		if (parent)
+			box = pinned ? parent->box.zeroPos() : parent->box.zeroPos().grow(math::Vec(-40, -40));
 
-		headerLayout->box.size.x = box.size.x;
+		updateCacheWarmup();
+		layoutHeader();
 
-		const float margin = 10;
-		modelScroll->box.pos = headerLayout->box.getBottomLeft();
-		modelScroll->box.size = box.size.minus(modelScroll->box.pos);
-		modelMargin->box.size.x = modelScroll->box.size.x;
-		float containerWidth = modelMargin->box.size.x - margin;
+		const float margin = 10.f;
+		float contentW = std::max(0.f, box.size.x - (pinned ? kResizeGutter : 0.f));
+		modelScroll->box.pos = math::Vec(0.f, headerHeight);
+		modelScroll->box.size = math::Vec(contentW, std::max(0.f, box.size.y - headerHeight));
+		float scrollbarW = modelScroll->verticalScrollbar->box.size.x;
+		float containerWidth = std::max(0.f, modelScroll->box.size.x - scrollbarW);
+		modelMargin->box.size.x = containerWidth + margin;
 		if (containerWidth != lastModelContainerWidth) {
 			lastModelContainerWidth = containerWidth;
 			modelContainer->box.size.x = containerWidth;
+			modelContainer->markDirty();
+		}
+		float fitWidth = std::max(0.f, containerWidth - 2.f * margin);
+		if (fitWidth != modelFitWidth) {
+			modelFitWidth = fitWidth;
+			for (Widget* w : modelContainer->children) {
+				ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+				if (mb)
+					mb->updateZoom();
+			}
 			modelContainer->markDirty();
 		}
 		if (modelContainer->layoutDirty) {
 			modelContainer->step();
 		}
 		modelMargin->box.size.y = modelContainer->box.size.y + margin;
-
-		updateCacheWarmup();
 		if (modelContainer->layoutDirty) {
 			modelContainer->step();
 			modelMargin->box.size.y = modelContainer->box.size.y + margin;
@@ -1886,14 +1442,80 @@ struct Browser : widget::OpaqueWidget {
 		}
 
 		// Poll worker cache loads and render at most one cache miss this frame.
-		PreviewService::get().step(1);
+		previewStep(1);
 		prepareVisiblePreviews();
+		bool desiredCacheChip = shouldShowCacheChip();
+		if (cacheWidget && cacheWidget->isVisible() != desiredCacheChip)
+			layoutHeader();
 		OpaqueWidget::step();
 	}
 
+	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
+		cancelPreviewRequests();
+		releaseAllPreviews();
+		resetBrowserFonts();
+		OpaqueWidget::onContextDestroy(e);
+	}
+
+	void drawEmptyState(const DrawArgs& args, float contentW) {
+		if (!modelScroll || modelContainer->children.empty())
+			return;
+		math::Rect area = modelScroll->box;
+		if (area.size.y < 90.f || contentW < 100.f)
+			return;
+		const theme::Palette& p = theme::palette();
+		float cx = area.pos.x + contentW * 0.5f;
+		float cy = area.pos.y + std::min(area.size.y * 0.30f, 140.f);
+		float iconSize = 36.f;
+		ui::drawIcon(args.vg, "search", math::Vec(cx - iconSize * 0.5f, cy), iconSize, color::alpha(p.muted, 0.45f));
+		std::string title = string::translate("Browser.noModulesTitle");
+		float titleY = cy + iconSize + 22.f;
+		browserText(args.vg, browserEllipsize(args.vg, title, 15.f, B_FONT_SEMIBOLD, std::max(60.f, contentW - 60.f)), cx, titleY, 15.f, B_FONT_SEMIBOLD, color::alpha(p.text, 0.85f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		std::string hint = string::translate("Browser.noModulesHint");
+		browserParagraph(args.vg, hint, cx, titleY + 16.f, math::clamp(contentW - 64.f, 140.f, 360.f), 12.f, B_FONT_REGULAR, color::alpha(p.muted, 0.9f));
+	}
+
 	void draw(const DrawArgs& args) override {
-		bndMenuBackground(args.vg, 0.0, 0.0, box.size.x, box.size.y, 0);
+		const theme::Palette& p = theme::palette();
+		bool pinned = settings::browserPinned;
+		float w = box.size.x;
+		float h = box.size.y;
+		float contentW = std::max(0.f, w - (pinned ? kResizeGutter : 0.f));
+		if (pinned) {
+			nvgBeginPath(args.vg);
+			nvgRect(args.vg, 0.f, 0.f, w, h);
+			nvgFillColor(args.vg, p.panel);
+			nvgFill(args.vg);
+		}
+		else {
+			float radius = 10.f;
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 0.5f, 0.5f, std::max(0.f, w - 1.f), std::max(0.f, h - 1.f), radius);
+			nvgFillColor(args.vg, p.panel);
+			nvgFill(args.vg);
+			nvgStrokeWidth(args.vg, 1.f);
+			nvgStrokeColor(args.vg, color::alpha(p.borderStrong, 0.9f));
+			nvgStroke(args.vg);
+		}
+		if (headerHeight > 0.f) {
+			float radius = pinned ? 0.f : 10.f;
+			nvgBeginPath(args.vg);
+			if (radius > 0.f)
+				nvgRoundedRectVarying(args.vg, 0.5f, 0.5f, std::max(0.f, contentW - 1.f), headerHeight, radius, radius, 0.f, 0.f);
+			else
+				nvgRect(args.vg, 0.f, 0.f, contentW, headerHeight);
+			nvgFillColor(args.vg, p.header);
+			nvgFill(args.vg);
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, radius > 0.f ? 1.f : 0.f, headerHeight - 0.5f);
+			nvgLineTo(args.vg, contentW, headerHeight - 0.5f);
+			nvgStrokeWidth(args.vg, 1.f);
+			nvgStrokeColor(args.vg, p.separator);
+			nvgStroke(args.vg);
+		}
 		Widget::draw(args);
+		if (resultCount == 0)
+			drawEmptyState(args, contentW);
 	}
 
 	bool isModelVisible(plugin::Model* model, const std::string& brand, std::set<int> tagIds, bool favorite) {
@@ -1948,43 +1570,71 @@ struct Browser : widget::OpaqueWidget {
 		}
 	}
 
-	void refresh() {
+	void clearFavoriteQuery() {
+		std::string query;
+		if (parseFavoriteQuery(searchField->text, &query)) {
+			searchField->setText(query);
+			search = query;
+			pendingSearch = query;
+			searchDebounceActive = false;
+		}
+		else {
+			flushPendingSearch();
+		}
+		favoriteQuery = false;
+		refresh();
+	}
+
+	void refresh(bool preserveView = false) {
 		// Apply any pending debounced query so filter actions use current text.
 		if (searchDebounceActive) {
 			search = pendingSearch;
 			searchDebounceActive = false;
 		}
-		// Reset scroll position
-		modelScroll->offset = math::Vec();
+		math::Vec oldOffset = modelScroll->offset;
+		ModelBox* oldSelected = selectedBox;
+		// Reset scroll position unless this is a non-filter revision refresh
+		// (e.g. Ctrl-click favorite or keyword edit).
+		if (!preserveView)
+			modelScroll->offset = math::Vec();
 
-		bool hasSearch = !search.empty();
+		std::string query;
+		bool queryFavorites = parseFavoriteQuery(search, &query);
+		favoriteQuery = queryFavorites;
+		bool favoriteFilter = favorite || queryFavorites;
+		bool hasSearch = !query.empty();
 		if (hasSearch) {
-			if (!searchCacheValid || cachedSearchQuery != search) {
+			if (!searchCacheValid || cachedSearchQuery != query) {
 				cachedSearchScores.clear();
-				auto results = modelDb.search(search);
+				auto results = modelDb.search(query);
 				cachedSearchScores.reserve(results.size() * 2 + 16);
 				for (auto& result : results)
 					cachedSearchScores[result.key] = result.score;
-				cachedSearchQuery = search;
+				cachedSearchQuery = query;
 				searchCacheValid = true;
 			}
 		}
 
 		visibleBrands.clear();
+		visibleBrandCounts.clear();
 		visibleTags.clear();
 		visibleOrder.clear();
 		visibleOrder.reserve(modelContainer->children.size());
 		int count = 0;
+		favoriteCount = 0;
 
 		for (Widget* w : modelContainer->children) {
 			ModelBox* m = reinterpret_cast<ModelBox*>(w);
 			plugin::Model* model = m->model;
 			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
 			m->moduleInfo = mi;
+			m->favorite = mi && mi->favorite;
 			m->sortAdded = mi ? mi->added : 0;
 			m->sortLastUsed = (mi && std::isfinite(mi->lastAdded)) ? mi->lastAdded : -INFINITY;
 			bool baseVisible = !model->hidden && (!mi || mi->enabled) &&
 			                   settings::isModuleWhitelisted(model->plugin->slug, model->slug);
+			if (baseVisible && mi && mi->favorite)
+				favoriteCount++;
 			float score = 0.f;
 			bool searchMatch = true;
 			if (hasSearch) {
@@ -1993,8 +1643,16 @@ struct Browser : widget::OpaqueWidget {
 					searchMatch = false;
 				else
 					score = it->second;
+				if (mi && !mi->keywords.empty() && keywordsMatchQuery(mi->keywords, query)) {
+					if (!searchMatch) {
+						searchMatch = true;
+						score = 1.5f;
+					}
+					if (keywordsContainExact(mi->keywords, query))
+						score += 2.f; // exact custom-keyword matches rank first
+				}
 			}
-			bool favoriteOk = !favorite || (mi && mi->favorite);
+			bool favoriteOk = !favoriteFilter || (mi && mi->favorite);
 			bool tagMatch = true;
 			for (int tagId : tagIds) {
 				if (std::find(model->tagIds.begin(), model->tagIds.end(), tagId) == model->tagIds.end()) {
@@ -2008,8 +1666,10 @@ struct Browser : widget::OpaqueWidget {
 			m->setVisible(visible);
 
 			if (baseVisible && searchMatch && favoriteOk) {
-				if (tagMatch)
+				if (tagMatch) {
 					visibleBrands.insert(model->plugin->brand);
+					visibleBrandCounts[model->plugin->brand]++;
+				}
 				if (brandMatch) {
 					for (int tagId : model->tagIds)
 						visibleTags.insert(tagId);
@@ -2119,7 +1779,23 @@ struct Browser : widget::OpaqueWidget {
 
 		modelContainer->markDirty();
 
-		countLabel->text = (count == 1) ? string::translate("Browser.modulesOne") : string::f(string::translate("Browser.modulesMany"), count);
+		if (preserveView) {
+			modelScroll->offset = oldOffset;
+			selectedBox = NULL;
+			if (oldSelected) {
+				for (ModelBox* m : visibleOrder) {
+					if (m == oldSelected) {
+						selectedBox = oldSelected;
+						break;
+					}
+				}
+			}
+		}
+		else {
+			selectedBox = NULL;
+		}
+		resultCount = count;
+		countText = (count == 1) ? string::translate("Browser.modulesOne") : string::f(string::translate("Browser.modulesMany"), count);
 	}
 
 	void clear() {
@@ -2133,6 +1809,8 @@ struct Browser : widget::OpaqueWidget {
 		brand = "";
 		tagIds = {};
 		favorite = false;
+		favoriteQuery = false;
+		selectedBox = NULL;
 		refresh();
 	}
 
@@ -2145,6 +1823,23 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void onHoverKey(const HoverKeyEvent& e) override {
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (e.isKeyCommand(GLFW_KEY_DOWN)) {
+				moveKeyboardSelection(1);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_UP)) {
+				moveKeyboardSelection(-1);
+				e.consume(this);
+				return;
+			}
+			if (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER)) {
+				activateKeyboardSelection();
+				e.consume(this);
+				return;
+			}
+		}
 		if (e.action == GLFW_PRESS) {
 			// Secret key command to dump all visible modules into rack
 			if (e.isKeyCommand(GLFW_KEY_F2, RACK_MOD_CTRL | GLFW_MOD_SHIFT | GLFW_MOD_ALT)) {
@@ -2157,7 +1852,8 @@ struct Browser : widget::OpaqueWidget {
 						continue;
 					count++;
 					DEBUG("Dumping into rack (%d): %s/%s", count, mb->model->plugin->slug.c_str(), mb->model->slug.c_str());
-					chooseModel(mb->model);
+					bool pinned = settings::browserPinned;
+					chooseModel(mb->model, pinned, pinned);
 				}
 				e.consume(this);
 			}
@@ -2173,11 +1869,41 @@ struct Browser : widget::OpaqueWidget {
 // Implementations to resolve dependencies
 
 
+inline void ModelBox::updateZoom() {
+	float zoom = std::pow(2.f, settings::browserZoom);
+	float width = (realWidth > 0.f ? realWidth : 12.f * RACK_GRID_WIDTH) * zoom;
+	float height = RACK_GRID_HEIGHT * zoom;
+	// In pinned mode, fit oversized modules inside the docked column so the
+	// list never needs horizontal scrolling. Aspect ratio is preserved.
+	if (settings::browserPinned && browser && browser->modelFitWidth > 0.f && width > browser->modelFitWidth) {
+		float scale = browser->modelFitWidth / width;
+		width = browser->modelFitWidth;
+		height *= scale;
+	}
+	box.size = math::Vec(width, height).ceil();
+}
+
+
 inline void BrowserOverlay::onHide(const HideEvent& e) {
+	// Do not leave keyboard focus on a hidden descendant of the browser.
+	if (APP && APP->event) {
+		widget::Widget* selected = APP->event->getSelectedWidget();
+		for (widget::Widget* w = selected; w; w = w->parent) {
+			if (w == this) {
+				APP->event->setSelectedWidget(NULL);
+				break;
+			}
+		}
+	}
 	for (Widget* child : children) {
 		Browser* browser = dynamic_cast<Browser*>(child);
-		if (browser)
+		if (browser) {
 			browser->cancelPreviewRequests();
+			browser->releaseAllPreviews();
+			browser->clearTooltips();
+			browser->wasVisible = false;
+			browser->searchFocusRequested = true;
+		}
 	}
 	MenuOverlay::onHide(e);
 }
@@ -2205,7 +1931,7 @@ inline void ModelBox::addActivePreview() {
 
 inline void ModelBox::cancelPreviewLoad() {
 	if (previewRequestId != 0) {
-		PreviewService::get().cancel(previewRequestId);
+		previewCancel(previewRequestId);
 		previewRequestId = 0;
 	}
 }
@@ -2217,6 +1943,8 @@ inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent
 			nvgDeleteImage(APP->window->vg, imageHandle);
 		imageHandle = -1;
 	}
+	if (browser)
+		browser->removeActivePreview(this);
 	imageWidth = 0;
 	imageHeight = 0;
 	inActivePreviews = false;
@@ -2232,28 +1960,33 @@ inline bool ModelBox::preparePreview(bool allowRender) {
 		return false;
 
 	if (previewRequestId == 0) {
-		previewRequestId = PreviewService::get().request(model);
+		previewRequestId = previewRequest(model);
 		if (previewRequestId == 0)
 			return false;
+		// Track pending requests alongside active textures so requests for boxes
+		// scrolled out of view are canceled and never exhaust PreviewService.
+		addActivePreview();
 	}
 
 	ModulePreviewResult result;
-	if (!PreviewService::get().poll(previewRequestId, &result))
+	if (!previewPoll(previewRequestId, &result))
 		return false;
 	previewRequestId = 0;
 	if (!result.ready || !result.pixels || result.width <= 0 || result.height <= 0) {
+		releasePreview();
 		previewFailed = true;
 		return false;
 	}
 
 	int handle = nvgCreateImageRGBA(APP->window->vg, result.width, result.height, NVG_IMAGE_PREMULTIPLIED, result.pixels->data());
 	if (handle <= 0) {
+		releasePreview();
 		previewFailed = true;
 		return false;
 	}
 
 	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = std::fmax(1.f, APP->window->pixelRatio);
+	float dpr = previewPixelRatio();
 	imageHandle = handle;
 	imageWidth = result.width;
 	imageHeight = result.height;
@@ -2279,15 +2012,22 @@ inline void ModelBox::releasePreview() {
 }
 
 inline void ModelBox::draw(const DrawArgs& args) {
-	// Draw shadow
-	nvgBeginPath(args.vg);
-	float r = 10; // Blur radius
-	float c = 5; // Corner radius
-	math::Rect shadowBox = box.zeroPos().grow(math::Vec(r, r));
-	nvgRect(args.vg, RECT_ARGS(shadowBox));
-	NVGcolor shadowColor = nvgRGBAf(0, 0, 0, 0.5);
-	nvgFillPaint(args.vg, nvgBoxGradient(args.vg, 0, 0, box.size.x, box.size.y, c, r, shadowColor, color::BLACK_TRANSPARENT));
-	nvgFill(args.vg);
+	const theme::Palette& p = theme::palette();
+	bool hovered = APP && APP->event && APP->event->getHoveredWidget() == this;
+	bool selected = browser && browser->selectedBox == this;
+
+	// Soft drop shadow instead of the heavy uniform halo.
+	{
+		const float blur = 8.f;
+		const float corner = 4.f;
+		math::Rect shadowBox = box.zeroPos().grow(math::Vec(blur, blur));
+		nvgBeginPath(args.vg);
+		nvgRect(args.vg, RECT_ARGS(shadowBox));
+		NVGcolor shadowColor = p.shadow;
+		shadowColor.a *= 0.85f;
+		nvgFillPaint(args.vg, nvgBoxGradient(args.vg, 0, 0, box.size.x, box.size.y, corner, blur, shadowColor, color::BLACK_TRANSPARENT));
+		nvgFill(args.vg);
+	}
 
 	if (imageHandle >= 0) {
 		float b = math::clamp(settings::rackBrightness + 0.2f, 0.f, 1.f);
@@ -2297,183 +2037,456 @@ inline void ModelBox::draw(const DrawArgs& args) {
 		NVGpaint paint = nvgImagePattern(args.vg, 0.f, 0.f, box.size.x, box.size.y, 0.f, imageHandle, 1.f);
 		nvgFillPaint(args.vg, paint);
 		nvgFill(args.vg);
+		nvgGlobalTint(args.vg, nvgRGBAf(1, 1, 1, 1));
 	}
 	else {
-		// Only shown if a module preview failed to render.
+		// Loading / failed preview placeholder: a panel silhouette with the module name.
+		float radius = std::min(4.f, box.size.x * 0.08f);
 		nvgBeginPath(args.vg);
-		nvgRoundedRect(args.vg, 2.f, 2.f, std::max(0.f, box.size.x - 4.f), std::max(0.f, box.size.y - 4.f), 4.f);
-		nvgFillColor(args.vg, theme::palette().panelAlt);
+		nvgRoundedRect(args.vg, 1.f, 1.f, std::max(0.f, box.size.x - 2.f), std::max(0.f, box.size.y - 2.f), radius);
+		nvgFillColor(args.vg, p.panelAlt);
 		nvgFill(args.vg);
-	}
-
-	// Draw favorite border and star icon
-	if (model->isFavorite()) {
-		nvgBeginPath(args.vg);
-		math::Rect borderBox = box.zeroPos();
-		nvgRect(args.vg, RECT_ARGS(borderBox));
-		nvgStrokeWidth(args.vg, 2);
-		nvgStrokeColor(args.vg, componentlibrary::SCHEME_YELLOW);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStrokeColor(args.vg, color::alpha(p.border, 0.8f));
 		nvgStroke(args.vg);
-		ui::drawIcon(args.vg, "star", math::Vec(std::max(4.f, box.size.x - 20.f), 5.f), 14.f, componentlibrary::SCHEME_YELLOW);
-	}
-}
 
+		// Header strip + knob decoration.
+		float stripH = math::clamp(box.size.y * 0.045f, 10.f, 22.f);
+		if (box.size.y > 70.f) {
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, 1.f, 1.f, std::max(0.f, box.size.x - 2.f), stripH, radius);
+			nvgFillColor(args.vg, color::alpha(p.header, 0.85f));
+			nvgFill(args.vg);
+			float knobR = math::clamp(box.size.x * 0.11f, 4.f, 12.f);
+			float cols = box.size.x > 56.f ? 2.f : 1.f;
+			float areaTop = stripH + 14.f;
+			float areaH = std::max(10.f, box.size.y - areaTop - 22.f);
+			int rows = (int) math::clamp(std::floor(areaH / (knobR * 3.4f)), 1.f, 4.f);
+			for (int r = 0; r < rows; r++) {
+				for (int c = 0; c < (int) cols; c++) {
+					float kx = box.size.x * (c + 0.5f) / cols;
+					float ky = areaTop + knobR + r * (knobR * 3.2f);
+					if (ky + knobR > box.size.y - 18.f)
+						continue;
+					nvgBeginPath(args.vg);
+					nvgCircle(args.vg, kx, ky, knobR);
+					nvgFillColor(args.vg, color::alpha(p.muted, 0.10f));
+					nvgFill(args.vg);
+					nvgStrokeWidth(args.vg, 1.f);
+					nvgStrokeColor(args.vg, color::alpha(p.muted, 0.16f));
+					nvgStroke(args.vg);
+				}
+			}
+		}
 
-inline float CacheProgressQuantity::getValue() {
-	if (!browser || browser->cacheWarmTotal <= 0)
-		return 0.f;
-	float progress = static_cast<float>(browser->cacheWarmReady) / static_cast<float>(browser->cacheWarmTotal);
-	return std::max(0.f, std::min(1.f, progress));
-}
-
-inline std::string CacheProgressQuantity::getString() {
-	if (!browser || browser->cacheWarmTotal <= 0)
-		return "Cache...";
-	if (browser->cacheWarmReady >= browser->cacheWarmTotal)
-		return "Cache ready";
-	float percent = 100.f * static_cast<float>(browser->cacheWarmReady) / static_cast<float>(browser->cacheWarmTotal);
-	return string::f("Cache %.0f%%", percent);
-}
-
-inline void FavoriteButton::draw(const DrawArgs& args) {
-	bool active = browser && browser->favorite;
-	BNDwidgetState state = BND_DEFAULT;
-	if (APP->event->getHoveredWidget() == this)
-		state = BND_HOVER;
-	if (APP->event->getDraggedWidget() == this)
-		state = BND_ACTIVE;
-	if (active)
-		state = BND_ACTIVE;
-
-	bndToolButton(args.vg, 0.f, 0.f, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, "");
-	NVGcolor color = active ? componentlibrary::SCHEME_YELLOW : bndTextColor(&bndGetTheme()->toolTheme, state);
-	const float iconSize = 16.f;
-	ui::drawIcon(args.vg, active ? "star-filled" : "star",
-		math::Vec((box.size.x - iconSize) * 0.5f, (box.size.y - iconSize) * 0.5f),
-		iconSize, color);
-}
-
-inline void FavoriteButton::onAction(const ActionEvent& e) {
-	if (!browser)
-		return;
-	browser->favorite = !browser->favorite;
-	browser->refresh();
-}
-
-inline void FavoriteButton::onEnter(const EnterEvent& e) {
-	if (tooltip) {
-		tooltip->requestDelete();
-		tooltip = NULL;
-	}
-	tooltip = new ui::Tooltip;
-	tooltip->text = string::translate("Browser.favorites");
-	APP->scene->addChild(tooltip);
-}
-
-inline void FavoriteButton::onLeave(const LeaveEvent& e) {
-	if (tooltip) {
-		tooltip->requestDelete();
-		tooltip = NULL;
-	}
-}
-
-inline void FavoriteButton::onHide(const HideEvent& e) {
-	if (tooltip) {
-		tooltip->requestDelete();
-		tooltip = NULL;
-	}
-	OpaqueWidget::onHide(e);
-}
-
-inline void ClearButton::onAction(const ActionEvent& e) {
-	browser->clear();
-}
-
-inline void BrowserSearchField::onSelectKey(const SelectKeyEvent& e) {
-	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
-		// Backspace when the field is empty to clear filters.
-		if (e.isKeyCommand(GLFW_KEY_BACKSPACE) || e.isKeyCommand(GLFW_KEY_BACKSPACE, RACK_MOD_CTRL)) {
-			if (text == "") {
-				browser->clear();
-				e.consume(this);
+		if (model && box.size.x >= 26.f) {
+			float nameSize = math::clamp(box.size.x * 0.105f, 8.f, 11.5f);
+			float maxTextW = std::max(0.f, box.size.x - 10.f);
+			std::string name = browserEllipsize(args.vg, model->name, nameSize, B_FONT_MEDIUM, maxTextW);
+			browserText(args.vg, name, box.size.x * 0.5f, box.size.y * 0.5f, nameSize, B_FONT_MEDIUM, color::alpha(p.text, 0.72f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			if (box.size.x >= 42.f && model->plugin) {
+				float brandSize = math::clamp(box.size.x * 0.082f, 7.f, 9.5f);
+				std::string brand = browserEllipsize(args.vg, model->plugin->brand, brandSize, B_FONT_REGULAR, maxTextW);
+				browserText(args.vg, brand, box.size.x * 0.5f, box.size.y * 0.5f + nameSize + 4.f, brandSize, B_FONT_REGULAR, color::alpha(p.muted, 0.65f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 			}
 		}
 	}
 
+	// Hover / keyboard focus ring.
+	if (hovered || selected) {
+		math::Rect ring = box.zeroPos().grow(math::Vec(2.f, 2.f));
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, ring.pos.x, ring.pos.y, ring.size.x, ring.size.y, 5.f);
+		nvgStrokeWidth(args.vg, selected ? 2.f : 1.5f);
+		nvgStrokeColor(args.vg, color::alpha(p.accent, selected ? 0.95f : 0.55f));
+		nvgStroke(args.vg);
+	}
+
+	// Adaptive circular favorite badge (keeps narrow modules readable).
+	if (favorite) {
+		float r = math::clamp(std::min(box.size.x * 0.22f, box.size.y * 0.16f), 6.f, 11.f);
+		float cx = box.size.x - r - 3.f;
+		float cy = r + 3.f;
+		if (cx > r) {
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, cx, cy, r);
+			nvgFillColor(args.vg, color::alpha(p.panel, 0.92f));
+			nvgFill(args.vg);
+			nvgStrokeWidth(args.vg, 1.2f);
+			nvgStrokeColor(args.vg, color::alpha(componentlibrary::SCHEME_YELLOW, 0.8f));
+			nvgStroke(args.vg);
+			float starSize = r * 1.35f;
+			ui::drawIcon(args.vg, "star-filled", math::Vec(cx - starSize * 0.5f, cy - starSize * 0.5f), starSize, componentlibrary::SCHEME_YELLOW);
+		}
+	}
+
+	// Discreet badge when the module has custom search keywords.
+	if (moduleInfo && !moduleInfo->keywords.empty() && box.size.x >= 30.f) {
+		float r = 7.f;
+		float cx = r + 3.f;
+		float cy = box.size.y - r - 3.f;
+		nvgBeginPath(args.vg);
+		nvgCircle(args.vg, cx, cy, r);
+		nvgFillColor(args.vg, color::alpha(p.panel, 0.88f));
+		nvgFill(args.vg);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStrokeColor(args.vg, color::alpha(p.borderStrong, 0.9f));
+		nvgStroke(args.vg);
+		ui::drawIcon(args.vg, "tags", math::Vec(cx - 4.5f, cy - 4.5f), 9.f, color::alpha(p.muted, 0.95f));
+	}
+}
+
+inline void CountLabel::draw(const DrawArgs& args) {
+	if (!browser || browser->countText.empty())
+		return;
+	const theme::Palette& p = theme::palette();
+	std::string label = browserEllipsize(args.vg, browser->countText, 11.5f, B_FONT_REGULAR, box.size.x);
+	browserText(args.vg, label, 0.f, box.size.y * 0.5f, 11.5f, B_FONT_REGULAR, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+}
+
+
+inline void CacheStatusWidget::draw(const DrawArgs& args) {
+	if (!browser)
+		return;
+	int total = browser->visiblePreviewTotal;
+	int ready = browser->visiblePreviewReady;
+	if (total <= 0 || ready >= total)
+		return;
+	const theme::Palette& p = theme::palette();
+	float pct = math::clamp(static_cast<float>(ready) / static_cast<float>(total), 0.f, 1.f);
+	int percentInt = (int) std::lround(pct * 100.f);
+	std::string text = compact ? string::f("%d%%", percentInt) : string::f(string::translate("Browser.cachePercent"), percentInt);
+	NVGcolor textColor = color::alpha(p.muted, 0.95f);
+	float cy = box.size.y * 0.5f - 2.f;
+	ui::drawIcon(args.vg, "database", math::Vec(0.f, cy - 6.5f), 13.f, textColor);
+	float x = 17.f;
+	std::string label = browserEllipsize(args.vg, text, 10.8f, B_FONT_MEDIUM, std::max(0.f, box.size.x - x));
+	browserText(args.vg, label, x, cy, 10.8f, B_FONT_MEDIUM, textColor);
+	float barY = box.size.y - 5.f;
+	float barW = box.size.x;
+	nvgBeginPath(args.vg);
+	nvgRoundedRect(args.vg, 0.f, barY, barW, 3.f, 1.5f);
+	nvgFillColor(args.vg, color::alpha(p.text, 0.12f));
+	nvgFill(args.vg);
+	nvgBeginPath(args.vg);
+	nvgRoundedRect(args.vg, 0.f, barY, std::max(3.f, barW * pct), 3.f, 1.5f);
+	nvgFillColor(args.vg, color::alpha(p.accent, 0.85f));
+	nvgFill(args.vg);
+}
+
+inline std::string FavoriteButton::label() {
+	std::string label = string::translate("Browser.favorites");
+	if (browser && browser->favoriteCount > 0)
+		label += string::f(" (%d)", browser->favoriteCount);
+	return label;
+}
+
+
+inline float FavoriteButton::preferredWidth(NVGcontext* vg) {
+	std::string text = label();
+	float w = browserMeasure(vg, text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f;
+	return std::max(72.f, w);
+}
+
+
+inline void FavoriteButton::draw(const DrawArgs& args) {
+	bool active = browser && (browser->favorite || browser->favoriteQuery);
+	bool hover = APP->event->getHoveredWidget() == this;
+	bool pressed = APP->event->getDraggedWidget() == this;
+	drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), label(), active ? "star-filled" : "star",
+		hover, pressed, active, false, false, componentlibrary::SCHEME_YELLOW);
+}
+
+
+inline void FavoriteButton::onAction(const ActionEvent& e) {
+	if (!browser)
+		return;
+	browser->flushPendingSearch();
+	if (browser->favorite || browser->favoriteQuery) {
+		browser->favorite = false;
+		if (browser->favoriteQuery)
+			browser->clearFavoriteQuery();
+		else
+			browser->refresh();
+		return;
+	}
+	browser->favorite = true;
+	browser->refresh();
+}
+
+
+inline void FavoriteButton::onEnter(const EnterEvent& e) {
+	showBrowserTooltip(&tooltip, string::translate("Browser.favoritesFilterHint"));
+}
+
+
+inline void FavoriteButton::onLeave(const LeaveEvent& e) {
+	hideBrowserTooltip(&tooltip);
+}
+
+
+inline void FavoriteButton::onHide(const HideEvent& e) {
+	hideBrowserTooltip(&tooltip);
+	OpaqueWidget::onHide(e);
+}
+
+
+inline void PinButton::draw(const DrawArgs& args) {
+	const theme::Palette& p = theme::palette();
+	bool active = settings::browserPinned;
+	bool hover = APP->event->getHoveredWidget() == this;
+	bool pressed = APP->event->getDraggedWidget() == this;
+	drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), "", "pin", hover, pressed, active, false, false, p.accent);
+}
+
+
+inline void PinButton::onAction(const ActionEvent& e) {
+	settings::browserPinned = !settings::browserPinned;
+	settings::save();
+	if (browser)
+		browser->searchFocusRequested = true;
+}
+
+
+inline void PinButton::onEnter(const EnterEvent& e) {
+	showBrowserTooltip(&tooltip, string::translate(settings::browserPinned ? "Browser.unpin" : "Browser.pin"));
+}
+
+
+inline void PinButton::onLeave(const LeaveEvent& e) {
+	hideBrowserTooltip(&tooltip);
+}
+
+
+inline void PinButton::onHide(const HideEvent& e) {
+	hideBrowserTooltip(&tooltip);
+	OpaqueWidget::onHide(e);
+}
+
+
+inline void CloseButton::draw(const DrawArgs& args) {
+	const theme::Palette& p = theme::palette();
+	bool hover = APP->event->getHoveredWidget() == this;
+	bool pressed = APP->event->getDraggedWidget() == this;
+	drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), "", "x", hover, pressed, false, false, false, p.danger);
+}
+
+
+inline void CloseButton::onAction(const ActionEvent& e) {
+	if (APP && APP->scene && APP->scene->browser)
+		APP->scene->browser->hide();
+}
+
+
+inline void CloseButton::onEnter(const EnterEvent& e) {
+	showBrowserTooltip(&tooltip, string::translate("Browser.close"));
+}
+
+
+inline void CloseButton::onLeave(const LeaveEvent& e) {
+	hideBrowserTooltip(&tooltip);
+}
+
+
+inline void CloseButton::onHide(const HideEvent& e) {
+	hideBrowserTooltip(&tooltip);
+	OpaqueWidget::onHide(e);
+}
+
+
+inline void ClearButton::onAction(const ActionEvent& e) {
+	if (browser)
+		browser->clear();
+}
+
+
+inline void BrowserSearchField::draw(const DrawArgs& args) {
+	bool selected = APP && APP->event && APP->event->getSelectedWidget() == this;
+	bool hover = APP && APP->event && APP->event->getHoveredWidget() == this;
+	drawChromeTextField(args.vg, math::Rect(math::Vec(), box.size), *this, "search", iconPadding(), rightPadding(), selected, hover, !text.empty(), clearHover);
+}
+
+
+inline int BrowserSearchField::getTextPosition(math::Vec mousePos) {
+	return chromeTextFieldPos(*this, mousePos, box, iconPadding(), rightPadding());
+}
+
+
+inline void BrowserSearchField::onHover(const HoverEvent& e) {
+	clearHover = !text.empty() && e.pos.x >= box.size.x - rightPadding();
+	ui::TextField::onHover(e);
+}
+
+
+inline void BrowserSearchField::onLeave(const LeaveEvent& e) {
+	clearHover = false;
+	ui::TextField::onLeave(e);
+}
+
+
+inline void BrowserSearchField::onButton(const ButtonEvent& e) {
+	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && !text.empty() && e.pos.x >= box.size.x - rightPadding()) {
+		if (browser)
+			browser->clearSearch();
+		e.consume(this);
+		return;
+	}
+	ui::TextField::onButton(e);
+}
+
+
+/** True if a newer modal/context MenuOverlay is stacked above the browser overlay. */
+static bool hasMenuOverlayAbove(widget::Widget* widget) {
+	if (!APP || !APP->scene)
+		return false;
+	widget::Widget* overlay = widget;
+	while (overlay && overlay->parent != APP->scene)
+		overlay = overlay->parent;
+	if (!overlay)
+		return false;
+	bool after = false;
+	for (widget::Widget* child : APP->scene->children) {
+		if (child == overlay) {
+			after = true;
+			continue;
+		}
+		if (after && child->isVisible() && dynamic_cast<ui::MenuOverlay*>(child))
+			return true;
+	}
+	return false;
+}
+
+
+static bool isWidgetDescendant(widget::Widget* widget, widget::Widget* ancestor) {
+	for (widget::Widget* w = widget; w; w = w->parent) {
+		if (w == ancestor)
+			return true;
+	}
+	return false;
+}
+
+
+inline void BrowserSearchField::step() {
+	// The modal overlay keeps the search focused; a pinned sidebar only
+	// focuses it when opened or pinned so the rack keeps keyboard input.
+	if (browser && APP && APP->event) {
+		bool pinned = settings::browserPinned;
+		widget::Widget* selected = APP->event->getSelectedWidget();
+		if (browser->searchFocusRequested) {
+			browser->searchFocusRequested = false;
+			if (selected != this)
+				APP->event->setSelectedWidget(this);
+		}
+		else if (!pinned) {
+			// Do not steal focus from another overlay's text field (brand menu).
+			widget::Widget* overlay = browser->parent;
+			bool focusInBrowser = !selected || (overlay && isWidgetDescendant(selected, overlay));
+			if (focusInBrowser && selected != this)
+				APP->event->setSelectedWidget(this);
+		}
+	}
+	TextField::step();
+}
+
+
+inline void BrowserSearchField::onSelectKey(const SelectKeyEvent& e) {
+	if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+		if (e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			// Let a stacked context/brand menu close first.
+			if (hasMenuOverlayAbove(this))
+				return;
+			if (browser)
+				browser->handleEscape();
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_DOWN)) {
+			if (browser)
+				browser->moveKeyboardSelection(1);
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_UP)) {
+			if (browser)
+				browser->moveKeyboardSelection(-1);
+			e.consume(this);
+			return;
+		}
+		// Backspace when the field is empty to clear filters.
+		if (e.isKeyCommand(GLFW_KEY_BACKSPACE) || e.isKeyCommand(GLFW_KEY_BACKSPACE, RACK_MOD_CTRL)) {
+			if (text == "") {
+				if (browser)
+					browser->clear();
+				e.consume(this);
+				return;
+			}
+		}
+	}
 	if (!e.getTarget())
 		ui::TextField::onSelectKey(e);
 }
 
+
 inline void BrowserSearchField::onChange(const ChangeEvent& e) {
-	browser->scheduleSearch(string::trim(text));
+	if (browser)
+		browser->scheduleSearch(string::trim(text));
 }
+
 
 inline void BrowserSearchField::onAction(const ActionEvent& e) {
-	browser->flushPendingSearch();
-	// Get first ModelBox
-	ModelBox* mb = NULL;
-	for (Widget* w : browser->modelContainer->children) {
-		if (w->isVisible()) {
-			mb = reinterpret_cast<ModelBox*>(w);
-			break;
-		}
-	}
-
-	if (mb) {
-		chooseModel(mb->model);
-	}
+	if (browser)
+		browser->activateKeyboardSelection();
 }
 
-inline void BrandItem::onAction(const ActionEvent& e) {
-	if (browser->brand == brand)
-		browser->brand = "";
-	else
-		browser->brand = brand;
-	browser->refresh();
-}
-
-inline void BrandItem::step() {
-	rightText = CHECKMARK(browser->brand == brand);
-	MenuItem::step();
-}
 
 inline void BrandButton::onAction(const ActionEvent& e) {
-	ui::Menu* menu = createMenu();
-	menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
-	menu->box.size.x = box.size.x;
-
-	BrandItem* noneItem = new BrandItem;
-	noneItem->text = string::translate("Browser.allBrands");
-	noneItem->brand = "";
-	noneItem->browser = browser;
-	menu->addChild(noneItem);
-
-	menu->addChild(new ui::MenuSeparator);
-
-	// Collect brands from all plugins
 	std::set<std::string, string::CaseInsensitiveCompare> brands;
-	plugin::PluginLock pluginLock;
-	for (plugin::Plugin* plugin : plugin::plugins) {
-		brands.insert(plugin->brand);
+	{
+		plugin::PluginLock pluginLock;
+		for (plugin::Plugin* plugin : plugin::plugins)
+			brands.insert(plugin->brand);
 	}
 
+	NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+	float maxLabelWidth = browserMeasure(vg, string::translate("Browser.allBrands"), 11.5f, B_FONT_MEDIUM);
+	std::vector<BrandMenuEntry> entries;
+	entries.reserve(brands.size());
 	for (const std::string& brand : brands) {
-		BrandItem* brandItem = new BrandItem;
-		brandItem->text = brand;
-		brandItem->brand = brand;
-		brandItem->browser = browser;
-		brandItem->disabled = browser->visibleBrands.find(brand) == browser->visibleBrands.end();
-		menu->addChild(brandItem);
+		BrandMenuEntry entry;
+		entry.name = brand;
+		auto countIt = browser->visibleBrandCounts.find(brand);
+		entry.count = countIt != browser->visibleBrandCounts.end() ? countIt->second : 0;
+		entry.enabled = browser->visibleBrands.find(brand) != browser->visibleBrands.end();
+		maxLabelWidth = std::max(maxLabelWidth, browserMeasure(vg, string::f("%s (%d)", brand.c_str(), entry.count), 11.5f, B_FONT_MEDIUM));
+		entries.push_back(entry);
 	}
+	float menuWidth = math::clamp(maxLabelWidth + 54.f, 220.f, 420.f);
+	float sceneH = (APP && APP->scene) ? APP->scene->box.size.y : 700.f;
+	float maxMenuHeight = math::clamp(sceneH - 140.f, 180.f, 480.f);
+	float desiredList = ((float) entries.size() + 1.f) * BND_WIDGET_HEIGHT + 8.f;
+	float listHeight = std::min(desiredList, std::max(80.f, maxMenuHeight - 44.f));
+	Browser* b = browser;
+	createBrandMenu(entries, browser->brand, getAbsoluteOffset(math::Vec(0, box.size.y + 4.f)), menuWidth, listHeight,
+		[b](const std::string& brand) {
+			if (brand.empty() || b->brand == brand)
+				b->brand = "";
+			else
+				b->brand = brand;
+			b->refresh();
+		});
 }
 
+
 inline void BrandButton::step() {
-	text = string::translate("Browser.brand");
-	if (!browser->brand.empty()) {
-		text += ": ";
-		text += browser->brand;
+	if (browser->brand.empty()) {
+		text = string::translate("Browser.brand");
 	}
-	text = string::ellipsize(text, 20);
+	else if (compact) {
+		text = browser->brand;
+	}
+	else {
+		text = string::translate("Browser.brand") + ": " + browser->brand;
+	}
 	HeaderChoiceButton::step();
 }
 
@@ -2554,19 +2567,21 @@ inline void TagButton::onAction(const ActionEvent& e) {
 }
 
 inline void TagButton::step() {
-	text = string::translate("Browser.tags");
-	if (!browser->tagIds.empty()) {
-		text += ": ";
+	if (browser->tagIds.empty()) {
+		text = string::translate("Browser.tags");
+	}
+	else {
+		std::string names;
 		bool firstTag = true;
 		for (int tagId : browser->tagIds) {
 			std::string tag = string::translate("tag." + tag::getTag(tagId));
 			if (!firstTag)
-				text += ", ";
-			text += tag;
+				names += ", ";
+			names += tag;
 			firstTag = false;
 		}
+		text = compact ? names : (string::translate("Browser.tags") + ": " + names);
 	}
-	text = string::ellipsize(text, 20);
 	HeaderChoiceButton::step();
 }
 
@@ -2614,28 +2629,52 @@ bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::
 
 
 uint64_t requestModulePreview(plugin::Model* model) {
-	return browser::PreviewService::get().request(model);
+	return browser::previewRequest(model);
 }
 
 
 bool pollModulePreview(uint64_t requestId, ModulePreviewResult* result) {
-	return browser::PreviewService::get().poll(requestId, result);
+	return browser::previewPoll(requestId, result);
 }
 
 
 void cancelModulePreview(uint64_t requestId) {
-	browser::PreviewService::get().cancel(requestId);
+	browser::previewCancel(requestId);
 }
 
 
 void stepModulePreviews(int maxRenders) {
-	browser::PreviewService::get().step(maxRenders);
+	browser::previewStep(maxRenders);
 }
 
 
 void browserInit() {
 	browser::modelDbInit();
 	browser::modelDbGeneration++;
+	browser::modelDbRevision++;
+}
+
+
+void browserKeywordsChanged() {
+	browser::modelDbInit();
+	browser::modelDbRevision++;
+}
+
+
+void browserFavoritesChanged() {
+	browser::modelDbRevision++;
+}
+
+
+float browserSidebarMaxWidth(float sceneWidth) {
+	return math::clamp(sceneWidth - 220.f, 200.f, 720.f);
+}
+
+
+float browserSidebarWidth(float sceneWidth) {
+	float maxWidth = browserSidebarMaxWidth(sceneWidth);
+	float minWidth = std::min(280.f, maxWidth);
+	return math::clamp(settings::browserSidebarWidth, minWidth, maxWidth);
 }
 
 
@@ -2645,6 +2684,11 @@ widget::Widget* browserCreate() {
 
 	browser::Browser* browser = new browser::Browser;
 	overlay->addChild(browser);
+
+	browser::BrowserSidebarResize* resizeHandle = new browser::BrowserSidebarResize;
+	resizeHandle->hide();
+	overlay->addChild(resizeHandle);
+	overlay->resizeHandle = resizeHandle;
 
 	return overlay;
 }

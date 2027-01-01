@@ -139,8 +139,15 @@ $(EDITOR_TEST): tests/code_editor_model_test.cpp src/app/CodeEditorModel.cpp inc
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -o $@ tests/code_editor_model_test.cpp src/app/CodeEditorModel.cpp
 
-test: $(EDITOR_TEST)
+# Module browser search helpers (pure, no Rack/GUI dependencies)
+BROWSER_SEARCH_TEST := build/tests/browser_search_test
+$(BROWSER_SEARCH_TEST): tests/browser_search_test.cpp src/app/BrowserSearch.cpp src/app/BrowserSearch.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -o $@ tests/browser_search_test.cpp src/app/BrowserSearch.cpp
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST)
 	./$(EDITOR_TEST)
+	./$(BROWSER_SEARCH_TEST)
 
 EDITOR_BENCH := build/tests/code_editor_benchmark
 $(EDITOR_BENCH): tests/code_editor_benchmark.cpp src/app/CodeEditorModel.cpp include/app/CodeEditorModel.hpp

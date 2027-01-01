@@ -111,6 +111,10 @@ enum BrowserSort {
 };
 extern BrowserSort browserSort;
 extern float browserZoom;
+/** Whether the module browser is pinned as a docked sidebar instead of a modal overlay. */
+extern bool browserPinned;
+/** Width of the pinned browser sidebar in pixels. */
+extern float browserSidebarWidth;
 extern json_t* pluginSettingsJ;
 
 struct ModuleInfo {
@@ -118,6 +122,8 @@ struct ModuleInfo {
 	bool favorite = false;
 	int added = 0;
 	double lastAdded = NAN;
+	/** User-defined search keywords / aliases for the module. */
+	std::string keywords;
 };
 /** pluginSlug -> (moduleSlug -> ModuleInfo) */
 extern std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;

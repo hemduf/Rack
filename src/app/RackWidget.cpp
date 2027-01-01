@@ -929,6 +929,16 @@ void RackWidget::addModuleAtMouse(ModuleWidget* mw) {
 	addModule(mw);
 }
 
+void RackWidget::addModuleAtCenter(ModuleWidget* mw) {
+	assert(mw);
+	math::Vec pos = getViewport().getCenter().minus(mw->box.size.div(2));
+	if (settings::squeezeModules)
+		setModulePosSqueeze(mw, pos);
+	else
+		setModulePosNearest(mw, pos);
+	addModule(mw);
+}
+
 void RackWidget::removeModule(ModuleWidget* m) {
 	// Unset touchedParamWidget
 	if (m && m->module)
