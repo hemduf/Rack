@@ -161,7 +161,7 @@ For full documentation read `docs/agent/mcp.md` (repository root
    `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
    (Scripting console/editor; tools/patch/this-patch open the Tools manager),
    `view` (presentation page), `page`
-   (Settings: appearance/interface/engine/modules/library) and
+   (Settings: appearance/interface/navigation/engine/modules/library) and
    `subpatchId`/`designerTarget` (Panel Designer);
    `interface`, `name` and `target` are interface keys. `designer` on a
    script-authored panel falls back to the Script editor (`fallback:true`,

@@ -42,6 +42,8 @@ struct Scene : widget::OpaqueWidget {
 	/** Navigation modifier/key state shared by all canvas views. */
 	bool isSpaceHeld() const;
 	bool isHandMode() const;
+	/** Drops held-key pan state (called when the window loses focus/pointer). */
+	void clearHeldNavigationKeys();
 	void toggleHandMode();
 	bool isZoomToolHeld() const;
 	/** Applies navigation commands to the active canvas view (Eurorack or Nodal). */

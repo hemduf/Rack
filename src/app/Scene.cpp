@@ -230,6 +230,12 @@ void Scene::toggleHandMode() {
 }
 
 
+void Scene::clearHeldNavigationKeys() {
+	for (int i = 0; i < 4; i++)
+		internal->heldArrowKeys[i] = false;
+}
+
+
 bool Scene::isZoomToolHeld() const {
 	if (!APP || !APP->event)
 		return false;

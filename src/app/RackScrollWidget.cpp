@@ -279,13 +279,13 @@ void RackScrollWidget::onButton(const ButtonEvent& e) {
 			return;
 		}
 		// Zoom in/out with extra mouse buttons
-		if (e.button == GLFW_MOUSE_BUTTON_4) {
+		if (settings::navigation.shortcutsRack && e.button == GLFW_MOUSE_BUTTON_4) {
 			float zoom = getZoom() * std::pow(2.f, -0.5f);
 			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);
 			return;
 		}
-		if (e.button == GLFW_MOUSE_BUTTON_5) {
+		if (settings::navigation.shortcutsRack && e.button == GLFW_MOUSE_BUTTON_5) {
 			float zoom = getZoom() * std::pow(2.f, 0.5f);
 			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);
@@ -341,11 +341,11 @@ void RackScrollWidget::onDragMove(const DragMoveEvent& e) {
 			internal->rightPanMoved = true;
 			math::Vec delta = internal->rightPanAccum;
 			internal->rightPanAccum = math::Vec(0.f, 0.f);
-			offset = offset.minus(delta.div(getZoom()));
+			offset = offset.minus(delta);
 			return;
 		}
 	}
-	offset = offset.minus(e.mouseDelta.div(getZoom()));
+	offset = offset.minus(e.mouseDelta);
 }
 
 

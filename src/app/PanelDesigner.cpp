@@ -7126,6 +7126,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
+		if (e.action == GLFW_PRESS && (e.button == GLFW_MOUSE_BUTTON_4 || e.button == GLFW_MOUSE_BUTTON_5)) {
+			if (settings::navigation.shortcutsRack && canvasHoveredAt(e.pos)) {
+				float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
+				zoomCanvasBy(factor, canvasZoomPivot(e.pos));
+			}
+			e.consume(this);
+			return;
+		}
 		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT && panningCanvas && panButton != GLFW_MOUSE_BUTTON_LEFT) {
 			e.consume(this);
 			return;
@@ -7680,11 +7688,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 				return 8.0;
 			return 1.0;
 		};
-		bool arrowsAllowed = (e.mods & (GLFW_MOD_ALT | RACK_MOD_CTRL)) == 0;
+		bool arrowsAllowed = (e.mods & GLFW_MOD_ALT) == 0;
 		if (selectedComps.empty() && settings::navigation.arrowPan && arrowsAllowed) {
 			float step = 32.f;
 			if (e.mods & GLFW_MOD_SHIFT)
 				step *= 4.f;
+			if (e.mods & RACK_MOD_CTRL)
+				step /= 4.f;
 			if (e.key == GLFW_KEY_LEFT) { panCanvasViewDelta(math::Vec(-step, 0.f)); e.consume(this); return; }
 			if (e.key == GLFW_KEY_RIGHT) { panCanvasViewDelta(math::Vec(step, 0.f)); e.consume(this); return; }
 			if (e.key == GLFW_KEY_UP) { panCanvasViewDelta(math::Vec(0.f, -step)); e.consume(this); return; }

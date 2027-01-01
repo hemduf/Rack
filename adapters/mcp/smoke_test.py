@@ -292,17 +292,22 @@ def test_direct(discovery, wait):
         _, text = client.call("rack_navigate", {"interface": "settings", "page": "library"})
         nav = json.loads(text)
         check(nav.get("ok") is True and nav.get("interface") == "settings" and
-              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 4,
+              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 5,
               "rack_navigate opens the Settings Library page")
         _, text = client.call("rack_navigate", {"interface": "settings", "page": "modules"})
         nav = json.loads(text)
         check(nav.get("ok") is True and nav.get("interface") == "settings" and
-              nav.get("settingsPage") == "modules" and nav.get("settingsPageIndex") == 3,
+              nav.get("settingsPage") == "modules" and nav.get("settingsPageIndex") == 4,
               "rack_navigate switches between Settings pages")
+        _, text = client.call("rack_navigate", {"interface": "settings", "page": "navigation"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "settings" and
+              nav.get("settingsPage") == "navigation" and nav.get("settingsPageIndex") == 2,
+              "rack_navigate opens the Settings Navigation page")
         _, text = client.call("rack_navigate", {"interface": "settings", "page": "library"})
         nav = json.loads(text)
         check(nav.get("ok") is True and nav.get("interface") == "settings" and
-              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 4,
+              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 5,
               "rack_navigate returns to the Settings Library page")
 
         restore_args = {"interface": initial_interface.get("interface")}

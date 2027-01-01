@@ -1068,7 +1068,7 @@
 	"Settings.navigation.handTool": "Outil Main (H)",
 	"Settings.navigation.handTool.desc": "Appuyer sur H pour activer/désactiver l'outil Main",
 	"Settings.navigation.arrowPan": "Pan aux flèches",
-	"Settings.navigation.arrowPan.desc": "Déplacer la vue active avec les flèches (Maj = plus vite, Ctrl/Cmd = plus lent)",
+	"Settings.navigation.arrowPan.desc": "Déplacer la vue active avec les flèches (Maj = plus vite, Ctrl/Cmd = plus lent). Les flèches déplacent la sélection si des éléments sont sélectionnés.",
 	"Settings.navigation.shortcutsRack": "Raccourcis de zoom Rack",
 	"Settings.navigation.shortcutsRack.desc": "Ctrl/Cmd +, -, 0, F4 et boutons souris 4/5",
 	"Settings.navigation.shortcutsFigma": "Raccourcis de zoom Figma",

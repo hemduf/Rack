@@ -1068,7 +1068,7 @@
 	"Settings.navigation.handTool": "Hand tool (H)",
 	"Settings.navigation.handTool.desc": "Press H to toggle the Hand tool",
 	"Settings.navigation.arrowPan": "Arrow-key pan",
-	"Settings.navigation.arrowPan.desc": "Pan the active view with the arrow keys (Shift = faster, Ctrl/Cmd = slower)",
+	"Settings.navigation.arrowPan.desc": "Pan the active view with the arrow keys (Shift = faster, Ctrl/Cmd = slower). Arrows nudge the selection when items are selected.",
 	"Settings.navigation.shortcutsRack": "Rack zoom shortcuts",
 	"Settings.navigation.shortcutsRack.desc": "Ctrl/Cmd +, -, 0, F4, and mouse buttons 4/5",
 	"Settings.navigation.shortcutsFigma": "Figma zoom shortcuts",

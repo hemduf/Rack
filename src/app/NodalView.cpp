@@ -4431,8 +4431,10 @@ struct NodalView : widget::OpaqueWidget {
 		}
 
 		if (e.action == GLFW_PRESS && (e.button == GLFW_MOUSE_BUTTON_4 || e.button == GLFW_MOUSE_BUTTON_5)) {
-			float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
-			zoomAt(zoom * factor, zoomPivotAt(e.pos));
+			if (settings::navigation.shortcutsRack) {
+				float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
+				zoomAt(zoom * factor, zoomPivotAt(e.pos));
+			}
 			e.consume(this);
 			return;
 		}

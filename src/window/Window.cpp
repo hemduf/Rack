@@ -332,6 +332,8 @@ static void cursorEnterCallback(GLFWwindow* win, int entered) {
 	contextSet((Context*) glfwGetWindowUserPointer(win));
 	if (!entered) {
 		APP->event->handleLeave();
+		if (APP->scene)
+			APP->scene->clearHeldNavigationKeys();
 	}
 }
 
@@ -341,6 +343,8 @@ static void windowFocusCallback(GLFWwindow* win, int focused) {
 	if (!focused) {
 		// Releases of held navigation keys may never arrive once focus is lost.
 		APP->event->handleLeave();
+		if (APP->scene)
+			APP->scene->clearHeldNavigationKeys();
 	}
 }
 
