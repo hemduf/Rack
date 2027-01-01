@@ -1,121 +1,542 @@
-# Multi-instance Rack VST3 — architecture proposal
+# Multi-instance Rack VST3 — requirements, audit and review checklist
 
-Goal: several `Rack VST3` / `Rack VST3 Instrument` components in the same DAW
-process must be independent in practice — audio, MIDI, automation, state,
-editors, scripts/presentation and MCP — and should not take the DAW down or
-leak third-party plugin state between instances.
+**Audit baseline:** `fad95306` (2027-01-02), working tree audited across
+`adapters/vst3/`, `src/`, `include/`, and the VST3 smoke tests.
+**Status:** the adapter is multi-instance-aware in one process; it is not yet
+multi-instance-isolated. This document is both the specification of what
+"safe multi-instance" means and the actionable checklist for the next review.
 
-Today the adapter is already **multi-instance aware inside one process**, but
-it is not **multi-instance isolated**. This document audits what is shared,
-lists the failure modes, compares options, and proposes a staged solution.
+**Hard constraint:** no change may break the **Rack plugin ABI**. Published
+`.vcvplugin` binaries and the public headers included by `rack.hpp` must keep
+working. Existing VST3 class IDs, parameter IDs/slot semantics, state (`RKV3`)
+formats and plugin patch compatibility must also remain valid.
 
-## 1. Current state audit
+## 0. What "safe multi-instance" means
 
-### Already per instance (works today)
+Two different guarantees are needed and must not be confused:
 
-`RackInstance` (`adapters/vst3/src/instance.h/.cpp`) owns:
+1. **In-process safety (Phase 0 / mandatory baseline):** several Rack VST3
+   components in one DAW process can run together without cross-talk, data
+   races, deadlocks, crashes, corrupt state, or one instance changing another
+   instance's UI/audio/MIDI/settings.
+2. **Isolation (Phase 1–3 / target):** a crashing module, a misbehaving
+   third-party plugin, or a plugin with static/global state must not take down
+   the DAW or leak state into another instance. This requires one helper
+   process per VST3 instance. In-process hardening cannot provide either
+   crash containment or third-party plugin-global isolation.
 
-- a `rack::Context` with its own `engine`, `scene`, `patch`, `history`,
-  `event`, `midiLoopbackContext` and `Document` (including its script
-  runtime and custom panels);
-- a `VstAudioDevice` / `VstMidiDevice` registered in per-context maps
-  (`audio_driver.cpp`, `midi_driver.cpp`);
-- a `ParameterSurface` (1024 automation slots + 2080 hidden MIDI controller
-  parameters);
-- per-instance temp/autosave directories, editor size/zoom/scroll state and
-  its `RKV3` v3 state blob (patch archive + slot mapping + view state);
-- a private `processLock_` around processing/state/active transitions;
-- an editor backend (`editor_mac.mm`) with its own OpenGL context and
-  `Window::Backend`.
+`rack::APP` is `thread_local` (`src/context.cpp`), and every adapter entry
+point must use `ContextGuard`/`ContextGuard`-equivalent setup. Any state that
+is observable by an instance — audio, MIDI, automation, UI, scripts, panels,
+settings, browser, MCP, errors — must be either per `Context` or explicitly
+justified and synchronized as process-shared. See also
+[`README.md`](README.md) for the current implementation overview.
 
-`rack::APP` is a `thread_local Context*` (`src/context.cpp`) and
-`RackVst3Processor` guards every UI/audio entry point with `ContextGuard`.
-`RackVST3Smoke` already creates a second component while the first one is
-still alive, so the basic per-instance data model is sound.
+## 1. Requirements for multi-instance support
 
-### Process-global today (sources of conflict)
+Each requirement is written as a testable MUST. Acceptance tests belong in
+`adapters/vst3/tests/`; the next-review checklist in section 6 maps each
+requirement to code locations and verification steps.
 
-| Area | Where | Multi-instance effect |
-| --- | --- | --- |
-| Rack services / asset paths / settings / logger / translations / driver registries / UI theme | `Runtime::get()` (`runtime.cpp`), Rack globals | One copy per DAW process; settings changes, language, log destination and several caches affect every instance. |
-| Plugin registry and module libraries | `plugin::plugins`, `plugin::loadPlugins`, background loader (`src/plugin.cpp`) | Libraries are loaded once; third-party static/global variables and one-time init callbacks are shared by all instances. A plugin crash kills the DAW. |
-| Browser model database and preview cache | `modelDb`, `browserInit()`, `PreviewCache` (`src/app/Browser.cpp`) | `modelDb` is a single global rebuilt by `browserInit()`; preview workers and cache are shared; one instance's browser refresh affects all. |
-| Keyboard/mouse MIDI | global `keyboard::driver` (`src/keyboard.cpp`) | Subscriptions on QWERTY/Mouse input devices are global. Typing in one editor can send notes/CCs to another instance with a MIDI input subscribed; octave/pressed-note state is shared. |
-| UI serialization | `Runtime::globalUiMutex()` (`runtime.h/.cpp`), 17 lock sites in `plugin.cpp`/`editor_mac.mm` | All editors, state loads/saves, parameter metadata and parameter lookups across all instances share one recursive mutex. Audio processing does not take it, but host UI calls and editor ticks in other instances wait behind a heavy state load/plugin load/render. |
-| Global UI caches | `svgCache` (`src/window/Svg.cpp`), font/NVG handle caches in `ScriptPanel.cpp`, `PanelRuntime.cpp`, `PresentationView.cpp`, `ui::Icon` table | Mostly protected by the UI mutex, but shared across windows; handle caches keyed by one NVG context thrash when editors of different instances draw. |
-| MCP discovery | `Document` creates an `McpServer` per instance; `asset::user("mcp.json")`, default port `37492` (`src/app/McpServer.cpp`) | Each VST3 instance binds a loopback server and overwrites the same `mcp.json`. `rack-mcp` reaches only the last writer; extra servers/ports remain until destruction. |
-| Settings save / plugin loader lifecycle | `Runtime::retainInstance/releaseInstance` (`runtime.cpp`) | Last instance destruction stops the shared background loader and calls `settings::save()`; one instance's exit can write shared settings/stop work for others. |
+### R1 — Per-instance state ownership
 
-### Concrete failure modes
+- **MUST** keep all mutable state reachable by an instance in its `Context`
+  (`engine`, `scene`, `Document::Internal`, `history`, `patch`), `RackInstance`
+  (locks, buffers, `ParameterSurface`, temp/autosave dirs, editor state), or
+  the per-instance helper process. No new mutable static/global state may hold
+  instance identity, UI mode, caches, credentials, or pending work.
+- **MUST** allow process-wide state only where it is immutable (e.g. shared
+  font file bytes) or a deliberately synchronized service whose behavior is
+  identical for every instance (e.g. driver registry lookup by `Context*`).
+  Any allowlisted process-wide mutable state must be documented here and
+  have a concrete isolation plan.
+- **MUST** keep `APP` scoped per thread with save/restore on every entry point
+  (including callbacks, editor events, audio processing, and background jobs).
+- **Acceptance:** two or more instances with different patches, language/theme,
+  presentation/designer state, scripts, settings, and MCP configuration do not
+  observe each other's changes; a static scan finds no new unallowlisted
+  mutable globals.
+
+### R2 — Audio, MIDI and automation independence
+
+- **MUST** give each instance independent engine stepping, virtual audio/MIDI
+  devices, event queues, parameter staging and automation surface. A host
+  event, MIDI note, automation point, patch change or audio bus in instance A
+  may only affect instance A.
+- **MUST** keep `process()` real-time safe: no allocation, blocking lock,
+  logging, filesystem/network I/O, or unbounded work on the audio thread.
+  Bounded lock-free handoff (`activeAudio_`/`exclusivePending_`, MIDI ring,
+  fixed event staging) must remain bounded and shutdown-safe.
+- **MUST** reject or sanitize invalid state/automation/sample counts without
+  corrupting another instance; device snapshots must not be freed while an
+  in-flight audio callback can dereference them.
+- **Acceptance:** 4 instances with distinct patches process interleaved blocks;
+  distinct MIDI/CC/automation produces distinct expected outputs; no cross-talk;
+  allocation/xrun/latency checks pass (see MI-10).
+
+### R3 — State and lifecycle isolation
+
+- **MUST** keep state capture/restore, autosave staging and temporary files
+  per instance. State formats must stay backward compatible (`RKV3` v1/v2/v3;
+  existing slot bindings/module IDs/parameter IDs). A corrupt state must not
+  destroy the live patch before staging validates it.
+- **MUST** refcount process services so destroying one instance does not stop
+  a shared loader, close a shared driver, write shared settings, or free
+  resources still used by another instance. Only the last instance may stop
+  process-wide background services, and any service it stops must be joined
+  before `libRack`/plugins can be unloaded.
+- **MUST NOT** leave detached threads (library, plugin loader, network, MCP,
+  preview, script, audio/MIDI worker) running after their owning context or
+  instance is destroyed. Detached threads that execute code in `libRack` after
+  unload are a crash/UAF risk.
+- **Acceptance:** concurrent `setState`/`getState` plus create/terminate of
+  instances while others process audio/UI; no cross-instance setting writes;
+  no live threads belonging to a terminated instance; stale state rejected
+  atomically; old `RKV3` fixtures load.
+
+### R4 — Editor and UI isolation
+
+- **MUST** give each instance its own `Scene`, overlay stack, browser, script
+  panel, presentation/designer state, settings/tools overlays, editor window,
+  OpenGL/NanoVG context and event state. UI navigation or modes in A (e.g.
+  opening Presentation or Panel Designer) must not change B.
+- **MUST** either scope mutable render caches (fonts, SVG/icons, theme handles,
+  Blendish font/theme, text metrics) per `Window`/`NVGcontext` or make them
+  thread-safe and context-correct. A single global font handle cannot be used
+  with two different NanoVG contexts on different instances.
+- **MUST** marshal host/state operations that touch UI/global caches to the
+  main thread where required, preserve a single lock order, and keep per-frame
+  rendering free of blocking global locks. Document any main-thread requirement
+  for the host and test attach/detach/shutdown races.
+- **Acceptance:** 4 editors open/resize/type/navigate in parallel; opening
+  Presentation/Designer/Script/Settings/Browser in A leaves B unchanged; text
+  and Blendish widgets render with the correct font in both; UI call latency
+  stays bounded while another instance loads state.
+
+### R5 — Settings, library and preferences
+
+- **MUST** route all Settings window and other settings-mutating UI surfaces
+  through an instance-aware data adapter; the Settings window already uses
+  `app::SettingsAdapter` (`include/app/SettingsAdapter.hpp`).
+  `GlobalSettingsAdapter` is the default process-backed implementation; an
+  in-process VST3 instance needing instance-scoped preferences must inject an
+  instance-scoped adapter rather than relying on that process-global default.
+- **MUST** keep plugin-owned engine values (`sampleRate`, `threadCount`,
+  `headless`, `isPlugin`, `autosaveInterval`, `autoCheckUpdates`) consistent
+  and read-only from the Settings UI in plugin mode. They must not be written
+  from the audio thread while another thread can read/write the same globals.
+- **MUST** serialize and make atomic all writes to shared user files
+  (`settings.json`, `tools-prefs.json`, `.script-meta.json`, browser cache,
+  MCP discovery) or give each helper/instance a private file. No fixed
+  `settings.json.tmp` path may be shared by concurrent writers. Do not call
+  `settings::save()` from helper teardown or as an automatic side effect in
+  plugin instances.
+- **MUST** own and stop any library/login/update threads before their context
+  or process goes away. In-process library state and credentials must not leak
+  between instances; link/network operations must be instance-safe or disabled
+  in plugin mode unless explicitly owned.
+- **Acceptance:** changing theme/language/providers in A does not change B;
+  concurrent saves never corrupt or lose updates; no library/network thread
+  survives instance termination; Settings UI cannot override DAW-owned sample
+  rate/thread count.
+
+### R6 — Keyboard and mouse MIDI scoping
+
+- **MUST** route `keyboard::press()`/`release()` and mouse movement to the
+  active instance's context only. Per-device octave, pressed-note state and
+  MIDI input subscriptions must be per context (or filtered by the owning
+  `Context*`) so typing in editor A cannot send notes/CC to an instance B
+  subscribed to the QWERTY/mouse device.
+- **Acceptance:** two instances each have a MIDI input subscribed to QWERTY;
+  key events delivered to A produce note only in A; octave/pressed-note state
+  is independent; releasing a key does not leave stuck notes in either.
+
+### R7 — Plugin registry, loader and third-party containment
+
+- **MUST** keep plugin loading/commit safe with multiple instances: no
+  instance may stop the background loader or unload/commit plugins still
+  referenced by another; every access to `plugin::plugins`/`Model` pointers
+  must hold `PluginLock` or use an immutable snapshot; plugin revision changes
+  must refresh per-instance browser/document caches safely.
+- **MUST** preserve patch-driven lazy loading (`loadPluginsForJson`) and avoid
+  blocking a DAW UI thread for unrelated instances during plugin load.
+- **MUST NOT** claim third-party plugin-global isolation in-process. The
+  target architecture MUST run `libRack` and `.vcvplugin` code in a
+  per-instance helper process; a plugin/module crash must kill at most that
+  helper and the proxy must recover or report the failure without taking down
+  the DAW.
+- **Acceptance:** concurrent patches loading different plugins; static-counter
+  test plugin demonstrates the in-process limitation and passes in isolated
+  mode; helper crash/restart does not affect the DAW or other instances.
+
+### R8 — Browser and preview isolation
+
+- **MUST** keep browser model index/search state consistent with the plugin
+  registry and safe per instance (or a locked snapshot). One instance's
+  `browserInit()` refresh, keyword/favorite change, scrolling, typing or
+  preview pause must not mutate another instance's browser behavior.
+- **MUST** scope preview request queues, ready caches, render scheduling and
+  `renderPaused_` per instance (or partition the shared service safely). Disk
+  cache writes need per-entry atomic temp files and cross-process locking;
+  invalidated plugin markers must not roll back newer entries. In plugin mode
+  the standalone warm-worker service must stay disabled (it already checks
+  `settings::isPlugin`/bundle path, but verify all paths).
+- **MUST** not keep raw `plugin::Model*` pointers in process-global async maps
+  past plugin-registry mutation/destruction; cancel/join preview work on
+  instance teardown.
+- **Acceptance:** two browsers open in two instances; pausing/refreshing A
+  does not pause B; previews render with the requesting instance's context;
+  no preview worker/thread survives instance/process teardown; cache
+  invalidation is race-free across processes.
+
+### R9 — Scripts, panels, designer, nodal and subpatches
+
+- **MUST** keep `ScriptRuntime`, `Document` attachments, `panel::Manager`,
+  `AudioAnalysis`, panel/presentation state and subpatch managers per
+  `Document`/`Engine`/`Context`. Process-global containers may not become a
+  cross-instance data path or unsynchronized map.
+- **MUST** scope designer activity, presentation mode, script panel routing,
+  clipboard/paste target, path/canvas object limits, font/metric caches and
+  extension registries per instance (or protect them with a documented lock
+  and identical semantics). Remove dead globals such as the unused
+  `gPanelForCurrentContext` assignment.
+- **MUST** keep `ScriptRuntime`'s thread-local active-runtime pointer
+  balanced on every return/error path, make memory accounting per runtime (the
+  fallback tracker must not silently account another instance), and make
+  translation caches language-aware (or invalidate on language change).
+- **Acceptance:** two instances run scripts/onTick/panels/designer operations
+  independently; path limits and memory limits are per instance; designer
+  copy/paste in A does not alter B; error paths restore the active runtime.
+
+### R10 — MCP isolation and discovery
+
+- **MUST** make MCP discovery per instance: the current single
+  `asset::user("mcp.json")` is overwritten by every in-process instance. Use a
+  per-instance file (`mcp-<pid>-<instanceId>.json` or equivalent with the
+  instance/port/token identity) and make removal verify both PID **and**
+  instance identity/path. The current `removeDiscovery()` only compares PID,
+  so one instance stopping can delete another in-process instance's file.
+- **MUST** decide plugin-mode policy explicitly: the current defaults
+  (`settings::mcpEnabled = true`, `mcpPort = 37492`) start a listener per VST3
+  instance and auto-increment ports up to 31 times, leaking discoverability
+  and ports. Default to disabled/opt-in in plugin mode (or a single explicitly
+  selected owner), bound/clean up listeners, and extend `rack-mcp` to select or
+  aggregate multiple per-instance discovery files.
+- **MUST** keep per-Document UI job queues, authentication and stop/join
+  behavior clean; no MCP job may mutate another instance's `Document`.
+- **Acceptance:** 4 instances start/stop in one process; each has distinct
+  discovery/port; stopping A never removes B's discovery; no listener/thread
+  survives terminate; `rack-mcp` can target the intended instance.
+
+### R11 — Logging and observability
+
+- **MUST** scope logs or include instance/helper identity so one instance's
+  log/truncation cannot hide or corrupt another's diagnostics. The logger is
+  currently process-global (`logger::logPath`, one `FILE*`, one `truncated`
+  flag) and `Runtime::init()` sets one `log-vst3.txt`; helper processes should
+  use `log-vst3-<instanceId>.txt` (or equivalent) and no helper teardown may
+  truncate a shared log.
+- **SHOULD** expose bounded diagnostics for dropped MIDI/automation events,
+  xruns/deadlines, helper restarts, plugin-load failures and settings/MCP
+  ownership, per instance.
+- **Acceptance:** two instances write distinguishable logs; kill/restart or
+  terminate leaves other logs intact; counters are queryable from tests.
+
+### R12 — Process isolation, remote editor and recovery (target)
+
+- **MUST** implement the target architecture for strong isolation: a thin
+  VST3 proxy in the DAW process and one `rack-vst3-host` helper per component
+  instance (own `Context`, plugin registry, `libRack`, plugins, settings,
+  logger, browser, MCP). The DAW process must not map `libRack.dylib` or
+  `.vcvplugin` code in isolated mode.
+- **MUST** provide versioned IPC for control, shared-memory audio/MIDI/
+  parameter rings and editor surface, preserve `RKV3` state and parameter-slot
+  semantics, and implement helper death detection, output silence, bounded
+  restart/backoff, state replay and editor error/recovery UI.
+- **Acceptance:** `RackVST3ProcessSmoke` passes (proxy + helper round trip);
+  helper crash during processing leaves the DAW and other instances alive;
+  state round-trip is identical; 4 instances meet the audio latency/xrun and
+  memory targets; validator clean.
+
+### R13 — Plugin ABI, VST3 and patch compatibility
+
+- **MUST** preserve the public Rack plugin ABI (section 2) and existing VST3
+  contracts. No ABI-affecting change is accepted merely to simplify
+  multi-instance work.
+- **MUST** keep `RKV3` v1/v2/v3 parsing, VST3 class IDs (`vst3_ids.h`),
+  parameter IDs (`0..1023`, hidden MIDI bank `0x10000+`), slot reuse behavior
+  and automation semantics compatible with existing sessions.
+- **Acceptance:** an ABI fixture plugin compiled against the baseline
+  `rack.hpp` still loads and runs; a baseline parameter/state fixture passes;
+  VST3 validator and state round-trip tests pass; old project/session blobs
+  load unchanged.
+
+## 2. ABI guardrails (apply to every checklist item)
+
+### 2.1 What is plugin ABI
+
+`include/rack.hpp` is the supported public plugin API. The transitive include
+closure matters: for example `app/RackWidget.hpp` includes `app/Commands.hpp`,
+so `Commands.hpp` is reachable from `rack.hpp` even though `rack.hpp` does not
+name it directly. The closure includes `context.hpp`, `settings.hpp`,
+`plugin.hpp`, `plugin/Plugin.hpp`, `plugin/Model.hpp`, `engine/*`, `widget/*`,
+`ui/*`, `window/Window.hpp`, `audio.hpp`, `midi.hpp`, and the included `app/*`
+widget headers. The SDK target copies all of `include/` and `dep/include/`
+(`Makefile` `sdk` rule); files there that are not reachable from `rack.hpp` are
+internal-by-convention only, while true private implementation headers belong
+under `src/`. Published `.vcvplugin` binaries depend on:
+
+- **Struct layouts and field offsets**: `Context`, `settings::*`, `Plugin`,
+  `Model`, `engine::Module`/`Engine`/`ParamQuantity`/`Port`, `widget::Widget`
+  and all public widget subclasses, `window::Window`/`Font`/`Image`,
+  `NodalExtension` (versioned/append-only), etc. `Window.cpp` already has
+  `static_assert` checks preserving `Window`'s public layout; keep this
+  discipline.
+- **Virtual interfaces/vtables**: `Model`, `Module`, `Widget`, `ParamQuantity`,
+  `audio::Driver`/`Device`/`Port`, `midi::Driver`/`Device`, UI classes, etc.
+  Do not add, remove or reorder virtual methods on public classes.
+- **Exported symbols and signatures**: C++ methods/functions and globals used
+  by plugin binaries or referenced by `rack.hpp`, including `contextGet`,
+  `contextSet`, `APP`, `plugin::getPlugin`, `engine::*` and widget methods.
+  Do not remove/rename/change parameter or return types of existing exported
+  symbols. `PRIVATE` only emits a compile-time diagnostic (deprecated warning);
+  it does not hide symbols, so existing `PRIVATE` declarations are still
+  link-time/behavioral contracts. New internal functions must use new symbols
+  and should live under `src/` or in headers outside `rack.hpp`'s closure.
+- **Behavioral contracts** that plugins rely on: `APP` scope, `Module::process`
+  real-time expectations, `Widget` scene-graph/event semantics, parameter
+  ranges/ParamQuantity, patch JSON and module/plugin slugs, `settings::` global
+  semantics (plugin inline code reads exported `settings::*` directly, e.g.
+  `app/SvgPort.hpp` reads `settings::preferDarkPanels`), driver registration
+  and callbacks. Because precompiled plugins read `settings::*` directly,
+  instance-scoped theme/settings in one process cannot be made fully
+  transparent without a helper process (or accepting process-wide
+  preferences).
+- **Loader/build contract**: `extern "C"` callbacks `init(plugin)`,
+  `destroy()`, `settingsToJson()`, `settingsFromJson()`; one `Plugin`/`Model`
+  set per library per process (plugins store `Plugin*`/static `Model*` in
+  process globals); `Model` vtables live in the plugin library so `Plugin`
+  must be deleted before `dlclose`; `/tmp/Rack2/libRack.*` symlink/rpath and
+  `RTLD_NOW|RTLD_LOCAL`; SDK compile flags (`-std=c++11`, libc++/libstdc++
+  choice, RTTI/exceptions, visibility) and `APP_VERSION_MAJOR`. Do not reload
+  a library per instance, call `init()` per instance in one process, or
+  change `dlopen` flags/toolchain ABI as part of multi-instance work.
+
+The VST3 ABI/state contract is separate but equally binding: keep class UIDs
+(`kRackFxProcessorUID`, `kRackInstrumentProcessorUID`), bus/event layout,
+parameter slot IDs and `RKV3` state encoding/handling. `ParameterSurface` slot
+reuse semantics are documented Rack Pro-compatible behavior.
+
+### 2.2 ABI-safe places for per-instance state
+
+Prefer these seams; they live in `.cpp`/internal headers and do not alter the
+public layouts in `rack.hpp`:
+
+1. **Existing opaque internals:** `Module::Internal`, `Engine::Internal`,
+   `Scene::Internal`, `Document::Internal`, `Window::Internal`,
+   `ModuleWidget::Internal`, `ParamWidget::Internal`, `PortWidget::Internal`,
+   `FramebufferWidget::Internal`, `midi::InputQueue::Internal`,
+   `RackWidget::Internal`, `RackInstance`, `McpServer::Internal`,
+   `ScriptRuntime::Internal`, `Browser`/`Panel`/`Designer` private structs.
+2. **Private side tables** in `src/` keyed by `rack::Context*`,
+   `rack::engine::Engine*`, `NVGcontext*`, `Window*`, or `Document*`, with
+   explicit erase/cleanup from the owner destructor (`Context::~Context`,
+   `Window::~Window`, `Engine::~Engine`, `Scene::~Scene`) and a mutex if
+   accessible from multiple threads. Do not add fields to public structs; the
+   side table is the ABI-safe replacement for new `Context` fields.
+3. **`thread_local`** for active per-thread cursors (like
+   `ScriptRuntime`'s `gRt` and `APP`), provided every path saves/restores the
+   previous value and no thread-local hides cross-thread pending work.
+4. **Internal adapter interfaces** such as `app::SettingsAdapter` (not included
+   by `rack.hpp`). Adding methods/implementations there is internal API, not
+   plugin ABI; still keep it out of `rack.hpp`.
+5. **Append-only versioned plugin-facing structs** following the
+   `NodalExtension` pattern (`structSize`/`abiVersion`, copy in `libRack`,
+   append fields only) if a genuinely new plugin hook is ever needed.
+
+### 2.3 Forbidden ABI shortcuts
+
+- Do not add/remove/reorder fields in `Context`, `Widget`, `Window`,
+  `Plugin`, `Model`, `Module`, `Engine`, `ParamQuantity`, `settings::*` structs
+  or other `rack.hpp` types. Never turn `Param::value` into an atomic/wrapper
+  or change array element types used by inline `std::vector` indexing.
+- Do not add virtual methods to public classes or change `Window::Backend`
+  without a versioned internal interface; keep `Window::Internal` opaque.
+- Do not change existing exported C++ signatures/global variable types or
+  remove symbols to clean up globals; hide new helpers in `.cpp`/internal
+  headers and keep old symbols as thin wrappers if behavior must change.
+- Do not make plugin loading depend on a new public header/compile flag or
+  change `RKV3`/VST3 encodings without a backward-compatible decoder.
+- Do not assume plugin callbacks are single-instance/thread: plugin `init()`,
+  `settingsToJson/FromJson()`, model factories and static variables can be
+  invoked in one process shared by all in-process instances; process isolation
+  is the only way to contain them for real.
+
+## 3. Current state audit (review passes)
+
+### 3.1 Already per instance / recently hardened
+
+- `RackInstance` owns the per-instance `rack::Context` (engine, scene, patch
+  manager, history, event state, MIDI loopback), `Document` (script runtime,
+  panel manager, audio analysis, MCP server), per-instance temp/autosave dirs,
+  view/zoom/scroll/editor-size state, `ParameterSurface`, `uiMutex`, audio/
+  MIDI scratch buffers and `RKV3` v3 state.
+- `ContextGuard` sets the thread-local `APP`; adapter entry points use it.
+- `VstAudioDevice`/`VstMidiDevice` resolve per-`Context` devices through
+  `gDevices` (`gDriverMutex`), and publish immutable subscriber snapshots so
+  audio never takes the `audio::Device` mutation mutex.
+- The adapter's locks were split into per-instance `RackInstance::uiMutex`,
+  per-processor `controlLock_`/state/sync/host locks, lock-free audio gate
+  (`activeAudio_`), and a narrowed `Runtime::globalUiMutex` with
+  `runGlobalUiTask`/`runOnMainThread` for global-cache mutations. This is a
+  meaningful improvement over the old single global UI mutex, but global
+  caches still exist and are shared (section 3.2).
+- State load/save is two-phase: staging/extraction/JSON/plugin-loading happens
+  before the exclusive commit; archive compression runs outside the locks;
+  corrupt state is rejected before the live patch is cleared.
+- `plugin::PluginLock` and staged background plugin loading (`pluginMutex`,
+  `pluginLoadMutex`, `pluginsRevision`) were added; `Document`/`Browser`/
+  `Window`/preview paths use `PluginLock` for registry iteration. The
+  background loader is staged to avoid rebuilding the browser on every tick.
+- The browser preview warm worker is explicitly disabled in plugin mode
+  (`previewWarmSupported()` checks `settings::isPlugin` and `.vst3` bundle
+  path). `PreviewCache` worker threads and `PreviewService`/`PreviewWarmService`
+  singletons still exist in-process (see R8).
+- Settings UI now consumes `app::SettingsAdapter` and
+  `GlobalSettingsAdapter`; `openSettingsWindow()` can take ownership of an
+  injected adapter. This is an important seam, but the current VST3 path still
+  creates `GlobalSettingsAdapter` backed by process-global settings/library.
+- `Document` owns `ScriptRuntime`, `panel::Manager`, `AudioAnalysis` and
+  `McpServer` per context. `ScriptRuntime` uses thread-local active runtime
+  (`gRt`) with save/restore; panel runtime and preview code are mostly
+  per-Document/per-Browser. Recent cleanup removed the Command Palette
+  provider registry/registrar and Tools UI recent-tool/toast/palette globals
+  (Tools now reads/writes `tools-prefs.json` on demand).
+- `NodalExtension` is an existing example of an ABI-safe versioned extension
+  (`structSize`, `abiVersion`, copied into `libRack`, append-only future fields).
+- Existing tests: `RackVST3Smoke` creates a second component while the first
+  is alive, loads state into it and checks round-trip; `RackVST3EditorSmoke`
+  checks per-instance editor size across close/state reload. Neither test is
+  a concurrent multi-instance stress test (no interleaved audio/MIDI,
+  simultaneous editors, concurrent state operations, MCP or settings tests).
+
+### 3.2 Process-global state still present
+
+Severity is relative to the goal: **P0** can crash/corrupt the DAW or cause
+cross-instance state corruption; **P1** causes observable cross-talk or
+lifetime/race bugs; **P2** is scalability/cleanup or becomes P1 once multiple
+editors/instances exercise it.
+
+| Area | Current process-global state / where | Multi-instance effect | Severity |
+| --- | --- | --- | --- |
+| Runtime services | `Runtime::get()` (`adapters/vst3/src/runtime.cpp`): paths, settings, logger, translations, driver registries, theme, instance counter, last-instance `settings::save()` and `stopLoadingUserPlugins()` | One process runtime for all instances; settings/theme/language/plugin lifecycle shared; last instance mutates shared state | P1/P2 |
+| Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp` | Any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick) | P1 |
+| Settings writes from UI | `settings::save()` in `Browser.cpp` (resize/pin), `Scene.cpp` (autosave), `PanelDesigner.cpp` (grid/snap), `Toolbar.cpp`, `ScriptPanel.cpp` (`:mcp`), `plugin/Model.cpp` (keywords), `SettingsAdapter.cpp` | Plugin instances write shared user settings automatically; concurrent instances lose updates; helper teardown may overwrite settings | P1 |
+| Library/network | `src/library.cpp`: mutexes, `updateInfos`, `providerStatuses`, `loginStatus`, `loggingIn`, `syncing`, `updating*`, `restartRequested`, `destroying`, `loginGeneration`, update progress; `settings::libraryProviders` | Shared credentials/providers/update state; VST3 never calls `library::init()`/`destroy()`, but `GlobalSettingsAdapter` can spawn detached `logIn`/`checkUpdates`/`syncUpdate` threads from Settings UI (no ownership/stop) | P1/P2 |
+| Plugin registry/loader | `src/plugin.cpp`: `pluginMutex`, `pluginLoadMutex`, `stagedPlugins`, `pluginsBySlug`, `plugins` (public), `userPluginLoaderThread`, `stagedPlugins`, `pluginsRevision`, plugin `init`/`settingsFromJson`/`settingsToJson` | All instances share the registry and third-party plugin static globals; a plugin loader thread is process-wide; a crash in any plugin kills the DAW; `initCore()` asserts `plugins.empty()`; plugin settings JSON shared | P0 (crash/third-party) / P1 (loader) |
+| Browser model DB | `src/app/Browser.cpp`: `modelIndex`, `modelById`, `modelIdByPtr`, `modelDbGeneration`, `modelDbRevision`; `browserInit()` rebuilds global index | One instance's refresh/keywords/favorites changes generation/revision for every open browser; index rebuilt globally under `globalUiMutex`; `Model*` raw pointers cross instances | P1/P2 |
+| Preview cache/service | `src/app/BrowserPreview.cpp`: `PreviewCache::get()` static pool of worker threads and disk cache; `PreviewService::get()` shared `pendingByPath_`, `renderQueue_`, `readyLru_`, request IDs, `renderPaused_`, `lastRenderFrameTime_`; `PreviewWarmService` static (disabled in plugin mode) | Shared worker pool/threads start even in plugin mode; one instance's typing/scroll pauses preview rendering for all; shared request IDs/pending entries/cache results; raw `plugin::Model*` pointers in async maps; no teardown hook called by VST3 | P1/P2 |
+| Keyboard/mouse MIDI | `src/keyboard.cpp`: single `Driver* driver` with two `InputDevice` instances and mouse device; per-device `octave`, `pressedNotes`; global MIDI driver registry; editor key handlers call `rack::keyboard::press/release` | Typing in one editor can send notes/CC to any other instance whose MIDI input is subscribed to the same global keyboard device; octave/stuck-note state shared; cross-talk | P1 |
+| Presentation/designer UI | `src/app/PresentationView.cpp`: `gPresentationActive`, `gPresentationSplitActive`, `gPresentationSplitOpenedPanel`, `gPresentationView`; `src/app/PanelDesigner.cpp`: `gDesignerActive`, `gDesignerView`, `gDesignClipboard*` (clipboard, view, doc pointer, target, panel flag, paste serial, persistence flags) | Opening/closing/toggling Presentation or Panel Designer in A changes B's visibility/state; single global `gDesignerView` overwritten; clipboard is process-wide and tied to one target document | P1 |
+| UI fonts / theme / Blendish | `dep/oui-blendish/blendish.c`: `bnd_font`, `bnd_theme` via `bndSetFont`/`bndSetTheme`; `src/ui/common.cpp`: `gThemeGeneration`/`refreshTheme`; `src/window/Window.cpp`: `bndSetFont(uiFont->handle)` and `LedDisplay.cpp` `bndSetFont` calls; `include/app/Theme.hpp` static palette cache; per-file font handle caches in `ui/Style.cpp`, `PanelRuntime.cpp`, `PanelDesigner.cpp`, `PresentationView.cpp`, `SubpatchOverlay.cpp`, `ScriptPanel.cpp`, `SettingsWindow.cpp`, `BrowserChrome.cpp`, `NodalView.cpp`, `SubpatchNav.cpp`, `src/core/NodalViews.hpp`; `src/window/Window.cpp` `nextRenderGeneration` | Single global Blendish font handle/theme across different NVG contexts can select wrong font/theme when editors alternate or render on different contexts; global font handle caches thrash/race and cannot serve two windows concurrently; theme/language changes affect every instance; `gThemeGeneration`/caches are unsynchronized globals | P1 |
+| Other UI caches | `src/window/Svg.cpp` `svgCache` (global map, no lock); `src/ui/Icon.cpp` `iconTable()` (leaked global `Widget*` map) and icon SVG cache (global, no lock); `SettingsWindow.cpp` static palette/metrics/structure globals; `src/app/SubpatchOverlay.cpp`/`SubpatchNav.cpp` font/theme caches | Shared mutable UI maps across instances; potential races off main thread and stale/cross-context handles; memory growth | P2 (P1 if off-main draws/concurrent editors) |
+| Scripts/panels/subpatches | `src/app/PanelRuntime.cpp`: `gPanelFontVg`/font handles, `gEllipsizeCache`/`gTextWidthCache` (thread_local but keyed to global handles), `gCanvasImageRegistry` global set, `gPathObjectCount`/`gPathTotalCommands` global limits; `src/app/Subpatch.cpp` `managers()` static `map<Engine*, Manager>` without mutex (`release` cleanup not called by adapter paths; stale entries can be reused if a new Engine gets the same address); `src/app/NodalView.cpp` `extensionRegistry()` global map (no lock; plugin `init()` can register from the background loader thread while the UI reads it); `src/app/ScriptPanel.cpp` `gPanelForCurrentContext` (unused assignment), global `tr` cache not language-keyed, font cache; `src/app/ScriptRuntime.cpp` `gFallbackMemory` global tracker, `static checkCounter`/`debugCounter`, `gRt` thread_local active state | Subpatch map is process-global unsynchronized and never cleaned per context; path/canvas limits shared across instances (one instance can exhaust another's budget); global canvas image registry; Nodal extension registry process-wide; dead script panel pointer; translation cache stale after language change; script fallback memory can cross-account if allocations occur outside a runtime | P1/P2 |
+| Settings window caches | `src/app/SettingsWindow.cpp`: static palette cache, `gFontVg`/font handles, `gMetrics*`/`gSettingsStructureRevision`; `SettingsAdapter` seam is internal and uses `GlobalSettingsAdapter` by default | Font/metrics cache is process-global across windows; UI edits still mutate global settings/library through default adapter | P2 |
+| MCP | `src/app/McpServer.cpp`: per-Document `McpServer` object/threads/queues (good), but discovery path is always `asset::user("mcp.json")` (`writeDiscovery()`/`removeDiscovery()`); `removeDiscovery()` treats same PID as owner; settings `mcpEnabled=true`, `mcpPort=37492`; `bindLoopback` increments up to 32 ports; `settings::mcpEnabled/mcpPort` global | Every in-process instance overwrites the same discovery file; only one is reachable; stopping one instance can delete another's file because PID matches; every instance starts a listener by default (port cascade); detached/MCP threads must be stopped by Document teardown | P1 |
+| Driver registries/audio/MIDI core | `src/audio.cpp` `drivers`, `src/midi.cpp` `drivers` (global registries); adapter `audio_driver.cpp`/`midi_driver.cpp` `gDevices` maps keyed `Context*` + `gDriverMutex`; `retainedSnapshots_` vectors grow on every subscribe/unsubscribe | Per-context device lookup is isolated by key, but registries are process-wide; retained snapshot vectors never prune (memory growth over patch edits); core `midi::InputQueue` etc. need context discipline | P2 |
+| Logger/random/translations | `src/logger.cpp` `outputFile`/`logPath`/`truncated`/mutex; `src/random.cpp` single `rng` (used by `Engine` IDs/param randomization); `src/string.cpp` translation map loaded once (read-only after init; language is global settings) | One log file/truncate flag shared; logger initialization once; random stream shared across instances (non-thread-safe if called concurrently); language/translation global | P2 |
+| Shared user files | `settings.json` + fixed `.tmp`; `tools-prefs.json` read-modify-write on demand; `.script-meta.json` read-modify-write in `ScriptRepository`; `browser-cache` (disk cache) | Concurrent processes/instances can lose updates, race on fixed temp names, or share metadata/caches; instance A can change tool metadata/recent list for B | P2/P1 |
+| VST3 tests | `adapters/vst3/tests/smoke_host.cpp` (second instance + state round-trip sequentially), `editor_smoke.mm` (second instance editor size); no concurrent multi-instance/interleaved audio/editor/MCP/settings test | No regression barrier for cross-talk, deadlocks, lifetime or ABI; current smoke passes do not prove multi-instance safety | P1 |
+
+### 3.3 Root-cause summary
+
+- The core Rack codebase was designed around one `Context` per process:
+  `settings::*`, `plugin::plugins`, browser model index, keyboard driver,
+  audio/MIDI driver registries, logger, random and UI caches are static/global.
+  The VST3 adapter already isolates the object graph (`Context`, `Scene`,
+  `Document`, engine, devices, parameter surface), but several newer UI and
+  library features added process-global state outside that graph.
+- The most dangerous in-process UI bugs are not theoretical: single pointers
+  `gPresentationView`/`gDesignerView` and flags are overwritten by the last
+  `Scene` created (`createPresentationView()`/`createPanelDesignerView()`),
+  so instance B's Scene construction currently redirects/affects A's
+  presentation/designer state. Similarly Blendish's single `bnd_font` and
+  `bnd_theme` are shared by every editor window/context.
+- `Runtime::enforcePluginSettings()` is called from `process()`/`runAudioRange()`
+  and editor ticks. It normally writes only if a value changed, but a Settings
+  UI edit or another thread writing `settings::sampleRate`/`threadCount`
+  concurrently is a data race on non-atomic globals. In plugin mode the
+  Settings UI must not expose mutable audio-engine values.
+- Discovery/collision bugs (MCP PID-only removal, shared settings temp file,
+  shared tools/script metadata) can corrupt or hide state even when object
+  graphs are per-instance.
+- Third-party plugins, plugin loader failure and module crashes cannot be made
+  safe in-process: `dlopen`/`init()`/`settingsFromJson()`/module code run in
+  the DAW process and can have static/global state. Only the helper-process
+  architecture (section 5) closes that risk.
+
+### 3.4 Failure-mode summary
 
 | Severity | Failure |
 | --- | --- |
-| P0 | A crashing module or plugin in instance A kills the DAW process and all Rack instances. Today this is explicitly listed in `adapters/vst3/README.md`. |
-| P0/P1 | A third-party plugin with static/global state behaves correctly for one instance but breaks or cross-talks when two instances load the same library in one process. |
-| P1 | Keyboard/mouse MIDI cross-talk between instances (`keyboard::driver` global subscriptions). |
-| P1 | Multiple VST3 instances overwrite `<user>/mcp.json`; only one is discoverable and all open servers/ports. |
-| P1 | Global UI mutex causes UI stalls and blocks host parameter/metadata queries in other instances while one instance loads state or renders. |
-| P2 | Shared settings/theme/language/logger; last-instance settings save and background-loader shutdown. |
-| P2 | Global `modelDb`/preview cache/plugin loading; one instance's patch load can load plugins/reactivate browser for all. |
-| P2 | `browserInit()`/plugin loading hold the UI mutex while doing synchronous work; a large patch makes other instances' UIs unresponsive. |
+| P0 | A crashing module or third-party plugin in instance A kills the DAW and all Rack instances. |
+| P0/P1 | Third-party plugin static/global state or one-time init is shared by in-process instances and causes corruption/cross-talk. |
+| P1 | Presentation/Panel Designer active state and clipboard leak between instances (`gPresentationView`, `gDesignerView`, clipboard globals). |
+| P1 | Keyboard/mouse MIDI cross-talk between instances through the global `keyboard::driver`. |
+| P1 | MCP discovery overwritten by every instance; PID-only removal deletes another instance's file; listeners/ports auto-start by default in plugin mode. |
+| P1 | Shared settings/library writes and detached library threads race or outlive an instance; audio-thread writes of plugin-owned settings race UI edits. |
+| P1 | Single global Blendish font/theme and font handle caches can render with the wrong context/font or race with off-main updates when two editors draw. |
+| P2 | Global `modelDb`/preview service/worker pool shared across instances; one instance's browser interaction pauses another's previews; cache pointers/lifetime risks. |
+| P2 | Global UI/script/panel caches and limits cause cross-instance behavior/leaks; subpatch manager map is unsynchronized/uncleaned; global logger/random/user files. |
+| P2 | Main-thread serialization and global-cache marshaling can stall other instances' host calls/editors during heavy state/plugin/browser work. |
 
-## 2. Options
+## 4. Architecture options (decision context)
 
 ### A. In-process hardening only (keep one process per DAW)
 
 Remove cross-instance leaks: per-context keyboard devices, instance-scoped
-browser/model database or lock-protected snapshots, per-instance MCP
-discovery/opt-in, split the global UI mutex into per-instance + narrow global
-locks, per-context font/icon caches, settings snapshots, multi-instance test
-suite.
+browser/model database or snapshots, per-instance MCP discovery/opt-in, split
+locks/global caches, per-context font/icon/theme state, instance-scoped settings
+adapter/snapshots, multi-instance tests.
 
-- **Pros:** lowest latency, low memory (one `libRack` and one copy of each
-  plugin library), no IPC/editor rewrite, can be delivered quickly.
-- **Cons:** cannot contain crashes; cannot isolate third-party plugin
-  globals or one-time plugin init assumptions; shared registry limitations
-  remain. A buggy module still takes down Ableton.
-- **Verdict:** mandatory as Phase 0 (fixes real bugs and buys time), but not a
-  complete multi-instance answer.
+- **Pros:** lowest latency, low memory (one `libRack`/plugin copy), no IPC or
+  remote editor.
+- **Cons:** cannot contain crashes; cannot isolate third-party plugin globals;
+  shared registry/loader limitations remain.
+- **Verdict:** mandatory Phase 0, not a complete answer.
 
 ### B. One shared worker process per DAW process
 
-A single `rack-vst3-host` worker hosts all Rack instances of that DAW process
-over one IPC connection; each instance still has its own `rack::Context` and
-engine.
+One `rack-vst3-host` hosts all Rack instances of that DAW process over IPC;
+each instance still owns its `Context`/engine.
 
-- **Pros:** isolates the DAW from Rack crashes; one `libRack`/plugin copy per
-  DAW process, much lower memory than one process per instance; simpler
-  lifecycle than per-instance workers.
-- **Cons:** all instances share plugin globals/one-time init inside the
-  worker; a module crash kills all Rack instances in the worker (DAW
-  survives); restarting the worker must restore all instances together.
-- **Verdict:** optional low-memory mode later, not the default target.
+- **Pros:** isolates DAW from Rack crashes; one `libRack`/plugin copy; lower
+  memory than per-instance workers; simpler lifecycle.
+- **Cons:** third-party plugin globals and module crashes still shared among
+  Rack instances in the worker; restart restores all.
+- **Verdict:** optional low-memory mode later, not default.
 
 ### C. One worker process per VST3 instance (recommended target)
 
-The VST3 component in the DAW is a thin proxy; every instance spawns its own
-`rack-vst3-host` child process running the existing Rack engine/UI code with
-its own `Context`, plugin registry and `libRack` instance.
+Thin VST3 proxy in DAW; every component spawns its own `rack-vst3-host` with
+its own `Context`, plugin registry, settings, browser, logger, MCP and UI
+(remote surface).
 
-- **Pros:** real crash containment; third-party plugin globals and one-time
-  plugin init are per instance; settings, plugin loading, browser, keyboard,
-  logger and MCP are naturally scoped per process; one instance can be
-  restarted without touching the others; matches how Rack Pro style plugins
-  isolate instances.
-- **Cons:** more RAM/process overhead (mitigated by lazy plugin loading and
-  OS page sharing); synchronous audio/MIDI IPC in the real-time path; remote
-  editor rendering/input/dialogs; packaging/signing of helper binary;
-  cross-platform IPC layers.
+- **Pros:** crash containment; third-party globals per instance; natural
+  per-instance settings/MCP/browser/keyboard isolation; independent
+  restart/editor; matches Rack Pro-style isolation.
+- **Cons:** RAM/process overhead; synchronous audio/MIDI IPC in realtime path;
+  remote editor rendering/input/dialogs; helper packaging/signing; IPC layers
+  cross-platform.
 - **Verdict:** target architecture.
 
 ### D. Hybrid
 
-Ship A now, then C behind a switch (`RACK_VST3_ISOLATION=process` or a
-dedicated build/plugin flavor), keeping the in-process path as a reference
-and low-latency fallback. Keep B as an optional shared-worker mode if memory
-measurements show per-instance workers are too expensive in real sessions.
+Ship Phase 0 now, then Phase 1–3 behind a switch (e.g.
+`RACK_VST3_ISOLATION=process`), keeping in-process as reference/low-latency
+fallback. Keep B optional for memory-constrained sessions.
 
-## 3. Recommended architecture (C)
+## 5. Recommended target architecture (C), updated
 
 ```
 DAW process                                   helper process (one per instance)
@@ -130,265 +551,303 @@ DAW process                                   helper process (one per instance)
 └───────────────────────────────────────┘      └────────────────────────────────────────────┘
 ```
 
-Only the proxy links the VST3 SDK and OS UI/IPC primitives. The helper links
-`libRack` and the Rack module libraries; the DAW process must never load
-`libRack` or `.vcvplugin` code in this mode.
+- **Lifecycle:** versioned IPC handshake; spawn via `posix_spawn`/`CreateProcess`
+  (not `fork()` in a threaded DAW); lazy plugin loading; per-instance temp
+  dir; parent-death cleanup (`kqueue`/`NOTE_EXIT`, `pidfd`, Windows job
+  objects); backoff/circuit breaker for crash loops. Do not spawn during
+  factory scanning/`GetPluginInfo`.
+- **IPC:** length-prefixed control frames (`SOCK_SEQPACKET`/named pipe/
+  `WSASocket`); shared memory for planar audio blocks (double-buffered
+  seqlock), SPSC event/parameter/MIDI rings, editor surface (IOSurface/CALayer
+  on macOS; DXGI/CPU fallback on Windows; DMA-BUF/CPU fallback on Linux) and
+  double-buffered parameter metadata (1024 slots + hidden MIDI bank owned by
+  proxy). Proxy `process()`: no allocation/logging/unbounded lock; bounded
+  deadline (~75% block) then silence + xrun counter + recovery policy.
+- **Parameters/state:** proxy serves metadata/formatting from the mirror;
+  arbitrary `ParamQuantity` formatting/parsing stays in helper behind a
+  bounded UI-thread RPC (e.g. 20 ms timeout, numeric fallback) and is measured
+  in hosts. Preserve 1024-slot `ParameterSurface` semantics, `restartComponent`
+  notifications and `RKV3` v3 state. `setState` synchronous metadata-ready.
+- **Editor:** `RemoteWindowBackend` in helper renders offscreen into the
+  shared surface; proxy `IPlugView` displays it and forwards input/scroll/
+  clipboard/focus/resize/DPI; native dialogs (`osdialog`) go through a small
+  proxy RPC. Helper stops rendering when view hidden; audio keeps running.
+- **Per-instance services:** settings read-only in helper + instance-scoped
+  `SettingsAdapter`/UI overrides if needed; no `settings::save()` during
+  helper teardown; logs `log-vst3-<instanceId>.txt`; plugin registry/browser
+  local with disk cache per-entry atomic writes; keyboard/MIDI/MCP local;
+  script/panel/presentation untouched per instance. The current
+  `GlobalSettingsAdapter` is the fallback for standalone/helper process; an
+  injected adapter can provide per-instance settings in future in-process
+  experiments without touching the public ABI.
+- **Crash recovery:** proxy monitors heartbeat/EOF; on helper death silence
+  audio, mark dead, show editor error/Retry, cache last-known state blob and
+  replay state+metadata+slots, reattach editor; backoff 0.5/1/2 s max 3/60 s.
+- **Sandboxing (Phase 3):** macOS seatbelt/App Sandbox profile; Windows job
+  object limits; Linux seccomp/namespaces optional; localhost MCP opt-in if
+  restricted.
 
-### 3.1 Process lifecycle
+## 6. Next-review checklist (codebase points to address)
 
-- Proxy `initialize()` performs a versioned IPC handshake with a new helper
-  spawned via `posix_spawn`/`CreateProcess` (avoid `fork()` in a multithreaded
-  DAW process). Helper binary lives at
-  `RackVST3.vst3/Contents/MacOS/rack-vst3-host` and shares the bundle's
-  `Contents/Resources` (`libRack.dylib`, res, translations).
-- Do not spawn during factory scanning or `GetPluginInfo`; spawn when the
-  first component is initialized (or lazily at first state/active/view/metadata
-  request if cold-start cost matters — decide with benchmark).
-- One helper per component instance; instance id + generation returned in the
-  handshake. Helper loads only Core + the plugins referenced by the patch
-  when loading state (reuse `loadPluginsForJson`); full browser scanning can
-  be deferred until the editor needs it, keeping idle helper RSS low.
-- Parent-death cleanup: helper watches the control channel EOF and kernel
-  parent-death notification (`kqueue`/`NOTE_EXIT` macOS, `pidfd`/`prctl` Linux,
-  job object kill-on-close Windows); proxy kills helper on `terminate()` and
-  cleans the per-instance temp dir. Crash loops use exponential backoff and a
-  circuit breaker.
+Use this checklist literally in the next review. Each item names the code
+area, the required change, the verification oracle, and whether it can be done
+without ABI impact. Check boxes only when the verification exists and passes.
 
-### 3.2 IPC transport
+### P0 — in-process safety and DAW stability (Phase 0)
 
-- **Control channel**: bidirectional message channel (`socketpair(AF_UNIX,
-  SOCK_SEQPACKET)` on macOS/Linux, named pipe or `WSASocket` with overlapped
-  I/O on Windows), length-prefixed binary frames with magic, protocol
-  version, type, request id and payload. Synchronous request/response for
-  state/init/dialog calls; async notifications for metadata/parameter
-  feedback/errors/heartbeat.
-- **Shared memory** (`shm_open`/`mmap`, `memfd`, `CreateFileMapping`):
-  1. **Audio block buffer** — planar float input (16 main + 2 sidechain) and
-     output (16 channels), max block capacity (e.g. 2048 frames), double
-     buffered with seqlock/sequence numbers. Size is ~0.5 MB/instance, fixed
-     allocation at attach time (no alloc in `process()`).
-  2. **Event/parameter rings** — SPSC lock-free fixed-size entries: host
-     automation points (slot/param/value/sampleOffset), host MIDI events
-     (bytes/sampleOffset), helper MIDI output events, helper parameter
-     feedback (slot/value/editing begin/end).
-  3. **Editor surface** — macOS `IOSurface` (BGRA, Retina scale) shared via
-     Mach port/fd; helper renders into an FBO backed by the surface; proxy
-     attaches it to a `CALayer` in its `NSView`. Windows: DXGI shared texture
-     or CPU BGRA fallback; Linux: DMA-BUF/GBM or CPU shared memory fallback.
-  4. **Metadata table** — double-buffered fixed-size slots (1024 automation
-     + hidden MIDI bank described locally): active, title, unit, min/max,
-     default, step count, snap, current normalized/plain value, display
-     string, generation counter. Proxy reads lock-free; helper publishes
-     after state loads/module changes and on value changes.
+- [ ] **MI-01 — Scope Presentation and Panel Designer state per Scene.**
+  `src/app/PresentationView.cpp` (`gPresentationActive`,
+  `gPresentationSplitActive`, `gPresentationSplitOpenedPanel`,
+  `gPresentationView`), `src/app/PanelDesigner.cpp` (`gDesignerActive`,
+  `gDesignerView`, `gDesignClipboard*`), callers in `Document.cpp`, `Scene.cpp`,
+  `UiNavigation.cpp`, `MenuBar.cpp`, `ToolsUI.cpp`, `ScriptPanel.cpp`.
+  Move active flags/view pointers into `Scene::Internal` (or per-widget state)
+  and query `APP->scene`; scope/persist clipboard per `Document`/`Scene`
+  (define whether OS clipboard sharing is intended and synchronize it).
+  **Verify:** open Designer/Presentation in instance A; B's overlays remain
+  unchanged; copy/paste in A cannot paste into B's document; close/reopen
+  context cleans up. **ABI:** no public-header field/vtable changes; use
+  `Scene::Internal`/private structs and keep existing PRIVATE function
+  signatures as wrappers.
+- [ ] **MI-02 — Make keyboard/mouse MIDI context-scoped.**
+  `src/keyboard.cpp` (`driver`, `InputDevice::octave`/`pressedNotes`,
+  `MouseInputDevice::lastValues`), `adapters/vst3/src/editor_mac.mm` key/mouse
+  calls. Replace the single global driver state with per-`Context` state (side
+  table or context-scoped driver/device mapping) and route `keyboard::press/
+  release/mouseMove` using `APP`; filter subscriptions by `Context*` if
+  keeping shared device info. Preserve exported `rack::keyboard::*` symbols if
+  plugins reference them (thin wrappers). **Verify:** two contexts subscribed
+  to QWERTY; key in A only generates MIDI in A; octave and release state
+  independent; mouse device isolated; no stuck notes. **ABI:** internal side
+  table; do not change public headers.
+- [ ] **MI-03 — Remove single-window/global Blendish, theme and font-handle
+  state.**
+  `dep/oui-blendish/blendish.c` (`bnd_font`, `bnd_theme`),
+  `src/window/Window.cpp` (`bndSetFont`, `nextRenderGeneration`),
+  `src/app/LedDisplay.cpp` (`bndSetFont`), `src/ui/common.cpp`
+  (`gThemeGeneration`, `refreshTheme`), `include/app/Theme.hpp` static palette,
+  `ui/Style.cpp` and all per-file `gFontVg`/handle caches (SettingsWindow,
+  ScriptPanel, PanelRuntime, PanelDesigner, PresentationView, SubpatchOverlay,
+  BrowserChrome, NodalView, SubpatchNav, `src/core/NodalViews.hpp`),
+  `SettingsWindow` static palette/
+  metrics, `window/Svg.cpp` `svgCache`, `ui/Icon.cpp` tables/caches.
+  Key caches by `NVGcontext*`/`Window*`/`Context*` in internal maps or
+  `thread_local`; eliminate global `bndSetFont`/basic theme assumption across
+  multiple NVG contexts (wrap/blendish per context or set around each draw
+  under a context-safe policy); protect/isolate SVG/icon maps; remove static
+  `SettingsWindow` palette/font structs. **Verify:** 2+ editors alternate
+  themes/fonts and render correct glyphs; `bndSetFont`/`bndGetTheme` paths
+  tested with two contexts; no data race under concurrent/off-main state
+  tasks; SVG/icon reset/cleanup safe on instance shutdown. **ABI:** do not
+  change `Window` public layout (already asserted), `Widget`/UI public
+  classes; keep `theme::Palette` API; internal cache implementation only.
+- [ ] **MI-04 — Make plugin registry/loader lifecycle and truth-in-claiming
+  safe; start process isolation.**
+  `src/plugin.cpp` (`pluginMutex`, `pluginLoadMutex`, `stagedPlugins`,
+  `userPluginLoaderThread`, `pluginsRevision`, `initCore` assert),
+  `src/app/Browser.cpp`/`BrowserPreview.cpp`/`Document.cpp`/`Window.cpp`
+  registry accesses, `adapters/vst3/src/runtime.cpp`
+  (`retainInstance`/`releaseInstance`, `startBackgroundPluginLoading`),
+  `plugin.cpp` `syncParametersFromRack`/`commitStagedPlugins`. Ensure all
+  `plugins`/`Model` iteration holds `PluginLock`/snapshot; loader stop only
+  when last instance and joined; no plugin unload while another instance
+  references models/widgets; document in-process third-party limitation;
+  implement Phase 1 helper process (`rack-vst3-host` + proxy IPC) so plugin
+  globals/crashes are per instance. **Verify:** concurrent state loads with
+  different plugins; static-counter test plugin cross-talk test (documented
+  in-process, passes isolated); helper kill/restart smoke; plugin loader thread
+  joined. **ABI:** preserve `Plugin`/`Model` layouts/vtables, public
+  `plugin::plugins` symbol and loader semantics; helper reuses `libRack`
+  without changing plugin ABI.
+- [ ] **MI-05 — Move settings/library/plugin-owned values to an instance-scoped
+  adapter and safe persistence.**
+  `include/app/SettingsAdapter.hpp`, `src/app/SettingsAdapter.cpp`,
+  `src/app/SettingsWindow.cpp`, `src/settings.cpp` (`toJson/save/load`),
+  `src/library.cpp` and `GlobalSettingsAdapter` calls, `settings::save()`
+  call sites (`Browser.cpp`, `Scene.cpp`, `PanelDesigner.cpp`,
+  `ScriptPanel.cpp`, `Toolbar.cpp`, `plugin/Model.cpp`),
+  `Runtime::enforcePluginSettings`/`process`/`edit` callers. Inject an
+  instance-scoped `SettingsAdapter`/settings storage into `RackInstance`
+  (internal side table, not `Context` layout); disable/read-only plugin-owned
+  sample rate/thread count in Settings UI and never write enforced settings
+  from the audio thread; make settings/library saves atomic with unique temp
+  names + cross-process lock (or per-helper files); do not auto-save or start
+  detached library threads in plugin mode unless instance-owned and stopped.
+  **Verify:** A/B independent theme/language/provider/token and settings
+  changes; concurrent saves no corruption/lost update; no `library`/network
+  thread survives `terminate()`; no audio-thread writes to settings; helper
+  teardown does not touch shared `settings.json`. **ABI:** `SettingsAdapter`
+  is internal; keep `settings::*` global types/symbols unchanged for plugins;
+  put new storage in internal side tables.
+- [ ] **MI-06 — Fix MCP discovery, ownership and plugin-mode policy.**
+  `src/app/McpServer.cpp` (`writeDiscovery`, `removeDiscovery`,
+  `startServer`, `bindLoopback`, `computeDesired`, `Internal`),
+  `src/app/Document.cpp`, `src/settings.cpp` (`mcpEnabled/mcpPort`),
+  `adapters/vst3/src/instance.cpp` (instance id available for discovery).
+  Include PID + instanceId (and port/token) in discovery filename and content;
+  removal verifies full identity; disable auto-start in plugin mode by default
+  or require explicit `RACK_MCP`/owner selection; bound port retry/cleanup;
+  expose instance selection/aggregation in `rack-mcp`; stop/join all threads
+  on Document teardown. **Verify:** 4 in-process instances have distinct
+  discovery/ports; stop A leaves B's file and server; no listener/thread after
+  terminate; `rack-mcp` selects instance deterministically; bad token
+  rejected. **ABI:** internal only; keep MCP protocol/tool names backward
+  compatible.
+- [ ] **MI-07 — Scope browser model DB and preview service/cache per instance.**
+  `src/app/Browser.cpp` (`modelDb*`, `browserInit`, `Browser`), `src/app/
+  BrowserPreview.cpp` (`PreviewCache`, `PreviewService`, `PreviewWarmService`,
+  `PreviewFileLock`, worker threads), `include/app/Browser.hpp`,
+  `adapters/vst3/src/runtime.cpp` (`browserInit`). Replace process-wide
+  `modelIndex/modelById/modelIdByPtr/modelDb*` with a locked snapshot or
+  per-Document/per-Context index; partition `PreviewService` request/pause/
+  render-queue state per instance; define `PreviewCache` worker lifetime
+  (start/stop per process/helper; no threads after unload; verify warm worker
+  stays off in plugin mode); remove raw `Model*` persistence across registry
+  mutations; keep disk cache locking/atomic markers. **Verify:** two browsers
+  with different filters/scroll show independent results; pause/typing in A
+  doesn't pause B; previews use requesting context; no worker threads remain
+  after context teardown; plugin install invalidation works cross-process.
+  **ABI:** internal only; no changes to `Model`/`Plugin` or `Browser` public
+  plugin headers (not in `rack.hpp` anyway).
 
-### 3.3 Audio and MIDI data path
+### P1 — isolation, correctness and verification
 
-1. Host `process(data)` in proxy: no allocations, no logging, no unbounded
-   locking. Copy planar host inputs into shared input block; push automation
-   points and MIDI events from `data.inputParameterChanges`/`data.inputEvents`
-   into rings; publish block request (`seq`, frames, sample rate).
-2. Wake helper audio thread (futex/eventfd/semaphore) and wait for completion
-   up to a bounded deadline (e.g. 75% of block duration). Helper thread
-   (boosted priority, no locks beyond `Context`'s existing path) processes
-   the block through the same `VstAudioDevice`/`VstMidiDevice`/`Engine` code
-   as today, applying sample-offset parameter changes/MIDI, then publishes
-   output block, MIDI out events and parameter feedback; wakes proxy.
-3. Proxy copies outputs to host buffers, drains MIDI output to
-   `data.outputEvents`, updates local parameter values/edits.
-4. If helper misses the deadline or dies: output silence for that block,
-   increment an xrun/diagnostics counter, never block the DAW audio thread
-   indefinitely; surface an error to the editor/logger and follow the restart
-   policy.
-5. MIDI controller `IMidiMapping` (2080 hidden params) stays implemented in
-   the proxy exactly as today, converting CC/aftertouch/pitch-bend changes
-   into MIDI messages on the input ring. SysEx uses the same event ring.
-6. Preserve the existing 1024-slot `ParameterSurface` semantics (slot reuse,
-   hidden/readonly while unused, `restartComponent` notifications) and the
-   `RKV3` v3 state blob format unchanged. State `setState`/`getState` are
-   control-channel RPCs; large archives are streamed/chunked through shared
-   memory or a socket stream. `setState` remains synchronous so parameter
-   metadata is ready before the host queries it.
+- [ ] **MI-08 — Move script/panel/subpatch/nodal process globals into
+  per-Document/per-Engine state.**
+  `src/app/PanelRuntime.cpp` (`gCanvasImageRegistry`, path counters, font
+  caches, thread-local width caches), `src/app/Subpatch.cpp`
+  (`managers()` static map; call `release` on context teardown; lock or move
+  into `Document::Internal`/engine side table), `src/app/NodalView.cpp`
+  (`extensionRegistry` lock/ownership), `src/app/ScriptPanel.cpp`
+  (`gPanelForCurrentContext` dead assignment, language-aware `tr` cache),
+  `src/app/ScriptRuntime.cpp` (`gFallbackMemory`, static check/debug counters,
+  verify all `gRt` restore paths), `src/app/Document.cpp` cleanup order.
+  Make limits/memory budgets per document; audit every `static`/`thread_local`
+  in new script/panel code. **Verify:** two Documents run scripts/panels
+  simultaneously; path/canvas quotas independent; designer/nodal registries
+  safe (including background plugin `init()` registration racing UI reads);
+  language switch invalidates caches; context destroy releases subpatch
+  manager (and a new Engine at the same address sees a clean manager) and
+  canvas images. **ABI:** internal only; keep `Subpatch` API
+  signatures usable by internal callers; no public struct changes.
+- [ ] **MI-09 — Harden the VST3 processor against races, leaks and host
+  callbacks.**
+  `adapters/vst3/src/plugin.cpp` (`enforcePluginSettings` calls in process/
+  audio, `setState/getState`, `syncParametersFromRack`, `runGlobalUiTask`,
+   `ExclusiveAudioGuard`, `pendingHostActions_`), `instance.cpp` (teardown
+  order/unregister after context delete), `audio_driver.cpp`/`midi_driver.cpp`
+  (`retainedSnapshots_` unbounded growth; device map cleanup while audio/UI
+  in flight), `editor_mac.mm` (main-thread dispatch/attach/detach/timer
+  shutdown; cursor lock cleanup), `parameter_surface.cpp` (seqlock writer
+  single-thread invariant). Remove audio-thread global setting writes; prune
+  snapshots after safe quiescence; verify lock-order matrix (globalUiMutex vs
+  controlLock/state/sync/editor; avoid dispatch_sync deadlocks); make all
+  failure paths return errors and release resources. **Verify:** stress
+  interleaved setState/getState/editor/audio/MIDI with 4 instances in
+  `RackVST3MultiSmoke`; run TSAN/ASAN where feasible; long edit stress no
+  snapshot growth; host callback order tests. **ABI:** adapter is independent
+  of plugin ABI; keep VST3 IDs/state/params unchanged.
+- [ ] **MI-10 — Add the missing multi-instance, concurrency and ABI test
+  barriers.**
+  Extend `adapters/vst3/tests/` with `RackVST3MultiSmoke`: 2–4 components in
+  one host process, distinct patches/state/editor size/zoom, simultaneous
+  audio/MIDI/automation, interleaved `process`/`setState`/`getState`, open
+  multiple editors (macOS), navigate Presentation/Designer/Script/Settings/
+  Browser in each, start/stop MCP in temporary `RACK_USER_DIR`, check no
+  cross-talk/crash/leak; add `RackVST3EditorMultiSmoke` if separate. Add ABI
+  fixture (compile a tiny plugin against baseline `rack.hpp`, load against new
+  `libRack`; assert layout/vtable/symbols; compare `sizeof`/`offsetof` and
+  VST3 state round-trip). Add UI latency benchmark (host UI call < 16 ms with
+  4 editors when no state load) and audio xrun/RSS benchmark. **Verify:** tests
+  fail before checklist fixes and pass after; CI runs them. **ABI:** test
+  itself is the ABI oracle.
+- [ ] **MI-11 — Make shared user-data writes concurrency-safe.**
+  `src/settings.cpp` (`settings.json.tmp` fixed path), `src/app/ToolsUI.cpp`
+  (`tools-prefs.json` read-modify-write), `src/app/ScriptRepository.cpp`
+  (`.script-meta.json` read-modify-write; `gListCache`/mutex already exists),
+  `src/app/BrowserPreview.cpp` cache locks, `McpServer` discovery. Use unique
+  temp names + atomic rename + per-user/per-helper lock or per-instance
+  paths; merge-safe updates for metadata/recent lists; verify permissions and
+  stale temp cleanup. **Verify:** concurrent read-modify-write from two
+  processes/instances preserves both updates; no corrupt JSON; stale temps
+  cleaned; cache invalidation atomic. **ABI:** internal only.
+- [ ] **MI-12 — Define and implement per-instance logging/diagnostics; fix
+  global logger/random/translation edge cases.**
+  `src/logger.cpp`/`adapters/vst3/src/runtime.cpp` (`logPath`, one `FILE*`,
+  truncation), `src/random.cpp` (single `rng` used by Engine IDs/param
+  randomization), `src/string.cpp` (global language/translation map).
+  Use `log-vst3-<instanceId>.txt` in helper or instance-tagged log lines;
+  avoid truncation races; protect/scope RNG state or distribute IDs safely
+  per context; make language/translation changes instance-safe or document
+  them as process-wide preference. **Verify:** two instances' logs
+  distinguishable/intact after one terminates; concurrent module creation
+  safe RNG; language switch behavior specified. **ABI:** keep `logger`/
+  `random`/`string` public function signatures and `settings::language`
+  semantics for plugins; internal side tables/locks preferred.
+- [ ] **MI-13 — Harden persistence/state and teardown refcounting.**
+  `adapters/vst3/src/runtime.cpp` (`activeInstances_`, `releaseInstance` last
+  stop/save), `plugin.cpp` (`stopLoadingUserPlugins`, `destroyPlugin`),
+  `instance.cpp` (`shutdown` order/unregister, `stageState` plugin load under
+  shared control lock, `commitStagedState`, `finishStateSave`), `audio_driver/
+  midi_driver` map cleanup. Ensure last-instance teardown joins every worker
+  and never writes settings while other instances/helpers own settings; make
+  per-instance temp/auto-save paths collision-free; ensure state staging can
+  run concurrently for different instances without plugin registry races.
+  **Verify:** create/terminate/load loop with 4 instances; no thread left;
+  no cross-instance temp/settings touches; corrupted state preserves live
+  patch. **ABI:** state format unchanged; plugin registry/internal only.
 
-### 3.4 Parameter formatting and metadata
+### P2 — process isolation, performance and long-term guardrails
 
-- Proxy serves `getParameterInfo`, `normalizedParamToPlain`,
-  `plainParamToNormalized` from the shared metadata mirror (lock-free read),
-  so host UI calls never depend on the helper being responsive.
-- `getParamStringByValue` / `getParamValueByString` ultimately call arbitrary
-  plugin `ParamQuantity` code, which only exists in the helper. Keep a cache
-  of current-value display strings (pushed by helper on change) for normal
-  host displays, and use a bounded synchronous RPC for non-current values /
-  parsing (UI thread only, e.g. 20 ms timeout, fallback numeric). Document
-  this as a compatibility tradeoff; measure in Ableton/Logic.
-- Helper pushes a metadata snapshot after any module add/remove/param mapping
-  change; proxy compares generation and calls
-  `restartComponent(kParamTitlesChanged | kParamValuesChanged)` as today.
+- [ ] **MI-14 — Deliver Phase 1–3 target architecture.**
+  Implement `rackvst3-ipc` (control/shm/rings), `rack-vst3-host` executable
+  (headless `RackInstance` + realtime thread + state/param handling), proxy
+  `RackVST3Proxy` with parameter metadata mirror/strings, remote editor
+  (`RemoteWindowBackend`/IOSurface/input/dialog RPC), helper restart/last-state
+  replay, sandboxing, Windows/Linux backends; preserve `RKV3`/VST3 contracts.
+  **Verify:** `RackVST3ProcessSmoke`, no `libRack.dylib` mapped in DAW process
+  in isolated mode, helper kill/restart recovery, 4-instance 10 min audio
+  stability targets (P99 RTT < 0.5 ms/block, zero xruns), RSS measurements.
+  **ABI:** unchanged plugin ABI; helper loads same `libRack`/plugins; remote
+  editor uses versioned internal IPC.
+- [ ] **MI-15 — Remove remaining process-global UI/static caches and define an
+  allowlist gate.**
+  Audit every `static`/`thread_local` in `src/` + `include/`; move remaining
+  widgets' font/theme/text/icon/SVG caches to context-keyed maps; remove dead
+  globals (`gPanelForCurrentContext`, unused counters); document the few
+  intentional process-wide immutable caches (font file bytes, translation
+  table, registries) in this file; add a code-review/CI static-scan gate
+  (new mutable globals require allowlist + isolation note). **Verify:**
+  static scan clean except allowlist; two-editor visual/render tests; no
+  per-instance cache thrash in timing. **ABI:** internal side tables/opaque
+  internals only; no public struct/vtable changes.
+- [ ] **MI-16 — Address UI latency/serialization and scale tests.**
+  Measure main-thread dispatch/`runGlobalUiTask` contention with 4 editors
+  and concurrent state/plugin loads; reduce/eliminate blocking waits behind
+  another instance's render/load (global lock scope, browser rebuild,
+  preview rendering); ensure editor hidden/closed stops rendering without
+  stopping audio; test plugin loading/large patch load doesn't stall other
+  instances' host parameter/metadata queries. **Verify:** UI max latency
+  under 16 ms with 4 editors (no state load in progress); document remaining
+  serialization points; run in `RackVST3MultiSmoke` timing mode. **ABI:**
+  internal only.
+- [ ] **MI-17 — Keep documentation and compatibility fixtures in sync.**
+  Update this document's state table/checklist after every multi-instance
+  change; keep the VST3 README's architecture/limitations aligned; keep
+  `RackVST3Smoke`, `RackVST3EditorSmoke`, new multi-instance and ABI fixture
+  tests in CI. **Verify:** review checklist is current against HEAD; all
+  fixtures pass. **ABI:** documentation/test only.
 
-### 3.5 Editor (remote presentation)
+### Review exit criteria (for the next gate)
 
-- Reuse the existing `Window::Backend` seam (`include/window/Window.hpp`):
-  implement `RemoteWindowBackend` in the helper (replacing the host
-  `NSOpenGLView` backend from `editor_mac.mm`). Helper creates an offscreen
-  `NSOpenGLContext`/FBO bound to an `IOSurface` and runs `window_->step()`
-  only while a view is attached (60 Hz timer); `swapBuffers()` publishes the
-  frame generation and notifies the proxy.
-- Proxy `IPlugView` is a native `NSView` displaying the IOSurface via
-  `CALayer` (no OpenGL context in DAW process, no `libRack` symbols).
-  Translates `NSEvent` mouse/drag/scroll/key events into the same Rack events
-  currently built in `editor_mac.mm` (modifier mapping, key codes, text input,
-  focus enter/leave, cursor lock, resize/DPI) and forwards them through a
-  dedicated input queue; clipboard is bridged both ways.
-- Multiple editor windows in different instances are then fully independent:
-  each helper renders only its own surface; no global UI mutex serializes
-  their frames. The helper can stop rendering when the view is hidden/closed
-  while audio keeps running.
-- Rack file dialogs (`osdialog`) and other native panel calls from helper code
-  need a small RPC shim: helper asks proxy to run the dialog in the DAW
-  process (or a helper-owned panel with activation workaround); result path
-  returns over IPC. This should be scoped explicitly in Phase 2 (open/save
-  patch, export/import, dialogs triggered by module menus).
-- Settings/presentation/script panels stay inside the helper UI exactly as
-  today; no UI code moves to the proxy.
-
-### 3.6 Per-instance services in helper processes
-
-- **Settings/logger**: the Settings window consumes `app::SettingsAdapter`
-  (`GlobalSettingsAdapter` wraps Rack's process settings/library services);
-  load settings read-only into the helper and inject an instance-scoped
-  adapter for per-instance UI overrides (theme, language, zoom) where needed;
-  do not call `settings::save()` from helper teardown. Logs go to
-  `log-vst3-<instanceId>.txt` (or include instance id in messages).
-- **Plugin registry/browser**: each helper has its own registry; lazy loading
-  by patch keeps memory bounded (`loadPluginsForJson` already exists). Browser
-  `modelDb` and preview cache become instance-local; preview files on disk can
-  remain shared with per-entry atomic writes.
-- **Keyboard/mouse MIDI**: naturally instance-local in each helper.
-- **MCP**: each helper owns its `Document`/`McpServer`; discovery must not use
-  a single shared `mcp.json`. Proposal: in plugin mode write
-  `<user>/mcp-<pid>-<instanceId>.json` (or disable auto-start unless
-  `RACK_MCP=on`), add `rack-mcp --instance` / multiple discovery discovery or
-  an aggregating config; standalone keeps `mcp.json`. Canonicalize
-  `McpServer` discovery path per context.
-- **Scripting/presentation/custom panels**: unchanged per-instance in helper;
-  no cross-instance caches.
-
-### 3.7 Crash containment and recovery
-
-- Proxy monitors helper liveness via control channel EOF, `pidfd`/kqueue and
-  heartbeat. On death: silence audio outputs, mark helper dead, return errors
-  to host state calls, and show an in-editor error surface (redo view shows
-  "Rack worker crashed — restarting…" with Retry).
-- Keep a last-known state archive in the proxy (or shared memory checkpoint):
-  the proxy already receives/forwards blobs for `setState`/`getState`; cache
-  the latest successful state (optionally checkpointed on helper-side changes
-  with a size cap). Restart helper with backoff (e.g. 0.5/1/2 s, max 3 in
-  60 s), replay state, re-sync parameter metadata/slots and reattach the
-  editor. The DAW project and other instances stay alive.
-- Sandboxing (Phase 3): macOS seatbelt/App Sandbox profile giving the helper
-  only its temp/user dirs and resources; Windows job objects limits; Linux
-  seccomp/namespaces optional. Keep localhost MCP opt-in if network namespace
-  is restricted.
-
-## 4. Migration plan and acceptance criteria
-
-### Phase 0 — in-process hardening (ship fast, keep current architecture)
-
-1. **Fix keyboard/mouse cross-talk**: per-context keyboard device state;
-   filter subscriptions by `rack::Context*` (`midi::Input` has `context`);
-   add a regression test.
-2. **MCP — remove shared discovery collision**: disable auto-start when
-   `settings::isPlugin` unless `RACK_MCP` explicitly enables it, or use
-   per-instance discovery names; make `rack-mcp` discovery safe for multiple
-   servers.
-3. **Browser/model database**: protect `modelDb` access with a dedicated lock
-   or snapshot per instance; refresh generation atomically; keep preview
-   cache mutex-guarded; avoid UI lock around expensive work.
-4. **Lock split**: replace single `globalUiMutex` with per-instance UI lock +
-   narrow global locks for truly global Rack state (plugin registry commit,
-   `browserInit`, settings, SVG/font caches keyed per context). Remove
-   `globalUiMutex` from `setParamNormalized`/parameter metadata where
-   per-instance data suffices.
-5. **Settings/logger**: stop last-instance `settings::save()` from overwriting
-   concurrent settings; instance-scoped log lines.
-6. **Add `RackVST3MultiSmoke`**: create 2–4 components in one host process
-   with distinct states/patches, automate different slots, process audio
-   interleaved, open/close editor views, save/load state, assert no
-   cross-talk; include a module with a static counter test documenting the
-   remaining plugin-global limitation.
-
-**Exit criteria:** 4 in-process instances with distinct states/automation/
-MIDI pass multi-smoke; keyboard cross-talk gone; MCP discovery has one
-deterministic owner or no collisions; UI call max latency under 16 ms with 4
-open editors (no state load in progress); documented remaining P0 isolation
-limitations.
-
-### Phase 1 — process isolation for engine/state/audio/MIDI (no remote editor yet)
-
-- Introduce `rackvst3-ipc` library (control channel, shared memory, rings,
-  process spawn/monitor), `rack-vst3-host` executable (headless
-  `RackInstance` + audio thread + state/param handling), and `RackVST3Proxy`
-  in the VST3 target.
-- Share state codec and `ParameterSurface` logic; keep `RKV3` v3 format.
-- Run existing `validator`, `RackVST3Smoke`, `RackVST3EditorSmoke`, and a new
-  `RackVST3ProcessSmoke` (proxy + helper round trip) with
-  `RACK_VST3_ISOLATION=process`; keep in-process fallback default until green.
-- Benchmarks to record: helper spawn time, IPC round trip, audio RTT overhead
-  (target P99 < 0.5 ms per block at 48 kHz/128–256 frames; zero xruns over
-  10 min × 4 instances), RSS per helper with Core + one patch, memory with
-  N instances.
-
-**Exit criteria:** `RackVST3ProcessSmoke` passes; validator clean; no
-`libRack.dylib` mapped in the DAW process when isolated; helper crash during
-processing leaves host alive and silences output; state blob round-trip
-identical to in-process implementation; audio stability benchmark passes.
-
-### Phase 2 — remote editor, dialogs, recovery
-
-- `RemoteWindowBackend` + IOSurface sharing + input/scroll/clipboard/focus
-  forwarding; resize/DPI; editor open/close while audio runs.
-- Route `osdialog`/native dialogs through proxy RPC.
-- Helper restart + last-state restore + error banner in editor; multi-editor
-  stress test (4 views, resize/drag/type in parallel).
-
-**Exit criteria:** all editor smoke/visual tests pass in isolated mode;
-multiple editors remain independent; helper kill/restart recovers without
-affecting other instances or the DAW; no audio dropouts while editing.
-
-### Phase 3 — default isolation, per-instance services, cross-platform
-
-- Per-instance MCP discovery/opt-in and `rack-mcp` selection; per-instance
-  logs/settings; browser lazy loading; packaging and codesigning of helper in
-  the `.vst3` bundle (hardened runtime, notarization, universal binary).
-- Windows/Linux IPC/surface backends; sandboxing; Ableton Live 13 Beta
-  matrix (4 instances, save/reopen project, freeze, undo, MIDI/automation).
-- Decide default: process-per-instance (C), with shared-worker (B) optional
-  for memory-constrained sessions; retain in-process (A) behind an explicit
-  fallback flag if needed.
-
-## 5. Key decisions and risks
-
-| Decision | Recommendation | Risk mitigation |
-| --- | --- | --- |
-| Isolation unit | One helper process per VST3 instance | Lazy plugin loading; measure RSS; offer shared-worker mode later if needed |
-| Class IDs / state | Keep current VST3 class IDs and `RKV3` v3 state format | Proxy mirrors parameter layout; state blob forwarded untouched; old/new projects keep automation slots |
-| Audio IPC | Synchronous shared-memory block handoff + futex wake | Real-time helper thread, no allocations/locks, bounded deadline, xrun metrics, benchmark before defaulting |
-| Parameter display | Metadata mirror + cached strings; bounded sync RPC for arbitrary formatting | Fall back to numeric if helper unavailable; validate in Ableton/Logic |
-| Editor | Offscreen helper render via existing `Window::Backend` + IOSurface in proxy | Reuse input translation code; scope native dialog RPC explicitly |
-| MCP | Per-instance discovery or opt-in in plugin mode | Standalone behavior unchanged; document `rack-mcp` selection |
-| Rollout | Phase 0 hardening now, Phase 1 behind flag, Phase 2/3 before default | Keep in-process fallback until isolated path passes all tests |
-
-## 6. Why not just keep in-process?
-
-In-process hardening fixes the visible leaks (keyboard, MCP, browser, UI
-lock) and is worth doing immediately, but it cannot deliver two properties
-that matter for a DAW plugin:
-
-1. **Crash containment** — one bad third-party module still terminates the
-   DAW session.
-2. **Per-instance plugin globals** — Rack plugins were designed around one
-   `libRack`/process; static/global caches and one-time init are shared and
-   can corrupt audio or state when two instances run in one process.
-
-The proxy + per-instance helper architecture addresses both while reusing
-almost all existing Rack code (`RackInstance`, `Context`, `ParameterSurface`,
-`Document`, scripting/panels/MCP) unchanged inside the helper.
+1. Every P0 checkbox is either checked with a passing test or explicitly
+   waived with a documented risk accepted by the maintainer; process-isolation
+   P0/P1 risks cannot be waived for a general "safe" claim.
+2. Four instances in one DAW process pass interleaved audio/MIDI/automation,
+   state save/load, editor navigation (Presentation/Designer/Script/Settings/
+   Browser), settings/library and MCP isolation checks; no crash, deadlock or
+   cross-talk observed.
+3. ABI fixture compiled against the baseline `rack.hpp` loads and runs
+   unchanged; existing VST3 state/parameter compatibility fixtures pass.
+4. Any new static/global is inventoried in section 3.2 with severity and an
+   owner/removal plan; no unlisted mutable global is introduced.
