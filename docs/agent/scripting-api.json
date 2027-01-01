@@ -3847,7 +3847,7 @@
     "category": "Canvas",
     "name": "drawPath",
     "signature": "void Canvas::drawPath(Path@ path, const string&in fillColor = \"\", const string&in strokeColor = \"\", double width = 0.0)",
-    "description": "Replay a Path once and fill then stroke it (optional colors/width override current paints)."
+    "description": "Replay a Path into NanoVG for fill and again for stroke in one script call (optional colors/width override current paints)."
   },
   {
     "kind": "method",

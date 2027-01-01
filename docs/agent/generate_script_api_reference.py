@@ -501,7 +501,7 @@ SUPPLEMENT = {
         "drawImage": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty.",
         "fillPath": "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint).",
         "strokePath": "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint).",
-        "drawPath": "Replay a Path once and fill then stroke it (optional colors/width override current paints).",
+        "drawPath": "Replay a Path into NanoVG for fill and again for stroke in one script call (optional colors/width override current paints).",
         "save": "Push NanoVG state (max 16 nested saves per callback).",
         "restore": "Pop NanoVG state.",
         "translate": "Translate subsequent drawing.",
@@ -671,7 +671,7 @@ def main():
     lines.append("- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.")
     lines.append("- Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.")
     lines.append("- Offscreen panel caches use `p.createImage(name, w, h, callback)` and `c.drawImage(image, x, y, w, h, alpha, fit)` (see `custom-panels.md`): max 16 images per panel, 4096 px per side, 4 Mpx logical per image and 6 Mpx logical per panel; device scale is auto (max 2×) with physical size capped at 8 Mpx per image. Image callbacks run lazily only when dirty (12 ms timeout), cannot start nested dirty renders, and framebuffers are released on panel reload/destroy and window context destruction. Timeouts/3 errors disable all panel callbacks until reload.")
-    lines.append("- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M commands total; callbacks/draw shape limits apply.")
+    lines.append("- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M reserved command slots total; callbacks/draw shape limits apply.")
     lines.append("- `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.")
     lines.append("- Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.")
     lines.append("")

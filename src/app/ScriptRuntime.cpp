@@ -230,6 +230,7 @@ struct RuntimeState {
 	int boolTypeId = -1;
 	int lineCounter = 0;
 	bool timeoutGraceUsed = false;
+	int panelCallbackDepth = 0;
 	std::string panelModuleName;
 	asIScriptModule* panelModule = NULL;
 	struct CachedPanelFn {
@@ -3122,7 +3123,7 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Canvas.drawImage", "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."},
 		{"Canvas.fillPath", "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint)."},
 		{"Canvas.strokePath", "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint)."},
-		{"Canvas.drawPath", "Replay a Path once and fill then stroke it (optional colors/width override current paints)."},
+		{"Canvas.drawPath", "Replay a Path into NanoVG for fill and again for stroke in one script call (optional colors/width override current paints)."},
 		{"Canvas.fillRect", "Fill a rectangle using the current fill paint or an optional color."},
 		{"Canvas.fillRoundRect", "Fill a rounded rectangle."},
 		{"Canvas.fillCircle", "Fill a circle."},
@@ -3379,11 +3380,12 @@ static std::string wrapSource(const std::string& source) {
 static void LineCallback(asIScriptContext* ctx, void* param) {
 	// Check every 16 lines. If the wall deadline is crossed, grant a one-time
 	// grace window before suspending: this absorbs OS preemption/CPU contention
-	// while still stopping runaway scripts quickly.
+	// while still stopping runaway scripts quickly. Nested panel callbacks
+	// (depth > 1) never get a grace window and cannot extend the outer deadline.
 	if ((++gRt->lineCounter & 15) != 0)
 		return;
 	if (nowMs() >= gDeadlineMs) {
-		if (!gRt->timeoutGraceUsed) {
+		if (gRt->panelCallbackDepth <= 1 && !gRt->timeoutGraceUsed) {
 			gRt->timeoutGraceUsed = true;
 			gDeadlineMs = nowMs() + 20;
 		}
@@ -3818,9 +3820,11 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	int budget = timeoutMs > 0 ? timeoutMs : 30;
 	int64_t nestedNow = nowMs();
 	int64_t nestedDeadline = nestedNow + std::max<int64_t>(5, budget);
+	bool nestedCall = (gRt->panelCallbackDepth > 0);
 	// Nested callbacks (e.g. offscreen image renders inside a draw callback) must
-	// not extend the enclosing callback's wall-clock deadline.
-	if (prevDeadline > nestedNow && prevDeadline < nestedDeadline)
+	// not extend the enclosing callback's wall-clock deadline, even if that
+	// deadline has already expired.
+	if (nestedCall && prevDeadline > 0 && prevDeadline < nestedDeadline)
 		nestedDeadline = prevDeadline;
 	gDeadlineMs = nestedDeadline;
 	asIScriptContext* ctx = acquirePanelContext();
@@ -3865,7 +3869,9 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 			ctx->SetArgDouble(i, dval);
 		}
 	}
+	gRt->panelCallbackDepth++;
 	r = ctx->Execute();
+	gRt->panelCallbackDepth--;
 	bool ok = false;
 	if (r == asEXECUTION_FINISHED) {
 		if (boolResultOut) {
@@ -4384,6 +4390,7 @@ void ScriptRuntime::reset() {
 	gRt->boolTypeId = -1;
 	gRt->lineCounter = 0;
 	gRt->timeoutGraceUsed = false;
+	gRt->panelCallbackDepth = 0;
 	internal->initialized = false;
 	gRt = previous;
 }

@@ -3651,12 +3651,14 @@ void ScriptPanel::refreshApi() {
 		if (c == "Panel") return 10;
 		if (c == "Component") return 11;
 		if (c == "Macro") return 12;
-		if (c == "Canvas") return 13;
-		if (c == "MouseEvent") return 14;
-		if (c == "KeyEvent") return 15;
-		if (c == "TextEvent") return 16;
-		if (c == "Global") return 17;
-		return 18;
+		if (c == "CanvasImage") return 13;
+		if (c == "Path") return 14;
+		if (c == "Canvas") return 15;
+		if (c == "MouseEvent") return 16;
+		if (c == "KeyEvent") return 17;
+		if (c == "TextEvent") return 18;
+		if (c == "Global") return 19;
+		return 20;
 	};
 	std::stable_sort(internal->api.begin(), internal->api.end(), [&](const ApiItem& a, const ApiItem& b) {
 		int ra = catRank(a.category), rb = catRank(b.category);

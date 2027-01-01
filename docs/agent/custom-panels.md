@@ -258,9 +258,12 @@ void drawPanel(Panel@ p, Canvas@ c) {
     // First frame renders drawPanelBackground into a framebuffer; later frames
     // only sample the cached texture. Fall back to direct drawing above limits.
     CanvasImage@ bg = p.image("panelBg");
-    if (bg !is null)
+    bool cached = false;
+    if (bg !is null) {
         c.drawImage(bg, 0, 0, c.width, c.height);
-    else
+        cached = bg.valid;
+    }
+    if (!cached)
         drawPanelBackground(p, c);
     c.fillCircle(40, 40, 6, themeColor("accent")); // dynamic layer
 }
@@ -371,8 +374,9 @@ void drawExample(Panel@ p, Canvas@ c) {
   (solid or gradient); width `<= 0` uses the Canvas current stroke width.
   Path coordinates use the Canvas current transform/clip/alpha state.
 - Limits and safety: max **32768** commands per Path, max **4096** live Path
-  objects and **1M** commands total in the process; exceeding a limit raises a
-  script error and leaves existing commands intact. Paths have no GL resources
+  objects and **1M** reserved command slots total in the process (vector
+  capacity is accounted and retained until destruction); exceeding a limit
+  raises a script error and leaves existing commands intact. Paths have no GL resources
   and are not tied to a panel instance; handles stored outside the panel module
   (e.g. in `state`) remain valid across panel reloads. They are UI-thread only
   and subject to the same callback timeouts/memory limits as other script

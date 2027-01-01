@@ -258,8 +258,9 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   inspect `commandCount`/`empty`; reuse with `reset()`. Submit once with
   `c.fillPath`/`c.strokePath`/`c.drawPath`; path coordinates use the current
   Canvas transform/clip/alpha and empty colors use current fill/stroke paint.
-  Limits: 32768 commands/Path, 4096 live Paths, 1M total commands; invalid
-  arrays/limits raise script errors without modifying existing commands.
+  Limits: 32768 commands/Path, 4096 live Paths, 1M reserved command slots
+  total (retained vector capacity counts until destroy); invalid arrays/limits
+  raise script errors without modifying existing commands.
 - `CanvasImage` offscreen cache (pre-render static layers):
   `p.createImage(name, width, height, "drawCallback")` in `buildPanel`,
   `p.image(name)`/`p.imageAt(i)`/`p.imageCount`, `c.drawImage(...)`. The

@@ -473,7 +473,7 @@ static size_t gPathTotalCommands = 0;
 
 
 Path::~Path() {
-	size_t n = commands.size();
+	size_t n = commands.capacity();
 	if (n > 0) {
 		if (gPathTotalCommands >= n)
 			gPathTotalCommands -= n;
@@ -499,32 +499,46 @@ static Path* Path_factory() {
 static bool Path_checkCapacity(Path* self, size_t add) {
 	if (!self)
 		return false;
-	if (self->commands.size() + add > (size_t) kMaxPathCommands) {
+	if (add > (size_t) kMaxPathCommands || self->commands.size() + add > (size_t) kMaxPathCommands) {
 		scriptError("Path command limit reached (32768)");
 		return false;
 	}
-	if (gPathTotalCommands + add > kMaxTotalPathCommands) {
-		scriptError("Path command memory limit reached");
-		return false;
+	size_t needed = self->commands.size() + add;
+	size_t oldCap = self->commands.capacity();
+	if (needed <= oldCap)
+		return true;
+	size_t newCap = needed;
+	if (oldCap > 0 && oldCap * 2 > newCap)
+		newCap = std::min<size_t>((size_t) kMaxPathCommands, oldCap * 2);
+	else if (oldCap == 0 && newCap < 16)
+		newCap = std::min<size_t>((size_t) kMaxPathCommands, 16);
+	size_t delta = newCap - oldCap;
+	if (gPathTotalCommands + delta > kMaxTotalPathCommands) {
+		newCap = needed;
+		delta = newCap - oldCap;
+		if (gPathTotalCommands + delta > kMaxTotalPathCommands) {
+			scriptError("Path command memory limit reached");
+			return false;
+		}
 	}
+	self->commands.reserve(newCap);
+	size_t actual = self->commands.capacity();
+	if (actual > oldCap)
+		gPathTotalCommands += actual - oldCap;
 	return true;
 }
 
 
 static void Path_pushCommand(Path* self, const PathCommand& cmd) {
 	self->commands.push_back(cmd);
-	gPathTotalCommands++;
 }
 
 
 static void Path_reset(Path* self) {
 	if (!self)
 		return;
-	size_t n = self->commands.size();
-	if (gPathTotalCommands >= n)
-		gPathTotalCommands -= n;
-	else
-		gPathTotalCommands = 0;
+	// Keep reserved storage for reuse; retained capacity remains charged against
+	// the global Path memory budget until the Path is destroyed.
 	self->commands.clear();
 }
 static int Path_getCommandCount(const Path* self) { return self ? (int) self->commands.size() : 0; }
@@ -708,7 +722,6 @@ static void Path_addPolyline(Path* self, CScriptArray* points, bool closed) {
 		cmd.type = PathCommand::Close;
 		self->commands.push_back(cmd);
 	}
-	gPathTotalCommands += needed;
 }
 
 
@@ -744,7 +757,6 @@ static void Path_addLines(Path* self, CScriptArray* points) {
 		cmd.b = (float) pathArrayValue(points, base + 3);
 		self->commands.push_back(cmd);
 	}
-	gPathTotalCommands += needed;
 }
 
 

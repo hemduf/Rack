@@ -384,8 +384,9 @@ const std::set<std::string>& LineCache::types() {
 		"void", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16",
 		"uint32", "uint64", "float", "double", "string", "wstring", "auto",
 		"array", "dictionary", "Module", "Param", "Port", "Cable", "Subpatch", "VirtualPort",
-		"ModelInfo", "ScriptInfo", "Rack", "Scripts", "Panel", "Component", "Macro", "Canvas",
-		"MouseEvent", "KeyEvent", "TextEvent", "AudioAPI", "AudioSnapshot",
+		"ModelInfo", "ScriptInfo", "Rack", "Scripts", "Panel", "Component", "Macro",
+		"CanvasImage", "Path", "Canvas", "MouseEvent", "KeyEvent", "TextEvent",
+		"AudioAPI", "AudioSource", "AudioSnapshot",
 	};
 	return ts;
 }
