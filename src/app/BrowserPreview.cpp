@@ -686,16 +686,16 @@ public:
 		}
 	}
 
-	void step(int maxRenders) {
+	bool step(int maxRenders) {
 		pollLoads();
 		pruneRenderQueue();
 		if (maxRenders <= 0)
-			return;
+			return false;
 		if (maxRenders > 1)
 			maxRenders = 1;
 		double frameTime = (APP && APP->window) ? APP->window->getFrameTime() : std::numeric_limits<double>::quiet_NaN();
 		if (std::isfinite(frameTime) && lastRenderFrameTime_ == frameTime)
-			return;
+			return false;
 		int attempted = 0;
 		while (attempted < maxRenders) {
 			std::shared_ptr<Entry> entry = nextRenderable();
@@ -706,6 +706,7 @@ public:
 			renderEntry(entry);
 			attempted++;
 		}
+		return attempted > 0;
 	}
 
 private:
@@ -931,8 +932,8 @@ void previewCancel(uint64_t id) {
 }
 
 
-void previewStep(int maxRenders) {
-	PreviewService::get().step(maxRenders);
+bool previewStep(int maxRenders) {
+	return PreviewService::get().step(maxRenders);
 }
 
 

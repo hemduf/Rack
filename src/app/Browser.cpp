@@ -379,6 +379,13 @@ struct ModelBox : widget::OpaqueWidget {
 	bool previewFailed = false;
 	uint64_t previewRequestId = 0;
 
+	// Cached placeholder labels (ellipsizing every frame while scrolling is costly).
+	float placeholderWidth = -1.f;
+	std::string placeholderName;
+	std::string placeholderBrand;
+	float placeholderNameSize = 0.f;
+	float placeholderBrandSize = 0.f;
+
 	ModelBox() {
 		updateZoom();
 	}
@@ -391,6 +398,7 @@ struct ModelBox : widget::OpaqueWidget {
 
 	void setModel(plugin::Model* model) {
 		this->model = model;
+		placeholderWidth = -1.f;
 		if (model) {
 			sortBrand = model->plugin ? model->plugin->brand : "";
 			sortPluginName = model->plugin ? model->plugin->name : "";
@@ -876,9 +884,31 @@ struct Browser : widget::OpaqueWidget {
 	bool typingWindowActive = false;
 	int previewUploadBudget = 0;
 
+	// Scroll-aware preview scheduling and optional trace instrumentation.
+	bool scrollTrace = false;
+	math::Vec lastStepScrollOffset;
+	bool prevScrollMoved = false;
+	double scrollActiveUntil = 0.0;
+	double nextPreviewRenderTime = 0.0;
+	double scrollTraceWindowUntil = 0.0;
+	int scrollTraceFrames = 0;
+	int scrollTraceUploads = 0;
+	int scrollTraceRenders = 0;
+	double scrollTraceMaxFrameMs = 0.0;
+	double scrollTraceMaxStepMs = 0.0;
+	double scrollTraceMaxDrawMs = 0.0;
+	double scrollTraceMaxUploadMs = 0.0;
+	double scrollTraceMaxRenderMs = 0.0;
+	int lastStepUploads = 0;
+	double lastStepUploadMs = 0.0;
+	int lastStepRenders = 0;
+	double lastStepRenderMs = 0.0;
+
 	Browser() {
 		const char* traceEnv = std::getenv("RACK_BROWSER_SEARCH_TRACE");
 		searchTrace = traceEnv && *traceEnv && std::strcmp(traceEnv, "0") != 0;
+		const char* scrollTraceEnv = std::getenv("RACK_BROWSER_SCROLL_TRACE");
+		scrollTrace = scrollTraceEnv && *scrollTraceEnv && std::strcmp(scrollTraceEnv, "0") != 0;
 		const float margin = 10;
 
 		// Header: search + favorites/pin/close, then brand/tags (+ contextual reset).
@@ -1165,10 +1195,11 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	/** Polls asynchronous preview results for every box intersecting the viewport
-	and requests cache loads. Cache misses are rendered by PreviewService::step()
-	at most once per frame, so the UI never stalls on a burst of renders.
+	and requests cache loads. During active scrolling only CPU/disk cache loads
+	are started; texture uploads and cache-miss renders resume once scrolling
+	settles, keeping scroll frames free of preview stalls.
 	*/
-	void prepareVisiblePreviews() {
+	void prepareVisiblePreviews(bool allowUploads) {
 		if (visibleOrder.empty() || modelScroll->box.size.y <= 0.f) {
 			for (ModelBox* mb : activePreviews) {
 				if (mb->inActivePreviews)
@@ -1183,7 +1214,8 @@ struct Browser : widget::OpaqueWidget {
 		float keepTop = viewTop - modelScroll->box.size.y * 0.5f;
 		float keepBottom = viewBottom + modelScroll->box.size.y * 0.5f;
 
-		for (int iter = 0; iter < 8; iter++) {
+		int maxIters = allowUploads ? 8 : 1;
+		for (int iter = 0; iter < maxIters; iter++) {
 			bool layoutChanged = false;
 			const std::vector<ModelBox*>& boxes = visibleOrder;
 			size_t lo = 0, hi = boxes.size();
@@ -1203,7 +1235,7 @@ struct Browser : widget::OpaqueWidget {
 				if (mb->box.getBottom() < viewTop)
 					continue;
 				math::Vec oldSize = mb->box.size;
-				mb->preparePreview(true);
+				mb->preparePreview(allowUploads);
 				if (mb->box.size.x != oldSize.x || mb->box.size.y != oldSize.y)
 					layoutChanged = true;
 			}
@@ -1418,6 +1450,65 @@ struct Browser : widget::OpaqueWidget {
 		double stepNow = system::getTime();
 		double frameMs = lastStepTime > 0.0 ? (stepNow - lastStepTime) * 1000.0 : 0.0;
 		lastStepTime = stepNow;
+
+		// Scrolling is input-driven: detect offset changes before preview work.
+		bool offsetMoved = false;
+		if (modelScroll) {
+			math::Vec cur = modelScroll->offset;
+			if (cur.x != lastStepScrollOffset.x || cur.y != lastStepScrollOffset.y) {
+				offsetMoved = true;
+				lastStepScrollOffset = cur;
+			}
+		}
+		if (offsetMoved)
+			scrollActiveUntil = stepNow + 0.12;
+		bool scrollActive = stepNow < scrollActiveUntil;
+
+		if (scrollTrace) {
+			if (scrollTraceWindowUntil > 0.0 && prevScrollMoved) {
+				scrollTraceFrames++;
+				scrollTraceMaxFrameMs = std::max(scrollTraceMaxFrameMs, frameMs);
+				scrollTraceMaxStepMs = std::max(scrollTraceMaxStepMs, lastStepWorkMs);
+				scrollTraceMaxDrawMs = std::max(scrollTraceMaxDrawMs, lastDrawMs);
+				scrollTraceUploads += lastStepUploads;
+				scrollTraceMaxUploadMs = std::max(scrollTraceMaxUploadMs, lastStepUploadMs);
+				scrollTraceRenders += lastStepRenders;
+				scrollTraceMaxRenderMs = std::max(scrollTraceMaxRenderMs, lastStepRenderMs);
+				if (frameMs > 32.0 && frameMs < 2000.0)
+					INFO("BROWSER_SCROLL_SPIKE frame=%.3f step=%.3f draw=%.3f uploads=%d uploadMs=%.3f renders=%d renderMs=%.3f",
+					     frameMs, lastStepWorkMs, lastDrawMs, lastStepUploads, lastStepUploadMs, lastStepRenders, lastStepRenderMs);
+			}
+			if (scrollTraceWindowUntil > 0.0 && stepNow > scrollTraceWindowUntil) {
+				if (scrollTraceFrames > 0) {
+					INFO("BROWSER_SCROLL_SUMMARY frames=%d maxFrame=%.3f maxStep=%.3f maxDraw=%.3f uploads=%d maxUploadMs=%.3f renders=%d maxRenderMs=%.3f",
+					     scrollTraceFrames, scrollTraceMaxFrameMs, scrollTraceMaxStepMs, scrollTraceMaxDrawMs,
+					     scrollTraceUploads, scrollTraceMaxUploadMs, scrollTraceRenders, scrollTraceMaxRenderMs);
+				}
+				scrollTraceWindowUntil = 0.0;
+				scrollTraceFrames = 0;
+				scrollTraceUploads = 0;
+				scrollTraceRenders = 0;
+				scrollTraceMaxFrameMs = 0.0;
+				scrollTraceMaxStepMs = 0.0;
+				scrollTraceMaxDrawMs = 0.0;
+				scrollTraceMaxUploadMs = 0.0;
+				scrollTraceMaxRenderMs = 0.0;
+			}
+			if (offsetMoved) {
+				if (scrollTraceWindowUntil <= 0.0) {
+					scrollTraceFrames = 0;
+					scrollTraceUploads = 0;
+					scrollTraceRenders = 0;
+					scrollTraceMaxFrameMs = 0.0;
+					scrollTraceMaxStepMs = 0.0;
+					scrollTraceMaxDrawMs = 0.0;
+					scrollTraceMaxUploadMs = 0.0;
+					scrollTraceMaxRenderMs = 0.0;
+				}
+				scrollTraceWindowUntil = stepNow + 0.5;
+			}
+		}
+
 		bool typingActive = stepNow < previewResumeTime;
 		if (typingActive) {
 			if (searchTrace && frameMs > 32.0 && frameMs < 2000.0)
@@ -1524,13 +1615,37 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->onDirty(eDirty);
 		}
 
-		// Keep search/typing frames free of preview renders and texture uploads.
-		bool previewsSuspended = searchAppliedThisStep || searchPending || system::getTime() < previewResumeTime;
-		previewUploadBudget = previewsSuspended ? 0 : 4;
-		if (!previewsSuspended) {
-			previewStep(1);
-			prepareVisiblePreviews();
+		// Keep search/typing and scrolling frames free of preview renders and
+		// GPU texture uploads. Scrolling still starts asynchronous cache loads so
+		// previews are ready as soon as the scroll settles.
+		bool typingSuspended = searchAppliedThisStep || searchPending || stepNow < previewResumeTime;
+		bool interactionSuspended = typingSuspended || scrollActive;
+		previewUploadBudget = interactionSuspended ? 0 : 1;
+		lastStepUploads = 0;
+		lastStepUploadMs = 0.0;
+		lastStepRenders = 0;
+		lastStepRenderMs = 0.0;
+		if (!interactionSuspended && stepNow >= nextPreviewRenderTime) {
+			double renderStart = system::getTime();
+			bool rendered = previewStep(1);
+			if (rendered) {
+				double renderMs = (system::getTime() - renderStart) * 1000.0;
+				lastStepRenders = 1;
+				lastStepRenderMs = renderMs;
+				// Space cache-miss renders; expensive ones get a longer cooldown so
+				// stationary frames stay responsive while previews fill in.
+				double cooldown = std::max(0.12, renderMs * 0.008);
+				cooldown = std::min(1.5, cooldown);
+				nextPreviewRenderTime = stepNow + cooldown;
+			}
 		}
+		else {
+			// Harvest finished disk cache loads without starting a render.
+			previewStep(0);
+		}
+		if (!typingSuspended)
+			prepareVisiblePreviews(!scrollActive);
+		prevScrollMoved = offsetMoved;
 		OpaqueWidget::step();
 		if (searchInputTime > 0.0) {
 			double latencyMs = (system::getTime() - searchInputTime) * 1000.0;
@@ -1924,6 +2039,7 @@ struct Browser : widget::OpaqueWidget {
 
 
 inline void ModelBox::updateZoom() {
+	placeholderWidth = -1.f;
 	float zoom = std::pow(2.f, settings::browserZoom);
 	float width = (realWidth > 0.f ? realWidth : 12.f * RACK_GRID_WIDTH) * zoom;
 	float height = RACK_GRID_HEIGHT * zoom;
@@ -2005,15 +2121,11 @@ inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent
 	OpaqueWidget::onContextDestroy(e);
 }
 
-inline bool ModelBox::preparePreview(bool allowRender) {
+inline bool ModelBox::preparePreview(bool allowUpload) {
 	// Rendering cache misses is time-sliced by PreviewService::step(), not here.
-	(void) allowRender;
 	if (imageHandle >= 0 || previewFailed || !model || !model->plugin)
 		return false;
 	if (!APP || !APP->window || !APP->window->vg)
-		return false;
-	// Bound texture uploads per frame; zero during a search input frame.
-	if (browser && browser->previewUploadBudget <= 0)
 		return false;
 
 	if (previewRequestId == 0) {
@@ -2025,6 +2137,11 @@ inline bool ModelBox::preparePreview(bool allowRender) {
 		addActivePreview();
 	}
 
+	// During active scrolling/search, only warm the CPU/disk cache: never upload
+	// a texture or block the UI frame. Bound uploads per idle frame as well.
+	if (!allowUpload || (browser && browser->previewUploadBudget <= 0))
+		return false;
+
 	ModulePreviewResult result;
 	if (!previewPoll(previewRequestId, &result))
 		return false;
@@ -2035,15 +2152,21 @@ inline bool ModelBox::preparePreview(bool allowRender) {
 		return false;
 	}
 
+	double uploadStart = system::getTime();
 	int handle = nvgCreateImageRGBA(APP->window->vg, result.width, result.height, NVG_IMAGE_PREMULTIPLIED, result.pixels->data());
+	double uploadMs = (system::getTime() - uploadStart) * 1000.0;
 	if (handle <= 0) {
 		releasePreview();
 		previewFailed = true;
 		return false;
 	}
 
-	if (browser && browser->previewUploadBudget > 0)
-		browser->previewUploadBudget--;
+	if (browser) {
+		if (browser->previewUploadBudget > 0)
+			browser->previewUploadBudget--;
+		browser->lastStepUploads++;
+		browser->lastStepUploadMs += uploadMs;
+	}
 	float zoom = std::pow(2.f, settings::browserZoom);
 	float dpr = previewPixelRatio();
 	imageHandle = handle;
@@ -2139,14 +2262,22 @@ inline void ModelBox::draw(const DrawArgs& args) {
 		}
 
 		if (model && box.size.x >= 26.f) {
-			float nameSize = math::clamp(box.size.x * 0.105f, 8.f, 11.5f);
-			float maxTextW = std::max(0.f, box.size.x - 10.f);
-			std::string name = browserEllipsize(args.vg, model->name, nameSize, B_FONT_MEDIUM, maxTextW);
-			browserText(args.vg, name, box.size.x * 0.5f, box.size.y * 0.5f, nameSize, B_FONT_MEDIUM, color::alpha(p.text, 0.72f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-			if (box.size.x >= 42.f && model->plugin) {
-				float brandSize = math::clamp(box.size.x * 0.082f, 7.f, 9.5f);
-				std::string brand = browserEllipsize(args.vg, model->plugin->brand, brandSize, B_FONT_REGULAR, maxTextW);
-				browserText(args.vg, brand, box.size.x * 0.5f, box.size.y * 0.5f + nameSize + 4.f, brandSize, B_FONT_REGULAR, color::alpha(p.muted, 0.65f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			if (placeholderWidth != box.size.x) {
+				placeholderWidth = box.size.x;
+				float maxTextW = std::max(0.f, box.size.x - 10.f);
+				placeholderNameSize = math::clamp(box.size.x * 0.105f, 8.f, 11.5f);
+				placeholderName = browserEllipsize(args.vg, model->name, placeholderNameSize, B_FONT_MEDIUM, maxTextW);
+				if (box.size.x >= 42.f && model->plugin) {
+					placeholderBrandSize = math::clamp(box.size.x * 0.082f, 7.f, 9.5f);
+					placeholderBrand = browserEllipsize(args.vg, model->plugin->brand, placeholderBrandSize, B_FONT_REGULAR, maxTextW);
+				}
+				else {
+					placeholderBrand.clear();
+				}
+			}
+			browserText(args.vg, placeholderName, box.size.x * 0.5f, box.size.y * 0.5f, placeholderNameSize, B_FONT_MEDIUM, color::alpha(p.text, 0.72f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			if (!placeholderBrand.empty()) {
+				browserText(args.vg, placeholderBrand, box.size.x * 0.5f, box.size.y * 0.5f + placeholderNameSize + 4.f, placeholderBrandSize, B_FONT_REGULAR, color::alpha(p.muted, 0.65f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 			}
 		}
 	}
@@ -2671,7 +2802,7 @@ void cancelModulePreview(uint64_t requestId) {
 
 
 void stepModulePreviews(int maxRenders) {
-	browser::previewStep(maxRenders);
+	(void) browser::previewStep(maxRenders);
 }
 
 

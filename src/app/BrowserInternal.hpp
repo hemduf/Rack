@@ -89,7 +89,7 @@ void previewCancelCacheScan(uint64_t id);
 uint64_t previewRequest(plugin::Model* model);
 bool previewPoll(uint64_t id, ModulePreviewResult* result);
 void previewCancel(uint64_t id);
-void previewStep(int maxRenders);
+bool previewStep(int maxRenders);
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels);
 
 
