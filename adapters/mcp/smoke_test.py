@@ -212,6 +212,22 @@ def test_direct(discovery, wait):
         check(nav_script.get("ok") is True and nav_lines == ["true", "script", "true"],
               "script rack.navigate supports interface and tab options")
 
+        _, text = client.call("rack_navigate", {"interface": "settings", "page": "library"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "settings" and
+              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 4,
+              "rack_navigate opens the Settings Library page")
+        _, text = client.call("rack_navigate", {"interface": "settings", "page": "modules"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "settings" and
+              nav.get("settingsPage") == "modules" and nav.get("settingsPageIndex") == 3,
+              "rack_navigate switches between Settings pages")
+        _, text = client.call("rack_navigate", {"interface": "settings", "page": "library"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "settings" and
+              nav.get("settingsPage") == "library" and nav.get("settingsPageIndex") == 4,
+              "rack_navigate returns to the Settings Library page")
+
         restore_args = {"interface": initial_interface.get("interface")}
         if initial_interface.get("interface") in ("script", "presentation-split"):
             restore_args["tab"] = initial_interface.get("scriptTab", "editor")
@@ -221,6 +237,8 @@ def test_direct(discovery, wait):
             restore_args["designerTarget"] = initial_interface.get("designerTarget") or "presentation"
             if initial_interface.get("designerSubpatchId"):
                 restore_args["subpatchId"] = initial_interface["designerSubpatchId"]
+        if initial_interface.get("interface") == "settings" and initial_interface.get("settingsPage"):
+            restore_args["page"] = initial_interface["settingsPage"]
         _, text = client.call("rack_navigate", restore_args)
         restored = json.loads(text)
         check(restored.get("ok") is True and restored.get("interface") == initial_interface.get("interface"),

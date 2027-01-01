@@ -149,7 +149,8 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `presentation`, `presentation-split`, `designer`, `browser`, `script`,
    `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
    (Script console/editor/library/api), `view` (presentation page), `page`
-   (Settings) and `subpatchId`/`designerTarget` (Panel Designer);
+   (Settings: appearance/interface/engine/modules/library) and
+   `subpatchId`/`designerTarget` (Panel Designer);
    `interface`, `name` and `target` are interface keys. `designer` on a
    script-authored panel falls back to the Script editor (`fallback:true`,
    `interface:"script"`).

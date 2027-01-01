@@ -185,7 +185,21 @@ static int xferInfoCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow,
 }
 
 
-bool requestDownload(const std::string& url, const std::string& filename, float* progress, const CookieMap& cookies) {
+static int xferInfoCallbackAtomic(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+	std::atomic<float>* progress = (std::atomic<float>*) clientp;
+	if (progress) {
+		if (dltotal <= 0)
+			progress->store(0.f, std::memory_order_relaxed);
+		else
+			progress->store((float)dlnow / dltotal, std::memory_order_relaxed);
+	}
+	return 0;
+}
+
+
+typedef int (*XferInfoCallback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
+
+static bool requestDownloadInternal(const std::string& url, const std::string& filename, XferInfoCallback callback, void* progressData, const CookieMap& cookies) {
 	CURL* curl = createCurl();
 
 	FILE* file = std::fopen(filename.c_str(), "wb");
@@ -196,8 +210,8 @@ bool requestDownload(const std::string& url, const std::string& filename, float*
 	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, false);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, NULL);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
-	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferInfoCallback);
-	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progress);
+	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, callback);
+	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progressData);
 	// Fail on 4xx and 5xx HTTP codes
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, true);
 
@@ -219,6 +233,16 @@ bool requestDownload(const std::string& url, const std::string& filename, float*
 	}
 
 	return true;
+}
+
+
+bool requestDownload(const std::string& url, const std::string& filename, float* progress, const CookieMap& cookies) {
+	return requestDownloadInternal(url, filename, xferInfoCallback, progress, cookies);
+}
+
+
+bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, const CookieMap& cookies) {
+	return requestDownloadInternal(url, filename, xferInfoCallbackAtomic, progress, cookies);
 }
 
 

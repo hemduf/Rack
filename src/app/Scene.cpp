@@ -23,6 +23,7 @@
 #include <network.hpp>
 #include <history.hpp>
 #include <settings.hpp>
+#include <library.hpp>
 #include <patch.hpp>
 #include <asset.hpp>
 
@@ -337,6 +338,19 @@ void Scene::step() {
 
 	if (document)
 		document->step();
+
+	// Popup when library updates finish downloading.
+	if (library::consumeRestartRequested()) {
+		if (settings::isPlugin) {
+			// A plugin cannot restart the host. Downloaded packages are
+			// extracted the next time standalone Rack starts.
+			INFO("Plugin updates downloaded; they will be applied on next Rack standalone launch");
+		}
+		else if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, string::translate("MenuBar.library.restart").c_str())) {
+			APP->window->close();
+			settings::restart = true;
+		}
+	}
 
 	Widget::step();
 }

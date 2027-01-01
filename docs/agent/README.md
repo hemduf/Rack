@@ -97,7 +97,8 @@ the default rendering best practices required by the agent skills.
 10. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
     inspect the UI, `rack_navigate` switches between `rack`, `nodal`, `split`,
     `presentation`, `presentation-split`, `designer`, `browser`, `script`,
-    `settings` and `tips` (or cycles with `next`/`prev`), and
+    `settings` and `tips` (or cycles with `next`/`prev`; Settings pages:
+    `appearance`, `interface`, `engine`, `modules`, `library`), and
     `rack_screenshot` returns a PNG of the Rack window only (never the OS
     desktop); see [`mcp.md`](mcp.md#interfaces-and-screenshots).
 

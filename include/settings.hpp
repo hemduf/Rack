@@ -136,6 +136,18 @@ struct PluginWhitelist {
 };
 extern std::map<std::string, PluginWhitelist> moduleWhitelist;
 
+/** A plugin library provider. The built-in VCV Rack provider uses the legacy id "vcv" and the VCV API. */
+struct LibraryProvider {
+	std::string id;
+	std::string name;
+	std::string url;
+	std::string token;
+	bool enabled = true;
+	bool builtin = false;
+};
+/** Ordered list of library providers, with the built-in VCV Rack provider first. */
+extern std::vector<LibraryProvider> libraryProviders;
+
 bool isModuleWhitelisted(const std::string& pluginSlug, const std::string& moduleSlug);
 void resetCables();
 

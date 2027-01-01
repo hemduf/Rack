@@ -246,9 +246,9 @@ static bool resolvePage(json_t* args, int* pageOut, std::string* error) {
 		return true;
 	if (json_is_integer(pageJ)) {
 		int64_t v = json_integer_value(pageJ);
-		if (v < 0 || v > 3) {
+		if (v < 0 || v > 4) {
 			if (error)
-				*error = "page must be 0..3";
+				*error = "page must be 0..4";
 			return false;
 		}
 		*pageOut = (int) v;
@@ -260,15 +260,16 @@ static bool resolvePage(json_t* args, int* pageOut, std::string* error) {
 		else if (name == "1" || name == "interface") *pageOut = 1;
 		else if (name == "2" || name == "engine" || name == "audio" || name == "audio-engine") *pageOut = 2;
 		else if (name == "3" || name == "modules") *pageOut = 3;
+		else if (name == "4" || name == "library" || name == "libraries" || name == "providers" || name == "provider" || name == "plugins" || name == "updates") *pageOut = 4;
 		else {
 			if (error)
-				*error = "Unknown settings page '" + name + "' (use appearance/interface/engine/modules or 0..3)";
+				*error = "Unknown settings page '" + name + "' (use appearance/interface/engine/modules/library or 0..4)";
 			return false;
 		}
 		return true;
 	}
 	if (error)
-		*error = "page must be an integer 0..3 or a page name";
+		*error = "page must be an integer 0..4 or a page name";
 	return false;
 }
 
@@ -399,6 +400,13 @@ json_t* stateJson(doc::Document* document) {
 	json_object_set_new(obj, "scriptTabIndex", json_integer(sTab));
 
 	json_object_set_new(obj, "settingsVisible", json_boolean(settingsWindowIsOpen()));
+	int settingsPage = settingsWindowPage();
+	static const char* settingsPageNames[] = {"appearance", "interface", "engine", "modules", "library"};
+	json_object_set_new(obj, "settingsPageIndex", json_integer(settingsPage));
+	if (settingsPage >= 0 && settingsPage < (int) (sizeof(settingsPageNames) / sizeof(settingsPageNames[0])))
+		json_object_set_new(obj, "settingsPage", json_string(settingsPageNames[settingsPage]));
+	else
+		json_object_set_new(obj, "settingsPage", json_null());
 	json_object_set_new(obj, "tipsVisible", json_boolean(tipWindowIsOpen()));
 
 	if (APP && APP->window) {

@@ -1,6 +1,9 @@
 #include <jansson.h>
 
+#include <algorithm>
+
 #include <settings.hpp>
+#include <library.hpp>
 #include <window/Window.hpp>
 #include <plugin.hpp>
 #include <app/Scene.hpp>
@@ -77,6 +80,7 @@ float browserZoom = -1.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
+std::vector<LibraryProvider> libraryProviders;
 
 
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug) {
@@ -120,9 +124,55 @@ void resetCables() {
 }
 
 
+static LibraryProvider makeLegacyProvider(const std::string& legacyToken = "") {
+	LibraryProvider provider;
+	provider.id = "vcv";
+	provider.name = "VCV Rack";
+	provider.url = API_URL;
+	provider.token = legacyToken;
+	provider.enabled = true;
+	provider.builtin = true;
+	return provider;
+}
+
+/** Ensures the built-in VCV Rack provider exists, is first and has a usable URL. */
+static void ensureLegacyProvider() {
+	LibraryProvider legacy;
+	bool found = false;
+	std::vector<LibraryProvider> others;
+	for (LibraryProvider& provider : libraryProviders) {
+		provider.builtin = (provider.id == "vcv");
+		if (provider.id == "vcv") {
+			if (!found) {
+				legacy = provider;
+				found = true;
+			}
+		}
+		else {
+			others.push_back(provider);
+		}
+	}
+	if (!found)
+		legacy = makeLegacyProvider(token);
+	legacy.id = "vcv";
+	legacy.builtin = true;
+	if (legacy.name.empty())
+		legacy.name = "VCV Rack";
+	// The built-in provider always talks to the VCV API, so a corrupted or
+	// edited settings file can never redirect the legacy token elsewhere.
+	legacy.url = API_URL;
+	libraryProviders.clear();
+	libraryProviders.push_back(legacy);
+	for (LibraryProvider& provider : others)
+		libraryProviders.push_back(provider);
+}
+
+
 void init() {
 	settingsPath = asset::user("settings.json");
 	resetCables();
+	libraryProviders.clear();
+	libraryProviders.push_back(makeLegacyProvider(token));
 }
 
 
@@ -142,7 +192,29 @@ json_t* toJson() {
 	// Always disable safe mode when settings are saved.
 	json_object_set_new(rootJ, "safeMode", json_boolean(false));
 
-	json_object_set_new(rootJ, "token", json_string(token.c_str()));
+	// Snapshot providers under the library's lock; login/check threads may
+	// update provider tokens while autosave runs on the UI thread.
+	std::vector<LibraryProvider> providersSnapshot = library::getProviders();
+	std::string legacyToken;
+	for (const LibraryProvider& provider : providersSnapshot) {
+		if (provider.id == "vcv") {
+			legacyToken = provider.token;
+			break;
+		}
+	}
+	json_object_set_new(rootJ, "token", json_string(legacyToken.c_str()));
+
+	json_t* libraryProvidersJ = json_array();
+	for (const LibraryProvider& provider : providersSnapshot) {
+		json_t* providerJ = json_object();
+		json_object_set_new(providerJ, "id", json_string(provider.id.c_str()));
+		json_object_set_new(providerJ, "name", json_string(provider.name.c_str()));
+		json_object_set_new(providerJ, "url", json_string(provider.url.c_str()));
+		json_object_set_new(providerJ, "token", json_string(provider.token.c_str()));
+		json_object_set_new(providerJ, "enabled", json_boolean(provider.enabled));
+		json_array_append_new(libraryProvidersJ, providerJ);
+	}
+	json_object_set_new(rootJ, "libraryProviders", libraryProvidersJ);
 
 	json_object_set_new(rootJ, "windowMaximized", json_boolean(windowMaximized));
 
@@ -321,8 +393,69 @@ void fromJson(json_t* rootJ) {
 	}
 
 	json_t* tokenJ = json_object_get(rootJ, "token");
-	if (tokenJ)
+	bool hasLegacyToken = tokenJ && json_is_string(tokenJ);
+	if (hasLegacyToken)
 		token = json_string_value(tokenJ);
+
+	// Load library providers, migrating the legacy VCV token when needed.
+	libraryProviders.clear();
+	json_t* libraryProvidersJ = json_object_get(rootJ, "libraryProviders");
+	if (libraryProvidersJ && json_is_array(libraryProvidersJ)) {
+		size_t providerIndex;
+		json_t* providerJ;
+		json_array_foreach(libraryProvidersJ, providerIndex, providerJ) {
+			if (!json_is_object(providerJ))
+				continue;
+			LibraryProvider provider;
+			json_t* idJ = json_object_get(providerJ, "id");
+			if (!idJ || !json_is_string(idJ))
+				continue;
+			provider.id = json_string_value(idJ);
+			if (provider.id.empty())
+				continue;
+			bool duplicate = false;
+			for (const LibraryProvider& existing : libraryProviders) {
+				if (existing.id == provider.id) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			json_t* nameJ = json_object_get(providerJ, "name");
+			provider.name = (nameJ && json_is_string(nameJ)) ? json_string_value(nameJ) : provider.id;
+			if (provider.name.empty())
+				provider.name = provider.id;
+			json_t* urlJ = json_object_get(providerJ, "url");
+			provider.url = (urlJ && json_is_string(urlJ)) ? json_string_value(urlJ) : "";
+			if (provider.url.empty())
+				continue;
+			json_t* providerTokenJ = json_object_get(providerJ, "token");
+			if (providerTokenJ && json_is_string(providerTokenJ))
+				provider.token = json_string_value(providerTokenJ);
+			json_t* enabledJ = json_object_get(providerJ, "enabled");
+			provider.enabled = enabledJ ? json_boolean_value(enabledJ) : true;
+			provider.builtin = (provider.id == "vcv");
+			libraryProviders.push_back(provider);
+		}
+	}
+	ensureLegacyProvider();
+	// Migrate the legacy VCV token. A non-empty top-level token wins; when it
+	// is empty, keep a persisted built-in provider token instead of logging out.
+	if (hasLegacyToken && !token.empty()) {
+		for (LibraryProvider& provider : libraryProviders) {
+			if (provider.id == "vcv")
+				provider.token = token;
+		}
+	}
+	else {
+		for (LibraryProvider& provider : libraryProviders) {
+			if (provider.id == "vcv" && !provider.token.empty()) {
+				token = provider.token;
+				break;
+			}
+		}
+	}
 
 	json_t* windowMaximizedJ = json_object_get(rootJ, "windowMaximized");
 	if (windowMaximizedJ)
