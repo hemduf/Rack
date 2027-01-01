@@ -1024,7 +1024,11 @@ void ModuleWidget::createContextMenu() {
 			return;
 		menu->addChild(new ui::MenuSeparator);
 		menu->addChild(createMenuLabel(string::translate("ModuleWidget.moduleId")));
-		menu->addChild(createMenuLabel(string::f("%lld", (long long) weakThis->module->getId())));
+		std::string instanceId = string::f("%lld", (long long) weakThis->module->getId());
+		menu->addChild(createMenuItem(instanceId, string::translate("ModuleWidget.copyModuleId"), [instanceId]() {
+			if (APP && APP->window)
+				APP->window->setClipboardString(instanceId);
+		}));
 	}));
 
 	// Preset
