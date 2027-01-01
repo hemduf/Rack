@@ -146,7 +146,9 @@ requirement to code locations and verification steps.
   active instance's context only. Per-device octave, pressed-note state and
   MIDI input subscriptions must be per context (or filtered by the owning
   `Context*`) so typing in editor A cannot send notes/CC to an instance B
-  subscribed to the QWERTY/mouse device.
+  subscribed to the QWERTY/mouse device. `midi::InputDevice::onMessage()` must
+  save/restore the calling thread's `APP` context for every subscriber; the
+  same rule applies to gamepad and all other input drivers.
 - **Acceptance:** two instances each have a MIDI input subscribed to QWERTY;
   key events delivered to A produce note only in A; octave/pressed-note state
   is independent; releasing a key does not leave stuck notes in either.
@@ -201,9 +203,13 @@ requirement to code locations and verification steps.
   and identical semantics). Remove dead globals such as the unused
   `gPanelForCurrentContext` assignment.
 - **MUST** keep `ScriptRuntime`'s thread-local active-runtime pointer
-  balanced on every return/error path, make memory accounting per runtime (the
-  fallback tracker must not silently account another instance), and make
+  balanced on every return/error path (exception-safe RAII guard, not only
+  manual `gRt = previous` assignments), make memory accounting per runtime
+  (the fallback tracker must not silently account another instance), and make
   translation caches language-aware (or invalidate on language change).
+  `subpatch::managers()` cleanup is wired through `Engine::~Engine()` via
+  `subpatch::release(this)`, but access to the global map still needs
+  synchronization or relocation into per-engine/per-document state.
 - **Acceptance:** two instances run scripts/onTick/panels/designer operations
   independently; path limits and memory limits are per instance; designer
   copy/paste in A does not alter B; error paths restore the active runtime.
@@ -235,7 +241,9 @@ requirement to code locations and verification steps.
   currently process-global (`logger::logPath`, one `FILE*`, one `truncated`
   flag) and `Runtime::init()` sets one `log-vst3.txt`; helper processes should
   use `log-vst3-<instanceId>.txt` (or equivalent) and no helper teardown may
-  truncate a shared log.
+  truncate a shared log. Fix logger data races: `outputFile` is checked outside
+  the mutex in `init()`, `logVa()` reads it and calls `ftell()` outside the
+  lock, and `wasTruncated()` is unlocked.
 - **SHOULD** expose bounded diagnostics for dropped MIDI/automation events,
   xruns/deadlines, helper restarts, plugin-load failures and settings/MCP
   ownership, per instance.
@@ -407,7 +415,9 @@ public layouts in `rack.hpp`:
   injected adapter. This is an important seam, but the current VST3 path still
   creates `GlobalSettingsAdapter` backed by process-global settings/library.
 - `Document` owns `ScriptRuntime`, `panel::Manager`, `AudioAnalysis` and
-  `McpServer` per context. `ScriptRuntime` uses thread-local active runtime
+  `McpServer` per context; `RackWidget` owns `nextCableColorId` per widget;
+  `Subpatch` entries are cleaned up by `Engine::~Engine()` through
+  `subpatch::release(this)`. `ScriptRuntime` uses thread-local active runtime
   (`gRt`) with save/restore; panel runtime and preview code are mostly
   per-Document/per-Browser. Recent cleanup removed the Command Palette
   provider registry/registrar and Tools UI recent-tool/toast/palette globals
@@ -430,22 +440,22 @@ editors/instances exercise it.
 | Area | Current process-global state / where | Multi-instance effect | Severity |
 | --- | --- | --- | --- |
 | Runtime services | `Runtime::get()` (`adapters/vst3/src/runtime.cpp`): paths, settings, logger, translations, driver registries, theme, instance counter, last-instance `settings::save()` and `stopLoadingUserPlugins()` | One process runtime for all instances; settings/theme/language/plugin lifecycle shared; last instance mutates shared state | P1/P2 |
-| Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp` | Any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick) | P1 |
+| Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp`; `settings::toJson()` calls `plugin::settingsMergeJson()` while iterating `plugin::plugins` without `PluginLock` | Any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick); settings save can race plugin commits/plugin `settingsToJson()` callbacks | P1 |
 | Settings writes from UI | `settings::save()` in `Browser.cpp` (resize/pin), `Scene.cpp` (autosave), `PanelDesigner.cpp` (grid/snap), `Toolbar.cpp`, `ScriptPanel.cpp` (`:mcp`), `plugin/Model.cpp` (keywords), `SettingsAdapter.cpp` | Plugin instances write shared user settings automatically; concurrent instances lose updates; helper teardown may overwrite settings | P1 |
 | Library/network | `src/library.cpp`: mutexes, `updateInfos`, `providerStatuses`, `loginStatus`, `loggingIn`, `syncing`, `updating*`, `restartRequested`, `destroying`, `loginGeneration`, update progress; `settings::libraryProviders` | Shared credentials/providers/update state; VST3 never calls `library::init()`/`destroy()`, but `GlobalSettingsAdapter` can spawn detached `logIn`/`checkUpdates`/`syncUpdate` threads from Settings UI (no ownership/stop) | P1/P2 |
 | Plugin registry/loader | `src/plugin.cpp`: `pluginMutex`, `pluginLoadMutex`, `stagedPlugins`, `pluginsBySlug`, `plugins` (public), `userPluginLoaderThread`, `stagedPlugins`, `pluginsRevision`, plugin `init`/`settingsFromJson`/`settingsToJson` | All instances share the registry and third-party plugin static globals; a plugin loader thread is process-wide; a crash in any plugin kills the DAW; `initCore()` asserts `plugins.empty()`; plugin settings JSON shared | P0 (crash/third-party) / P1 (loader) |
 | Browser model DB | `src/app/Browser.cpp`: `modelIndex`, `modelById`, `modelIdByPtr`, `modelDbGeneration`, `modelDbRevision`; `browserInit()` rebuilds global index | One instance's refresh/keywords/favorites changes generation/revision for every open browser; index rebuilt globally under `globalUiMutex`; `Model*` raw pointers cross instances | P1/P2 |
 | Preview cache/service | `src/app/BrowserPreview.cpp`: `PreviewCache::get()` static pool of worker threads and disk cache; `PreviewService::get()` shared `pendingByPath_`, `renderQueue_`, `readyLru_`, request IDs, `renderPaused_`, `lastRenderFrameTime_`; `PreviewWarmService` static (disabled in plugin mode) | Shared worker pool/threads start even in plugin mode; one instance's typing/scroll pauses preview rendering for all; shared request IDs/pending entries/cache results; raw `plugin::Model*` pointers in async maps; no teardown hook called by VST3 | P1/P2 |
-| Keyboard/mouse MIDI | `src/keyboard.cpp`: single `Driver* driver` with two `InputDevice` instances and mouse device; per-device `octave`, `pressedNotes`; global MIDI driver registry; editor key handlers call `rack::keyboard::press/release` | Typing in one editor can send notes/CC to any other instance whose MIDI input is subscribed to the same global keyboard device; octave/stuck-note state shared; cross-talk | P1 |
+| Keyboard/mouse MIDI | `src/keyboard.cpp`: single `Driver* driver` with two `InputDevice` instances and mouse device; per-device `octave`, `pressedNotes`; `src/gamepad.cpp` global `Driver* driver`; `src/midi.cpp` `InputDevice::onMessage` iterates all subscriptions across contexts and leaves `contextSet(input->context)` set to the last subscriber; global MIDI/audio driver registries; editor key handlers call `rack::keyboard::press/release` | Typing in one editor can send notes/CC to any other instance whose MIDI input is subscribed to the same global keyboard device; octave/stuck-note state shared; MIDI callbacks can leave a foreign `APP` context on the calling thread; gamepad/driver registries process-wide | P1 |
 | Presentation/designer UI | `src/app/PresentationView.cpp`: `gPresentationActive`, `gPresentationSplitActive`, `gPresentationSplitOpenedPanel`, `gPresentationView`; `src/app/PanelDesigner.cpp`: `gDesignerActive`, `gDesignerView`, `gDesignClipboard*` (clipboard, view, doc pointer, target, panel flag, paste serial, persistence flags) | Opening/closing/toggling Presentation or Panel Designer in A changes B's visibility/state; single global `gDesignerView` overwritten; clipboard is process-wide and tied to one target document | P1 |
-| UI fonts / theme / Blendish | `dep/oui-blendish/blendish.c`: `bnd_font`, `bnd_theme` via `bndSetFont`/`bndSetTheme`; `src/ui/common.cpp`: `gThemeGeneration`/`refreshTheme`; `src/window/Window.cpp`: `bndSetFont(uiFont->handle)` and `LedDisplay.cpp` `bndSetFont` calls; `include/app/Theme.hpp` static palette cache; per-file font handle caches in `ui/Style.cpp`, `PanelRuntime.cpp`, `PanelDesigner.cpp`, `PresentationView.cpp`, `SubpatchOverlay.cpp`, `ScriptPanel.cpp`, `SettingsWindow.cpp`, `BrowserChrome.cpp`, `NodalView.cpp`, `SubpatchNav.cpp`, `src/core/NodalViews.hpp`; `src/window/Window.cpp` `nextRenderGeneration` | Single global Blendish font handle/theme across different NVG contexts can select wrong font/theme when editors alternate or render on different contexts; global font handle caches thrash/race and cannot serve two windows concurrently; theme/language changes affect every instance; `gThemeGeneration`/caches are unsynchronized globals | P1 |
+| UI fonts / theme / Blendish | `dep/oui-blendish/blendish.c`: `bnd_font`, `bnd_theme` via `bndSetFont`/`bndSetTheme`; `src/ui/common.cpp`: `gThemeGeneration`/`refreshTheme`; `src/window/Window.cpp`: `bndSetFont(uiFont->handle)` and `LedDisplay.cpp` `bndSetFont` calls; `include/app/Theme.hpp` static palette cache; per-file font handle caches in `ui/Style.cpp`, `PanelRuntime.cpp`, `PanelDesigner.cpp`, `PresentationView.cpp`, `SubpatchOverlay.cpp`, `ScriptPanel.cpp`, `SettingsWindow.cpp`, `BrowserChrome.cpp`, `NodalView.cpp`, `SubpatchNav.cpp`, `src/core/NodalViews.hpp`; `Browser::onContextDestroy()` calls `resetBrowserFonts()` (global reset for all contexts); `ScriptPanel` retains a `shared_ptr<window::Font>` (and mono handle) from the last context; `src/window/Window.cpp` `nextRenderGeneration` | Single global Blendish font handle/theme across different NVG contexts can select wrong font/theme when editors alternate or render on different contexts; global font handle caches thrash/race and cannot serve two windows concurrently; destroying one context resets another's browser font cache; theme/language changes affect every instance; `gThemeGeneration`/caches are unsynchronized globals | P1 |
 | Other UI caches | `src/window/Svg.cpp` `svgCache` (global map, no lock); `src/ui/Icon.cpp` `iconTable()` (leaked global `Widget*` map) and icon SVG cache (global, no lock); `SettingsWindow.cpp` static palette/metrics/structure globals; `src/app/SubpatchOverlay.cpp`/`SubpatchNav.cpp` font/theme caches | Shared mutable UI maps across instances; potential races off main thread and stale/cross-context handles; memory growth | P2 (P1 if off-main draws/concurrent editors) |
-| Scripts/panels/subpatches | `src/app/PanelRuntime.cpp`: `gPanelFontVg`/font handles, `gEllipsizeCache`/`gTextWidthCache` (thread_local but keyed to global handles), `gCanvasImageRegistry` global set, `gPathObjectCount`/`gPathTotalCommands` global limits; `src/app/Subpatch.cpp` `managers()` static `map<Engine*, Manager>` without mutex (`release` cleanup not called by adapter paths; stale entries can be reused if a new Engine gets the same address); `src/app/NodalView.cpp` `extensionRegistry()` global map (no lock; plugin `init()` can register from the background loader thread while the UI reads it); `src/app/ScriptPanel.cpp` `gPanelForCurrentContext` (unused assignment), global `tr` cache not language-keyed, font cache; `src/app/ScriptRuntime.cpp` `gFallbackMemory` global tracker, `static checkCounter`/`debugCounter`, `gRt` thread_local active state | Subpatch map is process-global unsynchronized and never cleaned per context; path/canvas limits shared across instances (one instance can exhaust another's budget); global canvas image registry; Nodal extension registry process-wide; dead script panel pointer; translation cache stale after language change; script fallback memory can cross-account if allocations occur outside a runtime | P1/P2 |
+| Scripts/panels/subpatches | `src/app/PanelRuntime.cpp`: `gPanelFontVg`/font handles, `gEllipsizeCache`/`gTextWidthCache` (thread_local but keyed to integer font handles without the NVG context), `gCanvasImageRegistry` global set, `gPathObjectCount`/`gPathTotalCommands` global limits; `src/app/Subpatch.cpp` `managers()` static `map<Engine*, Manager>` without mutex (`Engine::~Engine()` does call `subpatch::release(this)`, but the map has no lock and is keyed by raw `Engine*`); `src/app/NodalView.cpp` `extensionRegistry()` global map (no lock; plugin `init()` can register from the background loader thread while the UI reads it); `src/app/ScriptPanel.cpp` `gPanelForCurrentContext` (unused assignment), global `tr` cache not language-keyed, font cache retaining a `shared_ptr<window::Font>` from the last context; `src/app/ScriptRuntime.cpp` `gFallbackMemory` global tracker, `static checkCounter`/`debugCounter`, `gRt` thread_local active state restored manually (not exception-safe); `src/Quantity.cpp` lazy global `teVariables`/`teVars` without lock | Subpatch map is process-global unsynchronized (single-thread by convention); path/canvas limits shared across instances (one instance can exhaust another's budget); thread-local text caches can return wrong measurements when font handles are reused across contexts; global canvas image registry; Nodal extension registry process-wide and racy with background loader `init()`; dead script panel pointer; translation cache stale after language change; script fallback memory can cross-account if allocations occur outside a runtime and a C++ exception can leave `gRt` stale/dangling | P1/P2 |
 | Settings window caches | `src/app/SettingsWindow.cpp`: static palette cache, `gFontVg`/font handles, `gMetrics*`/`gSettingsStructureRevision`; `SettingsAdapter` seam is internal and uses `GlobalSettingsAdapter` by default | Font/metrics cache is process-global across windows; UI edits still mutate global settings/library through default adapter | P2 |
 | MCP | `src/app/McpServer.cpp`: per-Document `McpServer` object/threads/queues (good), but discovery path is always `asset::user("mcp.json")` (`writeDiscovery()`/`removeDiscovery()`); `removeDiscovery()` treats same PID as owner; settings `mcpEnabled=true`, `mcpPort=37492`; `bindLoopback` increments up to 32 ports; `settings::mcpEnabled/mcpPort` global | Every in-process instance overwrites the same discovery file; only one is reachable; stopping one instance can delete another's file because PID matches; every instance starts a listener by default (port cascade); detached/MCP threads must be stopped by Document teardown | P1 |
 | Driver registries/audio/MIDI core | `src/audio.cpp` `drivers`, `src/midi.cpp` `drivers` (global registries); adapter `audio_driver.cpp`/`midi_driver.cpp` `gDevices` maps keyed `Context*` + `gDriverMutex`; `retainedSnapshots_` vectors grow on every subscribe/unsubscribe | Per-context device lookup is isolated by key, but registries are process-wide; retained snapshot vectors never prune (memory growth over patch edits); core `midi::InputQueue` etc. need context discipline | P2 |
-| Logger/random/translations | `src/logger.cpp` `outputFile`/`logPath`/`truncated`/mutex; `src/random.cpp` single `rng` (used by `Engine` IDs/param randomization); `src/string.cpp` translation map loaded once (read-only after init; language is global settings) | One log file/truncate flag shared; logger initialization once; random stream shared across instances (non-thread-safe if called concurrently); language/translation global | P2 |
-| Shared user files | `settings.json` + fixed `.tmp`; `tools-prefs.json` read-modify-write on demand; `.script-meta.json` read-modify-write in `ScriptRepository`; `browser-cache` (disk cache) | Concurrent processes/instances can lose updates, race on fixed temp names, or share metadata/caches; instance A can change tool metadata/recent list for B | P2/P1 |
+| Logger/random/translations | `src/logger.cpp` `outputFile`/`logPath`/`truncated`/mutex; `init()` checks `outputFile` before locking; `logVa()` reads `outputFile`/`ftell()` outside the mutex; `wasTruncated()` unlocked; `src/random.cpp` single `rng` (used by `Engine` IDs/param randomization); `src/string.cpp` translation map loaded once (read-only after init; language is global settings); `src/Quantity.cpp` lazy global tinyexpr tables (`teVariables`/`teVars`) without lock | One log file/truncate flag shared with unsynchronized access; logger initialization once; random stream shared across instances (non-thread-safe if called concurrently); language/translation global; lazy formula table initialization can race | P2 |
+| Shared user files | `settings.json` + fixed `.tmp`; `script-editor-draft.json` (+ fixed `.tmp`, written from `~ScriptPanel`) and `script-editor-prefs.json`; `tools-prefs.json` read-modify-write on demand; `.script-meta.json` read-modify-write in `ScriptRepository`; `patch::Manager` default autosave path (VST3 overrides per instance); `browser-cache` (atomic/locked disk cache) | Concurrent processes/instances can lose updates, race on fixed temp names, share editor drafts/prefs or metadata/caches; closing instance A can overwrite B's editor draft; instance A can change tool metadata/recent list for B | P2/P1 |
 | VST3 tests | `adapters/vst3/tests/smoke_host.cpp` (second instance + state round-trip sequentially), `editor_smoke.mm` (second instance editor size); no concurrent multi-instance/interleaved audio/editor/MCP/settings test | No regression barrier for cross-talk, deadlocks, lifetime or ABI; current smoke passes do not prove multi-instance safety | P1 |
 
 ### 3.3 Root-cause summary
@@ -611,15 +621,19 @@ without ABI impact. Check boxes only when the verification exists and passes.
   signatures as wrappers.
 - [ ] **MI-02 — Make keyboard/mouse MIDI context-scoped.**
   `src/keyboard.cpp` (`driver`, `InputDevice::octave`/`pressedNotes`,
-  `MouseInputDevice::lastValues`), `adapters/vst3/src/editor_mac.mm` key/mouse
-  calls. Replace the single global driver state with per-`Context` state (side
-  table or context-scoped driver/device mapping) and route `keyboard::press/
-  release/mouseMove` using `APP`; filter subscriptions by `Context*` if
-  keeping shared device info. Preserve exported `rack::keyboard::*` symbols if
-  plugins reference them (thin wrappers). **Verify:** two contexts subscribed
-  to QWERTY; key in A only generates MIDI in A; octave and release state
-  independent; mouse device isolated; no stuck notes. **ABI:** internal side
-  table; do not change public headers.
+  `MouseInputDevice::lastValues`), `src/gamepad.cpp` (`driver`),
+  `src/midi.cpp::InputDevice::onMessage` (currently leaves `contextSet(input->context)`
+  pointing at the last subscriber instead of restoring the previous context),
+  `adapters/vst3/src/editor_mac.mm` key/mouse calls. Replace the single global
+  driver state with per-`Context` state (side table or context-scoped driver/
+  device mapping) and route `keyboard::press/release/mouseMove` using `APP`;
+  filter subscriptions by `Context*`/restore `Context` around each MIDI
+  callback if keeping shared device info. Preserve exported
+  `rack::keyboard::*`/`rack::gamepad::*` symbols if plugins reference them
+  (thin wrappers). **Verify:** two contexts subscribed to QWERTY; key in A
+  only generates MIDI in A; octave and release state independent; mouse device
+  isolated; no stuck notes; callback leaves calling thread's `APP` unchanged.
+  **ABI:** internal side table; do not change public headers.
 - [ ] **MI-03 — Remove single-window/global Blendish, theme and font-handle
   state.**
   `dep/oui-blendish/blendish.c` (`bnd_font`, `bnd_theme`),
@@ -630,7 +644,9 @@ without ABI impact. Check boxes only when the verification exists and passes.
   ScriptPanel, PanelRuntime, PanelDesigner, PresentationView, SubpatchOverlay,
   BrowserChrome, NodalView, SubpatchNav, `src/core/NodalViews.hpp`),
   `SettingsWindow` static palette/
-  metrics, `window/Svg.cpp` `svgCache`, `ui/Icon.cpp` tables/caches.
+  metrics, `window/Svg.cpp` `svgCache`, `ui/Icon.cpp` tables/caches, `Browser::onContextDestroy()`
+  global font reset, `PanelRuntime` thread-local caches keyed by font handles
+  without context identity, `ScriptPanel` stale `shared_ptr<window::Font>`.
   Key caches by `NVGcontext*`/`Window*`/`Context*` in internal maps or
   `thread_local`; eliminate global `bndSetFont`/basic theme assumption across
   multiple NVG contexts (wrap/blendish per context or set around each draw
@@ -671,8 +687,11 @@ without ABI impact. Check boxes only when the verification exists and passes.
   (internal side table, not `Context` layout); disable/read-only plugin-owned
   sample rate/thread count in Settings UI and never write enforced settings
   from the audio thread; make settings/library saves atomic with unique temp
-  names + cross-process lock (or per-helper files); do not auto-save or start
-  detached library threads in plugin mode unless instance-owned and stopped.
+  names + cross-process lock (or per-helper files); guard
+  `settings::toJson()`/`plugin::settingsMergeJson()` with `PluginLock` and
+  snapshot plugin settings so a save cannot race plugin commits or call
+  `settingsToJson()` concurrently; do not auto-save or start detached library
+  threads in plugin mode unless instance-owned and stopped.
   **Verify:** A/B independent theme/language/provider/token and settings
   changes; concurrent saves no corruption/lost update; no `library`/network
   thread survives `terminate()`; no audio-thread writes to settings; helper
@@ -762,7 +781,9 @@ without ABI impact. Check boxes only when the verification exists and passes.
   fail before checklist fixes and pass after; CI runs them. **ABI:** test
   itself is the ABI oracle.
 - [ ] **MI-11 — Make shared user-data writes concurrency-safe.**
-  `src/settings.cpp` (`settings.json.tmp` fixed path), `src/app/ToolsUI.cpp`
+  `src/settings.cpp` (`settings.json.tmp` fixed path), `src/app/ScriptPanel.cpp`
+  (`script-editor-draft.json` + fixed `.tmp` written from `~ScriptPanel`,
+  `script-editor-prefs.json`), `src/app/ToolsUI.cpp`
   (`tools-prefs.json` read-modify-write), `src/app/ScriptRepository.cpp`
   (`.script-meta.json` read-modify-write; `gListCache`/mutex already exists),
   `src/app/BrowserPreview.cpp` cache locks, `McpServer` discovery. Use unique
@@ -774,12 +795,13 @@ without ABI impact. Check boxes only when the verification exists and passes.
 - [ ] **MI-12 — Define and implement per-instance logging/diagnostics; fix
   global logger/random/translation edge cases.**
   `src/logger.cpp`/`adapters/vst3/src/runtime.cpp` (`logPath`, one `FILE*`,
-  truncation), `src/random.cpp` (single `rng` used by Engine IDs/param
-  randomization), `src/string.cpp` (global language/translation map).
-  Use `log-vst3-<instanceId>.txt` in helper or instance-tagged log lines;
-  avoid truncation races; protect/scope RNG state or distribute IDs safely
-  per context; make language/translation changes instance-safe or document
-  them as process-wide preference. **Verify:** two instances' logs
+  truncation; fix `outputFile`/`ftell`/`wasTruncated` outside-mutex reads),
+  `src/random.cpp` (single `rng` used by Engine IDs/param randomization),
+  `src/string.cpp` (global language/translation map), `src/Quantity.cpp`
+  lazy global tinyexpr tables. Use `log-vst3-<instanceId>.txt` in helper or
+  instance-tagged log lines; avoid truncation races; protect/scope RNG state
+  or distribute IDs safely per context; make language/translation changes
+  instance-safe or document them as process-wide preference. **Verify:** two instances' logs
   distinguishable/intact after one terminates; concurrent module creation
   safe RNG; language switch behavior specified. **ABI:** keep `logger`/
   `random`/`string` public function signatures and `settings::language`
