@@ -230,8 +230,6 @@ json_t* toJson() {
 	json_object_set_new(rootJ, "windowPos", windowPosJ);
 
 	app::nav::Settings navSettings = app::nav::getSettings();
-	invertZoom = navSettings.invertZoom;
-	mouseWheelZoom = navSettings.wheelMode == app::nav::WHEEL_ZOOM;
 	json_t* navigationJ = json_object();
 	json_object_set_new(navigationJ, "preset", json_integer(navSettings.preset));
 	json_object_set_new(navigationJ, "wheelMode", json_integer(navSettings.wheelMode));

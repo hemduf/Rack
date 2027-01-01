@@ -339,15 +339,13 @@ int main(int argc, char* argv[]) {
 	if (!previewWorker)
 		app::browserPreviewShutdown();
 
-	// Save settings while the context still provides per-context navigation preferences.
-	if (!settings::headless && !previewWorker) {
-		settings::save();
-	}
-
 	// Destroy context
 	INFO("Deleting context");
 	delete APP;
 	contextSet(NULL);
+	if (!settings::headless && !previewWorker) {
+		settings::save();
+	}
 
 	// Destroy environment
 	if (!settings::headless) {

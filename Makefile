@@ -171,13 +171,14 @@ $(ABI_SETTINGS_TEST): tests/abi_settings_symbols_test.cpp $(TARGET)
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/abi_settings_symbols_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST)
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST)
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
 	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv
 	./$(NAV_TEST)
 	./$(NAV_STORE_TEST)
+	./$(ABI_SETTINGS_TEST)
 
 test-abi: $(ABI_SETTINGS_TEST)
 	./$(ABI_SETTINGS_TEST)

@@ -15,7 +15,10 @@ namespace {
 
 std::mutex gMutex;
 std::map<Context*, Settings> gByContext;
+// Defaults copied into new contexts. Fallback is the last active/persisted settings,
+// used by context-less saves (standalone shutdown, VST3 last-instance teardown).
 Settings gDefaults = presetSettings(PRESET_RACK);
+Settings gFallback = presetSettings(PRESET_RACK);
 
 } // namespace
 
@@ -23,6 +26,7 @@ Settings gDefaults = presetSettings(PRESET_RACK);
 void setDefaultSettings(const Settings& settings) {
 	std::lock_guard<std::mutex> lock(gMutex);
 	gDefaults = settings;
+	gFallback = settings;
 }
 
 
@@ -50,6 +54,7 @@ void setContextSettings(Context* context, const Settings& settings) {
 	}
 	std::lock_guard<std::mutex> lock(gMutex);
 	gByContext[context] = settings;
+	gFallback = settings;
 }
 
 
@@ -57,12 +62,21 @@ void releaseContext(Context* context) {
 	if (!context)
 		return;
 	std::lock_guard<std::mutex> lock(gMutex);
-	gByContext.erase(context);
+	auto it = gByContext.find(context);
+	if (it != gByContext.end()) {
+		gFallback = it->second;
+		gByContext.erase(it);
+	}
 }
 
 
 Settings getSettings() {
-	return getContextSettings(contextGet());
+	Context* context = contextGet();
+	if (!context) {
+		std::lock_guard<std::mutex> lock(gMutex);
+		return gFallback;
+	}
+	return getContextSettings(context);
 }
 
 

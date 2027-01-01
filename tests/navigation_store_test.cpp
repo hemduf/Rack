@@ -73,13 +73,18 @@ int main() {
 	check(!getContextSettings(ctxA).zoomRangeWide, "context A zoomRangeWide unchanged by B");
 	check(getContextSettings(ctxA).handTool, "context A handTool unchanged by B");
 
-	// Releasing a context drops its state; a new context re-inherits defaults.
+	// Releasing a context promotes its settings to the fallback used by context-less saves.
 	releaseContext(ctxA);
-	gTestContext = ctxA;
-	check(getSettings().preset == PRESET_RACK, "released context resets to defaults");
-	check(getSettings().wheelMode == WHEEL_PAN, "released context wheel mode resets");
+	gTestContext = NULL;
+	check(getSettings().preset == PRESET_DESIGN, "released context settings become fallback");
+	check(getSettings().shortcutsDesign, "fallback keeps released context shortcuts");
 
-	// No APP context falls back to process defaults without mutating stores.
+	// A new context re-inherits startup defaults (isolated from transient A changes).
+	gTestContext = ctxA;
+	check(getSettings().preset == PRESET_RACK, "released context recreates with defaults");
+	check(getSettings().wheelMode == WHEEL_PAN, "recreated context wheel mode resets");
+
+	// No APP context reads the last active fallback without mutating stores.
 	gTestContext = NULL;
 	setDefaultSettings(presetSettings(PRESET_DESIGN));
 	check(getSettings().preset == PRESET_DESIGN, "no context reads defaults");

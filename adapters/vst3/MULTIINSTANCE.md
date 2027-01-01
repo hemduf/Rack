@@ -429,14 +429,23 @@ public layouts in `rack.hpp`:
   creates `GlobalSettingsAdapter` backed by process-global settings/library.
 - Canvas navigation preferences (`Settings > Navigation`) are stored per
   `Context` in an internal side table (`src/app/NavigationStore.cpp`, keyed by
-  `Context*`, released from `Context::~Context`) and exposed to the Settings
-  window through `SettingsAdapter::getNavigation()/setNavigation()`. Process
-  defaults are loaded once from `settings.json` and copied into each new
-  context. The exported `settings::invertZoom` / `settings::mouseWheelZoom`
-  globals remain present for plugin ABI compatibility and are kept in sync as
-  legacy mirrors. `tests/navigation_store_test.cpp` verifies A/B isolation of
-  the store; `make test-abi` compiles and links a fixture referencing the
-  legacy `settings::*` globals.
+  `Context*`, released last from `Context::~Context`) and exposed to the
+  Settings window through `SettingsAdapter::getNavigation()/setNavigation()`.
+  Process defaults are loaded once from `settings.json` and copied into each
+  new context (intentional: a newly created in-process instance does not
+  inherit another instance's transient edits). When a context is released its
+  settings are promoted to a fallback used by context-less saves (standalone
+  shutdown and VST3 last-instance teardown), so persistence is last-writer-wins
+  like the other process-shared user settings. The exported
+  `settings::invertZoom` / `settings::mouseWheelZoom` globals remain present
+  for plugin ABI compatibility; they are process-global legacy mirrors updated
+  on load and actual UI setting changes (not on `toJson()`), with
+  last-writer-wins behavior across in-process instances. Views themselves read
+  the per-context store and do not cross-talk. `tests/navigation_store_test.cpp`
+  verifies A/B isolation and release-fallback behavior; `make test` also builds
+  and links a fixture referencing the legacy `settings::*` globals (also
+  available as `make test-abi`). JSON migration and the full VST3 multi-instance
+  UI smoke are not covered by these unit tests yet.
 - `Document` owns `ScriptRuntime`, `panel::Manager`, `AudioAnalysis` and
   `McpServer` per context; `RackWidget` owns `nextCableColorId` per widget;
   `Subpatch` entries are cleaned up by `Engine::~Engine()` through
@@ -463,7 +472,7 @@ editors/instances exercise it.
 | Area | Current process-global state / where | Multi-instance effect | Severity |
 | --- | --- | --- | --- |
 | Runtime services | `Runtime::get()` (`adapters/vst3/src/runtime.cpp`): paths, settings, logger, translations, driver registries, theme, instance counter, last-instance `settings::save()` and `stopLoadingUserPlugins()` | One process runtime for all instances; settings/theme/language/plugin lifecycle shared; last instance mutates shared state | P1/P2 |
-| Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp`; `settings::toJson()` calls `plugin::settingsMergeJson()` while iterating `plugin::plugins` without `PluginLock`. **Navigation prefs** are isolated per context via `src/app/NavigationStore.cpp` (side table keyed `Context*`, released in `Context::~Context`; process defaults loaded once from `settings.json`); `settings::invertZoom` / `mouseWheelZoom` remain as synced ABI mirrors. | Remaining settings still process-shared: any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick); settings save can race plugin commits/plugin `settingsToJson()` callbacks. Navigation prefs no longer cross-talk in-process. | P1 |
+| Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp`; `settings::toJson()` calls `plugin::settingsMergeJson()` while iterating `plugin::plugins` without `PluginLock`. **Navigation prefs** are isolated per context via `src/app/NavigationStore.cpp` (side table keyed `Context*`, released last in `Context::~Context`; process defaults loaded once from `settings.json`; released context settings promoted to context-less-save fallback). `settings::invertZoom` / `mouseWheelZoom` remain exported process-global ABI mirrors (last-writer-wins; synced on load and UI changes, not on save). | Remaining settings still process-shared: any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick); settings save can race plugin commits/plugin `settingsToJson()` callbacks. Navigation view behavior no longer cross-talks in-process, but navigation persistence and the legacy ABI mirrors are still process-shared/last-writer-wins. | P1 |
 | Settings writes from UI | `settings::save()` in `Browser.cpp` (resize/pin), `Scene.cpp` (autosave), `PanelDesigner.cpp` (grid/snap), `Toolbar.cpp`, `ScriptPanel.cpp` (`:mcp`), `plugin/Model.cpp` (keywords), `SettingsAdapter.cpp` | Plugin instances write shared user settings automatically; concurrent instances lose updates; helper teardown may overwrite settings | P1 |
 | Library/network | `src/library.cpp`: mutexes, `updateInfos`, `providerStatuses`, `loginStatus`, `loggingIn`, `syncing`, `updating*`, `restartRequested`, `destroying`, `loginGeneration`, update progress; `settings::libraryProviders` | Shared credentials/providers/update state; VST3 never calls `library::init()`/`destroy()`, but `GlobalSettingsAdapter` can spawn detached `logIn`/`checkUpdates`/`syncUpdate` threads from Settings UI (no ownership/stop) | P1/P2 |
 | Plugin registry/loader | `src/plugin.cpp`: `pluginMutex`, `pluginLoadMutex`, `stagedPlugins`, `pluginsBySlug`, `plugins` (public), `userPluginLoaderThread`, `stagedPlugins`, `pluginsRevision`, plugin `init`/`settingsFromJson`/`settingsToJson` | All instances share the registry and third-party plugin static globals; a plugin loader thread is process-wide; a crash in any plugin kills the DAW; `initCore()` asserts `plugins.empty()`; plugin settings JSON shared | P0 (crash/third-party) / P1 (loader) |
@@ -715,10 +724,13 @@ without ABI impact. Check boxes only when the verification exists and passes.
   names + cross-process lock (or per-helper files); guard
   **Navigation partial progress:** navigation preferences are already stored in
   an internal per-`Context` side table (`src/app/NavigationStore.cpp`) routed
-  through `SettingsAdapter::getNavigation()/setNavigation()`, with exported
-  `settings::invertZoom`/`mouseWheelZoom` kept as synced ABI mirrors. The
-  remaining settings globals, library/network state and plugin-owned values
-  still need the full instance-scoped adapter migration.
+  through `SettingsAdapter::getNavigation()/setNavigation()`, with released
+  context settings promoted to a context-less-save fallback (standalone exit,
+  VST3 last-instance save). Exported `settings::invertZoom`/`mouseWheelZoom`
+  remain process-global ABI mirrors with last-writer-wins semantics (synced on
+  load and UI edits). Navigation persistence remains process-shared like other
+  user settings. The remaining settings globals, library/network state and
+  plugin-owned values still need the full instance-scoped adapter migration.
   `settings::toJson()`/`plugin::settingsMergeJson()` with `PluginLock` and
   snapshot plugin settings so a save cannot race plugin commits or call
   `settingsToJson()` concurrently; do not auto-save or start detached library
@@ -827,10 +839,11 @@ without ABI impact. Check boxes only when the verification exists and passes.
   `libRack`; assert layout/vtable/symbols; compare `sizeof`/`offsetof` and
   VST3 state round-trip). Partial navigation coverage exists now:
   `tests/navigation_store_test.cpp` verifies per-`Context` settings isolation
-  (A/B navigation prefs) and `make test-abi` compiles/links a fixture
-  referencing the exported `settings::invertZoom`/`mouseWheelZoom` globals;
-  the full multi-instance VST3 UI smoke (Settings/Navigation in A vs B) is
-  still to add. Add UI latency benchmark (host UI call < 16 ms with
+  (A/B navigation prefs) and context-less fallback after release; `make test`
+  compiles/links and runs the fixture referencing the exported
+  `settings::invertZoom`/`mouseWheelZoom` globals (`make test-abi` standalone).
+  JSON migration and the full multi-instance VST3 UI smoke (Settings/Navigation
+  in A vs B, terminate/save persistence) are still to add. Add UI latency benchmark (host UI call < 16 ms with
   4 editors when no state load) and audio xrun/RSS benchmark. **Verify:** tests
   fail before checklist fixes and pass after; CI runs them. **ABI:** test
   itself is the ABI oracle.
