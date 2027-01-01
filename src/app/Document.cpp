@@ -1466,6 +1466,69 @@ static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& i
 }
 
 
+/** Selected module widgets ordered by module id for deterministic API output. */
+static std::vector<ModuleWidget*> selectedModuleWidgets(RackWidget* rack) {
+	std::vector<ModuleWidget*> out;
+	if (!rack)
+		return out;
+	for (ModuleWidget* mw : rack->getSelected()) {
+		if (mw && mw->module)
+			out.push_back(mw);
+	}
+	std::sort(out.begin(), out.end(), [](ModuleWidget* a, ModuleWidget* b) {
+		return a->module->id < b->module->id;
+	});
+	return out;
+}
+
+
+/** Selected subpatch ids, filtering stale entries, ordered ascending. */
+static std::vector<int64_t> selectedSubpatchIds(const subpatch::Manager& sm) {
+	std::vector<int64_t> out;
+	for (int64_t id : sm.selectedSubpatches) {
+		if (sm.subpatches.count(id))
+			out.push_back(id);
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+
+/** Unified selection payload for the document model (ids + optional full objects). */
+static json_t* selectionJson(RackWidget* rack, const subpatch::Manager& sm, bool detailed) {
+	std::vector<ModuleWidget*> modules = selectedModuleWidgets(rack);
+	std::vector<int64_t> subIds = selectedSubpatchIds(sm);
+	json_t* obj = json_object();
+	json_t* moduleIds = json_array();
+	for (ModuleWidget* mw : modules)
+		json_array_append_new(moduleIds, json_integer(mw->module->id));
+	json_t* subpatchIds = json_array();
+	for (int64_t id : subIds)
+		json_array_append_new(subpatchIds, json_integer(id));
+	int total = (int) (modules.size() + subIds.size());
+	json_object_set_new(obj, "moduleIds", moduleIds);
+	json_object_set_new(obj, "subpatchIds", subpatchIds);
+	json_object_set_new(obj, "moduleCount", json_integer((json_int_t) modules.size()));
+	json_object_set_new(obj, "subpatchCount", json_integer((json_int_t) subIds.size()));
+	json_object_set_new(obj, "count", json_integer(total));
+	json_object_set_new(obj, "hasSelection", json_boolean(total > 0));
+	if (detailed) {
+		json_t* modulesJ = json_array();
+		for (ModuleWidget* mw : modules)
+			json_array_append_new(modulesJ, moduleJson(mw->module, mw));
+		json_object_set_new(obj, "modules", modulesJ);
+		json_t* subpatchesJ = json_array();
+		for (int64_t id : subIds) {
+			auto it = sm.subpatches.find(id);
+			if (it != sm.subpatches.end())
+				json_array_append_new(subpatchesJ, subpatchJson(sm, it->second));
+		}
+		json_object_set_new(obj, "subpatches", subpatchesJ);
+	}
+	return obj;
+}
+
+
 static json_t* virtualPortJson(const subpatch::VirtualPort& vp) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "id", json_integer(vp.id));
@@ -2566,14 +2629,28 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		int mode = getNodalViewMode();
 		json_object_set_new(obj, "mode", json_integer(mode));
 		json_object_set_new(obj, "focus", json_integer(sm.focus));
-		json_object_set_new(obj, "selectedSubpatches", json_integer((json_int_t) sm.selectedSubpatches.size()));
+		std::vector<ModuleWidget*> modules = selectedModuleWidgets(rack);
+		std::vector<int64_t> subIds = selectedSubpatchIds(sm);
 		json_t* sel = json_array();
-		for (ModuleWidget* mw : rack->getSelected()) {
-			if (mw && mw->module)
-				json_array_append_new(sel, json_integer(mw->module->id));
-		}
+		for (ModuleWidget* mw : modules)
+			json_array_append_new(sel, json_integer(mw->module->id));
+		json_t* subIdsJ = json_array();
+		for (int64_t id : subIds)
+			json_array_append_new(subIdsJ, json_integer(id));
+		int total = (int) (modules.size() + subIds.size());
 		json_object_set_new(obj, "selectedModules", sel);
+		// Kept for backwards compatibility: selectedSubpatches is the count.
+		json_object_set_new(obj, "selectedSubpatches", json_integer((json_int_t) subIds.size()));
+		json_object_set_new(obj, "selectedSubpatchCount", json_integer((json_int_t) subIds.size()));
+		json_object_set_new(obj, "selectedSubpatchIds", subIdsJ);
+		json_object_set_new(obj, "selectedModuleCount", json_integer((json_int_t) modules.size()));
+		json_object_set_new(obj, "selectionCount", json_integer(total));
+		json_object_set_new(obj, "hasSelection", json_boolean(total > 0));
 		return succeed(obj);
+	}
+	if (method == "selection.get") {
+		bool detailed = getBool(args, "detailed", true);
+		return succeed(selectionJson(rack, sm, detailed));
 	}
 	if (method == "view.setMode") {
 		int64_t mode = 0;

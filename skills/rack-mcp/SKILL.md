@@ -21,11 +21,11 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` (642 entries, 23 categories), panel guide
+`docs/agent/scripting-api.md` (645 entries, 23 categories), panel guide
 `docs/agent/custom-panels.md`, rendering performance recipe/results
 `docs/agent/performance.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
-`docs/agent/panel-designer.md`. The server exposes 108 tools.
+`docs/agent/panel-designer.md`. The server exposes 109 tools.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 `rack://status`.
 
@@ -61,7 +61,8 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 
 1. **Inspect first**: `rack_get_patch` (info, view, modules, cables,
    subpatches, virtual ports, attached scripts, audioSources). Use
-   `rack_get_module` for parameters/ports, `rack_get_view` for selection/focus
+   `rack_get_module` for parameters/ports, `rack_get_view` for view/focus
+   and `rack_get_selection` for selected modules/subpatches
    (`rack_select_modules`, `rack_select_all`, `rack_deselect_all`).
 2. **Find models**: `rack_list_models` (queries support words plus `plugin:`,
    `tag:`, `slug:`, `name:`) or `rack_resolve_model` (e.g. `Core:Notes`).

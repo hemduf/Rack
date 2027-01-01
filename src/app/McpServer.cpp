@@ -334,7 +334,7 @@ static const char* kGuideText =
 	"1. Call `rack_get_patch` to inspect the current patch (modules, cables, subpatches, panels, scripts, audioSources).\n"
 	"2. Use `rack_list_models` or `rack_resolve_model` to find modules (queries support words, `tag:`, `plugin:`, `slug:`, `name:`).\n"
 	"3. `rack_add_module` -> `rack_connect` -> `rack_set_param` to build and tune a patch.\n"
-	"4. `rack_get_module` returns the module plus its parameters and ports.\n"
+	"4. `rack_get_module` returns the module plus its parameters and ports. `rack_get_selection` returns selected modules/subpatches (ids and details).\n"
 	"5. Use subpatch tools (`rack_group_modules`, `rack_add_virtual_port`, custom panels via `rack_set_panel`).\n"
 	"6. For batch/procedural work use `rack_run_script` with AngelScript. Read the scripting API with\n"
 	"   `rack_list_script_api` or resource `rack://api`; examples live in resource `rack://scripts`.\n"
@@ -389,8 +389,11 @@ static const ToolSpec kTools[] = {
 	 "Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts, custom panel values and root presentation info.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
-	{"rack_get_view", "Get view state", "Return current view mode, focus subpatch, selected modules and selected subpatch count.",
+	{"rack_get_view", "Get view state", "Return current view mode, focus subpatch, selected module ids, selected subpatch ids and selection counts.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_get_selection", "Get selection", "Return the current selection: selected module ids and details, selected subpatch ids and details, counts and hasSelection.",
+	 R"({"type":"object","properties":{"detailed":{"type":"boolean","default":true,"description":"Include full module and subpatch objects."}},"additionalProperties":false})", true, false},
 
 	{"rack_get_interface", "Get current interface", "Return the current top-level interface, workspace/overlay state, presentation view and the list of available interfaces.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
@@ -1183,6 +1186,13 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* r = simpleDocCall(doc, "view.get", a);
 		json_decref(a);
 		return r;
+	}
+	if (name == "rack_get_selection") {
+		json_t* a = json_object();
+		json_t* dj = args ? json_object_get(args, "detailed") : NULL;
+		if (dj && json_is_boolean(dj))
+			json_object_set_new(a, "detailed", json_incref(dj));
+		return simpleDocCallOwned(doc, "selection.get", a);
 	}
 	if (name == "rack_get_interface") {
 		json_t* a = json_object();

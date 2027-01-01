@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (642 entries, 23 categories)**:
+- **Complete API reference (645 entries, 23 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -86,7 +86,7 @@ math add-ons (`format`, `formatInt`, `parseInt`, `parseFloat`, `join`,
 `addModulePlugin(plugin,slug)`, `modules()`, `findModules(query)`,
 `module(id)`, `cables()`, `subpatches()`, `subpatch(id)`, `group(ids,name)`,
 `groupSelection(name)`, `select(m|ids)`, `selectAll()`, `deselectAll()`,
-`selected()`, `viewMode`/`set_viewMode(mode)`, `focusSubpatch(id)`,
+`selected()`, `selectedModules()`, `selectedSubpatches()`, `selectedSubpatchIds()`, `viewMode`/`set_viewMode(mode)`, `focusSubpatch(id)`,
 `focusRoot()`, `fitView()`, `patchPath`, `dirty`, `moduleCount`,
 `cableCount`, `savePatch([path])` (privileged), `connect(outPort,inPort)`.
 UI/navigation & screenshots: `get_interface()` / `currentInterface`,
@@ -219,7 +219,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (642 entries, including
+the manifest has a signature and a description (645 entries, including
 operators).
 
 ## Panel rendering defaults (performance by default)

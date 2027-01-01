@@ -132,14 +132,14 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 108, f"tools/list returns 108 tools (got {len(tools)})")
+        check(len(tools) == 109, f"tools/list returns 109 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
                "rack_design_add_macro", "rack_design_add_binding", "rack_design_add_view",
                "rack_set_panel_view", "rack_open_panel_designer", "rack_close_panel_designer",
                "rack_design_add_asset", "rack_design_move_layer", "rack_design_duplicate_view",
-               "rack_select_all", "rack_set_presentation_open_on_load", "rack_update_attached_script",
+               "rack_select_all", "rack_get_selection", "rack_set_presentation_open_on_load", "rack_update_attached_script",
                "rack_editor_debug", "rack_editor_save", "rack_list_audio_sources", "rack_audio_source", "rack_audio_snapshot",
                "rack_design_add_audio_source", "rack_design_update_audio_source",
                "rack_design_remove_audio_source",
@@ -159,7 +159,7 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 642, f"rack://api manifest has 642 entries (got {len(api)})")
+        check(len(api) == 645, f"rack://api manifest has 645 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
         api_names = {(e["category"], e["name"]) for e in api}
         check({("Panel", "createImage"), ("CanvasImage", "invalidate"), ("Canvas", "drawImage"),
@@ -174,6 +174,18 @@ def test_direct(discovery, wait):
         result, text = client.call("rack_get_patch")
         patch = json.loads(text)
         check("structuredContent" in result and all(k in patch for k in ("info", "modules", "cables", "subpatches")), "rack_get_patch returns document snapshot")
+        _, text = client.call("rack_get_selection")
+        selection = json.loads(text)
+        check(isinstance(selection, dict) and
+              all(k in selection for k in ("moduleIds", "subpatchIds", "modules", "subpatches",
+                                           "moduleCount", "subpatchCount", "count", "hasSelection")) and
+              selection.get("moduleCount") == len(selection.get("moduleIds", [])) and
+              selection.get("subpatchCount") == len(selection.get("subpatchIds", [])),
+              "rack_get_selection returns selected modules and subpatches")
+        _, text = client.call("rack_get_selection", {"detailed": False})
+        brief_selection = json.loads(text)
+        check(isinstance(brief_selection, dict) and "moduleIds" in brief_selection and "modules" not in brief_selection,
+              "rack_get_selection detailed:false returns ids only")
         _, text = client.call("rack_list_models", {"query": "tag:oscillator", "limit": 3})
         models = json.loads(text)
         check(isinstance(models, list) and len(models) <= 3, "rack_list_models filters and limits results")
@@ -290,6 +302,10 @@ def test_direct(discovery, wait):
         lines = script.get("output", "").strip().splitlines()
         check(script.get("ok") is True and len(lines) == 2 and lines[0] == interface_state.get("interface") and lines[1] == lines[0],
               "rack_run_script reads the current interface via script API")
+        _, text = client.call("rack_run_script", {"source": 'void main() { auto ids = rack.selected(); auto mods = rack.selectedModules(); auto spids = rack.selectedSubpatchIds(); auto sps = rack.selectedSubpatches(); assert(ids.length() == mods.length()); assert(spids.length() == sps.length()); println(ids.length() + ":" + spids.length()); }'})
+        script = json.loads(text)
+        check(script.get("ok") is True and len(script.get("output", "").strip().split(":")) == 2,
+              "rack_run_script reads selected modules and subpatches")
 
         client.next_id += 1
         client.send({"jsonrpc": "2.0", "id": client.next_id, "method": "tools/call",
@@ -337,7 +353,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 108, "bridge tools/list returns 108 tools")
+        check(len(tools) == 109, "bridge tools/list returns 109 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

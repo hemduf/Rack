@@ -5,8 +5,8 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 108 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (642 entries, 23 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 109 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (645 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, default rendering recipe, events, persistence, debug |
 | [`performance.md`](performance.md) | Panel rendering benchmarks: built-in `Panel.drawMs`/`CanvasImage` metrics, before/after results for the three example patches, Path/text/sprites optimization status and remaining ideas |

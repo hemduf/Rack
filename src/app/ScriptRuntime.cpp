@@ -2094,25 +2094,67 @@ static void Rack_deselectAll(const ScriptRack* self) {
 	json_t* res = rpcCall("view.deselectAll", makeArgs());
 	if (res) json_decref(res);
 }
-static CScriptArray* Rack_selected(const ScriptRack* self) {
+static std::vector<engine::Module*> selectedModulesSorted() {
+	std::vector<engine::Module*> out;
 	RackWidget* rack = currentRackWidget();
 	if (!rack)
-		return newArrayOfCount("int64", 0);
-	const std::set<ModuleWidget*>& selected = rack->getSelected();
-	asUINT count = 0;
-	for (ModuleWidget* mw : selected) {
+		return out;
+	for (ModuleWidget* mw : rack->getSelected()) {
 		if (mw && mw->module)
-			count++;
+			out.push_back(mw->module);
 	}
-	CScriptArray* arr = newArrayOfCount("int64", count);
+	std::sort(out.begin(), out.end(), [](engine::Module* a, engine::Module* b) {
+		return a->id < b->id;
+	});
+	return out;
+}
+static std::vector<int64_t> selectedSubpatchIdsSorted() {
+	std::vector<int64_t> out;
+	subpatch::Manager* sm = currentSubpatchManager();
+	if (!sm)
+		return out;
+	for (int64_t id : sm->selectedSubpatches) {
+		if (sm->subpatches.count(id))
+			out.push_back(id);
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+static CScriptArray* Rack_selected(const ScriptRack* self) {
+	std::vector<engine::Module*> modules = selectedModulesSorted();
+	CScriptArray* arr = newArrayOfCount("int64", (asUINT) modules.size());
 	if (!arr) return NULL;
-	asUINT idx = 0;
-	for (ModuleWidget* mw : selected) {
-		if (!mw || !mw->module)
-			continue;
-		int64_t id = mw->module->id;
-		arraySetValue(arr, idx++, id);
+	for (size_t i = 0; i < modules.size(); i++)
+		arraySetValue(arr, (asUINT) i, modules[i]->id);
+	return arr;
+}
+static CScriptArray* Rack_selectedModules(const ScriptRack* self) {
+	std::vector<engine::Module*> modules = selectedModulesSorted();
+	CScriptArray* arr = newArrayOfCount("Module", (asUINT) modules.size());
+	if (!arr) return NULL;
+	for (size_t i = 0; i < modules.size(); i++) {
+		ScriptModule m = moduleFromEngine(modules[i]);
+		arraySetValue(arr, (asUINT) i, m);
 	}
+	return arr;
+}
+static CScriptArray* Rack_selectedSubpatches(const ScriptRack* self) {
+	std::vector<int64_t> ids = selectedSubpatchIdsSorted();
+	CScriptArray* arr = newArrayOfCount("Subpatch", (asUINT) ids.size());
+	if (!arr) return NULL;
+	for (size_t i = 0; i < ids.size(); i++) {
+		ScriptSubpatch s;
+		s.id = ids[i];
+		arraySetValue(arr, (asUINT) i, s);
+	}
+	return arr;
+}
+static CScriptArray* Rack_selectedSubpatchIds(const ScriptRack* self) {
+	std::vector<int64_t> ids = selectedSubpatchIdsSorted();
+	CScriptArray* arr = newArrayOfCount("int64", (asUINT) ids.size());
+	if (!arr) return NULL;
+	for (size_t i = 0; i < ids.size(); i++)
+		arraySetValue(arr, (asUINT) i, ids[i]);
 	return arr;
 }
 static int Rack_viewMode(const ScriptRack* self) {
@@ -3352,6 +3394,9 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "void selectAll() const", Rack_selectAll);
 	REG_METHOD("Rack", "void deselectAll() const", Rack_deselectAll);
 	REG_METHOD("Rack", "array<int64>@ selected() const", Rack_selected);
+	REG_METHOD("Rack", "array<Module>@ selectedModules() const", Rack_selectedModules);
+	REG_METHOD("Rack", "array<Subpatch>@ selectedSubpatches() const", Rack_selectedSubpatches);
+	REG_METHOD("Rack", "array<int64>@ selectedSubpatchIds() const", Rack_selectedSubpatchIds);
 	REG_METHOD("Rack", "int get_viewMode() const", Rack_viewMode);
 	REG_METHOD("Rack", "void set_viewMode(int mode)", Rack_setViewMode);
 	REG_METHOD("Rack", "string get_interface() const", Rack_interface);
@@ -3492,6 +3537,12 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.groupSelection", "Group the current selection into a new subpatch."},
 		{"rack.connect", "Connect an output port to an input port."},
 		{"rack.select", "Select a module or array of module ids."},
+		{"rack.selectAll", "Select all modules in the current view."},
+		{"rack.deselectAll", "Clear module and subpatch selection."},
+		{"rack.selected", "Return selected module ids."},
+		{"rack.selectedModules", "Return selected module handles."},
+		{"rack.selectedSubpatches", "Return selected subpatch handles."},
+		{"rack.selectedSubpatchIds", "Return selected subpatch ids."},
 		{"rack.savePatch", "Save the current patch (to its path or the given path)."},
 		{"rack.setPresentation", "Attach a root patch presentation panel script (user script or bundled example)."},
 		{"rack.setPresentationSource", "Attach a root patch presentation panel from inline AngelScript source."},

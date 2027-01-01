@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **642 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **645 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -121,9 +121,12 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `groupSelection` | `Subpatch Rack::groupSelection(const string&in name) const` | Group the current selection into a new subpatch. |
 | method | `select` | `void Rack::select(const Module&in m) const` | Select a module or array of module ids. |
 | method | `select` | `void Rack::select(int64[]@ ids) const` | Select a module or array of module ids. |
-| method | `selectAll` | `void Rack::selectAll() const` | Select a module or array of module ids. |
+| method | `selectAll` | `void Rack::selectAll() const` | Select all modules in the current view. |
 | method | `deselectAll` | `void Rack::deselectAll() const` | Clear module and subpatch selection. |
-| method | `selected` | `int64[]@ Rack::selected() const` | Select a module or array of module ids. |
+| method | `selected` | `int64[]@ Rack::selected() const` | Return selected module ids. |
+| method | `selectedModules` | `Module[]@ Rack::selectedModules() const` | Return selected module handles. |
+| method | `selectedSubpatches` | `Subpatch[]@ Rack::selectedSubpatches() const` | Return selected subpatch handles. |
+| method | `selectedSubpatchIds` | `int64[]@ Rack::selectedSubpatchIds() const` | Return selected subpatch ids. |
 | method | `get_viewMode` | `int Rack::get_viewMode() const` | Return the current view mode: 0 Eurorack, 1 Nodal, 2 Split. |
 | method | `set_viewMode` | `void Rack::set_viewMode(int mode)` | Set view mode: 0 Eurorack, 1 Nodal, 2 Split. |
 | method | `get_interface` | `string Rack::get_interface() const` | Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips). |

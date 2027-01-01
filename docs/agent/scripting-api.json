@@ -2139,21 +2139,42 @@
     "category": "Rack",
     "name": "selectAll",
     "signature": "void Rack::selectAll() const",
-    "description": "Select a module or array of module ids."
+    "description": "Select all modules in the current view."
   },
   {
     "kind": "method",
     "category": "Rack",
     "name": "deselectAll",
     "signature": "void Rack::deselectAll() const",
-    "description": ""
+    "description": "Clear module and subpatch selection."
   },
   {
     "kind": "method",
     "category": "Rack",
     "name": "selected",
     "signature": "int64[]@ Rack::selected() const",
-    "description": "Select a module or array of module ids."
+    "description": "Return selected module ids."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selectedModules",
+    "signature": "Module[]@ Rack::selectedModules() const",
+    "description": "Return selected module handles."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selectedSubpatches",
+    "signature": "Subpatch[]@ Rack::selectedSubpatches() const",
+    "description": "Return selected subpatch handles."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selectedSubpatchIds",
+    "signature": "int64[]@ Rack::selectedSubpatchIds() const",
+    "description": "Return selected subpatch ids."
   },
   {
     "kind": "method",

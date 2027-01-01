@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (108)
+## Tools (109)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -150,7 +150,8 @@ index.
 | Tool | Arguments | Description |
 | --- | --- | --- |
 | `rack_get_patch` | *(none)* | Return the complete document snapshot: patch info, view state, modules, cables, subpatches, virtual ports, attached scripts, custom panel values and root presentation info. |
-| `rack_get_view` | *(none)* | Return current view mode, focus subpatch, selected modules and selected subpatch count. |
+| `rack_get_view` | *(none)* | Return current view mode, focus subpatch, selected module/subpatch ids and selection counts. |
+| `rack_get_selection` | `detailed:bool?` | Return the current selection with selected module ids/details, selected subpatch ids/details, counts and `hasSelection`. |
 | `rack_set_view_mode` | `mode:num` | Switch between Eurorack (0), Nodal (1) and Split (2). |
 | `rack_focus_subpatch` | `subpatchId:num` | Navigate into a subpatch (0 returns to root). |
 | `rack_fit_view` | *(none)* | Zoom/fit the current view to the modules. |
@@ -416,7 +417,7 @@ same named sources.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (642 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (645 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -528,8 +529,8 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (108), `resources/read`
-  `rack://api` (642), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+- Direct TCP: auth, `initialize`, `tools/list` (109), `resources/read`
+  `rack://api` (645), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
   macro/binding/view/switch/open/close, interface get/list/navigate and
   screenshot (PNG image content, Rack window only).
