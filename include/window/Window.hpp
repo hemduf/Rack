@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <map>
 
@@ -159,6 +160,8 @@ struct Window {
 
 PRIVATE void init();
 PRIVATE void destroy();
+/** Returns a non-reused generation token identifying the current Window's NanoVG/OpenGL context. */
+uint64_t getRenderContextGeneration();
 
 
 } // namespace window

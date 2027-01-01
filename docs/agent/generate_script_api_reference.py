@@ -372,6 +372,10 @@ SUPPLEMENT = {
         "addMeter": "Add a level meter (value 0..1).",
         "addDisplay": "Add a parameter/text value display.",
         "addCustom": "Add a script-drawn component with callbacks onDraw/onMouse/onKey/onText/onWheel.",
+        "createImage": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel.",
+        "image": "Get an offscreen CanvasImage by name (NULL if absent).",
+        "imageAt": "Get an offscreen CanvasImage by index.",
+        "get_imageCount": "Number of offscreen CanvasImages defined by the panel.",
         "addAudioView": "Add a built-in audio monitor view (oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer) bound to a named audio source.",
         "component": "Get a component by unique name.",
         "componentAt": "Get component by index.",
@@ -459,10 +463,45 @@ SUPPLEMENT = {
         "clearBindings": "Remove all parameter bindings.",
         "get_bindingCount": "Number of parameter bindings.",
     },
+    "CanvasImage": {
+        "CanvasImage": "Offscreen NanoVG image cache owned by a panel. Its draw callback renders into a hardware framebuffer only when dirty, then Canvas.drawImage() blits the cached texture.",
+        "get_name": "Unique image name.",
+        "get_width": "Image width in logical pixels.",
+        "get_height": "Image height in logical pixels.",
+        "get_onDraw": "Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache.",
+        "set_onDraw": "Set the draw callback name and invalidate the cache.",
+        "get_dirty": "True when the image must be re-rendered on the next draw.",
+        "set_dirty": "Mark the image dirty (true invalidates; false cancels the pending redraw).",
+        "get_valid": "True when a rendered framebuffer/texture is available.",
+        "get_renderCount": "Number of successful framebuffer renders (including an empty callback clear).",
+        "invalidate": "Mark the cached image dirty so its callback redraws on the next draw.",
+    },
+    "Path": {
+        "Path": "Reusable NanoVG path geometry built by script and submitted in one fill/stroke call; no GL resources.",
+        "get_commandCount": "Number of path commands currently stored.",
+        "get_empty": "True when the path has no commands.",
+        "reset": "Remove all commands and reuse the Path.",
+        "moveTo": "Start a new subpath at x,y.",
+        "lineTo": "Add a line segment to x,y.",
+        "quadTo": "Add a quadratic Bezier segment with control cx,cy ending at x,y.",
+        "cubicTo": "Add a cubic Bezier segment with controls c1,c2 ending at x,y.",
+        "arc": "Add an arc around cx,cy from angle a0 to a1 (dir >= 0 clockwise).",
+        "closePath": "Close the current subpath.",
+        "line": "Append a standalone line segment (MoveTo + LineTo).",
+        "rect": "Append a rectangle subpath.",
+        "roundRect": "Append a rounded rectangle subpath (radius >= 0).",
+        "circle": "Append a bounded-polygon circle subpath (cheap tessellation).",
+        "addPolyline": "Batch-append a polyline from a flat array of x,y doubles (one call, optional close).",
+        "addLines": "Batch-append disjoint lines from a flat array of x1,y1,x2,y2 doubles (one call).",
+    },
     "Canvas": {
         "Canvas": "Low-level NanoVG drawing context passed to draw callbacks.",
         "get_width": "Canvas width in local coordinates.",
         "get_height": "Canvas height in local coordinates.",
+        "drawImage": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty.",
+        "fillPath": "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint).",
+        "strokePath": "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint).",
+        "drawPath": "Replay a Path once and fill then stroke it (optional colors/width override current paints).",
         "save": "Push NanoVG state (max 16 nested saves per callback).",
         "restore": "Pop NanoVG state.",
         "translate": "Translate subsequent drawing.",
@@ -575,7 +614,7 @@ def main():
         "Global", "Rack", "ModelInfo", "Module", "Param", "Port", "Cable",
         "Subpatch", "VirtualPort", "ScriptInfo", "Scripts",
         "AudioAPI", "AudioSource", "AudioSnapshot",
-        "Panel", "Component", "Macro", "Canvas", "MouseEvent", "KeyEvent", "TextEvent",
+        "Panel", "Component", "Macro", "CanvasImage", "Path", "Canvas", "MouseEvent", "KeyEvent", "TextEvent",
     ]
     ordered = [c for c in preferred if c in categories] + [c for c in categories if c not in preferred]
 
@@ -631,6 +670,8 @@ def main():
     lines.append("- `Subpatch.setPanel(\"name.as\")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.")
     lines.append("- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.")
     lines.append("- Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.")
+    lines.append("- Offscreen panel caches use `p.createImage(name, w, h, callback)` and `c.drawImage(image, x, y, w, h, alpha, fit)` (see `custom-panels.md`): max 16 images per panel, 4096 px per side, 4 Mpx logical per image and 6 Mpx logical per panel; device scale is auto (max 2×) with physical size capped at 8 Mpx per image. Image callbacks run lazily only when dirty (12 ms timeout), cannot start nested dirty renders, and framebuffers are released on panel reload/destroy and window context destruction. Timeouts/3 errors disable all panel callbacks until reload.")
+    lines.append("- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M commands total; callbacks/draw shape limits apply.")
     lines.append("- `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.")
     lines.append("- Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.")
     lines.append("")

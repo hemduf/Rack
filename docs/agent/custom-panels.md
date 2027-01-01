@@ -9,7 +9,7 @@ Panel source is stored in the patch, so panels travel with a `.vcv`/Rack patch.
 
 Reference example: [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as).
 Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
-`Macro`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
+`Macro`, `CanvasImage`, `Path`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
 WYSIWYG editing (layout JSON, macros/bindings/views, live preview, generated
 script): [`panel-designer.md`](panel-designer.md).
 
@@ -76,10 +76,10 @@ void buildPanel(Panel@ p) {
   MCP `rack_set_panel_view({target:"panel", subpatchId, name})`. Inspect with
   `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`. Panels without
   views (and components with empty `view`) behave as before.
-- Limits: 256 components, 64 macros, 32 bindings per component/macro, 256 KB
-  panel source (`kMaxPanelSource`), names 1..64 chars, labels up to 256
-  chars. Adding components outside `buildPanel`
-  returns `NULL` and reports a script error.
+- Limits: 256 components, 64 macros, 16 offscreen images, 32 bindings per
+  component/macro, 256 KB panel source (`kMaxPanelSource`), names 1..64 chars,
+  labels up to 256 chars. Adding components or offscreen images outside
+  `buildPanel` returns `NULL` and reports a script error.
 - Components and macros are named. Components added with `addKnob` etc. get
   auto names (`knob1`, `slider1`, …) unless created via `addCustom(name, …)`;
   names are unique per panel and are used for persistence and
@@ -88,12 +88,15 @@ void buildPanel(Panel@ p) {
 ## Components
 
 All `Panel.add*` methods return a `Component@` handle (or `NULL` on error).
-`Panel@`, `Component@`, `Macro@` and `Canvas@` handles are refcounted: handles
-kept in globals, script objects or the shared `state` dictionary stay valid
-(the object is retained) even after a panel reload; a stale panel loses its
-runtime links (`manager = NULL`, canvas invalidated) so methods fail safely
-instead of dangling. `MouseEvent@`, `KeyEvent@` and `TextEvent@` remain valid
-only for the duration of their callback.
+`Panel@`, `Component@`, `Macro@`, `CanvasImage@`, `Path@` and `Canvas@`
+handles are refcounted: handles kept in globals, script objects or the shared
+`state` dictionary stay valid (the object is retained) even after a panel
+reload; a stale panel/image loses its runtime links (`manager = NULL`,
+framebuffer released, canvas invalidated) so methods fail safely instead of
+dangling. `Canvas` methods only draw while inside their draw callback; a
+saved `Canvas@` handle no-ops once the callback returns. `MouseEvent@`,
+`KeyEvent@` and `TextEvent@` remain valid only for the duration of their
+callback.
 
 | Constructor | Kind | Geometry | Notes |
 | --- | --- | --- | --- |
@@ -193,8 +196,16 @@ the component's top-left and available size is `c.width`/`c.height`).
   `setLineJoin`, linear/radial gradients for fill and stroke.
 - Shapes: `fillRect`, `strokeRect`, `fillRoundRect`, `strokeRoundRect`,
   `fillCircle`, `strokeCircle`, `line`.
+- Images: `drawImage(image, x, y, w = -1, h = -1, alpha = 1.0, fit = "stretch")`
+  and `drawImage(name, ...)` draw a cached `CanvasImage` (see below). `w`/`h`
+  ≤ 0 use the image's natural size (one omitted dimension preserves aspect);
+  `fit` is `stretch`, `contain` or `cover`; output is clipped to the target
+  rect.
 - Paths: `beginPath`, `moveTo`, `lineTo`, `quadTo`, `cubicTo`, `arc`,
-  `closePath`, `fill`, `stroke`.
+  `closePath`, `fill`, `stroke`; or replay a reusable `Path` object in one
+  call with `fillPath(path, color = "")`, `strokePath(path, color = "",
+  width = 0.0)` or `drawPath(path, fillColor = "", strokeColor = "", width =
+  0.0)` (see below).
 - Text: `setTextAlign(h, v)` (`0/1/2` = left/center/right, top/middle/bottom),
   `setFontWeight(weight)` (>= 600 semibold), `text(text, x, y, size, color, align = -1)`,
   `textWidth`, `textHeight`.
@@ -206,8 +217,174 @@ the component's top-left and available size is `c.width`/`c.height`).
   "text"|"muted"|"accent"|"accentText"|"accentSoft"|"danger"|"grid")`.
   Empty color arguments use the current paint/theme defaults.
 - Drawing callbacks are time-limited (10 ms panel draw, 12 ms component
-  draw) and errors are recorded; drawing state is reset between callbacks.
-  Avoid heavy loops in draw callbacks; prefer simple geometry.
+  draw, 12 ms offscreen image draw) and errors are recorded; drawing state is
+  reset between callbacks. Avoid heavy loops in draw callbacks; prefer simple
+  geometry or pre-render static layers into a `CanvasImage` cache.
+
+## Offscreen images and render cache
+
+Static backgrounds, grids, labels, logos and other layers that do not change
+every frame can be rendered once into an offscreen hardware framebuffer and
+then blitted as a single textured rectangle. The cache uses the same shared
+NanoVG context (`Window::vg` / `Window::fbVg`) in standalone and VST3, so it
+works for both group panels and root presentations. Panels are UI-thread only,
+like the rest of the runtime.
+
+```angelscript
+void buildPanel(Panel@ p) {
+    p.hp = 24;
+    p.background = "#0b0e14";
+    // Rendered lazily on the first draw, then reused until invalidated.
+    // Guard full-surface caches against the 4096 px / 4 Mpx per-image limit.
+    if (p.width <= 4096.0 && p.height <= 4096.0 && p.width * p.height <= 4194304.0)
+        p.createImage("panelBg", p.width, p.height, "drawPanelBackground");
+    p.createImage("scopeBg", 200, 80, "drawScopeBackground");
+    Component@ scope = p.addCustom("scope", 10, 10, 200, 80);
+    scope.onDraw = "drawScope";
+    p.onDraw = "drawPanel";
+}
+
+void drawPanelBackground(Panel@ p, Canvas@ c) {
+    // Expensive static artwork: gradients, grain, labels, logos...
+    c.fillRoundRect(0, 0, c.width, c.height, 6, "#161922");
+    c.text("STATIC LAYER", 12, 18, 11, "#f0f0f0", 0);
+}
+
+void drawScopeBackground(Panel@ p, Canvas@ c) {
+    c.fillRoundRect(0, 0, c.width, c.height, 5, "#10131a");
+}
+
+void drawPanel(Panel@ p, Canvas@ c) {
+    // First frame renders drawPanelBackground into a framebuffer; later frames
+    // only sample the cached texture. Fall back to direct drawing above limits.
+    CanvasImage@ bg = p.image("panelBg");
+    if (bg !is null)
+        c.drawImage(bg, 0, 0, c.width, c.height);
+    else
+        drawPanelBackground(p, c);
+    c.fillCircle(40, 40, 6, themeColor("accent")); // dynamic layer
+}
+
+void drawScope(Panel@ p, Canvas@ c, Component@ w) {
+    // Inside component draw callbacks too; name overload also works.
+    c.drawImage("scopeBg", 0, 0, w.width, w.height, 0.9, "contain");
+    // ...draw dynamic waveform only...
+}
+```
+
+> Keep `themeColor(...)`-dependent border/text/icon drawing in the dynamic
+> callback (or call `image.invalidate()` when the relevant theme color changes)
+> so Appearance changes apply immediately. The bundled examples cache only
+> theme-independent backgrounds/grids.
+
+- **Create** during `buildPanel`: `CanvasImage@ p.createImage(name, width,
+  height, drawCallback = "")` (also `p.image(name)`, `p.imageAt(i)`,
+  `p.imageCount`). Names are unique 1..64 chars and sizes are logical pixels.
+  Limits: **16** images per panel, max **4096** px per side, **4 Mpx** logical
+  per image and **6 Mpx** logical combined per panel. The framebuffer is
+  allocated lazily on the first draw; its resolution follows
+  `Window::pixelRatio` (auto, scales 1–2×) and is capped at **8 Mpx** physical
+  per image. The image is re-rendered automatically when the panel rebuilds
+  (including presentation resize), the pixel ratio changes or the window
+  render context is recreated.
+- **Draw callback**: `void drawCallback(Panel@ p, Canvas@ c)` or
+  `void drawCallback(Canvas@ c)` uses the same `Canvas` API and local
+  coordinates `0..width`/`0..height`. It runs with a 12 ms timeout only when
+  lazy rendering is needed. Errors/timeouts count toward the panel error
+  budget and latch that image as invalid; `invalidate()` clears the image latch
+  only while the panel callbacks remain enabled. A timeout or three panel
+  errors disable **all** callbacks until the panel is reloaded, so a disabled
+  panel requires a reload even after `invalidate()`.
+  A layer callback may sample already-cached images, but it must **not** start
+  a nested dirty render (dirty layers are skipped/deferred; self-draws are
+  ignored) because there is a single shared offscreen NanoVG context. Nested
+  callback state (`panel`/`canvas` globals, line counters, timeout state) is
+  saved/restored, and a nested render cannot extend the enclosing callback's
+  deadline.
+- **Invalidate**: assign `image.onDraw = "otherCallback"`, set
+  `image.dirty = true`, or call `image.invalidate()` when the inputs of the
+  cached drawing change (data, theme, etc.). The next draw re-renders into the
+  same framebuffer; only one render happens per dirty change. Setting
+  `image.dirty = false` cancels a pending refresh.
+- **Inspect**: `image.width`, `image.height`, `image.name`, `image.valid`
+  (texture rendered), `image.dirty`, and `image.renderCount` (number of
+  successful framebuffer renders, including an empty-callback clear, useful to
+  verify that static layers are cached across frames).
+- **Display**: `c.drawImage(image, x, y, w = -1, h = -1, alpha = 1.0, fit =
+  "stretch")` or `c.drawImage("name", ...)`. The callback is rendered
+  on-demand before sampling when dirty. `alpha` is clamped to 0..1 and `fit`
+  is `stretch`, `contain` or `cover`; the image is clipped to the target rect.
+- **Lifecycle**: framebuffers are owned by the panel instance and deleted on
+  panel reload, source change, `Panel.clear`, document shutdown and window
+  context destruction; a non-reused context generation token prevents stale
+  framebuffers from being reused/deleted after a VST3 editor close/reopen.
+  Stale `CanvasImage@` handles remain safe (no-op). If OpenGL framebuffer
+  creation fails, drawing is skipped and a warning is logged; the rest of the
+  panel continues to render. On window context changes the framebuffer is
+  released/recreated on the next draw.
+
+## Path objects and batched geometry
+
+`Path` is a refcounted, reusable NanoVG path geometry object with no GL
+resources. Build it once or per frame, then submit the whole command list to
+the C++ NanoVG backend in a single `Canvas.fillPath`, `strokePath` or
+`drawPath` call instead of issuing one Canvas call per segment/line:
+
+```angelscript
+void drawExample(Panel@ p, Canvas@ c) {
+    Path@ wave = Path();          // or: Path@ p; @p = Path();
+    wave.moveTo(0, 40);
+    wave.lineTo(100, 10);
+    wave.quadTo(150, 40, 200, 10);
+    wave.closePath();
+    array<double> points = {0, 40, 50, 10, 100, 40, 150, 10, 200, 40};
+    wave.addPolyline(points, false);          // one call for many points
+    array<double> lines = {0, 70, 200, 70, 0, 78, 200, 78};
+    wave.addLines(lines);                     // batched disjoint lines
+    c.strokePath(wave, themeColor("accent"), 1.5);
+    // Whole-path combined paint (one script call; fill then stroke):
+    c.drawPath(wave, rgba(79, 140, 255, 55), "#4f8cff", 1.5);
+
+    // Reuse without reallocating command storage:
+    wave.reset();
+    wave.addPolyline(points, true);
+    c.fillPath(wave, "#224466");
+}
+```
+
+- Factory/object: `Path@ p = Path()` (to reassign an existing handle use
+  `@p = Path()`); `p.commandCount`, `p.empty`, `p.reset()`.
+- Segment builders: `moveTo(x,y)`, `lineTo(x,y)`, `quadTo(cx,cy,x,y)`,
+  `cubicTo(c1x,c1y,c2x,c2y,x,y)`, `arc(cx,cy,r,a0,a1,dir = 1)`, `closePath()`,
+  `line(x1,y1,x2,y2)`, `rect(x,y,w,h)`, `roundRect(x,y,w,h,r)`,
+  `circle(cx,cy,r)` (bounded polygon, cheap tessellation).
+- Batch builders (one script→C++ call):
+  - `addPolyline(array<double>@ points, bool closed = false)` — flat
+    `x0,y0,x1,y1,...` coordinate pairs (at least two points; even length).
+  - `addLines(array<double>@ points)` — flat `x1,y1,x2,y2` groups; appends
+    disjoint line subpaths.
+  - Coordinates must be finite; malformed/invalid arrays raise a script error
+    without modifying the path.
+- Rendering: `fillPath(path, color = "")`, `strokePath(path, color = "",
+  width = 0.0)`, `drawPath(path, fillColor = "", strokeColor = "",
+  width = 0.0)`. Empty color strings use the current Canvas fill/stroke paint
+  (solid or gradient); width `<= 0` uses the Canvas current stroke width.
+  Path coordinates use the Canvas current transform/clip/alpha state.
+- Limits and safety: max **32768** commands per Path, max **4096** live Path
+  objects and **1M** commands total in the process; exceeding a limit raises a
+  script error and leaves existing commands intact. Paths have no GL resources
+  and are not tied to a panel instance; handles stored outside the panel module
+  (e.g. in `state`) remain valid across panel reloads. They are UI-thread only
+  and subject to the same callback timeouts/memory limits as other script
+  objects.
+- Examples: the bundled `custom_panel.as` and `presentation.as` examples reuse
+  a `Path` and fill a flat `array<double>` each frame, then submit the whole
+  waveform with one `strokePath` call instead of 50+ `moveTo/lineTo` Canvas
+  calls. The three example synth patches (`examples/*.vcv`) precompute unit
+  `Path` objects in `buildPanel` for knob knurling ridges and brushed-metal
+  grain chords, then transform (translate/scale) and submit them per knob in
+  one `strokePath` call per alpha group, alongside their full-panel cached
+  `CanvasImage` backdrop.
 
 ## Callbacks and events
 

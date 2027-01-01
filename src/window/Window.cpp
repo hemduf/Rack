@@ -17,6 +17,7 @@
 #include <asset.hpp>
 #include <widget/Widget.hpp>
 #include <app/Scene.hpp>
+#include <app/PanelRuntime.hpp>
 #include <keyboard.hpp>
 #include <gamepad.hpp>
 #include <context.hpp>
@@ -122,6 +123,7 @@ std::shared_ptr<Image> Image::load(const std::string& filename) {
 
 struct Window::Internal {
 	Backend* backend = NULL;
+	uint64_t renderGeneration = 0;
 	std::string lastWindowTitle;
 
 	int lastWindowX = 0;
@@ -325,6 +327,8 @@ static void initWindowGraphics(Window* window) {
 			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize NanoVG. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
 		throw Exception("Could not initialize NanoVG");
 	}
+	static uint64_t nextRenderGeneration = 1;
+	window->internal->renderGeneration = nextRenderGeneration++;
 
 	// Load UI fonts (Inter, with DejaVu Sans fallback for symbols like ✔/→)
 	window->uiFont = window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
@@ -438,6 +442,8 @@ Window::~Window() {
 	// Fonts and Images in the cache must be deleted before the NanoVG context is deleted
 	internal->fontCache.clear();
 	internal->imageCache.clear();
+	// Release panel CanvasImage framebuffers/textures while the old context is still valid.
+	app::panel::releaseRenderResourcesForContext(vg);
 
 	// nvgDeleteClone(fbVg);
 
@@ -453,6 +459,13 @@ Window::~Window() {
 	if (win)
 		glfwDestroyWindow(win);
 	delete internal;
+}
+
+
+uint64_t getRenderContextGeneration() {
+	if (APP && APP->window && APP->window->internal)
+		return APP->window->internal->renderGeneration;
+	return 0;
 }
 
 

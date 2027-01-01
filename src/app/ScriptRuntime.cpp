@@ -3058,6 +3058,10 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Panel.addDisplay", "Add a numeric/parameter value display."},
 		{"Panel.addCustom", "Add a custom component drawn and handled by script callbacks."},
 		{"Panel.addImage", "Add a static image component using an embedded design asset id."},
+		{"Panel.createImage", "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel."},
+		{"Panel.image", "Get an offscreen CanvasImage by name (NULL if absent)."},
+		{"Panel.imageAt", "Get an offscreen CanvasImage by index."},
+		{"Panel.imageCount", "Number of offscreen CanvasImages defined by the panel."},
 		{"Panel.addFilmstrip", "Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button."},
 		{"Panel.addMacro", "Create a panel macro (virtual control) that can drive multiple parameters."},
 		{"Panel.macro", "Get a macro by name."},
@@ -3092,6 +3096,33 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Macro.bind", "Bind this macro to a module parameter (multiple bindings allowed)."},
 		{"Macro.bindParam", "Bind this macro to the first module in the group/patch exposing the parameter."},
 		{"Macro.set_value", "Set macro value (0..1) and propagate to bound parameters."},
+		{"Path.commandCount", "Number of path commands currently stored."},
+		{"Path.empty", "True when the path has no commands."},
+		{"Path.reset", "Remove all commands and reuse the Path."},
+		{"Path.moveTo", "Start a new subpath at x,y."},
+		{"Path.lineTo", "Add a line segment to x,y."},
+		{"Path.quadTo", "Add a quadratic Bezier segment with control cx,cy ending at x,y."},
+		{"Path.cubicTo", "Add a cubic Bezier segment with controls c1,c2 ending at x,y."},
+		{"Path.arc", "Add an arc around cx,cy from angle a0 to a1 (dir >= 0 clockwise)."},
+		{"Path.closePath", "Close the current subpath."},
+		{"Path.line", "Append a standalone line segment (MoveTo + LineTo)."},
+		{"Path.rect", "Append a rectangle subpath."},
+		{"Path.roundRect", "Append a rounded rectangle subpath (radius >= 0)."},
+		{"Path.circle", "Append a bounded-polygon circle subpath (cheap tessellation)."},
+		{"Path.addPolyline", "Batch-append a polyline from a flat array of x,y doubles (one call, optional close)."},
+		{"Path.addLines", "Batch-append disjoint lines from a flat array of x1,y1,x2,y2 doubles (one call)."},
+		{"CanvasImage.name", "Unique image name."},
+		{"CanvasImage.width", "Image width in logical pixels."},
+		{"CanvasImage.height", "Image height in logical pixels."},
+		{"CanvasImage.onDraw", "Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache."},
+		{"CanvasImage.dirty", "True when the image must be re-rendered on the next draw. Set true to invalidate; set false to cancel."},
+		{"CanvasImage.valid", "True when a rendered framebuffer/texture is available."},
+		{"CanvasImage.renderCount", "Number of times the draw callback has been rendered into the framebuffer."},
+		{"CanvasImage.invalidate", "Mark the cached image dirty so its callback redraws on the next draw."},
+		{"Canvas.drawImage", "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."},
+		{"Canvas.fillPath", "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint)."},
+		{"Canvas.strokePath", "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint)."},
+		{"Canvas.drawPath", "Replay a Path once and fill then stroke it (optional colors/width override current paints)."},
 		{"Canvas.fillRect", "Fill a rectangle using the current fill paint or an optional color."},
 		{"Canvas.fillRoundRect", "Fill a rounded rectangle."},
 		{"Canvas.fillCircle", "Fill a circle."},
@@ -3185,7 +3216,7 @@ static void buildApiManifest() {
 	// Object types and methods
 	static const char* ourTypes[] = {"Module", "Param", "Port", "Cable", "Subpatch", "VirtualPort", "ModelInfo", "ScriptInfo", "Rack", "Scripts",
 		"AudioAPI", "AudioSource", "AudioSnapshot",
-		"Panel", "Component", "Macro", "Canvas", "MouseEvent", "KeyEvent", "TextEvent"};
+		"Panel", "Component", "Macro", "CanvasImage", "Path", "Canvas", "MouseEvent", "KeyEvent", "TextEvent"};
 	asUINT typeCount = gEngine->GetObjectTypeCount();
 	for (asUINT i = 0; i < typeCount; i++) {
 		asITypeInfo* ti = gEngine->GetObjectTypeByIndex(i);
@@ -3773,6 +3804,8 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	bool prevLogTrunc = gLogTruncated;
 	bool prevTimedOut = gTimedOut;
 	int64_t prevDeadline = gDeadlineMs;
+	int prevLineCounter = gRt->lineCounter;
+	bool prevTimeoutGraceUsed = gRt->timeoutGraceUsed;
 	gRt->document = document;
 	gRt->privileged = false;
 	gRt->output = NULL;
@@ -3783,7 +3816,13 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	gRt->lineCounter = 0;
 	gRt->timeoutGraceUsed = false;
 	int budget = timeoutMs > 0 ? timeoutMs : 30;
-	gDeadlineMs = nowMs() + std::max<int64_t>(5, budget);
+	int64_t nestedNow = nowMs();
+	int64_t nestedDeadline = nestedNow + std::max<int64_t>(5, budget);
+	// Nested callbacks (e.g. offscreen image renders inside a draw callback) must
+	// not extend the enclosing callback's wall-clock deadline.
+	if (prevDeadline > nestedNow && prevDeadline < nestedDeadline)
+		nestedDeadline = prevDeadline;
+	gDeadlineMs = nestedDeadline;
 	asIScriptContext* ctx = acquirePanelContext();
 	if (!ctx) {
 		if (error)
@@ -3796,6 +3835,8 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 		gLogTruncated = prevLogTrunc;
 		gTimedOut = prevTimedOut;
 		gDeadlineMs = prevDeadline;
+		gRt->lineCounter = prevLineCounter;
+		gRt->timeoutGraceUsed = prevTimeoutGraceUsed;
 		return false;
 	}
 	int r = ctx->Prepare(fn);
@@ -3811,6 +3852,8 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 		gLogTruncated = prevLogTrunc;
 		gTimedOut = prevTimedOut;
 		gDeadlineMs = prevDeadline;
+		gRt->lineCounter = prevLineCounter;
+		gRt->timeoutGraceUsed = prevTimeoutGraceUsed;
 		return false;
 	}
 	asUINT paramCount = fn->GetParamCount();
@@ -3863,6 +3906,8 @@ static bool executePanelFunction(Document* document, const std::string& moduleNa
 	gLogTruncated = prevLogTrunc;
 	gTimedOut = prevTimedOut;
 	gDeadlineMs = prevDeadline;
+	gRt->lineCounter = prevLineCounter;
+	gRt->timeoutGraceUsed = prevTimeoutGraceUsed;
 	return ok;
 }
 
@@ -3927,6 +3972,8 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 	}
 	bool boolRet = false;
 	asIScriptFunction* fn = findPanelFnCached(mod, moduleName, "buildPanel", "P", {"Panel@"}, &boolRet);
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool ok = false;
@@ -3944,8 +3991,8 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 			ok = executePanelFunction(document, moduleName, fn, NULL, 0, false, 0.0, NULL, error, timeoutMs);
 		}
 	}
-	gRt->panelHandle = NULL;
-	gRt->canvasHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	return ok;
 }
@@ -4006,11 +4053,13 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 	}
 	if (found)
 		*found = true;
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = canvas;
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, NULL, error, timeoutMs);
-	gRt->panelHandle = NULL;
-	gRt->canvasHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	return ok;
 }
@@ -4055,11 +4104,14 @@ bool ScriptRuntime::callPanelMouse(Document* document, const std::string& module
 		return true;
 	}
 	if (found) *found = true;
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool boolResult = false;
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
-	gRt->panelHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
@@ -4105,11 +4157,14 @@ bool ScriptRuntime::callPanelKey(Document* document, const std::string& moduleNa
 		return true;
 	}
 	if (found) *found = true;
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool boolResult = false;
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
-	gRt->panelHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
@@ -4155,11 +4210,14 @@ bool ScriptRuntime::callPanelText(Document* document, const std::string& moduleN
 		return true;
 	}
 	if (found) *found = true;
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool boolResult = false;
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
-	gRt->panelHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
@@ -4216,10 +4274,13 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 		return true;
 	}
 	if (found) *found = true;
+	panel::Panel* prevPanel = gRt->panelHandle;
+	panel::Canvas* prevCanvas = gRt->canvasHandle;
 	gRt->panelHandle = panel;
 	gRt->canvasHandle = NULL;
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, hasDouble, value, NULL, error, timeoutMs);
-	gRt->panelHandle = NULL;
+	gRt->panelHandle = prevPanel;
+	gRt->canvasHandle = prevCanvas;
 	gRt = previous;
 	return ok;
 }

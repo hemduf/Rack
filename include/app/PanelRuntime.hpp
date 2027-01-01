@@ -2,6 +2,7 @@
 #include <app/common.hpp>
 #include <app/Subpatch.hpp>
 #include <jansson.h>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@
 
 
 struct NVGcontext;
+struct NVGLUframebuffer;
 struct asIScriptEngine;
 
 
@@ -27,6 +29,15 @@ static const int kMaxHp = 128;
 static const int kMaxComponents = 256;
 static const int kMaxMacros = 64;
 static const int kMaxBindings = 32;
+static const int kMaxImages = 16;
+static const double kMaxImageDimension = 4096.0;
+/** Maximum logical pixel area per offscreen CanvasImage (4 Mpx). */
+static const double kMaxImagePixels = 4.0 * 1024.0 * 1024.0;
+/** Maximum combined logical pixel area of CanvasImages per panel (6 Mpx). */
+static const double kMaxPanelImagePixels = 6.0 * 1024.0 * 1024.0;
+static const int kMaxPathCommands = 32768;
+static const int kMaxPathObjects = 4096;
+static const size_t kMaxTotalPathCommands = 1024 * 1024;
 static const int kMaxPanelSource = 256 * 1024;
 
 
@@ -77,6 +88,63 @@ struct Panel;
 struct Component;
 struct Macro;
 class Manager;
+
+
+/** Offscreen NanoVG image owned by a panel. Drawing is cached in an OpenGL
+ * framebuffer/texture and re-rendered only when dirty. */
+struct CanvasImage : public std::enable_shared_from_this<CanvasImage> {
+	Panel* owner = nullptr;
+	std::string name;
+	double width = 0.0;
+	double height = 0.0;
+	std::string onDraw;
+	bool dirty = true;
+	bool valid = false;
+	bool failed = false;
+	bool rendering = false;
+	int renderCount = 0;
+	// Runtime GL/NanoVG state, released when the panel instance is destroyed.
+	NVGLUframebuffer* fb = nullptr;
+	NVGcontext* fbCtx = nullptr;
+	uint64_t fbGeneration = 0;
+	int fbWidth = 0;
+	int fbHeight = 0;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
+	~CanvasImage();
+};
+
+
+/** Reusable NanoVG path geometry built once by script and submitted in one
+ * call to Canvas fill/stroke. No GL resources are owned by a Path. */
+struct PathCommand {
+	enum Type : uint8_t {
+		MoveTo,
+		LineTo,
+		QuadTo,
+		CubicTo,
+		Arc,
+		Close,
+		Rect,
+		RoundRect,
+		Circle,
+	};
+	uint8_t type = MoveTo;
+	int8_t dir = 1;
+	float a = 0.f;
+	float b = 0.f;
+	float c = 0.f;
+	float d = 0.f;
+	float e = 0.f;
+	float f = 0.f;
+};
+
+struct Path : public std::enable_shared_from_this<Path> {
+	std::vector<PathCommand> commands;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
+	~Path();
+};
 
 
 struct Component : public std::enable_shared_from_this<Component> {
@@ -193,6 +261,7 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 	std::string activeView;
 	std::vector<std::shared_ptr<Component>> components;
 	std::vector<std::shared_ptr<Macro>> macros;
+	std::vector<std::shared_ptr<CanvasImage>> images;
 	int nextComponentId = 1;
 	bool building = false;
 	bool callbacksDisabled = false;
@@ -207,6 +276,7 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 	Component* findComponentById(int id);
 	Macro* addMacro(const std::string& name, double value);
 	Macro* findMacro(const std::string& name);
+	CanvasImage* findImage(const std::string& name);
 	bool removeComponent(const std::string& name);
 	bool hasView(const std::string& name) const;
 	void clear();
@@ -216,6 +286,8 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 /** Low-level NanoVG drawing context exposed to panel scripts. */
 struct Canvas : public std::enable_shared_from_this<Canvas> {
 	NVGcontext* vg = NULL;
+	Panel* panel = nullptr;
+	Manager* manager = nullptr;
 	float width = 0.f;
 	float height = 0.f;
 	NVGpaint fillPaint;
@@ -232,9 +304,10 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 	int saveDepth = 0;
 	int lineCap = 0;
 	int lineJoin = 0;
+	bool active = false;
 	int scriptRefCount = 0;
 	std::shared_ptr<void> scriptKeepAlive;
-	bool valid() const { return vg != NULL; }
+	bool valid() const { return vg != NULL && active; }
 	void resetPaint();
 };
 
@@ -282,9 +355,11 @@ struct PanelTextEvent {
 };
 
 
-/** Registers Panel/Component/Macro/Canvas/event types and panel helper functions. */
+/** Registers Panel/Component/Macro/CanvasImage/Path/Canvas/event types and panel helper functions. */
 void registerScriptApi(asIScriptEngine* engine);
 const char* componentKindName(ComponentKind kind);
+/** Releases all CanvasImage framebuffers bound to a NanoVG context (called before Window destroys it). */
+void releaseRenderResourcesForContext(NVGcontext* vg);
 
 
 /** Owns the panel instances for a Document and dispatches drawing/input. */
@@ -298,6 +373,10 @@ public:
 
 	/** Draws the custom panel body for a collapsed group proxy. */
 	bool drawPanel(int64_t subpatchId, NVGcontext* vg, const math::Rect& bodyRect, float dimAlpha);
+
+	/** Renders a CanvasImage to its offscreen framebuffer if dirty, then draws it onto target. */
+	bool drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, double x, double y,
+	                     double w, double h, double alpha, const std::string& fit);
 
 	/** Built panel HP, or 0 when the panel is absent or failed to build. */
 	int panelHp(int64_t subpatchId) const;

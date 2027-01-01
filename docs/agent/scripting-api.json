@@ -2704,6 +2704,34 @@
   {
     "kind": "method",
     "category": "Panel",
+    "name": "createImage",
+    "signature": "CanvasImage@ Panel::createImage(const string&in name, double width, double height, const string&in drawCallback = \"\")",
+    "description": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "image",
+    "signature": "CanvasImage@ Panel::image(const string&in name) const",
+    "description": "Get an offscreen CanvasImage by name (NULL if absent)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "imageAt",
+    "signature": "CanvasImage@ Panel::imageAt(int index) const",
+    "description": "Get an offscreen CanvasImage by index."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_imageCount",
+    "signature": "int Panel::get_imageCount() const",
+    "description": "Number of offscreen CanvasImages defined by the panel."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
     "name": "addFilmstrip",
     "signature": "Component@ Panel::addFilmstrip(const string&in name, const string&in label, double x, double y, double w, double h, const string&in asset, int frames = 1, int columns = 1, int rows = 1, const string&in behavior = \"static\")",
     "description": "Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button."
@@ -3578,6 +3606,195 @@
   },
   {
     "kind": "type",
+    "category": "CanvasImage",
+    "name": "CanvasImage",
+    "signature": "class CanvasImage",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_name",
+    "signature": "string CanvasImage::get_name() const",
+    "description": "Unique image name."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_width",
+    "signature": "double CanvasImage::get_width() const",
+    "description": "Image width in logical pixels."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_height",
+    "signature": "double CanvasImage::get_height() const",
+    "description": "Image height in logical pixels."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_onDraw",
+    "signature": "string CanvasImage::get_onDraw() const",
+    "description": "Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "set_onDraw",
+    "signature": "void CanvasImage::set_onDraw(const string&in name)",
+    "description": "Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_dirty",
+    "signature": "bool CanvasImage::get_dirty() const",
+    "description": "True when the image must be re-rendered on the next draw. Set true to invalidate; set false to cancel."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "set_dirty",
+    "signature": "void CanvasImage::set_dirty(bool dirty)",
+    "description": "True when the image must be re-rendered on the next draw. Set true to invalidate; set false to cancel."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_valid",
+    "signature": "bool CanvasImage::get_valid() const",
+    "description": "True when a rendered framebuffer/texture is available."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_renderCount",
+    "signature": "int CanvasImage::get_renderCount() const",
+    "description": "Number of times the draw callback has been rendered into the framebuffer."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "invalidate",
+    "signature": "void CanvasImage::invalidate()",
+    "description": "Mark the cached image dirty so its callback redraws on the next draw."
+  },
+  {
+    "kind": "type",
+    "category": "Path",
+    "name": "Path",
+    "signature": "class Path",
+    "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "reset",
+    "signature": "void Path::reset()",
+    "description": "Remove all commands and reuse the Path."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "get_commandCount",
+    "signature": "int Path::get_commandCount() const",
+    "description": "Number of path commands currently stored."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "get_empty",
+    "signature": "bool Path::get_empty() const",
+    "description": "True when the path has no commands."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "moveTo",
+    "signature": "void Path::moveTo(double x, double y)",
+    "description": "Start a new subpath at x,y."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "lineTo",
+    "signature": "void Path::lineTo(double x, double y)",
+    "description": "Add a line segment to x,y."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "quadTo",
+    "signature": "void Path::quadTo(double cx, double cy, double x, double y)",
+    "description": "Add a quadratic Bezier segment with control cx,cy ending at x,y."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "cubicTo",
+    "signature": "void Path::cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)",
+    "description": "Add a cubic Bezier segment with controls c1,c2 ending at x,y."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "arc",
+    "signature": "void Path::arc(double cx, double cy, double r, double a0, double a1, int dir = 1)",
+    "description": "Add an arc around cx,cy from angle a0 to a1 (dir >= 0 clockwise)."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "closePath",
+    "signature": "void Path::closePath()",
+    "description": "Close the current subpath."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "line",
+    "signature": "void Path::line(double x1, double y1, double x2, double y2)",
+    "description": "Append a standalone line segment (MoveTo + LineTo)."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "rect",
+    "signature": "void Path::rect(double x, double y, double w, double h)",
+    "description": "Append a rectangle subpath."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "roundRect",
+    "signature": "void Path::roundRect(double x, double y, double w, double h, double r)",
+    "description": "Append a rounded rectangle subpath (radius >= 0)."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "circle",
+    "signature": "void Path::circle(double cx, double cy, double r)",
+    "description": "Append a bounded-polygon circle subpath (cheap tessellation)."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "addPolyline",
+    "signature": "void Path::addPolyline(double[]@ points, bool closed = false)",
+    "description": "Batch-append a polyline from a flat array of x,y doubles (one call, optional close)."
+  },
+  {
+    "kind": "method",
+    "category": "Path",
+    "name": "addLines",
+    "signature": "void Path::addLines(double[]@ points)",
+    "description": "Batch-append disjoint lines from a flat array of x1,y1,x2,y2 doubles (one call)."
+  },
+  {
+    "kind": "type",
     "category": "Canvas",
     "name": "Canvas",
     "signature": "class Canvas",
@@ -3596,6 +3813,41 @@
     "name": "get_height",
     "signature": "double Canvas::get_height() const",
     "description": ""
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "drawImage",
+    "signature": "void Canvas::drawImage(CanvasImage@ image, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = \"stretch\")",
+    "description": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "drawImage",
+    "signature": "void Canvas::drawImage(const string&in name, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = \"stretch\")",
+    "description": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "fillPath",
+    "signature": "void Canvas::fillPath(Path@ path, const string&in color = \"\")",
+    "description": "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "strokePath",
+    "signature": "void Canvas::strokePath(Path@ path, const string&in color = \"\", double width = 0.0)",
+    "description": "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "drawPath",
+    "signature": "void Canvas::drawPath(Path@ path, const string&in fillColor = \"\", const string&in strokeColor = \"\", double width = 0.0)",
+    "description": "Replay a Path once and fill then stroke it (optional colors/width override current paints)."
   },
   {
     "kind": "method",

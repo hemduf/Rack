@@ -6,9 +6,9 @@ MCP, the in-process AngelScript API, and custom group panels.
 | Document | What it covers |
 | --- | --- |
 | [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 104 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (590 entries, 21 categories), runtime limits, callbacks |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (626 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
-| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, events, persistence, debug |
+| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, events, persistence, debug |
 | [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
 | [`audio-analysis.md`](audio-analysis.md) | Real-time audio analysis (`rack.audio`), immutable snapshots (waveform, levels, LUFS including integrated gating, spectrum, spectrogram, stereo), safe SPSC/worker transport and MiniMeters-inspired monitor components |
 | [`panel-designer.md`](panel-designer.md) | Panel Designer / Layout Builder: design JSON v2 model, drag & drop bindings/macros/views, grid/snap, images/filmstrips, layers, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
@@ -25,9 +25,10 @@ Script examples in [`res/scripts/examples/`](../../res/scripts/examples/):
 - `build_voice.as` — add Core modules and place them in the Nodal view.
 - `on_tick.as` — attached patch event script (`onTick`, enable Autorun).
 - `custom_panel.as` — complete custom panel with macros, bindings, Canvas,
-  mouse/wheel/key/text callbacks.
+  mouse/wheel/key/text callbacks, a cached offscreen scope card and a batched Path waveform.
 - `presentation.as` — full-surface root patch presentation interface with
-  responsive layout, macro, binding and custom Canvas scope.
+  responsive layout, macro, binding, custom Canvas scope, cached static
+  background/grid and batched Path waveform.
 - `audio_monitor.as` — `rack.audio` example: create a source, enable waveform,
   levels, loudness and spectrum, and print the latest snapshot.
 

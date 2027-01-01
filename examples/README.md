@@ -59,6 +59,25 @@ diameters, button cells, label strips, fonts and paddings scale from the
 window surface size, so the panel remains intact down to small windows
 (tested at 1229×694, 1000×560 and 800×480).
 
+All three example patches pre-render their static panel artwork (backdrop,
+chassis/wood grain, printed labels and logos) into an offscreen `CanvasImage`
+with `p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop")` when
+the surface fits the 4096 px / 4 Mpx per-image limit, and only blit that cached
+texture from `onPanelDraw`; each frame redraws only the dynamic
+knobs/switches. The static layer renders once per panel build/resize
+(`image.renderCount` stays at 1 across frames) and is automatically rebuilt at
+the new size by the presentation resize rebuild. Larger surfaces (e.g. 4K
+logical canvases above the cache limit) fall back to direct `drawPanelBackdrop`
+drawing instead of failing `buildPanel`. All three patch presentations also
+precompute unit `Path` objects in `buildPanel` and reuse them each frame for
+the expensive per-knob knurling ridges and brushed-metal grain chords
+(translated/scaled per knob via Canvas transform and submitted in one
+`strokePath` call per alpha group), avoiding dozens of individual `line()`
+backend calls per knob. The bundled `custom_panel.as` and `presentation.as`
+examples use the same cache for their theme-independent static scope
+background/grid, and submit their dynamic waveform as one batched `Path` via
+`strokePath` (flat `array<double>` + `addPolyline`).
+
 The `.vcv` files are standard Rack `tar.zstd` archives containing
 `patch.json` and an empty `modules/` directory; the presentation source is
 embedded in `patch.json` so no external script files are required.

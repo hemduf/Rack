@@ -51,34 +51,53 @@ void buildPanel(Panel@ p) {
     scope.onWheel = "onScopeWheel";
     scope.onKey = "onScopeKey";
     scope.onText = "onScopeText";
+
+    // Offscreen image cache: the theme-independent scope card background and
+    // grid are rendered once into a framebuffer. Each frame only blits that
+    // texture, draws theme-dependent chrome and batches the animated waveform
+    // into one Path submitted in a single strokePath call.
+    p.createImage("scopeBg", 164, 72, "drawScopeBackground");
+    @gWavePath = Path();
+    @gWavePoints = array<double>(50 * 2);
 }
 
 int scopeMode = 0;
 double scopeValue = 0.0;
 string lastKey = "";
+Path@ gWavePath;
+array<double>@ gWavePoints;
 
-void drawScope(Panel@ p, Canvas@ c, Component@ w) {
-    c.fillRoundRect(0, 0, w.width, w.height, 5, "#10131a");
-    c.strokeRoundRect(0.5, 0.5, w.width - 1, w.height - 1, 5, themeColor("border"), 1);
-    // Grid
+void drawScopeBackground(Panel@ p, Canvas@ c) {
+    c.fillRoundRect(0, 0, c.width, c.height, 5, "#10131a");
     c.setStroke(rgba(255, 255, 255, 18));
     c.setStrokeWidth(1);
     for (int i = 1; i < 4; i++)
-        c.line(0, w.height * i / 4.0, w.width, w.height * i / 4.0);
-    // Waveform
-    c.setStroke(w.pressed ? themeColor("accent") : "#36c98f");
-    c.setStrokeWidth(1.5);
-    c.beginPath();
+        c.line(0, c.height * i / 4.0, c.width, c.height * i / 4.0);
+}
+
+void drawScope(Panel@ p, Canvas@ c, Component@ w) {
+    // Use the cached static card; theme-dependent chrome stays dynamic so
+    // Appearance changes apply immediately.
+    CanvasImage@ bg = p.image("scopeBg");
+    if (bg !is null)
+        c.drawImage(bg, 0, 0, w.width, w.height);
+    c.strokeRoundRect(0.5, 0.5, c.width - 1, c.height - 1, 5, themeColor("border"), 1);
+    // Waveform (dynamic): fill a flat coordinate array in one batch, then
+    // submit the reusable Path to the C++ backend in a single strokePath call.
     int n = 48;
-    for (int i = 0; i <= n; i++) {
-        double t = double(i) / double(n);
-        double y = w.height * 0.5 + sin(t * 6.28318 * (scopeMode + 1)) * (w.height * 0.28) * (0.35 + 0.65 * w.value);
-        if (i == 0)
-            c.moveTo(t * w.width, y);
-        else
-            c.lineTo(t * w.width, y);
+    if (gWavePoints !is null && int(gWavePoints.length()) >= (n + 1) * 2) {
+        for (int i = 0; i <= n; i++) {
+            double t = double(i) / double(n);
+            double y = w.height * 0.5 + sin(t * 6.28318 * (scopeMode + 1)) * (w.height * 0.28) * (0.35 + 0.65 * w.value);
+            gWavePoints[i * 2] = t * w.width;
+            gWavePoints[i * 2 + 1] = y;
+        }
+        if (gWavePath is null)
+            @gWavePath = Path();
+        gWavePath.reset();
+        gWavePath.addPolyline(gWavePoints, false);
+        c.strokePath(gWavePath, w.pressed ? themeColor("accent") : "#36c98f", 1.5);
     }
-    c.stroke();
     c.text("scope", 6, 10, 8, themeColor("muted"), 0);
     c.text("mode " + (scopeMode + 1) + (lastKey == "" ? "" : "  key " + lastKey), w.width - 6, w.height - 8, 7, rgba(255, 255, 255, 100), 2);
     c.icon("scan", 8, w.height - 24, 14, themeColor("accent"));

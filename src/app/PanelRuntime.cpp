@@ -23,12 +23,14 @@
 #include <window/Window.hpp>
 
 #include <angelscript.h>
+#include <scriptarray/scriptarray.h>
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -405,8 +407,345 @@ static void Component_scriptAddRef(Component* self) { retainScriptHandle(self); 
 static void Component_scriptRelease(Component* self) { releaseScriptHandle(self); }
 static void Macro_scriptAddRef(Macro* self) { retainScriptHandle(self); }
 static void Macro_scriptRelease(Macro* self) { releaseScriptHandle(self); }
+static void CanvasImage_scriptAddRef(CanvasImage* self) { retainScriptHandle(self); }
+static void CanvasImage_scriptRelease(CanvasImage* self) { releaseScriptHandle(self); }
+static void Path_scriptAddRef(Path* self) { retainScriptHandle(self); }
+static void Path_scriptRelease(Path* self) { releaseScriptHandle(self); }
 static void Canvas_scriptAddRef(Canvas* self) { retainScriptHandle(self); }
 static void Canvas_scriptRelease(Canvas* self) { releaseScriptHandle(self); }
+
+
+static std::set<CanvasImage*> gCanvasImageRegistry;
+
+
+CanvasImage::~CanvasImage() {
+	gCanvasImageRegistry.erase(this);
+}
+
+
+static void releaseCanvasImageFramebuffer(CanvasImage* img, NVGcontext* explicitContext = nullptr) {
+	if (!img)
+		return;
+	if (img->fb) {
+		bool canDelete = false;
+		if (explicitContext) {
+			canDelete = (img->fbCtx == explicitContext);
+		}
+		else if (APP && APP->window && img->fbCtx == APP->window->vg) {
+			uint64_t gen = window::getRenderContextGeneration();
+			canDelete = (gen != 0 && img->fbGeneration == gen);
+		}
+		if (canDelete)
+			nvgluDeleteFramebuffer(img->fb);
+		else
+			std::free(img->fb);
+		img->fb = nullptr;
+	}
+	img->fbCtx = nullptr;
+	img->fbGeneration = 0;
+	img->fbWidth = 0;
+	img->fbHeight = 0;
+	img->valid = false;
+	img->dirty = true;
+	img->failed = false;
+	img->rendering = false;
+}
+
+
+void releaseRenderResourcesForContext(NVGcontext* vg) {
+	if (!vg)
+		return;
+	std::vector<CanvasImage*> snapshot(gCanvasImageRegistry.begin(), gCanvasImageRegistry.end());
+	for (CanvasImage* img : snapshot) {
+		if (img && img->fbCtx == vg)
+			releaseCanvasImageFramebuffer(img, vg);
+	}
+}
+
+
+////////////////////
+// Path objects
+////////////////////
+
+
+static int gPathObjectCount = 0;
+static size_t gPathTotalCommands = 0;
+
+
+Path::~Path() {
+	size_t n = commands.size();
+	if (n > 0) {
+		if (gPathTotalCommands >= n)
+			gPathTotalCommands -= n;
+		else
+			gPathTotalCommands = 0;
+	}
+	if (gPathObjectCount > 0)
+		gPathObjectCount--;
+}
+
+
+static Path* Path_factory() {
+	if (gPathObjectCount >= kMaxPathObjects) {
+		scriptError("Path object limit reached (4096)");
+		return NULL;
+	}
+	auto path = std::make_shared<Path>();
+	gPathObjectCount++;
+	return retainScriptHandle(path.get());
+}
+
+
+static bool Path_checkCapacity(Path* self, size_t add) {
+	if (!self)
+		return false;
+	if (self->commands.size() + add > (size_t) kMaxPathCommands) {
+		scriptError("Path command limit reached (32768)");
+		return false;
+	}
+	if (gPathTotalCommands + add > kMaxTotalPathCommands) {
+		scriptError("Path command memory limit reached");
+		return false;
+	}
+	return true;
+}
+
+
+static void Path_pushCommand(Path* self, const PathCommand& cmd) {
+	self->commands.push_back(cmd);
+	gPathTotalCommands++;
+}
+
+
+static void Path_reset(Path* self) {
+	if (!self)
+		return;
+	size_t n = self->commands.size();
+	if (gPathTotalCommands >= n)
+		gPathTotalCommands -= n;
+	else
+		gPathTotalCommands = 0;
+	self->commands.clear();
+}
+static int Path_getCommandCount(const Path* self) { return self ? (int) self->commands.size() : 0; }
+static bool Path_getEmpty(const Path* self) { return !self || self->commands.empty(); }
+
+
+static void Path_moveTo(Path* self, double x, double y) {
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::MoveTo;
+	cmd.a = (float) x;
+	cmd.b = (float) y;
+	Path_pushCommand(self, cmd);
+}
+static void Path_lineTo(Path* self, double x, double y) {
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::LineTo;
+	cmd.a = (float) x;
+	cmd.b = (float) y;
+	Path_pushCommand(self, cmd);
+}
+static void Path_quadTo(Path* self, double cx, double cy, double x, double y) {
+	if (!checkFinite(cx, "cx") || !checkFinite(cy, "cy") || !checkFinite(x, "x") || !checkFinite(y, "y") ||
+	    !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::QuadTo;
+	cmd.a = (float) cx;
+	cmd.b = (float) cy;
+	cmd.c = (float) x;
+	cmd.d = (float) y;
+	Path_pushCommand(self, cmd);
+}
+static void Path_cubicTo(Path* self, double c1x, double c1y, double c2x, double c2y, double x, double y) {
+	if (!checkFinite(c1x, "c1x") || !checkFinite(c1y, "c1y") || !checkFinite(c2x, "c2x") || !checkFinite(c2y, "c2y") ||
+	    !checkFinite(x, "x") || !checkFinite(y, "y") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::CubicTo;
+	cmd.a = (float) c1x;
+	cmd.b = (float) c1y;
+	cmd.c = (float) c2x;
+	cmd.d = (float) c2y;
+	cmd.e = (float) x;
+	cmd.f = (float) y;
+	Path_pushCommand(self, cmd);
+}
+static void Path_arc(Path* self, double cx, double cy, double r, double a0, double a1, int dir) {
+	if (!checkFinite(cx, "cx") || !checkFinite(cy, "cy") || !checkFinite(r, "r") || !checkFinite(a0, "a0") ||
+	    !checkFinite(a1, "a1") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::Arc;
+	cmd.a = (float) cx;
+	cmd.b = (float) cy;
+	cmd.c = (float) std::max(0.0, r);
+	cmd.d = (float) a0;
+	cmd.e = (float) a1;
+	cmd.dir = dir >= 0 ? 1 : -1;
+	Path_pushCommand(self, cmd);
+}
+static void Path_closePath(Path* self) {
+	if (!Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::Close;
+	Path_pushCommand(self, cmd);
+}
+static void Path_line(Path* self, double x1, double y1, double x2, double y2) {
+	if (!checkFinite(x1, "x1") || !checkFinite(y1, "y1") || !checkFinite(x2, "x2") || !checkFinite(y2, "y2") ||
+	    !Path_checkCapacity(self, 2))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::MoveTo;
+	cmd.a = (float) x1;
+	cmd.b = (float) y1;
+	Path_pushCommand(self, cmd);
+	cmd.type = PathCommand::LineTo;
+	cmd.a = (float) x2;
+	cmd.b = (float) y2;
+	Path_pushCommand(self, cmd);
+}
+static void Path_rect(Path* self, double x, double y, double w, double h) {
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "w") || !checkFinite(h, "h") ||
+	    !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::Rect;
+	cmd.a = (float) x;
+	cmd.b = (float) y;
+	cmd.c = (float) w;
+	cmd.d = (float) h;
+	Path_pushCommand(self, cmd);
+}
+static void Path_roundRect(Path* self, double x, double y, double w, double h, double r) {
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "w") || !checkFinite(h, "h") ||
+	    !checkFinite(r, "r") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::RoundRect;
+	cmd.a = (float) x;
+	cmd.b = (float) y;
+	cmd.c = (float) w;
+	cmd.d = (float) h;
+	cmd.e = (float) std::max(0.0, r);
+	Path_pushCommand(self, cmd);
+}
+static void Path_circle(Path* self, double cx, double cy, double r) {
+	if (!checkFinite(cx, "cx") || !checkFinite(cy, "cy") || !checkFinite(r, "r") || !Path_checkCapacity(self, 1))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::Circle;
+	cmd.a = (float) cx;
+	cmd.b = (float) cy;
+	cmd.c = (float) std::max(0.0, r);
+	Path_pushCommand(self, cmd);
+}
+
+
+static bool pathValidateArray(CScriptArray* points) {
+	if (!points) {
+		scriptError("Path method requires an array of coordinates");
+		return false;
+	}
+	asUINT n = points->GetSize();
+	for (asUINT i = 0; i < n; i++) {
+		double v = *(const double*) points->At(i);
+		if (!std::isfinite(v)) {
+			scriptError("Path coordinates must be finite");
+			return false;
+		}
+	}
+	return true;
+}
+
+
+static inline double pathArrayValue(CScriptArray* points, asUINT index) {
+	return *(const double*) points->At(index);
+}
+
+
+static void Path_addPolyline(Path* self, CScriptArray* points, bool closed) {
+	if (!self)
+		return;
+	if (!points) {
+		scriptError("addPolyline() requires an array of coordinates");
+		return;
+	}
+	asUINT n = points->GetSize();
+	if (n == 0)
+		return;
+	if (n % 2 != 0) {
+		scriptError("Path.addPolyline() requires x,y coordinate pairs");
+		return;
+	}
+	if (n < 4) {
+		scriptError("Path.addPolyline() requires at least two points");
+		return;
+	}
+	size_t pts = n / 2;
+	size_t needed = pts + (closed ? 1 : 0);
+	if (!Path_checkCapacity(self, needed) || !pathValidateArray(points))
+		return;
+	PathCommand cmd;
+	cmd.type = PathCommand::MoveTo;
+	cmd.a = (float) pathArrayValue(points, 0);
+	cmd.b = (float) pathArrayValue(points, 1);
+	self->commands.push_back(cmd);
+	for (size_t i = 1; i < pts; i++) {
+		cmd = PathCommand();
+		cmd.type = PathCommand::LineTo;
+		cmd.a = (float) pathArrayValue(points, (asUINT) (i * 2));
+		cmd.b = (float) pathArrayValue(points, (asUINT) (i * 2 + 1));
+		self->commands.push_back(cmd);
+	}
+	if (closed) {
+		cmd = PathCommand();
+		cmd.type = PathCommand::Close;
+		self->commands.push_back(cmd);
+	}
+	gPathTotalCommands += needed;
+}
+
+
+static void Path_addLines(Path* self, CScriptArray* points) {
+	if (!self)
+		return;
+	if (!points) {
+		scriptError("addLines() requires an array of coordinates");
+		return;
+	}
+	asUINT n = points->GetSize();
+	if (n == 0)
+		return;
+	if (n % 4 != 0) {
+		scriptError("Path.addLines() requires 4 numbers per line (x1,y1,x2,y2)");
+		return;
+	}
+	size_t segments = n / 4;
+	size_t needed = segments * 2;
+	if (!Path_checkCapacity(self, needed) || !pathValidateArray(points))
+		return;
+	PathCommand cmd;
+	for (size_t i = 0; i < segments; i++) {
+		asUINT base = (asUINT) (i * 4);
+		cmd = PathCommand();
+		cmd.type = PathCommand::MoveTo;
+		cmd.a = (float) pathArrayValue(points, base);
+		cmd.b = (float) pathArrayValue(points, base + 1);
+		self->commands.push_back(cmd);
+		cmd = PathCommand();
+		cmd.type = PathCommand::LineTo;
+		cmd.a = (float) pathArrayValue(points, base + 2);
+		cmd.b = (float) pathArrayValue(points, base + 3);
+		self->commands.push_back(cmd);
+	}
+	gPathTotalCommands += needed;
+}
 
 
 ////////////////////
@@ -424,6 +763,10 @@ Panel::~Panel() {
 	for (auto& m : macros) {
 		if (m)
 			m->owner = NULL;
+	}
+	for (auto& img : images) {
+		if (img)
+			img->owner = NULL;
 	}
 }
 
@@ -547,6 +890,15 @@ bool Panel::removeComponent(const std::string& componentName) {
 }
 
 
+CanvasImage* Panel::findImage(const std::string& imageName) {
+	for (auto& img : images) {
+		if (img && img->name == imageName)
+			return img.get();
+	}
+	return NULL;
+}
+
+
 bool Panel::hasView(const std::string& viewName) const {
 	if (viewName.empty())
 		return false;
@@ -559,8 +911,15 @@ bool Panel::hasView(const std::string& viewName) const {
 
 
 void Panel::clear() {
+	for (auto& img : images) {
+		if (!img)
+			continue;
+		releaseCanvasImageFramebuffer(img.get());
+		img->owner = NULL;
+	}
 	components.clear();
 	macros.clear();
+	images.clear();
 	views.clear();
 	activeView.clear();
 	nextComponentId = 1;
@@ -929,6 +1288,88 @@ static std::string Panel_getOnKey(const Panel* self) { return self->onKey; }
 static void Panel_setOnKey(Panel* self, const std::string& name) { self->onKey = name.substr(0, 128); }
 static std::string Panel_getOnText(const Panel* self) { return self->onText; }
 static void Panel_setOnText(Panel* self, const std::string& name) { self->onText = name.substr(0, 128); }
+static CanvasImage* Panel_createImage(Panel* self, const std::string& name, double width, double height,
+                                      const std::string& drawCallback) {
+	if (!checkBuilding(self, "createImage()"))
+		return NULL;
+	if (name.empty() || name.size() > 64) {
+		scriptError("Image name must be 1..64 characters");
+		return NULL;
+	}
+	if (!checkFinite(width, "width") || !checkFinite(height, "height"))
+		return NULL;
+	if (width <= 0.0 || height <= 0.0 || width > kMaxImageDimension || height > kMaxImageDimension) {
+		scriptError("Image size must be positive and at most 4096");
+		return NULL;
+	}
+	if (self->findImage(name)) {
+		scriptError("Duplicate image name: " + name);
+		return NULL;
+	}
+	if (self->images.size() >= (size_t) kMaxImages) {
+		scriptError("Panel image limit reached (16)");
+		return NULL;
+	}
+	double area = width * height;
+	if (area > kMaxImagePixels) {
+		scriptError("Image pixel area limit exceeded (4 Mpx)");
+		return NULL;
+	}
+	double total = area;
+	for (auto& im : self->images) {
+		if (im)
+			total += im->width * im->height;
+	}
+	if (total > kMaxPanelImagePixels) {
+		scriptError("Combined panel image area limit exceeded (6 Mpx)");
+		return NULL;
+	}
+	auto entry = std::make_shared<CanvasImage>();
+	entry->owner = self;
+	entry->name = name;
+	entry->width = width;
+	entry->height = height;
+	entry->onDraw = drawCallback.substr(0, 128);
+	entry->dirty = true;
+	CanvasImage* img = entry.get();
+	self->images.push_back(std::move(entry));
+	gCanvasImageRegistry.insert(img);
+	return retainScriptHandle(img);
+}
+static CanvasImage* Panel_getImage(Panel* self, const std::string& name) { return retainScriptHandle(self->findImage(name)); }
+static CanvasImage* Panel_imageAt(Panel* self, int index) {
+	if (index < 0 || index >= (int) self->images.size())
+		return NULL;
+	CanvasImage* img = self->images[(size_t) index].get();
+	if (!img)
+		return NULL;
+	return retainScriptHandle(img);
+}
+static int Panel_getImageCount(const Panel* self) { return (int) self->images.size(); }
+static std::string CanvasImage_getName(const CanvasImage* self) { return self->name; }
+static double CanvasImage_getWidth(const CanvasImage* self) { return self->width; }
+static double CanvasImage_getHeight(const CanvasImage* self) { return self->height; }
+static std::string CanvasImage_getOnDraw(const CanvasImage* self) { return self->onDraw; }
+static void CanvasImage_setOnDraw(CanvasImage* self, const std::string& n) {
+	std::string next = n.substr(0, 128);
+	if (self->onDraw != next) {
+		self->onDraw = next;
+		self->dirty = true;
+		self->failed = false;
+	}
+}
+static bool CanvasImage_getDirty(const CanvasImage* self) { return self->dirty; }
+static void CanvasImage_setDirty(CanvasImage* self, bool v) {
+	self->dirty = v;
+	if (v)
+		self->failed = false;
+}
+static void CanvasImage_invalidate(CanvasImage* self) {
+	self->dirty = true;
+	self->failed = false;
+}
+static bool CanvasImage_getValid(const CanvasImage* self) { return self->valid && self->fb != NULL; }
+static int CanvasImage_getRenderCount(const CanvasImage* self) { return self->renderCount; }
 static Component* Panel_getComponent(Panel* self, const std::string& name) { return retainScriptHandle(self->findComponent(name)); }
 static Component* Panel_componentAt(Panel* self, int index) {
 	if (index < 0 || index >= (int) self->components.size())
@@ -1224,6 +1665,56 @@ static int Macro_getBindingCount(const Macro* self) { return (int) self->binding
 
 static double Canvas_getWidth(const Canvas* self) { return self->width; }
 static double Canvas_getHeight(const Canvas* self) { return self->height; }
+
+static void Canvas_drawImageHandle(Canvas* self, CanvasImage* img, double x, double y, double w, double h,
+                                   double alpha, const std::string& fit) {
+	if (!self->valid())
+		return;
+	if (!img) {
+		scriptError("drawImage() requires a CanvasImage");
+		return;
+	}
+	if (!self->panel || !self->manager)
+		return;
+	if (!checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height") ||
+	    !checkFinite(alpha, "alpha"))
+		return;
+	if (w <= 0.0 && h <= 0.0) {
+		w = img->width;
+		h = img->height;
+	}
+	else if (w <= 0.0) {
+		w = h * (img->width / img->height);
+	}
+	else if (h <= 0.0) {
+		h = w * (img->height / img->width);
+	}
+	if (w <= 0.0 || h <= 0.0)
+		return;
+	std::string fitMode = fit.empty() ? "stretch" : fit;
+	if (fitMode != "stretch" && fitMode != "contain" && fitMode != "cover") {
+		scriptError("Image fit must be stretch, contain or cover");
+		return;
+	}
+	self->manager->drawCanvasImage(self->panel, self, img, x, y, w, h, clamp01(alpha), fitMode);
+}
+static void Canvas_drawImage(Canvas* self, CanvasImage* img, double x, double y, double w, double h,
+                             double alpha, const std::string& fit) {
+	Canvas_drawImageHandle(self, img, x, y, w, h, alpha, fit);
+}
+static void Canvas_drawImageName(Canvas* self, const std::string& name, double x, double y, double w, double h,
+                                 double alpha, const std::string& fit) {
+	if (!self->valid())
+		return;
+	if (!self->panel || !self->manager)
+		return;
+	CanvasImage* img = self->panel->findImage(name);
+	if (!img) {
+		scriptError("Unknown canvas image: " + name);
+		return;
+	}
+	Canvas_drawImageHandle(self, img, x, y, w, h, alpha, fit);
+}
 static void Canvas_save(Canvas* self) {
 	if (!self->valid())
 		return;
@@ -1373,6 +1864,100 @@ static inline void panelCirclePath(NVGcontext* vg, float cx, float cy, float r) 
 		nvgLineTo(vg, cx + cosf(a) * r, cy + sinf(a) * r);
 	}
 	nvgClosePath(vg);
+}
+
+
+static void replayPath(NVGcontext* vg, const Path* path) {
+	for (const PathCommand& cmd : path->commands) {
+		switch (cmd.type) {
+			case PathCommand::MoveTo:
+				nvgMoveTo(vg, cmd.a, cmd.b);
+				break;
+			case PathCommand::LineTo:
+				nvgLineTo(vg, cmd.a, cmd.b);
+				break;
+			case PathCommand::QuadTo:
+				nvgQuadTo(vg, cmd.a, cmd.b, cmd.c, cmd.d);
+				break;
+			case PathCommand::CubicTo:
+				nvgBezierTo(vg, cmd.a, cmd.b, cmd.c, cmd.d, cmd.e, cmd.f);
+				break;
+			case PathCommand::Arc:
+				nvgArc(vg, cmd.a, cmd.b, cmd.c, cmd.d, cmd.e, cmd.dir >= 0 ? NVG_CW : NVG_CCW);
+				break;
+			case PathCommand::Close:
+				nvgClosePath(vg);
+				break;
+			case PathCommand::Rect:
+				nvgRect(vg, cmd.a, cmd.b, cmd.c, cmd.d);
+				break;
+			case PathCommand::RoundRect:
+				nvgRoundedRect(vg, cmd.a, cmd.b, cmd.c, cmd.d, cmd.e);
+				break;
+			case PathCommand::Circle:
+				panelCirclePath(vg, cmd.a, cmd.b, cmd.c);
+				break;
+		}
+	}
+}
+
+
+static void Canvas_fillPath(Canvas* self, Path* path, const std::string& color) {
+	if (!self->valid())
+		return;
+	if (!path) {
+		scriptError("fillPath() requires a Path");
+		return;
+	}
+	if (path->commands.empty())
+		return;
+	nvgBeginPath(self->vg);
+	replayPath(self->vg, path);
+	if (!color.empty())
+		nvgFillColor(self->vg, parseColor(color, self->fillColor));
+	else
+		applyFill(self);
+	nvgFill(self->vg);
+}
+
+
+static void Canvas_strokePath(Canvas* self, Path* path, const std::string& color, double width) {
+	if (!self->valid())
+		return;
+	if (!path) {
+		scriptError("strokePath() requires a Path");
+		return;
+	}
+	if (path->commands.empty())
+		return;
+	nvgBeginPath(self->vg);
+	replayPath(self->vg, path);
+	applyStroke(self, color, width);
+	nvgStroke(self->vg);
+}
+
+
+static void Canvas_drawPath(Canvas* self, Path* path, const std::string& fillColor, const std::string& strokeColor, double width) {
+	if (!self->valid())
+		return;
+	if (!path) {
+		scriptError("drawPath() requires a Path");
+		return;
+	}
+	if (path->commands.empty())
+		return;
+	nvgBeginPath(self->vg);
+	replayPath(self->vg, path);
+	if (!fillColor.empty())
+		nvgFillColor(self->vg, parseColor(fillColor, self->fillColor));
+	else
+		applyFill(self);
+	nvgFill(self->vg);
+	// Replay the path for the stroke so fill tessellation never affects it.
+	nvgBeginPath(self->vg);
+	replayPath(self->vg, path);
+	applyStroke(self, strokeColor, width);
+	nvgStroke(self->vg);
 }
 
 
@@ -1557,6 +2142,8 @@ static void Canvas_icon(Canvas* self, const std::string& name, double x, double 
 	ui::drawIcon(self->vg, name, math::Vec((float) x, (float) y), (float) size, c);
 }
 static void Canvas_reset(Canvas* self) {
+	if (!self->valid())
+		return;
 	while (self->saveDepth > 0) {
 		nvgRestore(self->vg);
 		self->saveDepth--;
@@ -1714,6 +2301,9 @@ void registerScriptApi(asIScriptEngine* engine) {
 	regRefType("Panel", asFUNCTION(Panel_scriptAddRef), asFUNCTION(Panel_scriptRelease));
 	regRefType("Component", asFUNCTION(Component_scriptAddRef), asFUNCTION(Component_scriptRelease));
 	regRefType("Macro", asFUNCTION(Macro_scriptAddRef), asFUNCTION(Macro_scriptRelease));
+	regRefType("CanvasImage", asFUNCTION(CanvasImage_scriptAddRef), asFUNCTION(CanvasImage_scriptRelease));
+	regRefType("Path", asFUNCTION(Path_scriptAddRef), asFUNCTION(Path_scriptRelease));
+	checkReg(engine->RegisterObjectBehaviour("Path", asBEHAVE_FACTORY, "Path@ f()", asFUNCTION(Path_factory), asCALL_CDECL), "Path");
 	regRefType("Canvas", asFUNCTION(Canvas_scriptAddRef), asFUNCTION(Canvas_scriptRelease));
 	checkReg(engine->RegisterObjectType("MouseEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "MouseEvent");
 	checkReg(engine->RegisterObjectType("KeyEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "KeyEvent");
@@ -1756,6 +2346,10 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Panel", "Component@ addDisplay(const string &in label, double x, double y, double w, double h)", Panel_addDisplay);
 	PREG("Panel", "Component@ addCustom(const string &in name, double x, double y, double w, double h)", Panel_addCustom);
 	PREG("Panel", "Component@ addImage(const string &in name, double x, double y, double w, double h, const string &in asset)", Panel_addImage);
+	PREG("Panel", "CanvasImage@ createImage(const string &in name, double width, double height, const string &in drawCallback = \"\")", Panel_createImage);
+	PREG("Panel", "CanvasImage@ image(const string &in name) const", Panel_getImage);
+	PREG("Panel", "CanvasImage@ imageAt(int index) const", Panel_imageAt);
+	PREG("Panel", "int get_imageCount() const", Panel_getImageCount);
 	PREG("Panel", "Component@ addFilmstrip(const string &in name, const string &in label, double x, double y, double w, double h, const string &in asset, int frames = 1, int columns = 1, int rows = 1, const string &in behavior = \"static\")", Panel_addFilmstrip);
 	PREG("Panel", "Component@ addAudioView(const string &in kind, const string &in name, double x, double y, double w, double h, const string &in source)", Panel_addAudioView);
 	PREG("Panel", "Component@ component(const string &in name) const", Panel_getComponent);
@@ -1884,9 +2478,43 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Macro", "void clearBindings()", Macro_clearBindings);
 	PREG("Macro", "int get_bindingCount() const", Macro_getBindingCount);
 
+	// CanvasImage
+	PREG("CanvasImage", "string get_name() const", CanvasImage_getName);
+	PREG("CanvasImage", "double get_width() const", CanvasImage_getWidth);
+	PREG("CanvasImage", "double get_height() const", CanvasImage_getHeight);
+	PREG("CanvasImage", "string get_onDraw() const", CanvasImage_getOnDraw);
+	PREG("CanvasImage", "void set_onDraw(const string &in name)", CanvasImage_setOnDraw);
+	PREG("CanvasImage", "bool get_dirty() const", CanvasImage_getDirty);
+	PREG("CanvasImage", "void set_dirty(bool dirty)", CanvasImage_setDirty);
+	PREG("CanvasImage", "bool get_valid() const", CanvasImage_getValid);
+	PREG("CanvasImage", "int get_renderCount() const", CanvasImage_getRenderCount);
+	PREG("CanvasImage", "void invalidate()", CanvasImage_invalidate);
+
+	// Path
+	PREG("Path", "void reset()", Path_reset);
+	PREG("Path", "int get_commandCount() const", Path_getCommandCount);
+	PREG("Path", "bool get_empty() const", Path_getEmpty);
+	PREG("Path", "void moveTo(double x, double y)", Path_moveTo);
+	PREG("Path", "void lineTo(double x, double y)", Path_lineTo);
+	PREG("Path", "void quadTo(double cx, double cy, double x, double y)", Path_quadTo);
+	PREG("Path", "void cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)", Path_cubicTo);
+	PREG("Path", "void arc(double cx, double cy, double r, double a0, double a1, int dir = 1)", Path_arc);
+	PREG("Path", "void closePath()", Path_closePath);
+	PREG("Path", "void line(double x1, double y1, double x2, double y2)", Path_line);
+	PREG("Path", "void rect(double x, double y, double w, double h)", Path_rect);
+	PREG("Path", "void roundRect(double x, double y, double w, double h, double r)", Path_roundRect);
+	PREG("Path", "void circle(double cx, double cy, double r)", Path_circle);
+	PREG("Path", "void addPolyline(array<double>@ points, bool closed = false)", Path_addPolyline);
+	PREG("Path", "void addLines(array<double>@ points)", Path_addLines);
+
 	// Canvas
 	PREG("Canvas", "double get_width() const", Canvas_getWidth);
 	PREG("Canvas", "double get_height() const", Canvas_getHeight);
+	PREG("Canvas", "void drawImage(CanvasImage@ image, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string &in fit = \"stretch\")", Canvas_drawImage);
+	PREG("Canvas", "void drawImage(const string &in name, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string &in fit = \"stretch\")", Canvas_drawImageName);
+	PREG("Canvas", "void fillPath(Path@ path, const string &in color = \"\")", Canvas_fillPath);
+	PREG("Canvas", "void strokePath(Path@ path, const string &in color = \"\", double width = 0.0)", Canvas_strokePath);
+	PREG("Canvas", "void drawPath(Path@ path, const string &in fillColor = \"\", const string &in strokeColor = \"\", double width = 0.0)", Canvas_drawPath);
 	PREG("Canvas", "void save()", Canvas_save);
 	PREG("Canvas", "void restore()", Canvas_restore);
 	PREG("Canvas", "void translate(double x, double y)", Canvas_translate);
@@ -2546,11 +3174,49 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 }
 
 
+static const double kMaxImagePhysicalPixels = 8.0 * 1024.0 * 1024.0;
+
+
+static double imageDeviceScale() {
+	float pr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
+	if (!std::isfinite(pr) || pr <= 0.f)
+		pr = 1.f;
+	int rounded = (int) std::floor(pr + 0.5f);
+	if (rounded < 1)
+		rounded = 1;
+	if (rounded > 2)
+		rounded = 2;
+	return (double) rounded;
+}
+
+
+static void desiredImageSize(const CanvasImage* img, int* outW, int* outH) {
+	double vw = std::max(1.0, img->width);
+	double vh = std::max(1.0, img->height);
+	double area = vw * vh;
+	double scale = imageDeviceScale();
+	if (area * scale * scale > kMaxImagePhysicalPixels)
+		scale = std::sqrt(kMaxImagePhysicalPixels / area);
+	if (scale < 1.0)
+		scale = 1.0;
+	const double maxDim = 8192.0;
+	if (vw * scale > maxDim)
+		scale = maxDim / vw;
+	if (vh * scale > maxDim)
+		scale = maxDim / vh;
+	int pw = std::max(1, (int) std::floor(vw * scale));
+	int ph = std::max(1, (int) std::floor(vh * scale));
+	*outW = pw;
+	*outH = ph;
+}
+
+
 struct Manager::Impl {
 	struct Instance {
 		Instance() {
 			canvas = std::make_shared<Canvas>();
 			componentCanvas = std::make_shared<Canvas>();
+			imageCanvas = std::make_shared<Canvas>();
 		}
 		int64_t subpatchId = 0;
 		float surfaceWidth = 0.f;
@@ -2574,6 +3240,7 @@ struct Manager::Impl {
 		int lastClickId = -1;
 		std::shared_ptr<Canvas> canvas;
 		std::shared_ptr<Canvas> componentCanvas;
+		std::shared_ptr<Canvas> imageCanvas;
 		PanelMouseEvent mouseEvent;
 		PanelKeyEvent keyEvent;
 		PanelTextEvent textEvent;
@@ -2600,6 +3267,7 @@ struct Manager::Impl {
 	bool interactionActive = false;
 	bool interactionHadError = false;
 	int callbackDepth = 0;
+	int imageRenderDepth = 0;
 	std::set<int64_t> pendingReload;
 	std::map<int64_t, std::string> pendingViews;
 
@@ -2656,12 +3324,25 @@ struct Manager::Impl {
 		}
 	}
 
+	void destroyImages(Instance& inst) {
+		if (!inst.panel)
+			return;
+		for (auto& ip : inst.panel->images) {
+			CanvasImage* img = ip.get();
+			if (!img)
+				continue;
+			releaseCanvasImageFramebuffer(img);
+			img->owner = nullptr;
+		}
+	}
+
 	void destroyInstance(Instance& inst) {
 		if (inst.ownTransaction) {
 			inst.ownTransaction = false;
 			if (APP && APP->history && APP->history->isTransactionActive())
 				APP->history->abortTransaction();
 		}
+		destroyImages(inst);
 		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
 			doc->scriptRuntime()->unloadModule(inst.moduleName);
 		if (inst.panel) {
@@ -2671,10 +3352,24 @@ struct Manager::Impl {
 			inst.panel->callbacksDisabled = true;
 			inst.panel->building = false;
 		}
-		if (inst.canvas)
+		if (inst.canvas) {
 			inst.canvas->vg = nullptr;
-		if (inst.componentCanvas)
+			inst.canvas->panel = nullptr;
+			inst.canvas->manager = nullptr;
+			inst.canvas->active = false;
+		}
+		if (inst.componentCanvas) {
 			inst.componentCanvas->vg = nullptr;
+			inst.componentCanvas->panel = nullptr;
+			inst.componentCanvas->manager = nullptr;
+			inst.componentCanvas->active = false;
+		}
+		if (inst.imageCanvas) {
+			inst.imageCanvas->vg = nullptr;
+			inst.imageCanvas->panel = nullptr;
+			inst.imageCanvas->manager = nullptr;
+			inst.imageCanvas->active = false;
+		}
 		if (focusedPanelId == inst.subpatchId)
 			focusedPanelId = 0;
 	}
@@ -3577,6 +4272,180 @@ struct Manager::Impl {
 		}
 	}
 
+	bool drawCanvasImage(Instance& inst, Canvas* target, CanvasImage* img, double x, double y,
+	                     double w, double h, double alpha, const std::string& fit) {
+		Panel* p = inst.panel.get();
+		if (!p || !inst.built || !target || !target->valid() || !img)
+			return false;
+		if (img->owner != p || img->rendering)
+			return false;
+		if (!APP || !APP->window || !APP->window->vg || !APP->window->fbVg)
+			return false;
+		NVGcontext* hostVg = APP->window->vg;
+		NVGcontext* fbVg = APP->window->fbVg;
+		if (target->vg != hostVg && target->vg != fbVg)
+			return false;
+		uint64_t generation = window::getRenderContextGeneration();
+		if (generation == 0)
+			return false;
+		int pw = 1;
+		int ph = 1;
+		desiredImageSize(img, &pw, &ph);
+		if (img->fb && (img->fbCtx != hostVg || img->fbGeneration != generation || img->fbWidth != pw || img->fbHeight != ph)) {
+			releaseCanvasImageFramebuffer(img);
+			img->dirty = true;
+			img->failed = false;
+		}
+		bool needsRender = img->dirty || !img->valid || !img->fb;
+		if (needsRender) {
+			if (img->failed && !img->dirty)
+				return false;
+			bool canRender = !p->callbacksDisabled || img->onDraw.empty();
+			if (canRender) {
+				// Never begin an offscreen fbVg frame while the target itself is fbVg:
+				// that would reset/flush the enclosing NanoVG frame. In that case only
+				// already-cached textures may be blitted (cached layer sampling).
+				if (imageRenderDepth > 0 || target->vg == fbVg)
+					return false;
+				if (!img->fb) {
+					img->fb = nvgluCreateFramebuffer(hostVg, pw, ph, 0);
+					if (!img->fb) {
+						img->valid = false;
+						img->failed = true;
+						img->dirty = false;
+						WARN("CanvasImage \"%s\": could not create %dx%d framebuffer", img->name.c_str(), pw, ph);
+						return false;
+					}
+					img->fbCtx = hostVg;
+					img->fbGeneration = generation;
+					img->fbWidth = pw;
+					img->fbHeight = ph;
+					img->valid = false;
+					img->dirty = true;
+				}
+				bool okRender = true;
+				img->dirty = false;
+				img->failed = false;
+				imageRenderDepth++;
+				img->rendering = true;
+				GLint prevFbo = 0;
+				GLint prevViewport[4] = {0, 0, 0, 0};
+				GLfloat prevClearColor[4] = {0.f, 0.f, 0.f, 0.f};
+				glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+				glGetIntegerv(GL_VIEWPORT, prevViewport);
+				glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
+				nvgluBindFramebuffer(img->fb);
+				float pxScale = (float) img->fbWidth / (float) std::max(1.0, img->width);
+				nvgBeginFrame(fbVg, (float) img->width, (float) img->height, pxScale);
+				Canvas& lc = *inst.imageCanvas;
+				lc.vg = fbVg;
+				lc.panel = p;
+				lc.manager = manager;
+				lc.width = (float) img->width;
+				lc.height = (float) img->height;
+				lc.resetPaint();
+				lc.active = true;
+				if (!img->onDraw.empty()) {
+					if (!doc || !doc->scriptRuntime()) {
+						okRender = false;
+						recordError(inst, "Script runtime unavailable for image draw callback: " + img->onDraw);
+					}
+					else {
+						bool found = false;
+						std::string err;
+						callbackDepth++;
+						bool ok = doc->scriptRuntime()->callPanelDraw(doc, inst.moduleName, p, &lc, img->onDraw, NULL, &found, &err, 12);
+						callbackDepth--;
+						if (!err.empty()) {
+							recordError(inst, err);
+							okRender = false;
+						}
+						else if (!found) {
+							recordError(inst, "Image draw callback not found: " + img->onDraw);
+							okRender = false;
+						}
+						else if (!ok) {
+							recordError(inst, "Image draw callback failed: " + img->onDraw);
+							okRender = false;
+						}
+					}
+				}
+				lc.active = false;
+				while (lc.saveDepth > 0) {
+					nvgRestore(fbVg);
+					lc.saveDepth--;
+				}
+				glViewport(0, 0, img->fbWidth, img->fbHeight);
+				glClearColor(0.f, 0.f, 0.f, 0.f);
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+				nvgEndFrame(fbVg);
+				nvgReset(fbVg);
+				nvgluBindFramebuffer(NULL);
+				glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
+				if (prevViewport[2] > 0 && prevViewport[3] > 0)
+					glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+				glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+				lc.vg = nullptr;
+				lc.panel = nullptr;
+				lc.manager = nullptr;
+				lc.resetPaint();
+				if (okRender) {
+					img->valid = true;
+					img->failed = false;
+					img->renderCount++;
+				}
+				else {
+					img->valid = false;
+					img->failed = true;
+					img->dirty = false;
+				}
+				img->rendering = false;
+				imageRenderDepth--;
+				if (!okRender)
+					return false;
+			}
+		}
+		if (!img->fb || !img->valid)
+			return false;
+		NVGcontext* vg = target->vg;
+		double iw = img->width;
+		double ih = img->height;
+		if (!vg || iw <= 0.0 || ih <= 0.0 || w <= 0.0 || h <= 0.0)
+			return false;
+		double dx = x;
+		double dy = y;
+		double dw = w;
+		double dh = h;
+		if (fit == "contain") {
+			double s = std::min(dw / iw, dh / ih);
+			double nw = iw * s;
+			double nh = ih * s;
+			dx = x + (dw - nw) * 0.5;
+			dy = y + (dh - nh) * 0.5;
+			dw = nw;
+			dh = nh;
+		}
+		else if (fit == "cover") {
+			double s = std::max(dw / iw, dh / ih);
+			double nw = iw * s;
+			double nh = ih * s;
+			dx = x + (dw - nw) * 0.5;
+			dy = y + (dh - nh) * 0.5;
+			dw = nw;
+			dh = nh;
+		}
+		nvgSave(vg);
+		nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+		nvgBeginPath(vg);
+		nvgRect(vg, (float) dx, (float) dy, (float) dw, (float) dh);
+		NVGpaint paint = nvgImagePattern(vg, (float) dx, (float) dy, (float) dw, (float) dh, 0.f,
+		                                 img->fb->image, (float) alpha);
+		nvgFillPaint(vg, paint);
+		nvgFill(vg);
+		nvgRestore(vg);
+		return true;
+	}
+
 	void drawPanel(Instance& inst, NVGcontext* vg, const math::Rect& bodyRect, float dimAlpha) {
 		Panel* p = inst.panel.get();
 		if (!p || !vg)
@@ -3584,6 +4453,8 @@ struct Manager::Impl {
 		const theme::Palette pal = theme::palette();
 		Canvas& canvas = *inst.canvas;
 		canvas.vg = vg;
+		canvas.panel = p;
+		canvas.manager = manager;
 		canvas.width = bodyRect.size.x;
 		canvas.height = bodyRect.size.y;
 		canvas.resetPaint();
@@ -3603,7 +4474,9 @@ struct Manager::Impl {
 			bool found = false;
 			std::string err;
 			callbackDepth++;
+			canvas.active = true;
 			bool ok = doc->scriptRuntime()->callPanelDraw(doc, inst.moduleName, p, &canvas, cb, NULL, &found, &err, 10);
+			canvas.active = false;
 			callbackDepth--;
 			if (!err.empty())
 				recordError(inst, err);
@@ -3624,6 +4497,8 @@ struct Manager::Impl {
 			if (!c->onDraw.empty()) {
 				Canvas& cc = *inst.componentCanvas;
 				cc.vg = vg;
+				cc.panel = p;
+				cc.manager = manager;
 				cc.width = c->w;
 				cc.height = c->h;
 				cc.resetPaint();
@@ -3631,7 +4506,9 @@ struct Manager::Impl {
 				nvgSave(vg);
 				nvgTranslate(vg, c->x, c->y);
 				nvgIntersectScissor(vg, 0.f, 0.f, std::max(1.f, c->w), std::max(1.f, c->h));
+				cc.active = true;
 				drawn = drawComponentCallback(inst, c, cc);
+				cc.active = false;
 				while (cc.saveDepth > 0) {
 					nvgRestore(vg);
 					cc.saveDepth--;
@@ -3648,7 +4525,17 @@ struct Manager::Impl {
 			}
 		}
 		nvgRestore(vg);
-
+		// Canvas handles saved by scripts are only valid during draw callbacks.
+		canvas.vg = nullptr;
+		canvas.panel = nullptr;
+		canvas.manager = nullptr;
+		canvas.active = false;
+		if (inst.componentCanvas) {
+			inst.componentCanvas->vg = nullptr;
+			inst.componentCanvas->panel = nullptr;
+			inst.componentCanvas->manager = nullptr;
+			inst.componentCanvas->active = false;
+		}
 	}
 
 };
@@ -3679,6 +4566,7 @@ void Manager::clear() {
 	internal->interactionActive = false;
 	internal->interactionHadError = false;
 	internal->callbackDepth = 0;
+	internal->imageRenderDepth = 0;
 }
 
 
@@ -3800,6 +4688,17 @@ bool Manager::drawPanel(int64_t subpatchId, NVGcontext* vg, const math::Rect& bo
 	internal->drawPanel(*inst, vg, bodyRect, dimAlpha);
 	nvgRestore(vg);
 	return true;
+}
+
+
+bool Manager::drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, double x, double y,
+                              double w, double h, double alpha, const std::string& fit) {
+	if (!internal || !panel || !target || !image || !panel->manager || panel->manager != this)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(panel->subpatchId);
+	if (!inst || inst->panel.get() != panel)
+		return false;
+	return internal->drawCanvasImage(*inst, target, image, x, y, w, h, alpha, fit);
 }
 
 

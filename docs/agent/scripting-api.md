@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **590 entries** across 21 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **626 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -490,6 +490,10 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `addDisplay` | `Component@ Panel::addDisplay(const string&in label, double x, double y, double w, double h)` | Add a numeric/parameter value display. |
 | method | `addCustom` | `Component@ Panel::addCustom(const string&in name, double x, double y, double w, double h)` | Add a custom component drawn and handled by script callbacks. |
 | method | `addImage` | `Component@ Panel::addImage(const string&in name, double x, double y, double w, double h, const string&in asset)` | Add a static image component using an embedded design asset id. |
+| method | `createImage` | `CanvasImage@ Panel::createImage(const string&in name, double width, double height, const string&in drawCallback = "")` | Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel. |
+| method | `image` | `CanvasImage@ Panel::image(const string&in name) const` | Get an offscreen CanvasImage by name (NULL if absent). |
+| method | `imageAt` | `CanvasImage@ Panel::imageAt(int index) const` | Get an offscreen CanvasImage by index. |
+| method | `get_imageCount` | `int Panel::get_imageCount() const` | Number of offscreen CanvasImages defined by the panel. |
 | method | `addFilmstrip` | `Component@ Panel::addFilmstrip(const string&in name, const string&in label, double x, double y, double w, double h, const string&in asset, int frames = 1, int columns = 1, int rows = 1, const string&in behavior = "static")` | Add a sprite-sheet image component using an embedded asset; behavior can be static/knob/slider/toggle/button. |
 | method | `addAudioView` | `Component@ Panel::addAudioView(const string&in kind, const string&in name, double x, double y, double w, double h, const string&in source)` | Add a built-in audio monitor view (oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer) bound to a named audio source. |
 | method | `component` | `Component@ Panel::component(const string&in name) const` | Get a component by name. |
@@ -626,6 +630,43 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `clearBindings` | `void Macro::clearBindings()` | Remove all parameter bindings. |
 | method | `get_bindingCount` | `int Macro::get_bindingCount() const` | Number of parameter bindings. |
 
+### CanvasImage
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `CanvasImage` | `class CanvasImage` | Offscreen NanoVG image cache owned by a panel. Its draw callback renders into a hardware framebuffer only when dirty, then Canvas.drawImage() blits the cached texture. |
+| method | `get_name` | `string CanvasImage::get_name() const` | Unique image name. |
+| method | `get_width` | `double CanvasImage::get_width() const` | Image width in logical pixels. |
+| method | `get_height` | `double CanvasImage::get_height() const` | Image height in logical pixels. |
+| method | `get_onDraw` | `string CanvasImage::get_onDraw() const` | Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache. |
+| method | `set_onDraw` | `void CanvasImage::set_onDraw(const string&in name)` | Draw callback name: void fn(Panel@ p, Canvas@ c) or void fn(Canvas@ c); changing it invalidates the cache. |
+| method | `get_dirty` | `bool CanvasImage::get_dirty() const` | True when the image must be re-rendered on the next draw. Set true to invalidate; set false to cancel. |
+| method | `set_dirty` | `void CanvasImage::set_dirty(bool dirty)` | True when the image must be re-rendered on the next draw. Set true to invalidate; set false to cancel. |
+| method | `get_valid` | `bool CanvasImage::get_valid() const` | True when a rendered framebuffer/texture is available. |
+| method | `get_renderCount` | `int CanvasImage::get_renderCount() const` | Number of times the draw callback has been rendered into the framebuffer. |
+| method | `invalidate` | `void CanvasImage::invalidate()` | Mark the cached image dirty so its callback redraws on the next draw. |
+
+### Path
+
+| Kind | Name | Signature | Description |
+| --- | --- | --- | --- |
+| type | `Path` | `class Path` | Reusable NanoVG path geometry built by script and submitted in one fill/stroke call; no GL resources. |
+| method | `reset` | `void Path::reset()` | Remove all commands and reuse the Path. |
+| method | `get_commandCount` | `int Path::get_commandCount() const` | Number of path commands currently stored. |
+| method | `get_empty` | `bool Path::get_empty() const` | True when the path has no commands. |
+| method | `moveTo` | `void Path::moveTo(double x, double y)` | Start a new subpath at x,y. |
+| method | `lineTo` | `void Path::lineTo(double x, double y)` | Add a line segment to x,y. |
+| method | `quadTo` | `void Path::quadTo(double cx, double cy, double x, double y)` | Add a quadratic Bezier segment with control cx,cy ending at x,y. |
+| method | `cubicTo` | `void Path::cubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)` | Add a cubic Bezier segment with controls c1,c2 ending at x,y. |
+| method | `arc` | `void Path::arc(double cx, double cy, double r, double a0, double a1, int dir = 1)` | Add an arc around cx,cy from angle a0 to a1 (dir >= 0 clockwise). |
+| method | `closePath` | `void Path::closePath()` | Close the current subpath. |
+| method | `line` | `void Path::line(double x1, double y1, double x2, double y2)` | Append a standalone line segment (MoveTo + LineTo). |
+| method | `rect` | `void Path::rect(double x, double y, double w, double h)` | Append a rectangle subpath. |
+| method | `roundRect` | `void Path::roundRect(double x, double y, double w, double h, double r)` | Append a rounded rectangle subpath (radius >= 0). |
+| method | `circle` | `void Path::circle(double cx, double cy, double r)` | Append a bounded-polygon circle subpath (cheap tessellation). |
+| method | `addPolyline` | `void Path::addPolyline(double[]@ points, bool closed = false)` | Batch-append a polyline from a flat array of x,y doubles (one call, optional close). |
+| method | `addLines` | `void Path::addLines(double[]@ points)` | Batch-append disjoint lines from a flat array of x1,y1,x2,y2 doubles (one call). |
+
 ### Canvas
 
 | Kind | Name | Signature | Description |
@@ -633,6 +674,11 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | type | `Canvas` | `class Canvas` | Low-level NanoVG drawing context passed to draw callbacks. |
 | method | `get_width` | `double Canvas::get_width() const` | Canvas width in local coordinates. |
 | method | `get_height` | `double Canvas::get_height() const` | Canvas height in local coordinates. |
+| method | `drawImage` | `void Canvas::drawImage(CanvasImage@ image, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = "stretch")` | Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty. |
+| method | `drawImage` | `void Canvas::drawImage(const string&in name, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = "stretch")` | Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty. |
+| method | `fillPath` | `void Canvas::fillPath(Path@ path, const string&in color = "")` | Replay a Path once into NanoVG and fill it (optional color overrides current fill paint). |
+| method | `strokePath` | `void Canvas::strokePath(Path@ path, const string&in color = "", double width = 0.0)` | Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint). |
+| method | `drawPath` | `void Canvas::drawPath(Path@ path, const string&in fillColor = "", const string&in strokeColor = "", double width = 0.0)` | Replay a Path once and fill then stroke it (optional colors/width override current paints). |
 | method | `save` | `void Canvas::save()` | Push NanoVG state (max 16 nested saves per callback). |
 | method | `restore` | `void Canvas::restore()` | Pop NanoVG state. |
 | method | `translate` | `void Canvas::translate(double x, double y)` | Translate subsequent drawing. |
@@ -732,6 +778,8 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - `Subpatch.setPanel("name.as")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.
 - Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.
 - Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.
+- Offscreen panel caches use `p.createImage(name, w, h, callback)` and `c.drawImage(image, x, y, w, h, alpha, fit)` (see `custom-panels.md`): max 16 images per panel, 4096 px per side, 4 Mpx logical per image and 6 Mpx logical per panel; device scale is auto (max 2×) with physical size capped at 8 Mpx per image. Image callbacks run lazily only when dirty (12 ms timeout), cannot start nested dirty renders, and framebuffers are released on panel reload/destroy and window context destruction. Timeouts/3 errors disable all panel callbacks until reload.
+- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M commands total; callbacks/draw shape limits apply.
 - `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
 

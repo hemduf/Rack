@@ -63,6 +63,13 @@ void buildPanel(Panel@ p) {
     scope.onWheel = "onScopeWheel";
     scope.value = master.value;
 
+    // Offscreen image cache: cache the theme-independent scope card background
+    // and grid. The panel rebuilds on resize, which automatically recreates the
+    // image at the new size; call p.image("scopeBg").invalidate() to force a redraw.
+    p.createImage("scopeBg", scopeW, scopeH, "drawScopeBackground");
+    @gWavePath = Path();
+    @gWavePoints = array<double>(65 * 2);
+
     // Read-only value display bound to the macro.
     Component@ display = p.addDisplay("Master", 24, H - 28.0, 140, 18);
     display.bindMacro(master);
@@ -74,27 +81,39 @@ void onMasterChange(Panel@ p, Component@ w, double value) {
         scope.value = value;
 }
 
-void drawScope(Panel@ p, Canvas@ c, Component@ w) {
-    c.save();
+Path@ gWavePath;
+array<double>@ gWavePoints;
+
+void drawScopeBackground(Panel@ p, Canvas@ c) {
     c.fillRoundRect(0, 0, c.width, c.height, 6, "#10131a");
-    c.strokeRoundRect(0.5, 0.5, c.width - 1, c.height - 1, 6, themeColor("border"), 1);
     c.setStroke(rgba(255, 255, 255, 18));
     c.setStrokeWidth(1);
     for (int i = 1; i < 4; i++)
         c.line(0, c.height * i / 4.0, c.width, c.height * i / 4.0);
+}
+
+void drawScope(Panel@ p, Canvas@ c, Component@ w) {
+    c.save();
+    // First frame renders the static card into the framebuffer; later frames
+    // only sample the cached texture. Theme-dependent border stays dynamic.
+    c.drawImage("scopeBg", 0, 0, c.width, c.height);
+    c.strokeRoundRect(0.5, 0.5, c.width - 1, c.height - 1, 6, themeColor("border"), 1);
     float mid = float(c.height * 0.5);
     float amp = float(c.height * 0.28) * (0.35 + 0.65 * float(w.value));
-    c.beginPath();
     int n = 64;
-    for (int i = 0; i <= n; i++) {
-        float t = float(i) / float(n);
-        float y = mid + sin(t * 6.28318 * (scopeMode + 1)) * amp;
-        if (i == 0)
-            c.moveTo(t * float(c.width), y);
-        else
-            c.lineTo(t * float(c.width), y);
+    if (gWavePoints !is null && int(gWavePoints.length()) >= (n + 1) * 2) {
+        for (int i = 0; i <= n; i++) {
+            float t = float(i) / float(n);
+            float y = mid + sin(t * 6.28318 * (scopeMode + 1)) * amp;
+            gWavePoints[i * 2] = double(t * float(c.width));
+            gWavePoints[i * 2 + 1] = double(y);
+        }
+        if (gWavePath is null)
+            @gWavePath = Path();
+        gWavePath.reset();
+        gWavePath.addPolyline(gWavePoints, false);
+        c.strokePath(gWavePath, w.pressed ? themeColor("accent") : "#36c98f", 1.5);
     }
-    c.stroke(w.pressed ? themeColor("accent") : "#36c98f", 1.5);
     c.text("scope mode " + (scopeMode + 1), 8, 10, 8, themeColor("muted"), 0);
     c.restore();
 }

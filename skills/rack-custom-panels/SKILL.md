@@ -1,6 +1,6 @@
 ---
 name: rack-custom-panels
-description: "Design, attach and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches and root presentation interfaces: WYSIWYG Panel Designer (design JSON, macros, bindings, views/pages), buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, mouse/key/text/wheel events, persistence and undo. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, visual panel editing/designer, views/pages, panel drawing with Canvas, or when a panel fails to build or its callbacks misbehave."
+description: "Design, attach and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches and root presentation interfaces: WYSIWYG Panel Designer (design JSON, macros, bindings, views/pages), buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, offscreen CanvasImage render cache (pre-render static layers), reusable Path objects with batched arrays submitted in one fill/stroke call, mouse/key/text/wheel events, persistence and undo. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, visual panel editing/designer, views/pages, panel drawing with Canvas, optimizing UI redraws with cached images or batched Paths, or when a panel fails to build or its callbacks misbehave."
 ---
 
 # Rack custom group panels
@@ -17,9 +17,9 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   [`docs/agent/panel-designer.md`](../../docs/agent/panel-designer.md)
   (repository root `/Users/fabrizioduhem/Code/Rack`).
 - Complete API reference: [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md)
-  — sections `Panel`, `Component`, `Macro`, `Canvas`, `MouseEvent`,
-  `KeyEvent`, `TextEvent`, plus global helpers `rgba`, `themeColor`,
-  `keyCode`, `hasShift`/`hasCtrl`/`hasAlt`.
+  — sections `Panel`, `Component`, `Macro`, `CanvasImage`, `Path`, `Canvas`,
+  `MouseEvent`, `KeyEvent`, `TextEvent`, plus global helpers `rgba`,
+  `themeColor`, `keyCode`, `hasShift`/`hasCtrl`/`hasAlt`.
 - Reference examples:
   [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as)
   (12 HP group panel: macros, bindings, custom Canvas component,
@@ -47,7 +47,8 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   Pages panel + Layers/Patch in the left sidebar, draggable floating
   component toolbar, grid/snap chips, layer reordering, drag & drop
   param/macro/view bindings, embedded images and KnobMan-style filmstrips
-  (`p.addImage`/`p.addFilmstrip`, design version 2 assets), blue selection
+  (`p.addImage`/`p.addFilmstrip`, design version 2 assets), offscreen
+  `CanvasImage` cache (`p.createImage`, `c.drawImage`) for static layers, blue selection
   tags, sectioned inspector, multi-selection (Shift/Cmd-click, marquee,
   Cmd/Ctrl+A) with union-box resize (Shift uniform) and resize guides,
   multi-property batch editing (value/color/background/opacity/visibility/
@@ -56,8 +57,9 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   menu/context menu with cut/copy/paste/paste in place/duplicate/delete/select
   all and a cross-page clipboard shared with the system clipboard and persisted
   across restarts (`designer-clipboard.json`). `Panel@`/
-  `Component@`/`Macro@`/`Canvas@` handles are refcounted and stay valid across
-  panel reloads.
+  `Component@`/`Macro@`/`CanvasImage@`/`Path@`/`Canvas@` handles are refcounted
+  and stay valid across panel reloads (stale images lose their framebuffer and
+  no-op safely; saved `Canvas@` handles only draw inside callbacks).
 - MCP group panels: `rack_set_panel`, `rack_get_panel`, `rack_clear_panel`,
   `rack_set_panel_value`, `rack_get_panel_value`, `rack_set_panel_hp`,
   `rack_reload_panels`; presentation: `rack_get_presentation`,
@@ -74,7 +76,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `_move_component`/`_duplicate_component`/`_duplicate_view`/`_move_view`,
   `rack_design_add_audio_source`/`_update_audio_source`/`_remove_audio_source`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (104 tools total; API manifest 590 entries);
+  `rack_close_panel_designer` (104 tools total; API manifest 626 entries);
   resources `rack://api` and guide `rack://guide`. `rack_get_panel`,
   `rack_get_presentation` and `rack_get_panel_design` report `activeView`.
 
@@ -241,16 +243,54 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   `setLineJoin`, linear/radial fill/stroke gradients; shapes `fillRect`,
   `strokeRect`, `fillRoundRect`, `strokeRoundRect`, `fillCircle`,
   `strokeCircle`, `line`; paths `beginPath`, `moveTo`, `lineTo`, `quadTo`,
-  `cubicTo`, `arc`, `closePath`, `fill`, `stroke`; text `setTextAlign`,
-  `setFontWeight`, `text`, `textWidth`, `textHeight`; `icon(name, x, y, size,
-  color)` for bundled Lucide icons (e.g. `"scan"`).
+  `cubicTo`, `arc`, `closePath`, `fill`, `stroke`; batched `fillPath(path,
+  color)` / `strokePath(path, color, width)` / `drawPath(path, fillColor,
+  strokeColor, width)` replay a reusable `Path` in one backend call; text
+  `setTextAlign`, `setFontWeight`, `text`, `textWidth`, `textHeight`;
+  `icon(name, x, y, size, color)` for bundled Lucide icons (e.g. `"scan"`);
+  images `drawImage(imageOrName, x, y, w = -1, h = -1, alpha = 1, fit =
+  "stretch"|"contain"|"cover")` draws a cached offscreen `CanvasImage`.
+- `Path` objects (batch path geometry; no GL resources): create via
+  `Path@ path = Path();` (reassign with `@path = Path()`), build with
+  `moveTo`, `lineTo`, `quadTo`, `cubicTo`, `arc`, `closePath`, `line`, `rect`,
+  `roundRect`, `circle`, or batch `addPolyline(array<double>@ xy, closed)` /
+  `addLines(array<double>@ xy)` (flat coordinate arrays; one script→C++ call);
+  inspect `commandCount`/`empty`; reuse with `reset()`. Submit once with
+  `c.fillPath`/`c.strokePath`/`c.drawPath`; path coordinates use the current
+  Canvas transform/clip/alpha and empty colors use current fill/stroke paint.
+  Limits: 32768 commands/Path, 4096 live Paths, 1M total commands; invalid
+  arrays/limits raise script errors without modifying existing commands.
+- `CanvasImage` offscreen cache (pre-render static layers):
+  `p.createImage(name, width, height, "drawCallback")` in `buildPanel`,
+  `p.image(name)`/`p.imageAt(i)`/`p.imageCount`, `c.drawImage(...)`. The
+  callback (`void drawCallback(Panel@ p, Canvas@ c)` or `(Canvas@ c)`) renders
+  once into a hardware framebuffer, lazily on first draw and again only after
+  `image.invalidate()` / `image.dirty = true` / `image.onDraw = ...` (or panel
+  rebuild/resize/pixel-ratio/context change). Read `image.valid`,
+  `image.dirty`, `image.renderCount` (successful framebuffer renders). Guard
+  full-surface layers: limits are 16 images, 4096 px side, 4 Mpx
+  logical/image, 6 Mpx logical/panel; auto DPR scale max 2×, 8 Mpx
+  physical/image; 12 ms timeout. Check `p.width*p.height <= 4194304` and fall
+  back to direct drawing above limits (bundled synth examples do). Do not
+  trigger a nested dirty image render from inside an image callback (sample
+  only already cached images); self/dirty nested draws are skipped. Keep
+  `themeColor()`-dependent chrome dynamic or invalidate on theme change.
+  Framebuffers are released on reload/destroy/context destruction by a
+  generation token; errors latch that image, while any timeout or 3 errors
+  disable all panel callbacks until reload (invalidate alone cannot recover a
+  disabled panel). Static panel artwork ideally goes in a full-panel
+  `p.createImage(...)` drawn first from `onPanelDraw`; only dynamic values
+  remain in component callbacks.
 - Colors: `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, `"transparent"`;
   `rgba(255,255,255,18)`, `themeColor("accent"|"muted"|"border"|"text"|
   "panel"|"background"... )` per API reference.
-- Limits/timeouts: draw panel 10 ms, draw component 12 ms, input callbacks
-  30 ms. Timeout disables panel callbacks; 3 errors also disable callbacks for
-  that instance. Avoid costly loops/allocations in draw; draw state resets
-  between callbacks.
+- Limits/timeouts: draw panel 10 ms, draw component 12 ms, draw CanvasImage
+  12 ms, input callbacks 30 ms. Timeout disables panel callbacks; 3 errors also
+  disable callbacks for that instance (reload to recover). Avoid costly loops/
+  allocations in draw; draw state resets between callbacks. Cache static layers
+  in a `CanvasImage` and batch multi-segment vector geometry into `Path`
+  objects instead of redrawing gradients/grain/text/per-segment Canvas calls
+  every frame.
 
 ## Transactions, persistence and errors
 

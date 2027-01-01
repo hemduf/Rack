@@ -17,8 +17,13 @@ rather than to a group, and fills the entire Rack viewport.
 - Responsive: the panel script is rebuilt with the new `p.width`/`p.height`
   whenever the window/editor surface is resized. Saved macro/component values
   are restored across rebuilds.
-- Same runtime limits, callbacks, Canvas drawing, event handling, bindings
-  and undo/rollback rules as group panels.
+- Same runtime limits, callbacks, Canvas drawing, `CanvasImage` offscreen
+  render cache, `Path` batched geometry, event handling, bindings and
+  undo/rollback rules as group panels. Use `p.createImage` + `c.drawImage` to
+  cache static artwork (guard 4 Mpx / 4096 px limits and fall back to direct
+  drawing above them); the rebuild on resize recreates the cache at the new
+  size. Use `Path` + `strokePath`/`fillPath` to submit multi-segment geometry
+  in one backend call.
 - Presentation **active** state is a view toggle (not saved in the patch);
   F5 or the floating exit button returns to the normal Rack view. The
   `Open in presentation mode` checkbox in the top-right toolbar is saved per
@@ -29,7 +34,8 @@ rather than to a group, and fills the entire Rack viewport.
   [Views and pages](#views-and-pages).
 
 Reference example: [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as)
-(responsive layout, macro, direct binding, custom Canvas scope).
+(responsive layout, macro, direct binding, custom Canvas scope with a cached
+offscreen static scope card and a batched Path waveform).
 Complete API reference: [`scripting-api.md`](scripting-api.md).
 
 ## Entering and leaving presentation mode
@@ -284,7 +290,7 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test expects **104 tools** and **590 API entries**; use
+- MCP smoke test expects **104 tools** and **626 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →
