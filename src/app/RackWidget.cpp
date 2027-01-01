@@ -1777,7 +1777,7 @@ void RackWidget::appendSelectionMenu(commands::MenuSink& menu) {
 		commands::Command cmd = commands::makeCommand("selection.group", string::translate("Subpatch.group"),
 			[=]() { subpatch::groupSelectionAction(APP->scene->rack); });
 		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL);
-		cmd.icon = "group";
+		cmd.icon = "boxes";
 		cmd.enabled = [=]() { return n > 0 || hasSubSelection; };
 		menu.addCommand(cmd);
 	}

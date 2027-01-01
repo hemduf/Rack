@@ -3030,7 +3030,12 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		loadRecent();
 		recent = gRecentTools;
 		snapshot = loadSnapshot();
+		refreshPaletteCommands();
 		rebuild();
+	}
+
+	void refreshPaletteCommands() {
+		paletteCommands = commands::collect();
 	}
 
 	void closeSelf() {
@@ -3102,7 +3107,6 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			r.icon = "file-text";
 			ranked.push_back({score, r});
 		}
-		paletteCommands = commands::collect();
 		for (int ci = 0; ci < (int) paletteCommands.size(); ci++) {
 			const commands::Command& cmd = paletteCommands[ci];
 			std::string title = cmd.displayPaletteTitle();
@@ -3203,6 +3207,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 				logConsole(detail, true);
 				setResult(string::translate("Script.toolsUse"), detail, true);
 				snapshot = loadSnapshot();
+				refreshPaletteCommands();
 				rebuild();
 			}
 			return;
@@ -3227,6 +3232,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		loadRecent();
 		recent = gRecentTools;
 		snapshot = loadSnapshot();
+		refreshPaletteCommands();
 		rebuild();
 	}
 

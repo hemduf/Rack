@@ -1513,6 +1513,16 @@ static void copyComponentConfig(const Component* src, Component* dst) {
 	dst->onChange = src->onChange;
 	dst->macroName = src->macroName;
 	dst->bindings = src->bindings;
+	for (Binding& binding : dst->bindings) {
+		binding.queryLowerCache.clear();
+		binding.paramLowerCache.clear();
+		binding.resolvedModuleId = 0;
+		binding.resolvedParamId = -1;
+		binding.resolvedModulePtr = nullptr;
+		binding.resolvedRevision = 0;
+		binding.resolvedModuleCount = -1;
+		binding.resolvedValid = false;
+	}
 	dst->audioSource = src->audioSource;
 	dst->fftSize = src->fftSize;
 	dst->scale = src->scale;
@@ -1580,19 +1590,38 @@ static std::string Panel_duplicateView(Panel* self, const std::string& name, con
 		return "";
 	}
 	size_t existingCount = self->components.size();
-	self->views.insert(self->views.begin() + idx + 1, targetName);
+	std::vector<Component*> sourceComponents;
+	std::vector<std::string> copyNames;
 	for (size_t i = 0; i < existingCount; i++) {
 		Component* src = self->components[i].get();
 		if (!src || src->removed || src->view != name)
 			continue;
+		sourceComponents.push_back(src);
+	}
+	if (self->components.size() + sourceComponents.size() > (size_t) kMaxComponents) {
+		scriptError("Panel component limit reached (" + std::to_string(kMaxComponents) + ")");
+		return "";
+	}
+	for (Component* src : sourceComponents) {
 		std::string copyName = uniqueComponentCopyName(self, src->name);
 		if (copyName.empty()) {
 			scriptError("Could not generate a unique component name");
 			return "";
 		}
-		Component* dst = self->addComponent(src->kind, copyName, src->label, src->x, src->y, src->w, src->h);
-		if (!dst)
+		copyNames.push_back(copyName);
+	}
+	self->views.insert(self->views.begin() + idx + 1, targetName);
+	std::vector<Component*> added;
+	for (size_t i = 0; i < sourceComponents.size(); i++) {
+		Component* src = sourceComponents[i];
+		Component* dst = self->addComponent(src->kind, copyNames[i], src->label, src->x, src->y, src->w, src->h);
+		if (!dst) {
+			for (Component* addedComponent : added)
+				self->removeComponent(addedComponent->name);
+			self->views.erase(self->views.begin() + idx + 1);
 			return "";
+		}
+		added.push_back(dst);
 		copyComponentConfig(src, dst);
 		dst->view = targetName;
 	}

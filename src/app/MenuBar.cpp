@@ -203,10 +203,11 @@ static void buildFileMenu(MenuSink& menu) {
 		menu.addSubmenu(submenu, [](MenuSink& sub) {
 			int index = 0;
 			for (const std::string& path : settings::recentPatchPaths) {
-				Command cmd = commands::makeCommand("file.recent." + std::to_string(index), system::getStem(path), [=]() {
-					APP->patch->loadPathDialog(path);
+				std::string pathCopy = path;
+				Command cmd = commands::makeCommand("file.recent." + std::to_string(index), system::getStem(pathCopy), [pathCopy]() {
+					APP->patch->loadPathDialog(pathCopy);
 				});
-				cmd.detail = path;
+				cmd.detail = pathCopy;
 				sub.addCommand(cmd);
 				index++;
 			}
@@ -296,7 +297,8 @@ static void buildEditMenu(MenuSink& menu) {
 		menu.addCommand(cmd);
 	}
 	menu.addSeparator();
-	APP->scene->rack->appendSelectionMenu(menu);
+	if (APP && APP->scene && APP->scene->rack)
+		APP->scene->rack->appendSelectionMenu(menu);
 	menu.addSeparator();
 	{
 		Command cmd = makeMenuItem("edit.settings", "MenuBar.edit.settings", "settings", shortcutText(GLFW_KEY_COMMA, RACK_MOD_CTRL), []() {
@@ -476,8 +478,9 @@ static void buildToolsMenu(MenuSink& menu) {
 				return;
 			}
 			for (const std::string& name : existingRecent) {
-				Command cmd = commands::makeCommand("tools.recent." + name, name, [name]() {
-					toolRunByName(name, false);
+				std::string nameCopy = name;
+				Command cmd = commands::makeCommand("tools.recent." + nameCopy, nameCopy, [nameCopy]() {
+					toolRunByName(nameCopy, false);
 				});
 				sub.addCommand(cmd);
 			}
@@ -1329,16 +1332,17 @@ widget::Widget* createFooter() {
 
 void appendLanguageMenu(commands::MenuSink& menu) {
 	for (const std::string& language : string::getLanguages()) {
+		std::string languageCopy = language;
 		commands::Command cmd = commands::makeCommand(
-			"help.language." + language,
-			string::translate("language", language),
-			[=]() {
-				if (settings::language == language)
+			"help.language." + languageCopy,
+			string::translate("language", languageCopy),
+			[languageCopy]() {
+				if (settings::language == languageCopy)
 					return;
 				std::string oldLang = settings::language;
-				settings::language = language;
+				settings::language = languageCopy;
 				// Request restart
-				std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language"));
+				std::string msg = string::f(string::translate("MenuBar.help.language.restart"), string::translate("language", languageCopy));
 				if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, msg.c_str())) {
 					APP->window->close();
 					settings::restart = true;
@@ -1348,7 +1352,7 @@ void appendLanguageMenu(commands::MenuSink& menu) {
 				}
 			});
 		cmd.checkable = true;
-		cmd.checked = [=]() { return settings::language == language; };
+		cmd.checked = [languageCopy]() { return settings::language == languageCopy; };
 		menu.addCommand(cmd);
 	}
 }
