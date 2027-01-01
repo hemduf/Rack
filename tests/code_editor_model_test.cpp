@@ -456,6 +456,31 @@ static void testApplyUndoMismatchKeepsStack() {
 }
 
 
+static void testTabDisplayColumns() {
+	CHECK(displayColumnOfByte("\tfoo", 0) == 0);
+	CHECK(displayColumnOfByte("\tfoo", 1) == 2);
+	CHECK(displayColumnOfByte("\tfoo", 4) == 5);
+	CHECK(displayColumnOfByte("a\tb", 3) == 3);
+	CHECK(displayColumnOfByte("\t\tx", 3) == 5);
+	CHECK(displayColumns("\tif (x)") == 8);
+	CHECK(byteOfDisplayColumn("\tfoo", 0) == 0);
+	CHECK(byteOfDisplayColumn("\tfoo", 2) == 1);
+	CHECK(byteOfDisplayColumn("\tfoo", 5) == 4);
+	CHECK(byteOfDisplayColumn("a\tb", 4) == 3);
+	CHECK(expandTabs("\ta\tb", 0, 2) == "  a b");
+	CHECK(expandTabs("x\ty", 0, 2) == "x y");
+
+	LineCache cache;
+	cache.update("\tint x;\n\t\treturn x;\n");
+	CHECK(cache.maxColumns() >= 12);
+	const std::vector<Token>& toks = cache.lineTokens(1);
+	CHECK(toks.size() >= 2);
+	CHECK(toks[0].start == 0 && toks[0].end == 2);
+	CHECK(toks[0].startCol == 0 && toks[0].endCol == 4);
+	CHECK(toks[1].startCol == 4);
+}
+
+
 int main() {
 	testTypingCoalesces();
 	testTypingBreaks();
@@ -476,6 +501,7 @@ int main() {
 	testSignatureAndRename();
 	testRegexReplaceWholeWord();
 	testApplyUndoMismatchKeepsStack();
+	testTabDisplayColumns();
 	if (failures) {
 		std::fprintf(stderr, "%d test(s) failed\n", failures);
 		return 1;

@@ -138,6 +138,17 @@ struct Token {
 	Token(int start, int end, TokenKind kind) : start(start), end(end), kind(kind) {}
 };
 
+/** Display column helpers: one column per Unicode codepoint, with tabs expanded
+to the next multiple of `tabSize`. Cursors and selections stay in byte offsets. */
+int displayColumnOfByte(const std::string& line, int bytePos, int tabSize = 2);
+/** Byte offset of the byte nearest to a 0-based display column. */
+int byteOfDisplayColumn(const std::string& line, int column, int tabSize = 2);
+/** Number of display columns needed to render the whole line. */
+int displayColumns(const std::string& line, int tabSize = 2);
+/** Replaces tabs in `line` with spaces, starting at `startColumn` display columns. */
+std::string expandTabs(const std::string& line, int startColumn = 0, int tabSize = 2);
+
+
 /** Cached line split and color tokens. Rebuild only when source text changes. */
 class LineCache {
 public:

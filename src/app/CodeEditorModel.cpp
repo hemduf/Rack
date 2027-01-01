@@ -500,17 +500,119 @@ static const std::set<std::string>& builtinNames() {
 }
 
 
-static int countColumnsRange(const std::string& s, int from, int to) {
+static int utf8Step(const std::string& s, int i) {
+	int n = (int) s.size();
+	int step = 1;
+	while (i + step < n && ((unsigned char) s[i + step] & 0xC0) == 0x80)
+		step++;
+	return step;
+}
+
+
+static int nextTabColumn(int column, int tabSize) {
+	if (tabSize <= 0)
+		tabSize = 2;
+	return column + tabSize - (column % tabSize);
+}
+
+
+int displayColumnOfByte(const std::string& line, int bytePos, int tabSize) {
+	if (bytePos < 0)
+		bytePos = 0;
+	if (bytePos > (int) line.size())
+		bytePos = (int) line.size();
+	int col = 0;
+	for (int i = 0; i < bytePos; ) {
+		if (line[i] == '\t') {
+			col = nextTabColumn(col, tabSize);
+			i++;
+		}
+		else {
+			int step = std::min(utf8Step(line, i), bytePos - i);
+			i += std::max(1, step);
+			col++;
+		}
+	}
+	return col;
+}
+
+
+int byteOfDisplayColumn(const std::string& line, int column, int tabSize) {
+	if (column <= 0)
+		return 0;
+	int n = (int) line.size();
+	int col = 0;
+	int i = 0;
+	while (i < n) {
+		if (col >= column)
+			return i;
+		if (line[i] == '\t') {
+			int next = nextTabColumn(col, tabSize);
+			if (column < next) {
+				// Snap to whichever edge of the tab is closer.
+				return (column - col > next - column) ? i + 1 : i;
+			}
+			col = next;
+			i++;
+		}
+		else {
+			i += utf8Step(line, i);
+			col++;
+		}
+	}
+	return n;
+}
+
+
+int displayColumns(const std::string& line, int tabSize) {
+	return displayColumnOfByte(line, (int) line.size(), tabSize);
+}
+
+
+std::string expandTabs(const std::string& line, int startColumn, int tabSize) {
+	if (tabSize <= 0)
+		tabSize = 2;
+	std::string out;
+	out.reserve(line.size());
+	int col = std::max(0, startColumn);
+	for (int i = 0; i < (int) line.size(); ) {
+		if (line[i] == '\t') {
+			int next = nextTabColumn(col, tabSize);
+			out.append((size_t) (next - col), ' ');
+			col = next;
+			i++;
+		}
+		else {
+			int step = utf8Step(line, i);
+			out.append(line, (size_t) i, (size_t) step);
+			i += step;
+			col++;
+		}
+	}
+	return out;
+}
+
+
+static int countColumnsRange(const std::string& s, int from, int to, int startColumn = 0, int tabSize = 2) {
 	if (from < 0)
 		from = 0;
 	if (to > (int) s.size())
 		to = (int) s.size();
-	int count = 0;
-	for (int i = from; i < to; i++) {
-		if (((unsigned char) s[i] & 0xC0) != 0x80)
-			count++;
+	if (to <= from)
+		return 0;
+	int col = startColumn;
+	for (int i = from; i < to; ) {
+		if (s[i] == '\t') {
+			col = nextTabColumn(col, tabSize);
+			i++;
+		}
+		else {
+			int step = std::min(utf8Step(s, i), to - i);
+			i += std::max(1, step);
+			col++;
+		}
 	}
-	return count;
+	return col - startColumn;
 }
 
 
@@ -526,13 +628,13 @@ static void tokenizeLine(const std::string& line, bool& inBlockComment, std::vec
 			start = lastEnd;
 		int startCol;
 		if (start >= lastEnd) {
-			colAtLastEnd += countColumnsRange(line, lastEnd, start);
+			colAtLastEnd += countColumnsRange(line, lastEnd, start, colAtLastEnd);
 			startCol = colAtLastEnd;
 		}
 		else {
-			startCol = countColumnsRange(line, 0, start);
+			startCol = countColumnsRange(line, 0, start, 0);
 		}
-		int endCol = startCol + countColumnsRange(line, start, end);
+		int endCol = startCol + countColumnsRange(line, start, end, startCol);
 		if (!out.empty() && out.back().kind == kind && out.back().end == start) {
 			out.back().end = end;
 			out.back().endCol = endCol;
@@ -659,12 +761,7 @@ static void tokenizeLine(const std::string& line, bool& inBlockComment, std::vec
 
 
 static int columnsForLine(const std::string& line) {
-	int columns = 0;
-	for (unsigned char c : line) {
-		if ((c & 0xC0) != 0x80)
-			columns++;
-	}
-	return columns;
+	return displayColumns(line);
 }
 
 
