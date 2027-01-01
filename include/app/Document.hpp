@@ -30,6 +30,8 @@ struct ScriptAttachment {
 	/** Cached source metadata so the per-tick loop does not rescan source. */
 	bool hasOnTick = false;
 	int tickErrorCount = 0;
+	/** Last runtime error for UI status (transient, not serialized). */
+	std::string lastError;
 };
 
 

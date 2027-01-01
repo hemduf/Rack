@@ -207,12 +207,27 @@ def test_direct(discovery, wait):
               f"rack_navigate switches to {target_interface} via the target alias")
 
         _, text = client.call("rack_run_script", {
-            "source": 'void main() { println(rack.navigate("script", "api")); println(rack.get_interface()); println(rack.navigate("rack")); }',
+            "source": 'void main() { println(rack.navigate("script", "tools")); println(rack.get_interface()); println(rack.navigate("rack")); }',
         })
         nav_script = json.loads(text)
         nav_lines = nav_script.get("output", "").strip().splitlines()
         check(nav_script.get("ok") is True and nav_lines == ["true", "script", "true"],
               "script rack.navigate supports interface and tab options")
+
+        _, text = client.call("rack_navigate", {"interface": "script", "tab": "patch"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("scriptTab") == "patch",
+              "rack_navigate opens the This patch tab")
+        _, text = client.call("rack_navigate", {"interface": "script", "tab": "library"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("scriptTab") == "tools",
+              "legacy library tab alias resolves to Tools")
+
+        _, text = client.call("rack_editor_state")
+        editor_state = json.loads(text)
+        check(editor_state.get("context") in ("tool", "interface", "new") and
+              editor_state.get("sourceOfTruth") in ("file", "patch", "patch-copy"),
+              "rack_editor_state exposes the editing context and source of truth")
 
         _, text = client.call("rack_navigate", {"interface": "settings", "page": "library"})
         nav = json.loads(text)

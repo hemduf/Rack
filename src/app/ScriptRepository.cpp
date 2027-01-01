@@ -186,6 +186,95 @@ json_t* list() {
 }
 
 
+static const char* kMetaFileName = ".script-meta.json";
+
+
+static std::string metaPath() {
+	return system::join(userDirRef(), kMetaFileName);
+}
+
+
+static json_t* loadMetaRoot() {
+	json_t* root = json_object();
+	std::string path = metaPath();
+	if (!system::isFile(path) || system::getFileSize(path) > 4u * 1024u * 1024u)
+		return root;
+	try {
+		std::vector<uint8_t> data = system::readFile(path);
+		if (data.empty())
+			return root;
+		std::string text(data.begin(), data.end());
+		json_error_t jerr;
+		json_t* parsed = json_loads(text.c_str(), 0, &jerr);
+		if (parsed && json_is_object(parsed)) {
+			json_decref(root);
+			return parsed;
+		}
+		if (parsed)
+			json_decref(parsed);
+	}
+	catch (...) {
+	}
+	return root;
+}
+
+
+static bool saveMetaRoot(json_t* root, std::string* error) {
+	char* dumped = json_dumps(root, JSON_INDENT(2) | JSON_PRESERVE_ORDER);
+	if (!dumped) {
+		if (error)
+			*error = "Could not serialize script metadata";
+		return false;
+	}
+	std::string text(dumped);
+	free(dumped);
+	try {
+		std::vector<uint8_t> data(text.begin(), text.end());
+		system::writeFile(metaPath(), data);
+	}
+	catch (...) {
+		if (error)
+			*error = "Could not write script metadata";
+		return false;
+	}
+	return true;
+}
+
+
+static void clearMetaFor(json_t* root, const std::string& name) {
+	json_t* obj = json_object_get(root, name.c_str());
+	if (obj)
+		json_object_del(root, name.c_str());
+}
+
+
+static void copyMetaEntry(json_t* root, const std::string& from, const std::string& to) {
+	json_t* obj = json_object_get(root, from.c_str());
+	if (obj && json_is_object(obj))
+		json_object_set_new(root, to.c_str(), json_deep_copy(obj));
+}
+
+
+static std::string uniqueUserName(const std::string& rawName) {
+	std::string normalized = normalizeName(rawName);
+	if (normalized.empty())
+		return "";
+	if (!exists(normalized, false))
+		return normalized;
+	std::string stem = normalized.substr(0, normalized.size() - 3);
+	for (int i = 2; i < 10000; i++) {
+		std::string suffix = "_" + std::to_string(i);
+		std::string candidate = stem;
+		if (candidate.size() + suffix.size() + 3 > 124)
+			candidate.resize(std::max<size_t>(1, 124 - suffix.size() - 3));
+		candidate += suffix + ".as";
+		if (!exists(candidate, false))
+			return candidate;
+	}
+	return "";
+}
+
+
 static std::string pathFor(const std::string& name, bool builtin, bool* ok = NULL) {
 	std::string normalized = normalizeName(name);
 	if (ok)
@@ -202,6 +291,53 @@ bool exists(const std::string& name, bool builtin) {
 	bool ok = false;
 	std::string path = pathFor(name, builtin, &ok);
 	return ok && isRegularEntry(path);
+}
+
+
+std::string pathForScript(const std::string& name, bool builtin) {
+	bool ok = false;
+	std::string path = pathFor(name, builtin, &ok);
+	return ok ? path : "";
+}
+
+
+std::string userPathFor(const std::string& name) {
+	bool ok = false;
+	std::string path = pathFor(name, false, &ok);
+	return ok ? path : "";
+}
+
+
+json_t* metadata() {
+	json_t* root = loadMetaRoot();
+	json_t* copy = json_deep_copy(root);
+	json_decref(root);
+	return copy;
+}
+
+
+bool setMetadata(const std::string& name, const std::string& description, const std::string& tags, bool favorite, std::string* error) {
+	std::string normalized = normalizeName(name);
+	if (normalized.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
+		return false;
+	}
+	json_t* root = loadMetaRoot();
+	json_t* obj = json_object();
+	if (!description.empty())
+		json_object_set_new(obj, "description", json_string(description.c_str()));
+	if (!tags.empty())
+		json_object_set_new(obj, "tags", json_string(tags.c_str()));
+	if (favorite)
+		json_object_set_new(obj, "favorite", json_boolean(true));
+	if (json_object_size(obj) == 0)
+		clearMetaFor(root, normalized);
+	else
+		json_object_set_new(root, normalized.c_str(), obj);
+	bool ok = saveMetaRoot(root, error);
+	json_decref(root);
+	return ok;
 }
 
 
@@ -428,6 +564,12 @@ bool remove(const std::string& name, std::string* error) {
 			*error = string::f(string::translate("Script.error.deleteFailed").c_str(), name.c_str());
 		return false;
 	}
+	{
+		json_t* meta = loadMetaRoot();
+		clearMetaFor(meta, normalizeName(name));
+		saveMetaRoot(meta, NULL);
+		json_decref(meta);
+	}
 	invalidateListCache();
 	return true;
 }
@@ -457,18 +599,131 @@ bool rename(const std::string& oldName, const std::string& newName, std::string*
 			*error = string::translate("Script.error.renameFailed");
 		return false;
 	}
+	{
+		json_t* meta = loadMetaRoot();
+		std::string oldNorm = normalizeName(oldName);
+		std::string newNorm = normalizeName(newName);
+		if (json_object_get(meta, oldNorm.c_str())) {
+			copyMetaEntry(meta, oldNorm, newNorm);
+			clearMetaFor(meta, oldNorm);
+			saveMetaRoot(meta, NULL);
+		}
+		json_decref(meta);
+	}
 	invalidateListCache();
 	return true;
 }
 
 
-bool copyExample(const std::string& name, std::string* error) {
+bool copyExample(const std::string& name, std::string* outName, std::string* error) {
 	std::string source;
 	if (!read(name, &source, true, error))
 		return false;
-	if (!write(name, source, error))
+	std::string dest = uniqueUserName(name);
+	if (dest.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
 		return false;
-	invalidateListCache();
+	}
+	if (!write(dest, source, error))
+		return false;
+	if (outName)
+		*outName = dest;
+	return true;
+}
+
+
+bool copyExample(const std::string& name, std::string* error) {
+	return copyExample(name, NULL, error);
+}
+
+
+bool duplicate(const std::string& name, bool builtin, std::string* outName, std::string* error) {
+	std::string source, readErr;
+	std::string normalized = normalizeName(name);
+	if (normalized.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
+		return false;
+	}
+	if (!read(normalized, &source, builtin, &readErr)) {
+		if (error)
+			*error = readErr;
+		return false;
+	}
+	std::string dest = uniqueUserName(normalized);
+	if (dest.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
+		return false;
+	}
+	if (!write(dest, source, error))
+		return false;
+	if (!builtin) {
+		json_t* meta = loadMetaRoot();
+		copyMetaEntry(meta, normalized, dest);
+		saveMetaRoot(meta, NULL);
+		json_decref(meta);
+	}
+	if (outName)
+		*outName = dest;
+	return true;
+}
+
+
+bool writeNewTool(const std::string& baseName, const std::string& source, std::string* outName, std::string* error) {
+	std::string normalized = normalizeName(baseName);
+	if (normalized.empty())
+		normalized = "tool.as";
+	std::string dest = uniqueUserName(normalized);
+	if (dest.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
+		return false;
+	}
+	if (!write(dest, source, error))
+		return false;
+	if (outName)
+		*outName = dest;
+	return true;
+}
+
+
+bool importTool(const std::string& srcPath, std::string* outName, std::string* error) {
+	if (!system::isFile(srcPath)) {
+		if (error)
+			*error = string::translate("Script.error.notFound");
+		return false;
+	}
+	if (system::getFileSize(srcPath) > (int) kMaxScriptBytes) {
+		if (error)
+			*error = string::translate("Script.error.tooLarge");
+		return false;
+	}
+	std::vector<uint8_t> data;
+	try {
+		data = system::readFile(srcPath);
+	}
+	catch (...) {
+		if (error)
+			*error = string::translate("Script.error.notFound");
+		return false;
+	}
+	std::string source(data.begin(), data.end());
+	std::string base = system::getFilename(srcPath);
+	std::string normalized = normalizeName(base);
+	if (normalized.empty())
+		normalized = "imported.as";
+	std::string dest = uniqueUserName(normalized);
+	if (dest.empty()) {
+		if (error)
+			*error = string::translate("Script.error.invalidName");
+		return false;
+	}
+	if (!write(dest, source, error))
+		return false;
+	if (outName)
+		*outName = dest;
 	return true;
 }
 

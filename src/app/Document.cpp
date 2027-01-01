@@ -278,11 +278,15 @@ void Document::step() {
 		}
 		if (!ok) {
 			s.tickErrorCount++;
+			s.lastError = err;
 			internal->eventMessages.push_back("[" + scriptName + "] " + err + "\n");
 			if (s.tickErrorCount >= 3) {
 				internal->eventMessages.push_back("[" + scriptName + "] disabled after repeated errors\n");
 				s.enabled = false;
 			}
+		}
+		else {
+			s.lastError.clear();
 		}
 		internal->nextTickIndex = (start + n + 1) % count;
 		if (system::getTime() >= deadline)
@@ -338,8 +342,10 @@ void Document::resetRuntime() {
 		internal->panels->clear();
 	if (internal->runtime)
 		internal->runtime->reset();
-	for (ScriptAttachment& s : internal->attached)
+	for (ScriptAttachment& s : internal->attached) {
 		s.tickErrorCount = 0;
+		s.lastError.clear();
+	}
 	internal->nextTickIndex = 0;
 }
 
@@ -699,6 +705,7 @@ void Document::attachScript(const std::string& name, const std::string& source, 
 				s.source = source;
 				s.hasOnTick = sourceHasOnTick(source);
 				s.tickErrorCount = 0;
+				s.lastError.clear();
 			}
 			s.builtin = builtin;
 			s.autorun = autorun;
@@ -2685,10 +2692,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		std::string name;
 		if (!argString(args, "name", &name, true))
 			return fail("scripts.copyExample requires name");
-		std::string err;
-		if (!scriptrepo::copyExample(name, &err))
+		std::string err, created;
+		if (!scriptrepo::copyExample(name, &created, &err))
 			return fail(err);
-		return succeed(json_string(scriptrepo::normalizeName(name).c_str()));
+		return succeed(json_string(created.c_str()));
 	}
 	if (method == "scripts.listAttached") {
 		return succeed(attachedScriptsJson());
@@ -2746,6 +2753,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 				}
 				s->enabled = true;
 				s->tickErrorCount = 0;
+				s->lastError.clear();
 			}
 			else if (!en) {
 				s->enabled = false;

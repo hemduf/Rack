@@ -69,13 +69,24 @@ struct ScriptPanel : widget::OpaqueWidget {
 	std::string hoverDocFor(const std::string& word);
 	std::string signatureHelpFor(const std::string& name, int argIndex);
 	/** Synchronize the editor with externally modified presentation/panel/file scripts.
-	When allowBind is true, an untouched untitled editor can bind to the loaded
-	presentation or first attached script. */
+	The editor never auto-binds an untouched buffer to a patch or presentation script;
+	opening a script or panel source is always an explicit action. */
 	void syncEditorFromDocument(bool allowBind);
 	bool applyPanelScript();
 	void runEditor();
 	void saveEditor(const std::string& name = "");
 	void refreshLibrary();
+	void pushLog(const std::string& text, bool error = false, bool success = false);
+	bool runToolByName(const std::string& name, bool builtin, bool revealConsole = false);
+	bool duplicateTool(const std::string& name, bool builtin, std::string* outName = NULL);
+	bool useToolInPatch(const std::string& name, bool builtin);
+	void toggleAttachmentEnabled(int index);
+	void toggleAttachmentAutorun(int index);
+	void saveAttachedAsTool(int index);
+	bool saveAttachedAsToolByName(const std::string& name, std::string* outName = NULL);
+	void syncAttachmentFromTool(const std::string& name);
+	bool runFavoriteTool(int index);
+	void selectLibraryItemByName(const std::string& name);
 	bool handleListKey(const SelectKeyEvent& e);
 	bool copyConsoleOutput(bool all, bool fallbackToAll);
 	bool consolePosFromMouse(const math::Vec& pos, int* line, int* col);
@@ -94,6 +105,8 @@ PRIVATE float scriptPanelHeight();
 PRIVATE void scriptPanelSetHeight(float height);
 PRIVATE void scriptPanelToggleSplitConsole();
 PRIVATE void scriptPanelOpenScript(const std::string& name);
+/** Runs the Nth favorite tool (0-based) as configured in Tools. */
+PRIVATE bool scriptPanelRunFavorite(int index);
 /** Opens the script editor on a script-authored panel/presentation source. */
 PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);
 /** Returns a new JSON reference with the active editor buffer, tabs and diagnostics, or NULL. */

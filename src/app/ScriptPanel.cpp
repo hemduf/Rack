@@ -10,6 +10,8 @@
 #include <app/PanelRuntime.hpp>
 #include <app/RackWidget.hpp>
 #include <app/CodeEditorModel.hpp>
+#include <app/PanelDesigner.hpp>
+#include <app/PresentationView.hpp>
 #include <osdialog.h>
 #include <ui/TextField.hpp>
 #include <ui/Icon.hpp>
@@ -58,6 +60,9 @@ namespace {
 static const float kScriptSplitterH = 9.f;
 static const float kScriptHeaderH = 40.f;
 static const float kScriptTopH = kScriptSplitterH + kScriptHeaderH;
+static const float kEditorContextH = 30.f;
+static const float kEditorContextTop = kScriptTopH + 8.f;
+static const float kEditorToolbarTop = kEditorContextTop + kEditorContextH + 8.f;
 
 
 static const char* getString(json_t* obj, const char* key, const char* fallback = "") {
@@ -300,6 +305,40 @@ static double nowSeconds() {
 	using clock = std::chrono::steady_clock;
 	static const clock::time_point start = clock::now();
 	return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+
+static bool sourceHasOnTick(const std::string& source) {
+	return source.find("onTick") != std::string::npos;
+}
+
+
+static bool sourceHasBuildPanel(const std::string& source) {
+	return source.find("buildPanel") != std::string::npos;
+}
+
+
+static std::string firstLineComment(const std::string& source) {
+	size_t start = 0;
+	int lines = 0;
+	while (start < source.size() && lines < 12) {
+		size_t end = source.find('\n', start);
+		if (end == std::string::npos)
+			end = source.size();
+		std::string line = trim(source.substr(start, end - start));
+		if (line.size() >= 2 && line[0] == '/' && line[1] == '/') {
+			std::string text = trim(line.substr(2));
+			if (!text.empty())
+				return text;
+		}
+		else if (!line.empty()) {
+			// Stop at the first non-comment statement so only header comments are used.
+			break;
+		}
+		start = end + 1;
+		lines++;
+	}
+	return "";
 }
 
 
@@ -785,7 +824,7 @@ struct CodeEditor : MonoTextField {
 			const std::string& lineText = lineCache.line(l);
 			int start = lineCache.lineStart(l);
 			cursorLineCacheLine = l;
-			cursorLineCacheCol = utf8ColumnOfByte(lineText, cursor - start);
+			cursorLineCacheCol = editor::displayColumnOfByte(lineText, cursor - start);
 			cursorLineCacheCursor = cursor;
 			cursorLineCacheRevision = rev;
 			cursorLineCacheValid = true;
@@ -1070,11 +1109,12 @@ struct CodeEditor : MonoTextField {
 		int lineStart = lineCache.lineStart(clampedLine);
 		const std::string& lineText = lineCache.line(clampedLine);
 		int byteOffset = utf8ByteOfColumn(lineText, targetCol);
+		int displayCol = editor::displayColumnOfByte(lineText, byteOffset);
 		cursor = selection = std::min((int) text.size(), lineStart + byteOffset);
 		bracketCacheDirty = true;
 		signatureDirty = true;
 		scrollLine = std::max(0, clampedLine - 2);
-		scrollCol = std::max(0, targetCol - 8);
+		scrollCol = std::max(0, displayCol - 8);
 		cursorVisiblePending = true;
 		hideCompletion();
 	}
@@ -1085,7 +1125,7 @@ struct CodeEditor : MonoTextField {
 		cursorLineColumn(&line, &col);
 		int targetLine = std::max(0, std::min(lineCache.lineCount() - 1, line + delta));
 		const std::string& target = lineCache.line(targetLine);
-		int byteOffset = utf8ByteOfColumn(target, col);
+		int byteOffset = editor::byteOfDisplayColumn(target, col);
 		cursor = std::min((int) text.size(), lineCache.lineStart(targetLine) + byteOffset);
 		if (!select)
 			selection = cursor;
@@ -1131,7 +1171,7 @@ struct CodeEditor : MonoTextField {
 	void formatDocument() {
 		ensureLineCache();
 		int line = lineCache.lineAt(cursor);
-		int col = utf8ColumnOfByte(lineCache.line(line), cursor - lineCache.lineStart(line));
+		int col = editor::displayColumnOfByte(lineCache.line(line), cursor - lineCache.lineStart(line));
 		std::string result = editor::formatScriptText(text, 2);
 		int pos = 0;
 		int start = lineCache.lineStart(line);
@@ -1149,7 +1189,7 @@ struct CodeEditor : MonoTextField {
 		size_t newEndPos = result.find('\n', (size_t) newStart);
 		int newEnd = (newEndPos == std::string::npos) ? (int) result.size() : (int) newEndPos;
 		std::string newLine = result.substr(newStart, newEnd - newStart);
-		int byteOffset = utf8ByteOfColumn(newLine, col);
+		int byteOffset = editor::byteOfDisplayColumn(newLine, col);
 		pos = std::min((int) result.size(), newStart + byteOffset);
 		applyTextReplacement(result, pos, pos);
 	}
@@ -1982,8 +2022,8 @@ struct CodeEditor : MonoTextField {
 				int b = std::min(mEnd, lineStop);
 				if (b <= a)
 					continue;
-				int colA = utf8ColumnOfByte(line, a - lineStart);
-				int colB = utf8ColumnOfByte(line, b - lineStart);
+				int colA = editor::displayColumnOfByte(line, a - lineStart);
+				int colB = editor::displayColumnOfByte(line, b - lineStart);
 				nvgBeginPath(vg);
 				nvgRect(vg, textX + colA * charW, lineTop + 1.f, (colB - colA) * charW, lineH - 1.f);
 				if (mi == activeSearchIndex)
@@ -2014,8 +2054,8 @@ struct CodeEditor : MonoTextField {
 				int a = std::max(selBegin, lineStart);
 				int b = std::min(selEnd, lineStart + (int) line.size());
 				if (b > a) {
-					int colA = utf8ColumnOfByte(line, a - lineStart);
-					int colB = utf8ColumnOfByte(line, b - lineStart);
+					int colA = editor::displayColumnOfByte(line, a - lineStart);
+					int colB = editor::displayColumnOfByte(line, b - lineStart);
 					float sx = textX + colA * charW;
 					float sw = (colB - colA) * charW;
 					nvgBeginPath(vg);
@@ -2029,7 +2069,7 @@ struct CodeEditor : MonoTextField {
 			auto drawBracketHighlight = [&](int bytePos) {
 				if (bytePos < lineStart || bytePos > lineStart + (int) line.size())
 					return;
-				int c = utf8ColumnOfByte(line, bytePos - lineStart);
+				int c = editor::displayColumnOfByte(line, bytePos - lineStart);
 				nvgBeginPath(vg);
 				nvgRect(vg, textX + c * charW - 1.f, lineTop + 1.f, charW + 2.f, lineH - 1.f);
 				nvgFillColor(vg, alpha(p.accent, 0.22f));
@@ -2047,12 +2087,27 @@ struct CodeEditor : MonoTextField {
 				int len = tok.end - tok.start;
 				if (len <= 0)
 					continue;
+				// Whitespace tokens carry indentation (including tabs): nothing to draw.
+				bool whitespaceOnly = true;
+				for (int k = tok.start; k < tok.end; k++) {
+					if (lineData[k] != ' ' && lineData[k] != '\t') {
+						whitespaceOnly = false;
+						break;
+					}
+				}
+				if (whitespaceOnly)
+					continue;
+				std::string tokText = line.substr(tok.start, len);
+				if (tokText.find('\t') != std::string::npos)
+					tokText = editor::expandTabs(tokText, tok.startCol);
 				nvgFillColor(vg, tokenColor(tok.kind, p));
-				nvgText(vg, textX + tok.startCol * charW, y, lineData + tok.start, lineData + tok.end);
+				nvgText(vg, textX + tok.startCol * charW, y, tokText.c_str(), NULL);
 			}
 			if (lineHasDiag) {
-				int cols = utf8ColumnOfByte(line, (int) line.size());
-				int startCol = math::clamp(lineDiagColumn - 1, 0, cols);
+				int cols = editor::displayColumns(line);
+				int sourceCols = utf8ColumnOfByte(line, (int) line.size());
+				int diagByte = utf8ByteOfColumn(line, math::clamp(lineDiagColumn - 1, 0, sourceCols));
+				int startCol = math::clamp(editor::displayColumnOfByte(line, diagByte), 0, cols);
 				float ux = textX + startCol * charW;
 				float uw = std::max(charW, (cols - startCol) * charW);
 				nvgBeginPath(vg);
@@ -2107,7 +2162,7 @@ struct CodeEditor : MonoTextField {
 			return (int) text.size();
 		const std::string& lineText = lineCache.line(line);
 		int lineStart = lineCache.lineStart(line);
-		int byteOffset = utf8ByteOfColumn(lineText, col);
+		int byteOffset = editor::byteOfDisplayColumn(lineText, col);
 		return std::min((int) text.size(), lineStart + byteOffset);
 	}
 };
@@ -2225,6 +2280,10 @@ enum class HitAction : unsigned char {
 	EditorCheck,
 	EditorToggleConsole,
 	EditorOpenConsole,
+	EditorContextBack,
+	EditorWelcomeTools,
+	EditorWelcomeNew,
+	EditorSyncPatch,
 	SwitchBuffer,
 	CloseBuffer,
 	NewBuffer,
@@ -2245,17 +2304,39 @@ enum class HitAction : unsigned char {
 	DebugStepOut,
 	DebugStop,
 	StatusJumpDiagnostic,
-	LibOpen,
-	LibRun,
-	LibAttach,
-	LibDetach,
-	LibToggleEnable,
-	LibToggleAutorun,
-	LibCopy,
-	LibDelete,
-	LibRefresh,
+	ToolsOpen,
+	ToolsRun,
+	ToolsUse,
+	ToolsToggleFavorite,
+	ToolsMenuToggle,
+	ToolsMenuClose,
+	ToolsFilterFavorites,
+	ToolsNew,
+	ToolsImport,
+	ToolsExport,
+	ToolsRename,
+	ToolsDuplicate,
+	ToolsDelete,
+	ToolsReveal,
+	ToolsEditDescription,
+	ToolsEditTags,
+	ToolsUsePresentation,
 	LibSelectRow,
 	LibOpenRow,
+	PatchToggleActive,
+	PatchToggleAutorun,
+	PatchSync,
+	PatchOpenAttached,
+	PatchSaveCopyAsTool,
+	PatchDetach,
+	PatchAddTool,
+	PatchPresentationOpen,
+	PatchPresentationToggle,
+	PatchPresentationClear,
+	PatchPresentationDesigner,
+	PatchGroupOpen,
+	PatchGroupClear,
+	PatchGroupDesigner,
 };
 
 
@@ -2264,16 +2345,28 @@ struct Hit {
 	HitAction action = HitAction::None;
 	HitAction doubleAction = HitAction::None;
 	int arg = 0;
+	int64_t data = 0;
 	bool enabled = true;
 };
 
 
 struct LibItem {
 	std::string name;
+	std::string description;
+	std::string tags;
+	std::string userPath;
 	bool builtin = false;
 	bool attached = false;
 	bool enabled = false;
 	bool autorun = false;
+	bool favorite = false;
+	bool hasOnTick = false;
+	bool hasBuildPanel = false;
+	bool userFileExists = false;
+	bool sourceDiffers = false;
+	bool inPatch = false;
+	bool patchEnabled = false;
+	bool patchAutorun = false;
 	double modified = 0.0;
 };
 
@@ -2335,31 +2428,59 @@ static std::vector<math::Rect> layoutToolbarButtons(NVGcontext* vg, float panelW
 
 struct EditorToolbarLayout {
 	std::vector<math::Rect> buttons;
+	std::vector<HitAction> actions;
 	math::Rect name;
 	float bottom = 0.f;
 };
 
 
-static EditorToolbarLayout layoutEditorToolbar(NVGcontext* vg, float panelWidth, float startY, float buttonH) {
+static void editorToolbarSpecs(bool panelMode, std::vector<ToolbarButtonSpec>& specs, std::vector<HitAction>& actions) {
+	specs.clear();
+	actions.clear();
+	specs.push_back({"Script.run", "play"});
+	actions.push_back(HitAction::EditorRun);
+	if (!panelMode) {
+		specs.push_back({"Script.save", "save"});
+		actions.push_back(HitAction::EditorSave);
+	}
+	specs.push_back({"Script.reload", "refresh-cw"});
+	actions.push_back(HitAction::EditorReload);
+	if (!panelMode) {
+		specs.push_back({"Script.new", "file-plus"});
+		actions.push_back(HitAction::EditorNew);
+	}
+	specs.push_back({"Script.copy", "copy"});
+	actions.push_back(HitAction::EditorCopy);
+	specs.push_back({"Script.paste", "clipboard-paste"});
+	actions.push_back(HitAction::EditorPaste);
+	specs.push_back({"Script.check", "check"});
+	actions.push_back(HitAction::EditorCheck);
+	specs.push_back({"Script.splitConsole", "terminal"});
+	actions.push_back(HitAction::EditorToggleConsole);
+	if (panelMode) {
+		// Use the clearer "Apply panel script" label for the primary action.
+		specs[0].key = "Script.applyPanel";
+	}
+}
+
+
+static EditorToolbarLayout layoutEditorToolbar(NVGcontext* vg, float panelWidth, float startY, float buttonH,
+                                                const std::vector<ToolbarButtonSpec>& specs,
+                                                const std::vector<HitAction>& actions, bool panelMode) {
 	panelWidth = std::max(panelWidth, 160.f);
-	static const ToolbarButtonSpec specs[] = {
-		{"Script.run", "play"},
-		{"Script.save", "save"},
-		{"Script.reload", "refresh-cw"},
-		{"Script.new", "file-plus"},
-		{"Script.copy", "copy"},
-		{"Script.paste", "clipboard-paste"},
-		{"Script.check", "check"},
-		{"Script.splitConsole", "terminal"},
-	};
 	float bottom = startY;
 	EditorToolbarLayout layout;
-	layout.buttons = layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 8, &bottom);
+	layout.actions = actions;
+	layout.buttons = layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH,
+		specs.empty() ? NULL : specs.data(), (int) specs.size(), &bottom);
 	float firstRowRight = kToolbarMargin;
 	for (const math::Rect& r : layout.buttons) {
 		if (std::fabs(r.pos.y - startY) < 0.5f)
 			firstRowRight = std::max(firstRowRight, r.pos.x + r.size.x);
 	}
+	layout.bottom = bottom;
+	if (panelMode)
+		return layout;
 	float avail = panelWidth - kToolbarMargin - (firstRowRight + kToolbarGap);
 	float maxNameW = std::min(220.f, std::max(120.f, panelWidth - kToolbarMargin * 2.f));
 	if (avail >= 120.f) {
@@ -2472,19 +2593,30 @@ static math::Rect paletteFieldRect(float panelWidth, float headerH) {
 }
 
 
-static std::vector<math::Rect> layoutLibraryToolbar(NVGcontext* vg, float panelWidth, float startY, float buttonH, float* bottomOut) {
-	static const ToolbarButtonSpec specs[] = {
-		{"Script.open", "file-text"},
-		{"Script.run", "play"},
-		{"Script.attach", ""},
-		{"Script.detach", ""},
-		{"Script.enable", ""},
-		{"Script.autorun", ""},
-		{"Script.copy", ""},
-		{"Script.delete", ""},
-		{"Script.refresh", "refresh-cw"},
-	};
-	return layoutToolbarButtons(vg, panelWidth, kToolbarMargin, startY, buttonH, specs, 9, bottomOut);
+struct ToolsPageLayout {
+	math::Rect search;
+	float toolbarTop = 0.f;
+	float toolbarBottom = 0.f;
+	float listTop = 0.f;
+};
+
+
+static ToolsPageLayout computeToolsPageLayout(float panelWidth, float headerH) {
+	ToolsPageLayout l;
+	const float margin = 12.f;
+	const float rowH = 30.f;
+	l.toolbarTop = headerH + 10.f;
+	if (panelWidth >= 760.f) {
+		l.search = math::Rect(panelWidth - margin - 220.f, l.toolbarTop, 220.f, rowH);
+		l.toolbarBottom = l.toolbarTop + rowH;
+	}
+	else {
+		l.toolbarBottom = l.toolbarTop + rowH + 8.f;
+		l.search = math::Rect(margin, l.toolbarBottom, std::max(80.f, panelWidth - margin * 2.f), rowH);
+		l.toolbarBottom += rowH;
+	}
+	l.listTop = l.toolbarBottom + 10.f;
+	return l;
 }
 
 
@@ -2650,6 +2782,14 @@ struct ScriptPanel::Internal {
 	int libVisibleRows = 8;
 	bool ensureLibVisible = false;
 	bool libLoaded = false;
+	std::string libSearch;
+	bool libFavoritesOnly = false;
+	bool toolsMenuOpen = false;
+	math::Rect toolsMenuAnchor;
+	SearchField* libSearchField = NULL;
+	int patchScroll = 0;
+	int patchMaxScroll = 0;
+	int patchVisibleRows = 8;
 
 	std::vector<ApiEntry> apiEntries;
 	std::unordered_map<std::string, std::vector<int>> apiByName;
@@ -2713,6 +2853,7 @@ struct ScriptPanel::Internal {
 	float editorToolbarWidth = -1.f;
 	float editorToolbarStartY = -1.f;
 	float editorToolbarButtonH = -1.f;
+	bool editorToolbarPanelMode = false;
 	EditorToolbarLayout editorToolbar;
 	bool findBarValid = false;
 	float findBarWidth = -1.f;
@@ -2727,32 +2868,45 @@ struct ScriptPanel::Internal {
 	bool headerTabsValid = false;
 	NVGcontext* headerTabsVg = NULL;
 	float headerTabsWidth = -1.f;
-	float headerTabWidths[3] = {0.f, 0.f, 0.f};
+	float headerTabWidths[4] = {0.f, 0.f, 0.f, 0.f};
 	float headerShortcutW = 0.f;
-	bool libToolbarValid = false;
-	NVGcontext* libToolbarVg = NULL;
-	float libToolbarWidth = -1.f;
-	float libToolbarStartY = -1.f;
-	float libToolbarButtonH = -1.f;
-	float libToolbarBottom = 0.f;
-	std::vector<math::Rect> libToolbarRects;
 
 	std::vector<LibRow> libraryRows() const {
 		std::vector<LibRow> rows;
-		rows.push_back({-1, true, tr("Script.lib.patchScripts")});
+		std::string query = lowerStr(trim(libSearch));
+		auto matches = [&](const LibItem& it) {
+			if (libFavoritesOnly && !it.favorite)
+				return false;
+			if (query.empty())
+				return true;
+			std::string hay = lowerStr(it.name + " " + it.description + " " + it.tags);
+			return hay.find(query) != std::string::npos;
+		};
+		std::vector<int> tools;
+		std::vector<int> examples;
 		for (int i = 0; i < (int) lib.size(); i++) {
-			if (lib[i].attached)
-				rows.push_back({i, false, ""});
+			const LibItem& it = lib[i];
+			if (it.attached || !matches(it))
+				continue;
+			if (it.builtin)
+				examples.push_back(i);
+			else
+				tools.push_back(i);
 		}
-		rows.push_back({-1, true, tr("Script.lib.userScripts")});
-		for (int i = 0; i < (int) lib.size(); i++) {
-			if (!lib[i].attached && !lib[i].builtin)
-				rows.push_back({i, false, ""});
-		}
-		rows.push_back({-1, true, tr("Script.lib.examples")});
-		for (int i = 0; i < (int) lib.size(); i++) {
-			if (!lib[i].attached && lib[i].builtin)
-				rows.push_back({i, false, ""});
+		std::stable_sort(tools.begin(), tools.end(), [&](int a, int b) {
+			const LibItem& ia = lib[a];
+			const LibItem& ib = lib[b];
+			if (ia.favorite != ib.favorite)
+				return ia.favorite > ib.favorite;
+			return ia.name < ib.name;
+		});
+		rows.push_back({-1, true, tr("Script.lib.tools")});
+		for (int idx : tools)
+			rows.push_back({idx, false, ""});
+		if (!libFavoritesOnly) {
+			rows.push_back({-1, true, tr("Script.lib.examples")});
+			for (int idx : examples)
+				rows.push_back({idx, false, ""});
 		}
 		return rows;
 	}
@@ -2760,15 +2914,19 @@ struct ScriptPanel::Internal {
 
 
 static const EditorToolbarLayout& cachedEditorToolbarLayout(ScriptPanel::Internal* internal, NVGcontext* vg,
-                                                            float panelWidth, float startY, float buttonH) {
+                                                            float panelWidth, float startY, float buttonH, bool panelMode) {
 	if (!internal->editorToolbarValid || internal->editorToolbarVg != vg ||
 	    internal->editorToolbarWidth != panelWidth || internal->editorToolbarStartY != startY ||
-	    internal->editorToolbarButtonH != buttonH) {
-		internal->editorToolbar = layoutEditorToolbar(vg, panelWidth, startY, buttonH);
+	    internal->editorToolbarButtonH != buttonH || internal->editorToolbarPanelMode != panelMode) {
+		std::vector<ToolbarButtonSpec> specs;
+		std::vector<HitAction> actions;
+		editorToolbarSpecs(panelMode, specs, actions);
+		internal->editorToolbar = layoutEditorToolbar(vg, panelWidth, startY, buttonH, specs, actions, panelMode);
 		internal->editorToolbarVg = vg;
 		internal->editorToolbarWidth = panelWidth;
 		internal->editorToolbarStartY = startY;
 		internal->editorToolbarButtonH = buttonH;
+		internal->editorToolbarPanelMode = panelMode;
 		internal->editorToolbarValid = true;
 	}
 	return internal->editorToolbar;
@@ -2800,27 +2958,6 @@ static const BufferTabLayout& cachedBufferTabLayout(ScriptPanel::Internal* inter
 		internal->bufferTabsValid = true;
 	}
 	return internal->bufferTabs;
-}
-
-
-static const std::vector<math::Rect>& cachedLibraryToolbar(ScriptPanel::Internal* internal, NVGcontext* vg,
-                                                           float panelWidth, float startY, float buttonH,
-                                                           float* bottomOut) {
-	if (!internal->libToolbarValid || internal->libToolbarVg != vg ||
-	    internal->libToolbarWidth != panelWidth || internal->libToolbarStartY != startY ||
-	    internal->libToolbarButtonH != buttonH) {
-		float bottom = startY + buttonH;
-		internal->libToolbarRects = layoutLibraryToolbar(vg, panelWidth, startY, buttonH, &bottom);
-		internal->libToolbarVg = vg;
-		internal->libToolbarWidth = panelWidth;
-		internal->libToolbarStartY = startY;
-		internal->libToolbarButtonH = buttonH;
-		internal->libToolbarBottom = bottom;
-		internal->libToolbarValid = true;
-	}
-	if (bottomOut)
-		*bottomOut = internal->libToolbarBottom;
-	return internal->libToolbarRects;
 }
 
 
@@ -3140,7 +3277,7 @@ ScriptPanel::ScriptPanel() {
 					LogLine l; l.text = tr("Script.usageInspect"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
-			else if (cmd == "scripts" || cmd == "examples") {
+			else if (cmd == "scripts" || cmd == "examples" || cmd == "tools") {
 				json_t* listJ = scriptrepo::list();
 				auto printList = [&](const char* key) {
 					json_t* arr = json_object_get(listJ, key);
@@ -3160,19 +3297,24 @@ ScriptPanel::ScriptPanel() {
 						LogLine l; l.text = std::string("  ") + tr("Script.empty"); l.color = theme::palette().muted; internal->log.push_back(l);
 					}
 				};
-				if (cmd == "scripts" || cmd == "examples") {
+				if (cmd == "scripts") {
 					if (doc && !doc->attachedScripts().empty()) {
 						LogLine h; h.text = tr("Script.patchScripts"); h.color = theme::palette().muted; internal->log.push_back(h);
 						for (ScriptAttachment& s : doc->attachedScripts()) {
 							LogLine l;
-							l.text = std::string("  ") + s.name + "  [" + (s.enabled ? tr("Script.tag.enabled") : tr("Script.tag.disabled")) + "]" + (s.autorun ? "  [" + tr("Script.autorun") + "]" : "");
+							l.text = std::string("  ") + s.name + "  [" + (s.enabled ? tr("Script.patchActive") : tr("Script.patchInactive")) + "]" +
+								(s.autorun ? "  [" + tr("Script.toolsEachTick") + "]" : "");
 							l.color = theme::palette().text;
 							internal->log.push_back(l);
 						}
 					}
-					LogLine h; h.text = tr("Script.userScripts"); h.color = theme::palette().muted; internal->log.push_back(h);
+				}
+				if (cmd == "scripts" || cmd == "tools") {
+					LogLine h; h.text = tr("Script.lib.tools"); h.color = theme::palette().muted; internal->log.push_back(h);
 					printList("user");
-					LogLine h2; h2.text = tr("Script.examples"); h2.color = theme::palette().muted; internal->log.push_back(h2);
+				}
+				if (cmd == "scripts" || cmd == "examples") {
+					LogLine h2; h2.text = tr("Script.lib.examples"); h2.color = theme::palette().muted; internal->log.push_back(h2);
 					printList("examples");
 				}
 				json_decref(listJ);
@@ -3226,24 +3368,33 @@ ScriptPanel::ScriptPanel() {
 			else if (cmd == "reload") {
 				reloadActiveEditor();
 			}
-			else if (cmd == "attach") {
+			else if (cmd == "use" || cmd == "attach") {
 				if (doc && !arg.empty()) {
-					std::string source, rerr;
-					bool builtin = !scriptrepo::exists(arg, false) && scriptrepo::exists(arg, true);
-					if (scriptrepo::read(arg, &source, builtin, &rerr)) {
-						doc->attachScript(scriptrepo::normalizeName(arg), source, builtin, false);
-						refreshLibrary();
-						LogLine l; l.text = string::f(tr("Script.attached").c_str(), scriptrepo::normalizeName(arg).c_str()); l.color = scriptPalette().success; internal->log.push_back(l);
+					std::string normalized = scriptrepo::normalizeName(arg);
+					bool builtin = !scriptrepo::exists(normalized, false) && scriptrepo::exists(normalized, true);
+					if (builtin) {
+						std::string created, err;
+						if (scriptrepo::copyExample(normalized, &created, &err)) {
+							normalized = created;
+							builtin = false;
+						}
+						else {
+							LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+							normalized.clear();
+						}
 					}
-					else {
-						LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l);
+					if (!normalized.empty() && useToolInPatch(normalized, false)) {
+						LogLine l; l.text = string::f(tr("Script.attached").c_str(), normalized.c_str()); l.color = scriptPalette().success; internal->log.push_back(l);
+					}
+					else if (!normalized.empty()) {
+						LogLine l; l.text = string::f(tr("Script.attachedNotFound").c_str(), arg.c_str()); l.color = theme::palette().danger; internal->log.push_back(l);
 					}
 				}
 				else {
 					LogLine l; l.text = tr("Script.usageAttach"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
-			else if (cmd == "detach") {
+			else if (cmd == "detach" || cmd == "remove") {
 				if (doc && !arg.empty()) {
 					if (doc->detachScript(scriptrepo::normalizeName(arg))) {
 						refreshLibrary();
@@ -3255,6 +3406,72 @@ ScriptPanel::ScriptPanel() {
 				}
 				else {
 					LogLine l; l.text = tr("Script.usageDetach"); l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "enable" || cmd == "disable") {
+				if (doc && !arg.empty()) {
+					int idx = -1;
+					std::string normalized = scriptrepo::normalizeName(arg);
+					for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
+						if (doc->attachedScripts()[i].name == normalized || doc->attachedScripts()[i].name == arg) {
+							idx = i;
+							break;
+						}
+					}
+					if (idx >= 0) {
+						bool wantEnabled = (cmd == "enable");
+						if (doc->attachedScripts()[idx].enabled != wantEnabled)
+							toggleAttachmentEnabled(idx);
+					}
+					else {
+						LogLine l; l.text = string::f(tr("Script.attachedNotFound").c_str(), arg.c_str()); l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else {
+					LogLine l; l.text = tr("Script.usageEnable"); l.color = theme::palette().muted; internal->log.push_back(l);
+				}
+			}
+			else if (cmd == "tick") {
+				std::string nameArg = arg, stateArg;
+				size_t sp4 = arg.find(' ');
+				if (sp4 != std::string::npos) {
+					nameArg = trim(arg.substr(0, sp4));
+					stateArg = trim(arg.substr(sp4 + 1));
+				}
+				if (doc && !nameArg.empty()) {
+					int idx = -1;
+					std::string normalized = scriptrepo::normalizeName(nameArg);
+					for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
+						if (doc->attachedScripts()[i].name == normalized || doc->attachedScripts()[i].name == nameArg) {
+							idx = i;
+							break;
+						}
+					}
+					if (idx >= 0) {
+						ScriptAttachment& s = doc->attachedScripts()[idx];
+						bool want = stateArg.empty() ? !s.autorun : (stateArg == "on" || stateArg == "true" || stateArg == "1");
+						if (want && !sourceHasOnTick(s.source)) {
+							LogLine l; l.text = tr("Script.attachmentNoOnTick"); l.color = theme::palette().danger; internal->log.push_back(l);
+						}
+						else if (want) {
+							if (!s.enabled)
+								toggleAttachmentEnabled(idx);
+							if (idx < (int) doc->attachedScripts().size() && doc->attachedScripts()[idx].enabled) {
+								doc->attachedScripts()[idx].autorun = true;
+								refreshLibrary();
+							}
+						}
+						else {
+							s.autorun = false;
+							refreshLibrary();
+						}
+					}
+					else {
+						LogLine l; l.text = string::f(tr("Script.attachedNotFound").c_str(), nameArg.c_str()); l.color = theme::palette().danger; internal->log.push_back(l);
+					}
+				}
+				else {
+					LogLine l; l.text = tr("Script.usageTick"); l.color = theme::palette().muted; internal->log.push_back(l);
 				}
 			}
 			else if (cmd == "undo") {
@@ -3736,6 +3953,27 @@ ScriptPanel::ScriptPanel() {
 		return false;
 	};
 
+	internal->libSearchField = new SearchField;
+	internal->libSearchField->placeholder = tr("Script.toolsSearchPlaceholder");
+	internal->libSearchField->fontSize = 12.f; internal->libSearchField->padding = 8.f;
+	addChild(internal->libSearchField);
+	internal->libSearchField->onChanged = [this]() {
+		internal->libSearch = trim(internal->libSearchField->getText());
+		internal->libScroll = 0;
+		internal->ensureLibVisible = true;
+	};
+	internal->libSearchField->onSpecialKey = [this](const SelectKeyEvent& e) {
+		if (e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			internal->libSearchField->setText("");
+			internal->libSearch.clear();
+			internal->libScroll = 0;
+			if (APP && APP->event)
+				APP->event->setSelectedWidget(this);
+			return true;
+		}
+		return false;
+	};
+
 	internal->paletteField = new SearchField;
 	internal->paletteField->placeholder = tr("Script.palettePlaceholder");
 	internal->paletteField->fontSize = 12.5f; internal->paletteField->padding = 9.f;
@@ -3927,6 +4165,7 @@ void ScriptPanel::closeBuffer(int index) {
 		internal->panelEditKind = 0;
 		internal->panelEditSubpatchId = 0;
 		internal->panelEditName.clear();
+		internal->autoBindSuppressed = false;
 		internal->editor->setBufferText("");
 		internal->editor->cursor = internal->editor->selection = 0;
 		internal->editor->scrollLine = internal->editor->scrollCol = 0;
@@ -4181,8 +4420,16 @@ void ScriptPanel::loadDraft() {
 
 
 void ScriptPanel::refreshLibrary() {
+	std::string selectedName;
+	if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
+		selectedName = internal->lib[internal->libSel].name;
 	internal->lib.clear();
 	Document* doc = APP->scene ? APP->scene->document : NULL;
+	json_t* metaJ = scriptrepo::metadata();
+	auto metaFor = [&](const std::string& name) -> json_t* {
+		json_t* obj = json_object_get(metaJ, name.c_str());
+		return (obj && json_is_object(obj)) ? obj : NULL;
+	};
 	if (doc) {
 		for (ScriptAttachment& s : doc->attachedScripts()) {
 			LibItem it;
@@ -4191,6 +4438,24 @@ void ScriptPanel::refreshLibrary() {
 			it.attached = true;
 			it.enabled = s.enabled;
 			it.autorun = s.autorun;
+			it.userPath = scriptrepo::userPathFor(s.name);
+			it.userFileExists = scriptrepo::exists(s.name, false);
+			if (it.userFileExists) {
+				std::string fileSource, err;
+				if (scriptrepo::read(s.name, &fileSource, false, &err))
+					it.sourceDiffers = (fileSource != s.source);
+			}
+			it.hasOnTick = sourceHasOnTick(s.source) || s.hasOnTick;
+			it.hasBuildPanel = sourceHasBuildPanel(s.source);
+			std::string source = s.source;
+			it.description = firstLineComment(source);
+			if (json_t* meta = metaFor(s.name)) {
+				std::string md = getString(meta, "description", "");
+				if (!md.empty())
+					it.description = md;
+				it.tags = getString(meta, "tags", "");
+				it.favorite = getBool(meta, "favorite", false);
+			}
 			internal->lib.push_back(it);
 		}
 	}
@@ -4200,20 +4465,323 @@ void ScriptPanel::refreshLibrary() {
 		if (!arr || !json_is_array(arr))
 			continue;
 		bool builtin = std::strcmp(key, "examples") == 0;
-		size_t n = json_array_size(arr);
+		size_t n = std::min<size_t>(json_array_size(arr), 512u);
 		for (size_t i = 0; i < n; i++) {
 			json_t* e = json_array_get(arr, i);
 			LibItem it;
 			it.name = getString(e, "name", "");
 			it.builtin = builtin;
 			it.modified = getNumber(e, "modified", 0.0);
+			it.userPath = scriptrepo::pathForScript(it.name, builtin);
+			if (!builtin) {
+				if (json_t* meta = metaFor(it.name)) {
+					it.description = getString(meta, "description", "");
+					it.tags = getString(meta, "tags", "");
+					it.favorite = getBool(meta, "favorite", false);
+				}
+			}
+			std::string source, err;
+			bool sourceOk = scriptrepo::read(it.name, &source, builtin, &err);
+			if (sourceOk) {
+				it.hasOnTick = sourceHasOnTick(source);
+				it.hasBuildPanel = sourceHasBuildPanel(source);
+				if (it.description.empty())
+					it.description = firstLineComment(source);
+			}
+			if (!builtin && doc) {
+				for (ScriptAttachment& s : doc->attachedScripts()) {
+					if (s.name == it.name) {
+						it.inPatch = true;
+						it.patchEnabled = s.enabled;
+						it.patchAutorun = s.autorun;
+						if (sourceOk)
+							it.sourceDiffers = (source != s.source);
+						break;
+					}
+				}
+			}
 			internal->lib.push_back(it);
 		}
 	}
 	json_decref(listJ);
-	if (internal->libSel >= (int) internal->lib.size())
-		internal->libSel = (int) internal->lib.size() - 1;
+	json_decref(metaJ);
+	internal->libSel = -1;
+	if (!selectedName.empty()) {
+		for (int i = 0; i < (int) internal->lib.size(); i++) {
+			if (internal->lib[i].name == selectedName) {
+				internal->libSel = i;
+				break;
+			}
+		}
+	}
+	if (internal->libSel < 0) {
+		for (int i = 0; i < (int) internal->lib.size(); i++) {
+			if (!internal->lib[i].attached) {
+				internal->libSel = i;
+				break;
+			}
+		}
+	}
 	internal->libLoaded = true;
+}
+
+
+void ScriptPanel::pushLog(const std::string& text, bool error, bool success) {
+	if (text.empty())
+		return;
+	LogLine l;
+	l.text = text;
+	l.color = error ? theme::palette().danger : (success ? scriptPalette().success : theme::palette().text);
+	internal->log.push_back(l);
+	internal->logScroll = 0;
+}
+
+
+bool ScriptPanel::runToolByName(const std::string& name, bool builtin, bool revealConsole) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	std::string normalized = scriptrepo::normalizeName(name);
+	if (!doc || normalized.empty())
+		return false;
+	std::string source, err;
+	if (!scriptrepo::read(normalized, &source, builtin, &err)) {
+		pushLog(err.empty() ? tr("Script.error.notFound") : err, true);
+		return false;
+	}
+	auto t0 = std::chrono::steady_clock::now();
+	std::string out, runErr;
+	bool ok = doc->runScript(source, normalized, "script", true, &out, &runErr, 1500);
+	auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	if (!out.empty())
+		pushLog(out);
+	if (!ok) {
+		pushLog(runErr.empty() ? tr("Script.toolRunFailed") : runErr, true);
+	}
+	else {
+		pushLog(string::f(tr("Script.executedIn").c_str(), (long long) ms), false, true);
+	}
+	if (revealConsole || !ok)
+		showTab(0);
+	return ok;
+}
+
+
+bool ScriptPanel::duplicateTool(const std::string& name, bool builtin, std::string* outName) {
+	std::string created, err;
+	if (!scriptrepo::duplicate(name, builtin, &created, &err)) {
+		pushLog(err.empty() ? tr("Script.error.writeFailed") : err, true);
+		return false;
+	}
+	refreshLibrary();
+	selectLibraryItemByName(created);
+	pushLog(string::f(tr("Script.toolsCreated").c_str(), created.c_str()), false, true);
+	if (outName)
+		*outName = created;
+	return true;
+}
+
+
+bool ScriptPanel::useToolInPatch(const std::string& name, bool builtin) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return false;
+	std::string toolName = scriptrepo::normalizeName(name);
+	if (toolName.empty())
+		return false;
+	bool toolBuiltin = builtin;
+	if (toolBuiltin) {
+		std::string created;
+		if (!duplicateTool(toolName, true, &created))
+			return false;
+		toolName = created;
+		toolBuiltin = false;
+		builtin = false;
+	}
+	else if (!scriptrepo::exists(toolName, false)) {
+		// Allow re-activating a copy-only attached script.
+		if (!doc->findAttachedScript(toolName)) {
+			pushLog(tr("Script.error.notFound"), true);
+			return false;
+		}
+	}
+	int existing = -1;
+	for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
+		if (doc->attachedScripts()[i].name == toolName) {
+			existing = i;
+			break;
+		}
+	}
+	if (existing >= 0) {
+		if (!doc->attachedScripts()[existing].enabled)
+			toggleAttachmentEnabled(existing);
+		refreshLibrary();
+		return true;
+	}
+	std::string source, err;
+	if (!scriptrepo::read(toolName, &source, false, &err)) {
+		pushLog(err.empty() ? tr("Script.error.notFound") : err, true);
+		return false;
+	}
+	doc->attachScript(toolName, source, false, false);
+	refreshLibrary();
+	int index = -1;
+	for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
+		if (doc->attachedScripts()[i].name == toolName) {
+			index = i;
+			break;
+		}
+	}
+	if (index < 0)
+		return false;
+	toggleAttachmentEnabled(index);
+	return true;
+}
+
+
+void ScriptPanel::toggleAttachmentEnabled(int index) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
+		return;
+	ScriptAttachment& s = doc->attachedScripts()[index];
+	if (s.enabled) {
+		s.enabled = false;
+		s.lastError.clear();
+		pushLog(string::f(tr("Script.attachmentDisabled").c_str(), s.name.c_str()));
+		refreshLibrary();
+		return;
+	}
+	std::string out, err;
+	bool ok = doc->runScript(s.source, s.name, "script", false, &out, &err, 1500);
+	if (!out.empty())
+		pushLog(out);
+	if (!ok) {
+		s.enabled = false;
+		s.lastError = err.empty() ? tr("Script.toolRunFailed") : err;
+		pushLog(s.lastError, true);
+	}
+	else {
+		s.enabled = true;
+		s.tickErrorCount = 0;
+		s.lastError.clear();
+		pushLog(string::f(tr("Script.attachmentEnabled").c_str(), s.name.c_str()), false, true);
+	}
+	refreshLibrary();
+}
+
+
+void ScriptPanel::toggleAttachmentAutorun(int index) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
+		return;
+	ScriptAttachment& s = doc->attachedScripts()[index];
+	if (s.autorun) {
+		s.autorun = false;
+		refreshLibrary();
+		return;
+	}
+	if (!sourceHasOnTick(s.source)) {
+		pushLog(tr("Script.attachmentNoOnTick"), true);
+		return;
+	}
+	if (!s.enabled) {
+		toggleAttachmentEnabled(index);
+		// toggleAttachmentEnabled may refresh the library but does not reallocate attachedScripts.
+		if (index >= (int) doc->attachedScripts().size())
+			return;
+		if (!doc->attachedScripts()[index].enabled)
+			return;
+	}
+	doc->attachedScripts()[index].autorun = true;
+	doc->attachedScripts()[index].lastError.clear();
+	refreshLibrary();
+}
+
+
+bool ScriptPanel::saveAttachedAsToolByName(const std::string& name, std::string* outName) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return false;
+	ScriptAttachment* s = doc->findAttachedScript(name);
+	if (!s) {
+		std::string normalized = scriptrepo::normalizeName(name);
+		s = doc->findAttachedScript(normalized);
+	}
+	if (!s)
+		return false;
+	std::string created, err;
+	if (!scriptrepo::writeNewTool(s->name, s->source, &created, &err)) {
+		pushLog(err.empty() ? tr("Script.error.writeFailed") : err, true);
+		return false;
+	}
+	s->name = created;
+	s->builtin = false;
+	s->lastError.clear();
+	refreshLibrary();
+	selectLibraryItemByName(created);
+	pushLog(string::f(tr("Script.patchCopiedToTool").c_str(), created.c_str()), false, true);
+	if (outName)
+		*outName = created;
+	return true;
+}
+
+
+void ScriptPanel::saveAttachedAsTool(int index) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
+		return;
+	std::string sourceName = doc->attachedScripts()[index].name;
+	std::string created;
+	if (saveAttachedAsToolByName(sourceName, &created)) {
+		openScript(created, false);
+	}
+}
+
+
+void ScriptPanel::syncAttachmentFromTool(const std::string& name) {
+	Document* doc = APP->scene ? APP->scene->document : NULL;
+	if (!doc)
+		return;
+	ScriptAttachment* s = doc->findAttachedScript(name);
+	if (!s)
+		return;
+	std::string source, err;
+	if (!scriptrepo::read(s->name, &source, false, &err)) {
+		pushLog(err.empty() ? tr("Script.error.notFound") : err, true);
+		return;
+	}
+	s->source = source;
+	s->builtin = false;
+	s->hasOnTick = sourceHasOnTick(source);
+	s->tickErrorCount = 0;
+	s->lastError.clear();
+	refreshLibrary();
+	pushLog(string::f(tr("Script.patchSyncDone").c_str(), s->name.c_str()), false, true);
+}
+
+
+bool ScriptPanel::runFavoriteTool(int index) {
+	std::vector<std::string> favorites;
+	for (const LibItem& it : internal->lib) {
+		if (!it.attached && !it.builtin && it.favorite)
+			favorites.push_back(it.name);
+	}
+	std::sort(favorites.begin(), favorites.end());
+	if (index < 0 || index >= (int) favorites.size())
+		return false;
+	bool ok = runToolByName(favorites[index], false, false);
+	show();
+	showTab(0);
+	return ok;
+}
+
+
+void ScriptPanel::selectLibraryItemByName(const std::string& name) {
+	for (int i = 0; i < (int) internal->lib.size(); i++) {
+		if (internal->lib[i].name == name) {
+			internal->libSel = i;
+			internal->ensureLibVisible = true;
+			return;
+		}
+	}
 }
 
 
@@ -4223,23 +4791,31 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 	std::string source, err;
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	bool ok = false;
+	std::string normalized = scriptrepo::normalizeName(name);
 	if (doc) {
 		for (ScriptAttachment& s : doc->attachedScripts()) {
-			if (s.name == name) {
-				source = s.source;
-				ok = true;
-				builtin = s.builtin;
+			if (s.name == normalized) {
+				// A user tool file is the source of truth; attached copies are
+				// patch snapshots. Fall back to the snapshot only when no file exists.
+				if (!s.builtin && scriptrepo::exists(s.name, false)) {
+					ok = scriptrepo::read(s.name, &source, false, &err);
+					builtin = false;
+				}
+				else {
+					source = s.source;
+					ok = true;
+					builtin = s.builtin;
+				}
 				break;
 			}
 		}
 	}
 	if (!ok)
-		ok = scriptrepo::read(name, &source, builtin, &err);
+		ok = scriptrepo::read(normalized, &source, builtin, &err);
 	if (!ok) {
 		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
 		return;
 	}
-	std::string normalized = scriptrepo::normalizeName(name);
 	snapshotActiveBuffer();
 	for (int i = 0; i < (int) internal->buffers.size(); i++) {
 		EditorBuffer& b = internal->buffers[i];
@@ -4396,9 +4972,15 @@ void ScriptPanel::reloadActiveEditor() {
 	bool builtin = false;
 	for (ScriptAttachment& s : doc->attachedScripts()) {
 		if (s.name == name) {
-			source = s.source;
-			ok = true;
-			builtin = s.builtin;
+			if (!s.builtin && scriptrepo::exists(s.name, false)) {
+				ok = scriptrepo::read(s.name, &source, false, &err);
+				builtin = false;
+			}
+			else {
+				source = s.source;
+				ok = true;
+				builtin = s.builtin;
+			}
 			break;
 		}
 	}
@@ -4422,7 +5004,7 @@ void ScriptPanel::reloadActiveEditor() {
 	internal->editorName = name;
 	internal->nameField->setText(name);
 	internal->autoBindSuppressed = false;
-	internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
+	internal->status = tr("Script.loaded") + " " + name;
 	internal->statusError = false;
 	snapshotActiveBuffer();
 	syncDraft();
@@ -4568,7 +5150,9 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 	bool checkFiles = allowBind || internal->lastSourceCheck < 0.0 || now - internal->lastSourceCheck >= 0.5;
 	if (checkFiles)
 		internal->lastSourceCheck = now;
-	// Script library/attached script currently open: refresh when changed on disk/patch.
+	// Script tool currently open: refresh when changed on disk. If the script is
+	// also attached to the patch, the user file remains the source of truth and
+	// the attached snapshot is synchronized explicitly (Save / Sync patch).
 	if (internal->editorName != "untitled.as") {
 		if (checkFiles && !internal->editorDirty) {
 			ScriptAttachment* attached = NULL;
@@ -4578,7 +5162,7 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 					break;
 				}
 			}
-			if (attached) {
+			if (attached && !scriptrepo::exists(internal->editorName, false)) {
 				internal->polledScriptName.clear();
 				if (attached->source != internal->editorBaseline) {
 					applySource(attached->source);
@@ -4616,42 +5200,7 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 		}
 		return;
 	}
-	if (internal->autoBindSuppressed || internal->editorDirty || !internal->editor->text.empty())
-		return;
-	// Untouched untitled editor: bind to the loaded presentation script, else the
-	// first script attached to the patch.
-	(void) allowBind;
-	subpatch::Info* pres = doc->presentationInfo();
-	if (pres && !pres->panelSource.empty()) {
-		std::string name = pres->panelName.empty() ? "presentation.as" : pres->panelName;
-		applySource(pres->panelSource);
-		internal->panelEditKind = 1;
-		internal->panelEditSubpatchId = 0;
-		internal->panelEditName = name;
-		internal->editorName = name;
-		internal->nameField->setText(name);
-		internal->status = string::f(tr("Script.panelEditing").c_str(), name.c_str());
-		internal->statusError = false;
-		persist();
-		return;
-	}
-	for (ScriptAttachment& s : doc->attachedScripts()) {
-		if (s.source.empty())
-			continue;
-		std::string name = scriptrepo::normalizeName(s.name);
-		if (name.empty())
-			continue;
-		applySource(s.source);
-		internal->panelEditKind = 0;
-		internal->panelEditSubpatchId = 0;
-		internal->panelEditName.clear();
-		internal->editorName = name;
-		internal->nameField->setText(name);
-		internal->status.clear();
-		internal->statusError = false;
-		persist();
-		return;
-	}
+	return;
 }
 
 
@@ -4718,6 +5267,9 @@ void ScriptPanel::saveEditor(const std::string& name) {
 		if (ScriptAttachment* attachment = doc->findAttachedScript(normalized)) {
 			attachment->source = source;
 			attachment->builtin = false;
+			attachment->hasOnTick = sourceHasOnTick(source);
+			attachment->tickErrorCount = 0;
+			attachment->lastError.clear();
 		}
 	}
 	internal->editorName = normalized;
@@ -5081,6 +5633,8 @@ void ScriptPanel::closePalette() {
 			APP->event->setSelectedWidget(internal->editor);
 		else if (internal->tab == 0)
 			APP->event->setSelectedWidget(internal->consoleInput);
+		else
+			APP->event->setSelectedWidget(this);
 	}
 }
 
@@ -5217,12 +5771,30 @@ void ScriptPanel::rebuildPalette() {
 		internal->editor->insertSnippet("bool buildPanel(Panel@ p) {\n  $0\n  return true;\n}");
 	});
 
-	// Script library entries (library list is cached/refreshed on showTab(2) and operations).
+	addCommand(tr("Script.paletteTools"), "", [this]() { showTab(2); });
+	addCommand(tr("Script.palettePatch"), "", [this]() { showTab(3); });
+
+	// Tools and examples: open or run directly from the command palette.
 	for (const LibItem& it : internal->lib) {
-		if (!contains(it.name))
+		if (it.attached)
 			continue;
-		std::string detail = it.attached ? tr("Script.lib.patchScripts") : (it.builtin ? tr("Script.example") : tr("Script.user"));
-		addRow(it.name, detail, [this, it]() { openScript(it.name, it.builtin); });
+		if (!contains(it.name) && !contains(it.description))
+			continue;
+		std::string detail = it.builtin ? tr("Script.example") : tr("Script.user");
+		addRow(it.name, detail, [this, it]() {
+			if (it.builtin) {
+				std::string created;
+				if (duplicateTool(it.name, true, &created))
+					openScript(created, false);
+			}
+			else {
+				openScript(it.name, false);
+			}
+		});
+		if (!it.builtin) {
+			std::string runLabel = string::f(tr("Script.paletteRunTool").c_str(), it.name.c_str());
+			addRow(runLabel, tr("Script.run"), [this, it]() { runToolByName(it.name, false, true); });
+		}
 		if (internal->paletteRows.size() >= 80)
 			break;
 	}
@@ -5423,12 +5995,13 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 
 
 void ScriptPanel::showTab(int tab) {
-	internal->tab = math::clamp(tab, 0, 2);
+	internal->tab = math::clamp(tab, 0, 3);
+	if (internal->tab != 2)
+		internal->toolsMenuOpen = false;
 	if (internal->tab == 1)
-		syncEditorFromDocument(true);
-	if (internal->tab == 2) {
+		syncEditorFromDocument(false);
+	if (internal->tab == 2 || internal->tab == 3)
 		refreshLibrary();
-	}
 	if (internal->tab == 0) {
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(internal->consoleInput);
@@ -5437,7 +6010,7 @@ void ScriptPanel::showTab(int tab) {
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(internal->editor);
 	}
-	else if (internal->tab == 2) {
+	else {
 		if (APP && APP->event)
 			APP->event->setSelectedWidget(this);
 	}
@@ -5622,8 +6195,15 @@ bool ScriptPanel::handleListKey(const SelectKeyEvent& e) {
 		}
 		if (e.isKeyCommand(GLFW_KEY_ENTER) || e.isKeyCommand(GLFW_KEY_KP_ENTER)) {
 			if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size()) {
-				LibItem& it = internal->lib[internal->libSel];
-				openScript(it.name, it.builtin);
+				LibItem it = internal->lib[internal->libSel];
+				if (it.builtin) {
+					std::string created;
+					if (duplicateTool(it.name, true, &created))
+						openScript(created, false);
+				}
+				else {
+					openScript(it.name, it.builtin);
+				}
 				return true;
 			}
 		}
@@ -5635,6 +6215,12 @@ bool ScriptPanel::handleListKey(const SelectKeyEvent& e) {
 
 
 void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
+	if ((e.action == GLFW_PRESS || e.action == GLFW_REPEAT) && internal->tab != 1 &&
+	    e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL)) {
+		openPalette();
+		e.consume(this);
+		return;
+	}
 	bool consoleView = internal->tab == 0 || (internal->tab == 1 && internal->editorSplitConsole);
 	if (consoleView && (e.action == GLFW_PRESS || e.action == GLFW_REPEAT)) {
 		if (e.isKeyCommand(GLFW_KEY_C, RACK_MOD_CTRL)) {
@@ -5744,16 +6330,24 @@ void ScriptPanel::step() {
 	NVGcontext* layoutVg = (APP && APP->window) ? APP->window->vg : NULL;
 	bool paletteMode = internal->paletteVisible;
 	bool editorSplit = (internal->tab == 1 && internal->editorSplitConsole);
+	bool editorWelcome = internal->tab == 1 && internal->panelEditKind == 0 && internal->editorName == "untitled.as" &&
+	                     !internal->editorDirty && internal->editor->text.empty() && !internal->autoBindSuppressed;
 	internal->consoleInput->visible = !paletteMode && (internal->tab == 0 || editorSplit);
-	internal->editor->visible = !paletteMode && (internal->tab == 1);
-	internal->nameField->visible = !paletteMode && (internal->tab == 1 && internal->panelEditKind == 0);
+	internal->editor->visible = !paletteMode && (internal->tab == 1) && !editorWelcome;
+	internal->nameField->visible = !paletteMode && (internal->tab == 1 && internal->panelEditKind == 0) && !editorWelcome;
 	internal->findField->visible = !paletteMode && (internal->tab == 1 && internal->findVisible);
 	internal->replaceField->visible = !paletteMode && (internal->tab == 1 && internal->replaceVisible);
+	internal->libSearchField->visible = !paletteMode && (internal->tab == 2);
 	internal->paletteField->visible = paletteMode;
 	if (paletteMode) {
 		math::Rect pr = paletteFieldRect(box.size.x, headerH);
 		internal->paletteField->box.pos = math::Vec(pr.pos.x, pr.pos.y);
 		internal->paletteField->box.size = math::Vec(pr.size.x, pr.size.y);
+	}
+	else if (internal->tab == 2) {
+		ToolsPageLayout tl = computeToolsPageLayout(box.size.x, headerH);
+		internal->libSearchField->box.pos = math::Vec(tl.search.pos.x, tl.search.pos.y);
+		internal->libSearchField->box.size = math::Vec(tl.search.size.x, tl.search.size.y);
 	}
 	else if (internal->tab == 0) {
 		math::Rect pane(0.f, headerH, box.size.x, std::max(0.f, box.size.y - headerH));
@@ -5762,7 +6356,8 @@ void ScriptPanel::step() {
 		internal->consoleInput->box.size = cl.input.size;
 	}
 	else if (internal->tab == 1) {
-		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, layoutVg, box.size.x, headerH + 10.f, 30.f);
+		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, layoutVg, box.size.x, kEditorToolbarTop, 30.f,
+			internal->panelEditKind != 0);
 		internal->nameField->box.pos = math::Vec(layout.name.pos.x, layout.name.pos.y);
 		internal->nameField->box.size = math::Vec(layout.name.size.x, layout.name.size.y);
 		bool showTabs = internal->buffers.size() > 1;
@@ -5838,17 +6433,18 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		internal->hits.reserve(64);
 	internal->consoleMetricsValid = false;
 
-	auto addHit = [&](math::Rect r, HitAction action, int arg = 0, HitAction doubleAction = HitAction::None) {
+	auto addHit = [&](math::Rect r, HitAction action, int arg = 0, HitAction doubleAction = HitAction::None, int64_t data = 0) {
 		Hit h;
 		h.rect = r;
 		h.action = action;
 		h.doubleAction = doubleAction;
 		h.arg = arg;
+		h.data = data;
 		h.enabled = true;
 		internal->hits.push_back(h);
 	};
 	auto drawButton = [&](math::Rect r, const std::string& label, bool active, bool enabled, HitAction action,
-	                      const char* icon = "", int arg = 0, bool ghost = false) {
+	                      const char* icon = "", int arg = 0, bool ghost = false, int64_t data = 0) {
 		bool hover = enabled && r.contains(mouse);
 		NVGcolor fill, border, tc;
 		if (ghost) {
@@ -5883,16 +6479,16 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			drawText(vg, trimmedLabel, r.pos.x + r.size.x * 0.5f, cy, 12.f, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
 		}
 		if (enabled)
-			addHit(r, action, arg);
+			addHit(r, action, arg, HitAction::None, data);
 	};
 
 	// Tabs: icons + localized labels, measured and shrunk only when the header width is tight.
-	static const char* tabLabelIds[3] = {"Script.tab.console", "Script.tab.editor", "Script.tab.library"};
-	static const char* tabIcons[3] = {"terminal", "pen-line", "library"};
+	static const char* tabLabelIds[4] = {"Script.tab.console", "Script.tab.editor", "Script.tab.tools", "Script.tab.patch"};
+	static const char* tabIcons[4] = {"terminal", "pen-line", "library", "boxes"};
 	const std::string kShortcut = widget::getKeyCommandName(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
 	if (!internal->headerTabsValid || internal->headerTabsVg != vg || internal->headerTabsWidth != box.size.x) {
 		float tabTotal = 0.f;
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 4; i++) {
 			internal->headerTabWidths[i] = std::max(88.f, measureText(vg, tr(tabLabelIds[i]), 12.5f, 1) + 52.f);
 			tabTotal += internal->headerTabWidths[i];
 		}
@@ -5901,7 +6497,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		float tabsAvail = std::max(180.f, tabsRightLimit - margin);
 		if (tabTotal > tabsAvail) {
 			float scale = tabsAvail / tabTotal;
-			for (int i = 0; i < 3; i++)
+			for (int i = 0; i < 4; i++)
 				internal->headerTabWidths[i] = std::max(44.f, internal->headerTabWidths[i] * scale);
 		}
 		internal->headerTabsVg = vg;
@@ -5909,7 +6505,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		internal->headerTabsValid = true;
 	}
 	float tabX = margin;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		float tw = internal->headerTabWidths[i];
 		math::Rect r(tabX, layoutTop + 5.f, tw, kScriptHeaderH - 10.f);
 		bool active = internal->tab == i;
@@ -6147,30 +6743,99 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	}
 
 	if (internal->tab == 1) {
+		Document* doc = APP->scene ? APP->scene->document : NULL;
+		bool interfaceCtx = internal->panelEditKind != 0;
+		bool patchCopyCtx = false;
+		if (!interfaceCtx && doc && internal->editorName != "untitled.as" &&
+		    !scriptrepo::exists(internal->editorName, false))
+			patchCopyCtx = (doc->findAttachedScript(internal->editorName) != NULL);
+		bool objectCtx = interfaceCtx || patchCopyCtx;
+		bool editorWelcome = internal->panelEditKind == 0 && internal->editorName == "untitled.as" &&
+		                     !internal->editorDirty && internal->editor->text.empty() && !internal->autoBindSuppressed;
+		// Context bar: always state what object is being edited and where it lives.
+		{
+			math::Rect ctx(margin, kEditorContextTop, std::max(40.f, box.size.x - margin * 2.f), kEditorContextH);
+			NVGcolor ctxFill = objectCtx ? p.accentSoft : p.control;
+			NVGcolor ctxBorder = objectCtx ? alpha(p.accent, 0.45f) : p.border;
+			drawRoundRect(vg, ctx.pos.x + 0.5f, ctx.pos.y + 0.5f, std::max(0.f, ctx.size.x - 1.f), ctx.size.y - 1.f, 5.f, ctxFill, ctxBorder);
+			addHit(ctx, HitAction::EditorContextBack);
+			ui::drawIcon(vg, "arrow-left", math::Vec(ctx.pos.x + 10.f, ctx.pos.y + (ctx.size.y - 14.f) * 0.5f), 14.f, p.muted);
+			float chipX = ctx.pos.x + ctx.size.x - 8.f;
+			auto drawChip = [&](const std::string& label, NVGcolor color, HitAction action) {
+				float w = measureText(vg, label, 10.5f, 1) + 16.f;
+				math::Rect r(chipX - w, ctx.pos.y + 5.f, w, 20.f);
+				drawRoundRect(vg, r.pos.x + 0.5f, r.pos.y + 0.5f, r.size.x - 1.f, r.size.y - 1.f, 4.f,
+					alpha(color, 0.14f), alpha(color, 0.38f));
+				drawText(vg, label, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f, 10.5f, color,
+					NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+				if (action != HitAction::None)
+					addHit(r, action);
+				chipX = r.pos.x - 6.f;
+			};
+			if (internal->editorDirty)
+				drawChip(tr("Script.contextModified"), p.warning, HitAction::None);
+			else if (objectCtx)
+				drawChip(tr("Script.contextStoredInPatch"), p.muted, HitAction::None);
+			else
+				drawChip(tr("Script.contextSaved"), p.muted, HitAction::None);
+			if (!interfaceCtx && doc && internal->editorName != "untitled.as") {
+				ScriptAttachment* attached = NULL;
+				for (ScriptAttachment& s : doc->attachedScripts()) {
+					if (s.name == internal->editorName) {
+						attached = &s;
+						break;
+					}
+				}
+				if (attached) {
+					if (!attached->lastError.empty())
+						drawChip(tr("Script.contextPatchError"), p.danger, HitAction::None);
+					if (attached->autorun)
+						drawChip(tr("Script.toolsEachTick"), p.accent, HitAction::None);
+					drawChip(attached->enabled ? tr("Script.patchActive") : tr("Script.patchInactive"),
+						attached->enabled ? p.success : p.muted, HitAction::None);
+					if (!internal->editorDirty && attached->source != internal->editorBaseline && scriptrepo::exists(attached->name, false))
+						drawChip(tr("Script.contextSyncPatch"), p.warning, HitAction::EditorSyncPatch);
+				}
+			}
+			std::string crumb;
+			if (interfaceCtx) {
+				if (internal->panelEditKind == 1)
+					crumb = tr("Script.contextPatch") + " › " + tr("Script.contextInterface") + " › " + tr("Script.contextPresentation");
+				else
+					crumb = tr("Script.contextPatch") + " › " + tr("Script.contextInterface") + " › " +
+					        (internal->panelEditName.empty() ? tr("Script.contextGroupPanel") : internal->panelEditName);
+			}
+			else if (patchCopyCtx) {
+				crumb = tr("Script.contextPatch") + " › " + tr("Script.contextScripts") + " › " + internal->editorName;
+			}
+			else if (editorWelcome) {
+				crumb = tr("Script.contextEditor") + " › " + tr("Script.contextNoTool");
+			}
+			else if (internal->editorName == "untitled.as") {
+				crumb = tr("Script.tab.tools") + " › " + tr("Script.contextNewTool");
+			}
+			else {
+				crumb = tr("Script.tab.tools") + " › " + internal->editorName;
+			}
+			float leftX = ctx.pos.x + 30.f;
+			float maxW = std::max(20.f, chipX - leftX - 8.f);
+			drawText(vg, ellipsizeText(vg, crumb, 12.f, maxW, 1), leftX, ctx.pos.y + ctx.size.y * 0.5f, 12.f,
+				objectCtx ? p.accent : p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+		}
 		// Editor toolbar: flow layout adapts to localized label widths.
-		const float toolbarY = headerH + 10.f;
+		const float toolbarY = kEditorToolbarTop;
 		const float bh = 30.f;
-		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, vg, box.size.x, toolbarY, bh);
-		static const ToolbarButtonSpec specs[] = {
-			{"Script.run", "play"},
-			{"Script.save", "save"},
-			{"Script.reload", "refresh-cw"},
-			{"Script.new", "file-plus"},
-			{"Script.copy", "copy"},
-			{"Script.paste", "clipboard-paste"},
-			{"Script.check", "check"},
-			{"Script.splitConsole", "terminal"},
-		};
-		static const HitAction editorActions[8] = {
-			HitAction::EditorRun, HitAction::EditorSave, HitAction::EditorReload, HitAction::EditorNew,
-			HitAction::EditorCopy, HitAction::EditorPaste, HitAction::EditorCheck, HitAction::EditorToggleConsole
-		};
-		float firstRowRight = kToolbarMargin;
-		for (size_t i = 0; i < layout.buttons.size() && i < 8; i++) {
+		bool panelMode = internal->panelEditKind != 0;
+		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, vg, box.size.x, toolbarY, bh, panelMode);
+		std::vector<ToolbarButtonSpec> specs;
+		std::vector<HitAction> actions;
+		editorToolbarSpecs(panelMode, specs, actions);
+		for (size_t i = 0; i < layout.buttons.size() && i < specs.size() && i < layout.actions.size(); i++) {
 			const math::Rect& r = layout.buttons[i];
-			bool active = (i == 7) && internal->editorSplitConsole;
-			drawButton(r, tr(specs[i].key), active, true, editorActions[i], specs[i].icon);
-			if (i == 7 && internal->log.errorCount > 0) {
+			HitAction action = layout.actions[i];
+			bool active = (action == HitAction::EditorToggleConsole) && internal->editorSplitConsole;
+			drawButton(r, tr(specs[i].key), active, true, action, specs[i].icon);
+			if (action == HitAction::EditorToggleConsole && internal->log.errorCount > 0) {
 				std::string badge = internal->log.errorCount > 9 ? "9+" : string::f("%d", internal->log.errorCount);
 				float bw = measureText(vg, badge, 9.f, 2) + 8.f;
 				float bx = r.pos.x + r.size.x - bw + 2.f;
@@ -6178,18 +6843,6 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				drawRoundRect(vg, bx, by, bw, 14.f, 7.f, p.danger);
 				drawText(vg, badge, bx + bw * 0.5f, by + 7.f, 9.f, nvgRGB(0xff, 0xff, 0xff), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 2);
 			}
-			if (std::fabs(r.pos.y - toolbarY) < 0.5f)
-				firstRowRight = std::max(firstRowRight, r.pos.x + r.size.x);
-		}
-		if (internal->editorDirty)
-			drawText(vg, "●", firstRowRight + 6.f, toolbarY + bh * 0.5f, 10.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-		if (internal->panelEditKind != 0 && layout.name.size.x > 20.f) {
-			drawRoundRect(vg, layout.name.pos.x + 0.5f, layout.name.pos.y + 0.5f, layout.name.size.x - 1.f, layout.name.size.y - 1.f, 5.f,
-				p.accentSoft, alpha(p.accent, 0.45f), 1.f);
-			std::string label = string::f(tr("Script.panelEditing").c_str(), internal->panelEditName.c_str());
-			drawText(vg, ellipsizeText(vg, label, 11.5f, std::max(10.f, layout.name.size.x - 16.f), 1),
-				layout.name.pos.x + 8.f, layout.name.pos.y + layout.name.size.y * 0.5f, 11.5f, p.accent,
-				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
 		bool showBufferTabs = internal->buffers.size() > 1;
 		float afterToolbar = showBufferTabs ? layout.bottom + 8.f + 28.f + 6.f : layout.bottom;
@@ -6383,43 +7036,114 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		}
 		drawText(vg, lineColText, box.size.x - 14.f, statusY, 10.5f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
+		if (editorWelcome) {
+			math::Rect wr = split.editor;
+			drawRoundRect(vg, wr.pos.x + 0.5f, wr.pos.y + 0.5f, std::max(0.f, wr.size.x - 1.f), std::max(0.f, wr.size.y - 1.f), 6.f,
+				p.lcd, p.separator, 1.f);
+			float cx = wr.pos.x + wr.size.x * 0.5f;
+			float cy = wr.pos.y + wr.size.y * 0.5f;
+			if (wr.size.y >= 120.f) {
+				ui::drawIcon(vg, "file-text", math::Vec(cx - 14.f, cy - 66.f), 28.f, p.muted);
+				drawText(vg, tr("Script.editorWelcomeTitle"), cx, cy - 18.f, 15.f, p.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 2);
+				drawText(vg, ellipsizeText(vg, tr("Script.editorWelcomeBody"), 11.5f, std::max(40.f, wr.size.x - 48.f)),
+					cx, cy + 6.f, 11.5f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				std::string browse = tr("Script.editorWelcomeTools");
+				std::string create = tr("Script.welcomeNew");
+				float bw = std::max(96.f, measureText(vg, browse, 12.f, 1) + 32.f);
+				float cw = std::max(96.f, measureText(vg, create, 12.f, 1) + 32.f);
+				float total = bw + 8.f + cw;
+				float bx = cx - total * 0.5f;
+				drawButton(math::Rect(bx, cy + 30.f, bw, 30.f), browse, false, true, HitAction::EditorWelcomeTools, "library", 0, false);
+				drawButton(math::Rect(bx + bw + 8.f, cy + 30.f, cw, 30.f), create, true, true, HitAction::EditorWelcomeNew, "file-plus", 0, false);
+			}
+			else {
+				drawText(vg, tr("Script.contextNoTool"), cx, cy, 12.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			}
+		}
 		return;
 	}
 
 	if (internal->tab == 2) {
-		// Library toolbar
-		const float margin = 12.f;
+		ToolsPageLayout tl = computeToolsPageLayout(box.size.x, headerH);
+		float margin = 12.f;
 		float bh = 30.f;
-		float toolbarBottom = headerH + 10.f + bh;
-		const std::vector<math::Rect>& buttonRects = cachedLibraryToolbar(internal, vg, box.size.x, headerH + 10.f, bh, &toolbarBottom);
-		static const ToolbarButtonSpec libSpecs[] = {
-			{"Script.open", "file-text"},
-			{"Script.run", "play"},
-			{"Script.attach", ""},
-			{"Script.detach", ""},
-			{"Script.enable", ""},
-			{"Script.autorun", ""},
-			{"Script.copy", ""},
-			{"Script.delete", ""},
-			{"Script.refresh", "refresh-cw"},
-		};
-		static const HitAction libActions[9] = {
-			HitAction::LibOpen, HitAction::LibRun, HitAction::LibAttach, HitAction::LibDetach,
-			HitAction::LibToggleEnable, HitAction::LibToggleAutorun, HitAction::LibCopy,
-			HitAction::LibDelete, HitAction::LibRefresh
-		};
-		for (size_t i = 0; i < buttonRects.size() && i < 9; i++)
-			drawButton(buttonRects[i], tr(libSpecs[i].key), false, true, libActions[i], libSpecs[i].icon);
-
-		// List
-		const float footerH = 24.f;
-		float listX = margin;
-		float listY = toolbarBottom + 10.f;
-		float listW = box.size.x - margin * 2.f;
-		float listH = std::max(20.f, box.size.y - listY - footerH - 8.f);
-		drawRoundRect(vg, listX + 0.5f, listY + 0.5f, std::max(0.f, listW - 1.f), std::max(0.f, listH - 1.f), 6.f, p.lcd, p.separator, 1.f);
-		const float rowH = 30.f;
 		std::vector<LibRow> rows = internal->libraryRows();
+		auto itemInRows = [&](int item) {
+			for (const LibRow& r : rows) {
+				if (!r.header && r.item == item)
+					return true;
+			}
+			return false;
+		};
+		if (!itemInRows(internal->libSel)) {
+			internal->libSel = -1;
+			for (const LibRow& r : rows) {
+				if (!r.header) {
+					internal->libSel = r.item;
+					break;
+				}
+			}
+		}
+		LibItem* sel = (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
+			? &internal->lib[internal->libSel] : NULL;
+		if (sel && sel->attached)
+			sel = NULL;
+		float actionsRight = (box.size.x >= 760.f) ? (tl.search.pos.x - 8.f) : (box.size.x - margin);
+		// Right-anchored fixed controls: overflow menu, favorites filter, favorite star.
+		math::Rect menuR(actionsRight - 30.f, tl.toolbarTop, 30.f, bh);
+		internal->toolsMenuAnchor = menuR;
+		drawButton(menuR, "", false, true, HitAction::ToolsMenuToggle, "more-horizontal", 0, false);
+		float right = menuR.pos.x - 6.f;
+		bool showFavFilter = right - 110.f > margin + 180.f;
+		if (showFavFilter) {
+			std::string favLabel = tr("Script.toolsFavorites");
+			float favW = std::max(48.f, measureText(vg, favLabel, 12.f, 1) + 36.f);
+			math::Rect favR(right - favW, tl.toolbarTop, favW, bh);
+			drawButton(favR, favLabel, internal->libFavoritesOnly, true, HitAction::ToolsFilterFavorites, "star", 0, false);
+			right = favR.pos.x - 6.f;
+		}
+		if (sel && !sel->builtin) {
+			math::Rect starR(right - 30.f, tl.toolbarTop, 30.f, bh);
+			drawButton(starR, "", sel->favorite, true, HitAction::ToolsToggleFavorite,
+				sel->favorite ? "star-filled" : "star", 0, false);
+			right = starR.pos.x - 6.f;
+		}
+		float leftLimit = std::max(margin, right - 6.f);
+		float bx = margin;
+		auto drawLeft = [&](const std::string& label, const char* icon, bool active, HitAction action, const char* key) {
+			float w = std::max(52.f, measureText(vg, label, 12.f, 1) + (icon && *icon ? 40.f : 28.f));
+			if (bx + w > leftLimit)
+				return;
+			drawButton(math::Rect(bx, tl.toolbarTop, w, bh), label, active, true, action, icon, 0, false);
+			bx += w + 6.f;
+			(void) key;
+		};
+		drawLeft(tr("Script.toolsNew"), "file-plus", false, HitAction::ToolsNew, "Script.toolsNew");
+		if (sel && sel->builtin) {
+			drawLeft(tr("Script.toolsDuplicate"), "copy-plus", false, HitAction::ToolsDuplicate, "Script.toolsDuplicate");
+			drawLeft(tr("Script.toolsTest"), "play", false, HitAction::ToolsRun, "Script.toolsTest");
+		}
+		else if (sel) {
+			drawLeft(tr("Script.open"), "file-text", false, HitAction::ToolsOpen, "Script.open");
+			drawLeft(tr("Script.run"), "play", false, HitAction::ToolsRun, "Script.run");
+			if (sel->inPatch)
+				drawLeft(tr("Script.toolsInPatch"), "", sel->patchEnabled, HitAction::ToolsUse, "Script.toolsInPatch");
+			else
+				drawLeft(tr("Script.toolsUse"), "", false, HitAction::ToolsUse, "Script.toolsUse");
+		}
+
+		// Detail strip reserve when a tool is selected.
+		float footerH = 22.f;
+		float detailH = sel ? 46.f : 0.f;
+		float detailBottom = box.size.y - footerH - 4.f;
+		float detailTop = detailBottom - detailH;
+		float listX = margin;
+		float listY = tl.listTop;
+		float listW = std::max(40.f, box.size.x - margin * 2.f);
+		float listBottom = sel ? detailTop - 8.f : box.size.y - footerH - 6.f;
+		float listH = std::max(20.f, listBottom - listY);
+		drawRoundRect(vg, listX + 0.5f, listY + 0.5f, std::max(0.f, listW - 1.f), std::max(0.f, listH - 1.f), 6.f, p.lcd, p.separator, 1.f);
+		float rowH = 30.f;
 		int visibleRows = std::max(1, (int) std::floor((listH - 8.f) / rowH));
 		internal->libVisibleRows = visibleRows;
 		if (internal->ensureLibVisible && internal->libSel >= 0) {
@@ -6436,8 +7160,21 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		}
 		int maxScroll = std::max(0, (int) rows.size() - visibleRows);
 		internal->libScroll = math::clamp(internal->libScroll, 0, maxScroll);
+		int itemCount = 0;
+		for (const LibRow& r : rows) {
+			if (!r.header)
+				itemCount++;
+		}
 		nvgSave(vg);
 		nvgScissor(vg, listX, listY, listW, listH);
+		if (itemCount == 0) {
+			std::string msg = !internal->libSearch.empty() ? tr("Script.toolsNoMatch") :
+				(internal->libFavoritesOnly ? tr("Script.toolsFavoritesEmpty") : tr("Script.toolsEmpty"));
+			drawText(vg, ellipsizeText(vg, msg, 12.f, listW - 32.f, 1), listX + listW * 0.5f,
+				listY + listH * 0.5f - 8.f, 12.f, p.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+			drawText(vg, ellipsizeText(vg, tr("Script.toolsEmptyHint"), 10.5f, listW - 32.f), listX + listW * 0.5f,
+				listY + listH * 0.5f + 12.f, 10.5f, alpha(p.muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		}
 		for (int r = 0; r < visibleRows; r++) {
 			int ri = internal->libScroll + r;
 			if (ri >= (int) rows.size())
@@ -6454,25 +7191,37 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 4.f, p.accentSoft);
 			else if (rr.contains(mouse))
 				drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 4.f, p.controlHover);
-			NVGcolor nc = it.attached ? (it.enabled ? p.success : p.muted) : (it.builtin ? alpha(p.text, 0.82f) : p.text);
-			std::string badges;
-			if (it.attached) {
-				badges = it.enabled ? tr("Script.active") : tr("Script.inactive");
-				if (it.autorun) badges += " · " + tr("Script.autorun");
-			}
-			else if (it.builtin) {
-				badges = tr("Script.example");
+			float nameX = listX + 34.f;
+			if (!it.builtin) {
+				ui::drawIcon(vg, it.favorite ? "star-filled" : "star", math::Vec(listX + 12.f, y + rowH * 0.5f - 7.f), 14.f,
+					it.favorite ? p.warning : alpha(p.muted, 0.65f));
 			}
 			else {
-				badges = tr("Script.user");
+				ui::drawIcon(vg, "file-text", math::Vec(listX + 12.f, y + rowH * 0.5f - 7.f), 14.f, alpha(p.muted, 0.65f));
 			}
+			std::string badges;
+			if (it.builtin)
+				badges = tr("Script.toolsExampleReadOnly");
+			else if (it.inPatch) {
+				badges = tr("Script.toolsUsedInPatch") + " · " +
+					(it.patchEnabled ? tr("Script.patchActive") : tr("Script.patchInactive"));
+				if (it.patchAutorun)
+					badges += " · " + tr("Script.toolsEachTick");
+			}
+			else {
+				badges = tr("Script.toolsGlobal");
+			}
+			if (it.hasOnTick)
+				badges += " · onTick";
+			if (it.hasBuildPanel)
+				badges += " · UI";
 			float badgeW = measureText(vg, badges, 10.f, 0);
-			float nameMaxW = std::max(20.f, listW - 24.f - 10.f - badgeW - 14.f);
-			drawText(vg, ellipsizeText(vg, it.name, 12.5f, nameMaxW, 0, true), listX + 16.f, y + rowH * 0.5f, 12.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+			float nameMaxW = std::max(20.f, listX + listW - 14.f - badgeW - 10.f - nameX);
+			NVGcolor nc = it.builtin ? alpha(p.text, 0.82f) : p.text;
+			drawText(vg, ellipsizeText(vg, it.name, 12.5f, nameMaxW, 0, true), nameX, y + rowH * 0.5f, 12.5f, nc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			drawText(vg, badges, listX + listW - 14.f, y + rowH * 0.5f, 10.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		}
 		nvgRestore(vg);
-		// Row hit areas for selection (use same scroll math)
 		for (int r = 0; r < visibleRows; r++) {
 			int ri = internal->libScroll + r;
 			if (ri >= (int) rows.size())
@@ -6483,23 +7232,347 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			math::Rect rr(listX + 4.f, listY + 4.f + r * rowH + 2.f, listW - 8.f, rowH - 4.f);
 			addHit(rr, HitAction::LibSelectRow, itemIdx, HitAction::LibOpenRow);
 		}
+		if (sel) {
+			math::Rect dr(listX, detailTop, listW, detailH);
+			drawRoundRect(vg, dr.pos.x + 0.5f, dr.pos.y + 0.5f, dr.size.x - 1.f, dr.size.y - 1.f, 5.f, p.control, p.border);
+			std::string meta;
+			if (!sel->description.empty())
+				meta = sel->description;
+			if (!sel->tags.empty())
+				meta += (meta.empty() ? "" : "  ·  ") + std::string("#") + sel->tags;
+			if (meta.empty())
+				meta = sel->builtin ? tr("Script.toolsExampleReadOnly") : tr("Script.toolsNoDescription");
+			if (sel->favorite && !sel->builtin) {
+				std::vector<std::string> favorites;
+				for (const LibItem& li : internal->lib) {
+					if (!li.attached && !li.builtin && li.favorite)
+						favorites.push_back(li.name);
+				}
+				std::sort(favorites.begin(), favorites.end());
+				for (int i = 0; i < (int) favorites.size() && i < 9; i++) {
+					if (favorites[i] == sel->name) {
+						std::string shortcut = widget::getKeyCommandName(GLFW_KEY_1 + i, RACK_MOD_CTRL | GLFW_MOD_ALT);
+						meta += (meta.empty() ? "" : "  ·  ") + string::f(tr("Script.toolsFavoriteShortcut").c_str(), shortcut.c_str());
+						break;
+					}
+				}
+			}
+			bool warnSync = sel->inPatch && sel->sourceDiffers;
+			drawText(vg, ellipsizeText(vg, string::f(tr("Script.toolsPath").c_str(), sel->userPath.empty() ? "—" : sel->userPath.c_str()), 10.f, dr.size.x - 20.f),
+				dr.pos.x + 10.f, dr.pos.y + 14.f, 10.f, warnSync ? p.warning : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			drawText(vg, ellipsizeText(vg, meta, 10.5f, dr.size.x - 20.f), dr.pos.x + 10.f, dr.pos.y + 31.f, 10.5f, p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		}
 		drawText(vg, ellipsizeText(vg, tr("Script.libHint"), 10.5f, std::max(20.f, listW - 4.f)), listX + 2.f, box.size.y - 14.f, 10.5f, alpha(p.muted, 0.78f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+
+		// Overflow menu (drawn last so its hits take priority).
+		if (internal->toolsMenuOpen) {
+			addHit(math::Rect(0.f, 0.f, box.size.x, box.size.y), HitAction::ToolsMenuClose);
+			struct MenuItem { const char* key; HitAction action; bool danger; };
+			std::vector<MenuItem> items;
+			if (sel && !sel->builtin) {
+				items.push_back({"Script.toolsEditDescription", HitAction::ToolsEditDescription, false});
+				items.push_back({"Script.toolsEditTags", HitAction::ToolsEditTags, false});
+				items.push_back({"Script.toolsRename", HitAction::ToolsRename, false});
+				items.push_back({"Script.toolsDuplicateShort", HitAction::ToolsDuplicate, false});
+				items.push_back({"Script.toolsExport", HitAction::ToolsExport, false});
+				if (sel->hasBuildPanel)
+					items.push_back({"Script.toolsUsePresentation", HitAction::ToolsUsePresentation, false});
+				items.push_back({"Script.toolsDelete", HitAction::ToolsDelete, true});
+			}
+			else if (sel && sel->builtin) {
+				items.push_back({"Script.toolsTest", HitAction::ToolsRun, false});
+				items.push_back({"Script.toolsExport", HitAction::ToolsExport, false});
+				if (sel->hasBuildPanel)
+					items.push_back({"Script.toolsUsePresentation", HitAction::ToolsUsePresentation, false});
+			}
+			items.push_back({"Script.toolsImport", HitAction::ToolsImport, false});
+			items.push_back({"Script.toolsReveal", HitAction::ToolsReveal, false});
+			float mw = 220.f;
+			for (const MenuItem& mi : items)
+				mw = std::max(mw, measureText(vg, tr(mi.key), 12.f, 0) + 28.f);
+			mw = std::min(mw, box.size.x - margin * 2.f);
+			float mh = 8.f + (float) items.size() * 26.f;
+			float mx = std::min(internal->toolsMenuAnchor.pos.x + internal->toolsMenuAnchor.size.x - mw, box.size.x - margin - mw);
+			mx = std::max(margin, mx);
+			float my = internal->toolsMenuAnchor.pos.y + internal->toolsMenuAnchor.size.y + 4.f;
+			if (my + mh > box.size.y - 6.f)
+				my = std::max(headerH + 4.f, internal->toolsMenuAnchor.pos.y - mh - 4.f);
+			drawRoundRect(vg, mx + 0.5f, my + 0.5f, mw - 1.f, mh - 1.f, 6.f, p.panel, p.borderStrong, 1.f);
+			for (size_t i = 0; i < items.size(); i++) {
+				math::Rect ir(mx + 4.f, my + 4.f + i * 26.f, mw - 8.f, 24.f);
+				bool hover = ir.contains(mouse);
+				if (hover)
+					drawRoundRect(vg, ir.pos.x, ir.pos.y, ir.size.x, ir.size.y, 4.f, items[i].danger ? alpha(p.danger, 0.14f) : p.controlHover);
+				drawText(vg, ellipsizeText(vg, tr(items[i].key), 12.f, ir.size.x - 16.f), ir.pos.x + 8.f,
+					ir.pos.y + ir.size.y * 0.5f, 12.f, items[i].danger ? p.danger : p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+				addHit(ir, items[i].action);
+			}
+		}
 		Widget::draw(args);
 		return;
 	}
 
-
+	if (internal->tab == 3) {
+		Document* doc = APP->scene ? APP->scene->document : NULL;
+		const float margin = 12.f;
+		float top = headerH + 10.f;
+		drawText(vg, tr("Script.patchTabHint"), margin, top + 15.f, 11.5f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+		std::string addLabel = tr("Script.patchAddTool");
+		float addW = std::max(96.f, measureText(vg, addLabel, 12.f, 1) + 38.f);
+		math::Rect addR(box.size.x - margin - addW, top, addW, 30.f);
+		drawButton(addR, addLabel, false, true, HitAction::PatchAddTool, "plus", 0, false);
+		float listX = margin;
+		float listY = top + 40.f;
+		float listW = std::max(40.f, box.size.x - margin * 2.f);
+		float listH = std::max(40.f, box.size.y - listY - 10.f);
+		drawRoundRect(vg, listX + 0.5f, listY + 0.5f, listW - 1.f, listH - 1.f, 6.f, p.lcd, p.separator, 1.f);
+		struct PatchRow {
+			int kind; // 0 header, 1 script, 2 presentation, 3 group, 4 placeholder
+			int index;
+			int64_t id;
+			std::string label;
+		};
+		std::vector<PatchRow> rows;
+		rows.push_back(PatchRow{0, -1, 0, tr("Script.patchScriptsHeader")});
+		size_t scriptCount = doc ? doc->attachedScripts().size() : 0;
+		for (int i = 0; i < (int) scriptCount; i++)
+			rows.push_back(PatchRow{1, i, 0, ""});
+		if (scriptCount == 0)
+			rows.push_back(PatchRow{4, -1, 0, tr("Script.patchNoScripts")});
+		rows.push_back(PatchRow{0, -1, 0, tr("Script.patchInterfacesHeader")});
+		subpatch::Info* pres = doc ? doc->presentationInfo() : NULL;
+		bool hasPres = pres && (!pres->panelSource.empty() || pres->openOnLoad);
+		int interfaceCount = 0;
+		if (hasPres) {
+			rows.push_back(PatchRow{2, 0, 0, ""});
+			interfaceCount++;
+		}
+		subpatch::Manager& sm = subpatch::get();
+		if (doc) {
+			for (auto& pair : sm.subpatches) {
+				if (pair.second.panelSource.empty())
+					continue;
+				rows.push_back(PatchRow{3, -1, pair.first, ""});
+				interfaceCount++;
+			}
+		}
+		if (interfaceCount == 0)
+			rows.push_back(PatchRow{4, -1, 0, tr("Script.patchNoInterfaces")});
+		auto rowHeight = [](int kind) { return kind == 0 ? 26.f : (kind == 4 ? 24.f : 44.f); };
+		float totalH = 8.f;
+		for (const PatchRow& r : rows)
+			totalH += rowHeight(r.kind);
+		totalH += 6.f;
+		internal->patchMaxScroll = (int) std::max(0.f, totalH - listH);
+		internal->patchScroll = math::clamp(internal->patchScroll, 0, internal->patchMaxScroll);
+		nvgSave(vg);
+		nvgScissor(vg, listX, listY + 1.f, listW - 2.f, listH - 2.f);
+		float y = listY + 4.f - (float) internal->patchScroll;
+		for (const PatchRow& row : rows) {
+			float h = rowHeight(row.kind);
+			float rowTop = y;
+			float rowBottom = y + h;
+			y = rowBottom;
+			if (rowBottom < listY || rowTop > listY + listH)
+				continue;
+			if (row.kind == 0) {
+				drawText(vg, row.label, listX + 12.f, rowTop + h * 0.5f, 10.5f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				continue;
+			}
+			if (row.kind == 4) {
+				drawText(vg, ellipsizeText(vg, row.label, 11.f, listW - 32.f), listX + 16.f, rowTop + h * 0.5f, 11.f,
+					alpha(p.muted, 0.85f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+				continue;
+			}
+			math::Rect hoverR(listX + 4.f, rowTop + 2.f, listW - 8.f, h - 4.f);
+			if (hoverR.contains(mouse))
+				drawRoundRect(vg, hoverR.pos.x, hoverR.pos.y, hoverR.size.x, hoverR.size.y, 4.f, p.controlHover);
+			std::string name, sub, err;
+			NVGcolor subColor = p.muted;
+			auto flatten = [](const std::string& input) {
+				std::string out;
+				out.reserve(input.size());
+				bool lastSpace = false;
+				for (char c : input) {
+					if (c == '\n' || c == '\r' || c == '\t')
+						c = ' ';
+					if (c == ' ') {
+						if (lastSpace)
+							continue;
+						lastSpace = true;
+					}
+					else {
+						lastSpace = false;
+					}
+					out.push_back(c);
+				}
+				return trim(out);
+			};
+			struct RowAction {
+				std::string label;
+				bool active;
+				HitAction action;
+				int arg;
+				int64_t data;
+			};
+			std::vector<RowAction> rowActions;
+			auto actionWidth = [&](const std::string& label) {
+				return std::max(44.f, measureText(vg, label, 11.f, 1) + 20.f);
+			};
+			auto actionsLeft = [&]() {
+				float total = 0.f;
+				for (const RowAction& a : rowActions)
+					total += actionWidth(a.label) + 5.f;
+				if (!rowActions.empty())
+					total -= 5.f;
+				return listX + listW - 10.f - total;
+			};
+			auto drawRowActions = [&]() {
+				float x = actionsLeft();
+				for (const RowAction& a : rowActions) {
+					float w = actionWidth(a.label);
+					math::Rect br(x, rowTop + (h - 26.f) * 0.5f, w, 26.f);
+					drawButton(br, a.label, a.active, true, a.action, "", a.arg, false, a.data);
+					x += w + 5.f;
+				}
+			};
+			if (row.kind == 1 && doc && row.index >= 0 && row.index < (int) doc->attachedScripts().size()) {
+				ScriptAttachment& s = doc->attachedScripts()[row.index];
+				name = s.name;
+				bool userExists = scriptrepo::exists(s.name, false);
+				if (!s.lastError.empty()) {
+					sub = flatten(s.lastError);
+					subColor = p.danger;
+				}
+				else if (s.tickErrorCount >= 3) {
+					sub = tr("Script.patchDisabledErrors");
+					subColor = p.danger;
+				}
+				else if (!userExists) {
+					sub = s.builtin ? tr("Script.patchFromExample") : tr("Script.patchCopyOnly");
+					subColor = s.builtin ? p.muted : p.warning;
+				}
+				bool differs = false;
+				if (userExists) {
+					for (const LibItem& li : internal->lib) {
+						if (li.attached && li.name == s.name) {
+							differs = li.sourceDiffers;
+							break;
+						}
+					}
+					if (differs) {
+						sub = tr("Script.patchOutOfSync");
+						subColor = p.warning;
+					}
+					else {
+						sub = s.autorun ? tr("Script.patchRunningEachTick") : (s.enabled ? tr("Script.patchReady") : tr("Script.patchInactiveHint"));
+					}
+				}
+				if (userExists) {
+					rowActions.push_back({tr("Script.open"), false, HitAction::PatchOpenAttached, row.index, 0});
+					if (differs)
+						rowActions.push_back({tr("Script.contextSyncPatch"), false, HitAction::PatchSync, row.index, 0});
+				}
+				else {
+					rowActions.push_back({tr("Script.patchSaveAsTool"), false, HitAction::PatchSaveCopyAsTool, row.index, 0});
+				}
+				if (sourceHasOnTick(s.source) || s.hasOnTick)
+					rowActions.push_back({tr("Script.toolsEachTickShort"), s.autorun, HitAction::PatchToggleAutorun, row.index, 0});
+				rowActions.push_back({s.enabled ? tr("Script.patchActive") : tr("Script.patchInactive"), s.enabled,
+					HitAction::PatchToggleActive, row.index, 0});
+				rowActions.push_back({tr("Script.patchRemove"), false, HitAction::PatchDetach, row.index, 0});
+				float actionsStart = actionsLeft() - 8.f;
+				std::string badges = s.enabled ? tr("Script.patchActive") : tr("Script.patchInactive");
+				if (s.hasOnTick && s.autorun)
+					badges += " · " + tr("Script.toolsEachTick");
+				else if (s.hasOnTick)
+					badges += " · onTick";
+				float badgeW = measureText(vg, badges, 10.f, 1);
+				float nameMax = std::max(40.f, actionsStart - (listX + 16.f) - badgeW - 12.f);
+				std::string trimmedName = ellipsizeText(vg, name, 12.5f, nameMax, 1);
+				drawText(vg, trimmedName, listX + 16.f, rowTop + 14.f, 12.5f,
+					s.enabled ? p.text : alpha(p.text, 0.8f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				float badgeX = listX + 16.f + measureText(vg, trimmedName, 12.5f, 1) + 8.f;
+				if (badgeX + badgeW < actionsStart)
+					drawText(vg, badges, badgeX, rowTop + 14.f, 10.f, s.enabled ? p.success : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, sub, 10.5f, std::max(40.f, actionsStart - listX - 24.f)),
+					listX + 16.f, rowTop + 31.f, 10.5f, subColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+				drawRowActions();
+			}
+			else if (row.kind == 2 && pres) {
+				name = pres->panelName.empty() ? tr("Script.contextPresentation") : pres->panelName;
+				std::string perr = (doc && doc->panels()) ? doc->panels()->panelError(0) : "";
+				if (!perr.empty()) {
+					sub = flatten(perr);
+					subColor = p.danger;
+				}
+				else if (pres->openOnLoad) {
+					sub = tr("Script.patchPresentationOpenOnLoad");
+				}
+				else {
+					sub = tr("Script.contextStoredInPatch");
+				}
+				bool active = presentationIsActive();
+				rowActions.push_back({tr("Script.patchModify"), false, HitAction::PatchPresentationOpen, 0, 0});
+				rowActions.push_back({tr("Script.patchDesigner"), false, HitAction::PatchPresentationDesigner, 0, 0});
+				rowActions.push_back({active ? tr("Script.patchActive") : tr("Script.patchInactive"), active, HitAction::PatchPresentationToggle, 0, 0});
+				rowActions.push_back({tr("Script.patchRemove"), false, HitAction::PatchPresentationClear, 0, 0});
+				float actionsStart = actionsLeft() - 8.f;
+				std::string badge = active ? tr("Script.patchActive") : tr("Script.patchInactive");
+				float badgeW = measureText(vg, badge, 10.f, 1);
+				float nameMax = std::max(40.f, actionsStart - (listX + 16.f) - badgeW - 12.f);
+				std::string trimmedName = ellipsizeText(vg, name, 12.5f, nameMax, 1);
+				drawText(vg, trimmedName, listX + 16.f, rowTop + 14.f, 12.5f, p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				float badgeX = listX + 16.f + measureText(vg, trimmedName, 12.5f, 1) + 8.f;
+				if (badgeX + badgeW < actionsStart)
+					drawText(vg, badge, badgeX, rowTop + 14.f, 10.f, active ? p.success : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, sub, 10.5f, std::max(40.f, actionsStart - listX - 24.f)),
+					listX + 16.f, rowTop + 31.f, 10.5f, subColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+				drawRowActions();
+			}
+			else if (row.kind == 3) {
+				auto it = sm.subpatches.find(row.id);
+				if (it == sm.subpatches.end())
+					continue;
+				const subpatch::Info& info = it->second;
+				name = info.panelName.empty() ? (info.name.empty() ? tr("Script.contextGroupPanel") : info.name) : info.panelName;
+				std::string perr = (doc && doc->panels()) ? doc->panels()->panelError(info.id) : "";
+				if (!perr.empty()) {
+					sub = flatten(perr);
+					subColor = p.danger;
+				}
+				else {
+					sub = info.name.empty() ? tr("Script.patchGroupPanel") : string::f(tr("Script.patchGroup").c_str(), info.name.c_str());
+				}
+				rowActions.push_back({tr("Script.patchModify"), false, HitAction::PatchGroupOpen, 0, info.id});
+				rowActions.push_back({tr("Script.patchDesigner"), false, HitAction::PatchGroupDesigner, 0, info.id});
+				rowActions.push_back({tr("Script.patchRemove"), false, HitAction::PatchGroupClear, 0, info.id});
+				float actionsStart = actionsLeft() - 8.f;
+				drawText(vg, ellipsizeText(vg, name, 12.5f, std::max(40.f, actionsStart - listX - 24.f), 1),
+					listX + 16.f, rowTop + 14.f, 12.5f, p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, ellipsizeText(vg, sub, 10.5f, std::max(40.f, actionsStart - listX - 24.f)),
+					listX + 16.f, rowTop + 31.f, 10.5f, subColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+				drawRowActions();
+			}
+		}
+		nvgRestore(vg);
+		Widget::draw(args);
+		return;
+	}
 	Widget::draw(args);
 }
 
 
-static void performScriptHit(ScriptPanel* panel, HitAction action, int arg) {
+static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int64_t data = 0) {
 	if (!panel || !panel->internal)
 		return;
 	ScriptPanel::Internal* internal = panel->internal;
 	auto selectedLib = [&]() -> LibItem* {
-		if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
-			return &internal->lib[internal->libSel];
+		if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size()) {
+			LibItem* it = &internal->lib[internal->libSel];
+			if (!it->attached)
+				return it;
+		}
 		return NULL;
 	};
 	switch (action) {
@@ -6571,6 +7644,24 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg) {
 			if (internal->log.errorCount > 0)
 				internal->consoleErrorsOnly = true;
 			panel->showTab(0);
+			break;
+		case HitAction::EditorContextBack: {
+			bool patchContext = internal->panelEditKind != 0;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!patchContext && doc && internal->editorName != "untitled.as" &&
+			    !scriptrepo::exists(internal->editorName, false) && doc->findAttachedScript(internal->editorName))
+				patchContext = true;
+			panel->showTab(patchContext ? 3 : 2);
+			break;
+		}
+		case HitAction::EditorWelcomeTools:
+			panel->showTab(2);
+			break;
+		case HitAction::EditorWelcomeNew:
+			panel->createNewEditor();
+			break;
+		case HitAction::EditorSyncPatch:
+			panel->syncAttachmentFromTool(internal->editorName);
 			break;
 		case HitAction::SwitchBuffer:
 			panel->switchBuffer(arg);
@@ -6648,139 +7739,408 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg) {
 			}
 			panel->jumpToDiagnostic(internal->diagnosticIndex);
 			break;
-		case HitAction::LibOpen: {
-			if (LibItem* it = selectedLib())
-				panel->openScript(it->name, it->builtin);
+		case HitAction::ToolsOpen: {
+			if (LibItem* it = selectedLib()) {
+				if (it->builtin) {
+					std::string created;
+					if (panel->duplicateTool(it->name, true, &created))
+						panel->openScript(created, false);
+				}
+				else {
+					panel->openScript(it->name, false);
+				}
+			}
 			break;
 		}
-		case HitAction::LibRun: {
+		case HitAction::ToolsRun: {
 			LibItem* it = selectedLib();
 			if (!it)
 				break;
-			std::string source, err;
-			bool ok = false;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (it->attached && doc) {
-				for (ScriptAttachment& s : doc->attachedScripts()) {
-					if (s.name == it->name) {
-						source = s.source;
-						ok = true;
-						break;
+			panel->runToolByName(it->name, it->builtin, true);
+			break;
+		}
+		case HitAction::ToolsUse: {
+			LibItem* it = selectedLib();
+			if (!it)
+				break;
+			if (it->builtin) {
+				std::string created;
+				if (!panel->duplicateTool(it->name, true, &created))
+					break;
+				panel->useToolInPatch(created, false);
+			}
+			else if (it->inPatch) {
+				Document* doc = APP->scene ? APP->scene->document : NULL;
+				if (doc) {
+					for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
+						if (doc->attachedScripts()[i].name == it->name) {
+							panel->toggleAttachmentEnabled(i);
+							break;
+						}
 					}
 				}
 			}
 			else {
-				ok = scriptrepo::read(it->name, &source, it->builtin, &err);
-			}
-			if (!ok) {
-				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
-				break;
-			}
-			if (doc) {
-				std::string out, rerr;
-				bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
-				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
-				if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
+				panel->useToolInPatch(it->name, false);
 			}
 			break;
 		}
-		case HitAction::LibAttach: {
+		case HitAction::ToolsToggleFavorite: {
 			LibItem* it = selectedLib();
-			if (!it || it->attached)
+			if (!it || it->builtin)
 				break;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc)
-				break;
-			std::string source, err;
-			if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
-				doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
-				panel->refreshLibrary();
-			}
+			std::string err;
+			if (!scriptrepo::setMetadata(it->name, it->description, it->tags, !it->favorite, &err))
+				panel->pushLog(err.empty() ? tr("Script.toolsMetaSaved") : err, true);
+			std::string keep = it->name;
+			panel->refreshLibrary();
+			panel->selectLibraryItemByName(keep);
 			break;
 		}
-		case HitAction::LibDetach: {
-			LibItem* it = selectedLib();
-			if (!it || !it->attached)
-				break;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (doc) {
-				doc->detachScript(it->name);
-				panel->refreshLibrary();
-			}
+		case HitAction::ToolsMenuToggle:
+			internal->toolsMenuOpen = !internal->toolsMenuOpen;
 			break;
-		}
-		case HitAction::LibToggleEnable: {
-			LibItem* it = selectedLib();
-			if (!it || !it->attached)
-				break;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc)
-				break;
-			ScriptAttachment* s = doc->findAttachedScript(it->name);
-			if (!s)
-				break;
-			s->enabled = !s->enabled;
-			if (s->enabled) {
-				std::string out, err;
-				bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
-				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
-				if (!ok) {
-					s->enabled = false;
-					LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+		case HitAction::ToolsMenuClose:
+			internal->toolsMenuOpen = false;
+			break;
+		case HitAction::ToolsFilterFavorites:
+			internal->libFavoritesOnly = !internal->libFavoritesOnly;
+			internal->libScroll = 0;
+			internal->ensureLibVisible = true;
+			break;
+		case HitAction::ToolsNew:
+			panel->createNewEditor();
+			break;
+		case HitAction::ToolsImport: {
+			internal->toolsMenuOpen = false;
+			osdialog_filters* filters = osdialog_filters_parse("AngelScript (.as):as");
+			char* pathC = osdialog_file(OSDIALOG_OPEN, scriptrepo::userDir().c_str(), NULL, filters);
+			if (filters)
+				osdialog_filters_free(filters);
+			if (pathC) {
+				std::string path = pathC;
+				std::free(pathC);
+				std::string created, err;
+				if (scriptrepo::importTool(path, &created, &err)) {
+					panel->refreshLibrary();
+					panel->selectLibraryItemByName(created);
+					panel->pushLog(string::f(tr("Script.toolsImported").c_str(), created.c_str()), false, true);
+					panel->openScript(created, false);
+				}
+				else {
+					panel->pushLog(string::f(tr("Script.toolsImportFailed").c_str(), err.c_str()), true);
 				}
 			}
-			panel->refreshLibrary();
 			break;
 		}
-		case HitAction::LibToggleAutorun: {
+		case HitAction::ToolsExport: {
+			internal->toolsMenuOpen = false;
 			LibItem* it = selectedLib();
-			if (!it || !it->attached)
+			if (!it)
 				break;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
-			if (!doc)
+			std::string source, err;
+			if (!scriptrepo::read(it->name, &source, it->builtin, &err)) {
+				panel->pushLog(err.empty() ? tr("Script.error.notFound") : err, true);
 				break;
-			if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
-				s->autorun = !s->autorun;
-				panel->refreshLibrary();
+			}
+			osdialog_filters* filters = osdialog_filters_parse("AngelScript (.as):as");
+			char* pathC = osdialog_file(OSDIALOG_SAVE, scriptrepo::userDir().c_str(), it->name.c_str(), filters);
+			if (filters)
+				osdialog_filters_free(filters);
+			if (!pathC)
+				break;
+			std::string path = pathC;
+			std::free(pathC);
+			if (system::getExtension(path) != ".as")
+				path += ".as";
+			try {
+				std::vector<uint8_t> data(source.begin(), source.end());
+				system::writeFile(path, data);
+				panel->pushLog(string::f(tr("Script.toolsExported").c_str(), path.c_str()), false, true);
+			}
+			catch (...) {
+				panel->pushLog(string::f(tr("Script.toolsExportFailed").c_str(), path.c_str()), true);
 			}
 			break;
 		}
-		case HitAction::LibCopy: {
+		case HitAction::ToolsRename: {
+			internal->toolsMenuOpen = false;
 			LibItem* it = selectedLib();
-			if (!it || !it->builtin || it->attached)
+			if (!it || it->builtin)
+				break;
+			char* resultC = osdialog_prompt(OSDIALOG_INFO, tr("Script.renamePrompt").c_str(), it->name.c_str());
+			if (!resultC)
+				break;
+			std::string newNameRaw = trim(resultC);
+			std::free(resultC);
+			std::string newName = scriptrepo::normalizeName(newNameRaw);
+			if (newName.empty()) {
+				panel->pushLog(tr("Script.invalidName"), true);
+				break;
+			}
+			if (newName == it->name)
 				break;
 			std::string err;
-			scriptrepo::copyExample(it->name, &err);
-			panel->refreshLibrary();
-			break;
-		}
-		case HitAction::LibDelete: {
-			LibItem* it = selectedLib();
-			if (!it || it->builtin || it->attached)
+			std::string oldName = it->name;
+			if (!scriptrepo::rename(oldName, newName, &err)) {
+				panel->pushLog(err.empty() ? tr("Script.error.renameFailed") : err, true);
 				break;
-			std::string err;
-			scriptrepo::remove(it->name, &err);
+			}
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (doc) {
+				if (ScriptAttachment* s = doc->findAttachedScript(oldName))
+					s->name = newName;
+			}
+			for (EditorBuffer& b : internal->buffers) {
+				if (b.panelEditKind == 0 && b.editorName == oldName) {
+					b.editorName = newName;
+					b.nameField = newName;
+				}
+			}
+			if (internal->panelEditKind == 0 && internal->editorName == oldName) {
+				internal->editorName = newName;
+				if (internal->nameField)
+					internal->nameField->setText(newName);
+			}
 			panel->refreshLibrary();
+			panel->selectLibraryItemByName(newName);
+			panel->pushLog(string::f(tr("Script.toolsRenamed").c_str(), newName.c_str()), false, true);
 			break;
 		}
-		case HitAction::LibRefresh:
-			panel->refreshLibrary();
+		case HitAction::ToolsDuplicate: {
+			internal->toolsMenuOpen = false;
+			LibItem* it = selectedLib();
+			if (!it)
+				break;
+			bool wasBuiltin = it->builtin;
+			std::string created;
+			if (panel->duplicateTool(it->name, it->builtin, &created) && wasBuiltin)
+				panel->openScript(created, false);
 			break;
+		}
+		case HitAction::ToolsDelete: {
+			internal->toolsMenuOpen = false;
+			LibItem* it = selectedLib();
+			if (!it || it->builtin)
+				break;
+			std::string msg = string::f(tr("Script.toolsConfirmDelete").c_str(), it->name.c_str());
+			if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+				break;
+			std::string name = it->name, err;
+			if (!scriptrepo::remove(name, &err)) {
+				panel->pushLog(err.empty() ? tr("Script.error.deleteFailed") : err, true);
+				break;
+			}
+			panel->refreshLibrary();
+			panel->pushLog(string::f(tr("Script.toolsDeleted").c_str(), name.c_str()), false, true);
+			break;
+		}
+		case HitAction::ToolsReveal:
+			internal->toolsMenuOpen = false;
+			system::openDirectory(scriptrepo::userDir());
+			break;
+		case HitAction::ToolsEditDescription: {
+			internal->toolsMenuOpen = false;
+			LibItem* it = selectedLib();
+			if (!it || it->builtin)
+				break;
+			char* resultC = osdialog_prompt(OSDIALOG_INFO, tr("Script.toolsDescriptionPrompt").c_str(), it->description.c_str());
+			if (!resultC)
+				break;
+			std::string desc = trim(resultC);
+			std::free(resultC);
+			std::string err;
+			if (!scriptrepo::setMetadata(it->name, desc, it->tags, it->favorite, &err))
+				panel->pushLog(err.empty() ? tr("Script.toolsMetaSaved") : err, true);
+			std::string keep = it->name;
+			panel->refreshLibrary();
+			panel->selectLibraryItemByName(keep);
+			break;
+		}
+		case HitAction::ToolsEditTags: {
+			internal->toolsMenuOpen = false;
+			LibItem* it = selectedLib();
+			if (!it || it->builtin)
+				break;
+			char* resultC = osdialog_prompt(OSDIALOG_INFO, tr("Script.toolsTagsPrompt").c_str(), it->tags.c_str());
+			if (!resultC)
+				break;
+			std::string tags = trim(resultC);
+			std::free(resultC);
+			std::string err;
+			if (!scriptrepo::setMetadata(it->name, it->description, tags, it->favorite, &err))
+				panel->pushLog(err.empty() ? tr("Script.toolsMetaSaved") : err, true);
+			std::string keep = it->name;
+			panel->refreshLibrary();
+			panel->selectLibraryItemByName(keep);
+			break;
+		}
+		case HitAction::ToolsUsePresentation: {
+			internal->toolsMenuOpen = false;
+			LibItem* it = selectedLib();
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!it || !doc)
+				break;
+			std::string toolName = it->name;
+			if (it->builtin) {
+				std::string created;
+				if (!panel->duplicateTool(it->name, true, &created))
+					break;
+				toolName = created;
+			}
+			std::string source, err;
+			if (!scriptrepo::read(toolName, &source, false, &err)) {
+				panel->pushLog(err.empty() ? tr("Script.error.notFound") : err, true);
+				break;
+			}
+			json_t* req = json_object();
+			json_object_set_new(req, "name", json_string(toolName.c_str()));
+			json_object_set_new(req, "source", json_stringn(source.data(), source.size()));
+			json_t* res = NULL;
+			bool ok = doc->dispatchCall("presentation.set", req, true, &res, &err);
+			if (res)
+				json_decref(res);
+			json_decref(req);
+			if (ok) {
+				panel->pushLog(string::f(tr("Script.toolsPresentationSet").c_str(), toolName.c_str()), false, true);
+				panel->refreshLibrary();
+				panel->showTab(3);
+			}
+			else {
+				panel->pushLog(err.empty() ? tr("Script.toolsPresentationFailed") : err, true);
+			}
+			break;
+		}
 		case HitAction::LibSelectRow:
 			if (arg >= 0 && arg < (int) internal->lib.size())
 				internal->libSel = arg;
 			break;
 		case HitAction::LibOpenRow:
 			if (arg >= 0 && arg < (int) internal->lib.size()) {
-				LibItem& it = internal->lib[arg];
-				panel->openScript(it.name, it.builtin);
+				LibItem it = internal->lib[arg];
+				if (it.builtin) {
+					std::string created;
+					if (panel->duplicateTool(it.name, true, &created))
+						panel->openScript(created, false);
+				}
+				else {
+					panel->openScript(it.name, it.builtin);
+				}
 			}
+			break;
+		case HitAction::PatchToggleActive:
+			panel->toggleAttachmentEnabled(arg);
+			break;
+		case HitAction::PatchToggleAutorun:
+			panel->toggleAttachmentAutorun(arg);
+			break;
+		case HitAction::PatchSync: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (doc && arg >= 0 && arg < (int) doc->attachedScripts().size())
+				panel->syncAttachmentFromTool(doc->attachedScripts()[arg].name);
+			break;
+		}
+		case HitAction::PatchOpenAttached: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (doc && arg >= 0 && arg < (int) doc->attachedScripts().size())
+				panel->openScript(doc->attachedScripts()[arg].name, false);
+			break;
+		}
+		case HitAction::PatchSaveCopyAsTool:
+			panel->saveAttachedAsTool(arg);
+			break;
+		case HitAction::PatchDetach: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc || arg < 0 || arg >= (int) doc->attachedScripts().size())
+				break;
+			std::string name = doc->attachedScripts()[arg].name;
+			std::string msg = string::f(tr("Script.toolsConfirmRemovePatch").c_str(), name.c_str());
+			if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+				break;
+			doc->detachScript(name);
+			panel->refreshLibrary();
+			panel->pushLog(string::f(tr("Script.detached").c_str(), name.c_str()));
+			break;
+		}
+		case HitAction::PatchAddTool:
+			panel->showTab(2);
+			break;
+		case HitAction::PatchPresentationOpen:
+			panel->openPanelSource(true, 0);
+			break;
+		case HitAction::PatchPresentationToggle: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			bool active = !presentationIsActive();
+			json_t* req = json_object();
+			json_object_set_new(req, "active", json_boolean(active));
+			json_t* res = NULL;
+			std::string err;
+			bool ok = doc->dispatchCall("presentation.setActive", req, true, &res, &err);
+			if (res)
+				json_decref(res);
+			json_decref(req);
+			if (!ok && !err.empty())
+				panel->pushLog(err, true);
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::PatchPresentationClear: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			std::string msg = string::f(tr("Script.toolsConfirmRemovePatch").c_str(), tr("Script.contextPresentation").c_str());
+			if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+				break;
+			json_t* req = json_object();
+			json_t* res = NULL;
+			std::string err;
+			bool ok = doc->dispatchCall("presentation.clear", req, true, &res, &err);
+			if (res)
+				json_decref(res);
+			json_decref(req);
+			if (!ok && !err.empty())
+				panel->pushLog(err, true);
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::PatchPresentationDesigner:
+			panelDesignerOpen(true, 0);
+			break;
+		case HitAction::PatchGroupOpen:
+			panel->openPanelSource(false, data);
+			break;
+		case HitAction::PatchGroupClear: {
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			subpatch::Manager& sm = subpatch::get();
+			auto it = sm.subpatches.find(data);
+			std::string label = it != sm.subpatches.end() && !it->second.name.empty() ? it->second.name : tr("Script.patchGroupPanel");
+			std::string msg = string::f(tr("Script.toolsConfirmRemovePatch").c_str(), label.c_str());
+			if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
+				break;
+			json_t* req = json_object();
+			json_object_set_new(req, "id", json_integer(data));
+			json_t* res = NULL;
+			std::string err;
+			bool ok = doc->dispatchCall("subpatches.clearPanel", req, true, &res, &err);
+			if (res)
+				json_decref(res);
+			json_decref(req);
+			if (!ok && !err.empty())
+				panel->pushLog(err, true);
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::PatchGroupDesigner:
+			panelDesignerOpen(false, data);
 			break;
 		default:
 			break;
 	}
 }
-
 
 void ScriptPanel::onButton(const ButtonEvent& e) {
 	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
@@ -6822,7 +8182,7 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		}
 		for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 			if (it->enabled && it->rect.contains(e.pos)) {
-				performScriptHit(this, it->action, it->arg);
+				performScriptHit(this, it->action, it->arg, it->data);
 				widget::Widget* focus = (APP && APP->event && APP->event->selectedWidget) ? APP->event->selectedWidget : this;
 				e.consume(focus);
 				return;
@@ -6852,7 +8212,7 @@ void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
 	}
 	for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction != HitAction::None) {
-			performScriptHit(this, it->doubleAction, it->arg);
+			performScriptHit(this, it->doubleAction, it->arg, it->data);
 			e.consume(this);
 			return;
 		}
@@ -6933,6 +8293,12 @@ void ScriptPanel::onHoverScroll(const HoverScrollEvent& e) {
 		if (internal->libScroll < 0) internal->libScroll = 0;
 		e.consume(this);
 	}
+	else if (internal->tab == 3) {
+		internal->patchScroll -= (int) std::round(e.scrollDelta.y * 28.f);
+		if (internal->patchScroll < 0) internal->patchScroll = 0;
+		if (internal->patchScroll > internal->patchMaxScroll) internal->patchScroll = internal->patchMaxScroll;
+		e.consume(this);
+	}
 }
 
 
@@ -6993,7 +8359,8 @@ std::string scriptPanelTabName(int tab) {
 	switch (tab) {
 		case 0: return "console";
 		case 1: return "editor";
-		case 2: return "library";
+		case 2: return "tools";
+		case 3: return "patch";
 		default: return "console";
 	}
 }
@@ -7056,6 +8423,17 @@ void scriptPanelOpenScript(const std::string& name) {
 }
 
 
+bool scriptPanelRunFavorite(int index) {
+	if (!APP || !APP->scene)
+		return false;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (!panel || !panel->internal)
+		return false;
+	panel->refreshLibrary();
+	return panel->runFavoriteTool(index);
+}
+
+
 void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId) {
 	if (!APP || !APP->scene)
 		return;
@@ -7088,6 +8466,32 @@ json_t* scriptPanelEditorStateJson() {
 	json_object_set_new(out, "fileName", json_string((in->panelEditKind != 0 ? in->panelEditName : in->editorName).c_str()));
 	json_object_set_new(out, "panelKind", json_integer(in->panelEditKind));
 	json_object_set_new(out, "panelSubpatchId", json_integer(in->panelEditSubpatchId));
+	const char* context = in->panelEditKind != 0 ? "interface" : (in->editorName == "untitled.as" ? "new" : "tool");
+	json_object_set_new(out, "context", json_string(context));
+	bool attached = false, attachedEnabled = false, attachedAutorun = false, outOfSync = false;
+	bool fileExists = false;
+	if (APP && APP->scene && APP->scene->document && in->panelEditKind == 0 && in->editorName != "untitled.as") {
+		Document* doc = APP->scene->document;
+		fileExists = scriptrepo::exists(in->editorName, false);
+		for (ScriptAttachment& s : doc->attachedScripts()) {
+			if (s.name == in->editorName) {
+				attached = true;
+				attachedEnabled = s.enabled;
+				attachedAutorun = s.autorun;
+				if (fileExists) {
+					std::string fileSource, readErr;
+					if (scriptrepo::read(in->editorName, &fileSource, false, &readErr))
+						outOfSync = (fileSource != s.source);
+				}
+				break;
+			}
+		}
+	}
+	json_object_set_new(out, "sourceOfTruth", json_string(in->panelEditKind != 0 ? "patch" : ((attached && !fileExists) ? "patch-copy" : "file")));
+	json_object_set_new(out, "attached", json_boolean(attached));
+	json_object_set_new(out, "attachmentEnabled", json_boolean(attachedEnabled));
+	json_object_set_new(out, "attachmentAutorun", json_boolean(attachedAutorun));
+	json_object_set_new(out, "outOfSync", json_boolean(outOfSync));
 	json_object_set_new(out, "dirty", json_boolean(in->editorDirty));
 	json_object_set_new(out, "cursor", json_integer(in->editor->cursor));
 	json_object_set_new(out, "selection", json_integer(in->editor->selection));

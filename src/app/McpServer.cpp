@@ -398,8 +398,8 @@ static const ToolSpec kTools[] = {
 	{"rack_list_interfaces", "List interfaces", "List all top-level interfaces (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips) with availability, aliases and active state.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
-	{"rack_navigate", "Navigate interface", "Switch the live UI to an interface by id or alias (e.g. rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips), or cycle with interface/name/target:'next'/'prev'. Optional tab for Script tabs (console/editor/library/api), view for a presentation page, page for Settings (appearance/interface/engine/modules/library), and subpatchId/designerTarget for the Panel Designer. Navigating to designer on a script-authored panel falls back to the script editor (fallback:true in the result).",
-	 R"({"type":"object","properties":{"interface":{"type":"string","description":"Interface id/alias, or next/prev to cycle."},"name":{"type":"string","description":"Alias for interface."},"target":{"type":"string","description":"Alias for interface when interface/name are omitted."},"tab":{"oneOf":[{"type":"string","enum":["console","editor","library","api"]},{"type":"integer","minimum":0,"maximum":3}]},"view":{"type":"string","description":"Optional presentation view/page name."},"page":{"oneOf":[{"type":"string","enum":["appearance","interface","engine","audio","audio-engine","modules","library","libraries","providers","provider","plugins","updates"]},{"type":"integer","minimum":0,"maximum":4}]},"subpatchId":{"type":"integer","minimum":1,"description":"Optional group subpatch target for designer."},"designerTarget":{"type":"string","enum":["presentation","panel","subpatch","group"]}},"additionalProperties":false})", false, false},
+	{"rack_navigate", "Navigate interface", "Switch the live UI to an interface by id or alias (e.g. rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips), or cycle with interface/name/target:'next'/'prev'. Optional tab for Scripts & tools tabs (console/editor/tools/patch; library is a legacy alias for tools), view for a presentation page, page for Settings (appearance/interface/engine/modules/library), and subpatchId/designerTarget for the Panel Designer. Navigating to designer on a script-authored panel falls back to the script editor (fallback:true in the result).",
+	 R"({"type":"object","properties":{"interface":{"type":"string","description":"Interface id/alias, or next/prev to cycle."},"name":{"type":"string","description":"Alias for interface."},"target":{"type":"string","description":"Alias for interface when interface/name are omitted."},"tab":{"oneOf":[{"type":"string","enum":["console","editor","tools","patch","this-patch","library"]},{"type":"integer","minimum":0,"maximum":3}]},"view":{"type":"string","description":"Optional presentation view/page name."},"page":{"oneOf":[{"type":"string","enum":["appearance","interface","engine","audio","audio-engine","modules","library","libraries","providers","provider","plugins","updates"]},{"type":"integer","minimum":0,"maximum":4}]},"subpatchId":{"type":"integer","minimum":1,"description":"Optional group subpatch target for designer."},"designerTarget":{"type":"string","enum":["presentation","panel","subpatch","group"]}},"additionalProperties":false})", false, false},
 
 	{"rack_screenshot", "Capture Rack screenshot", "Capture only the VCV Rack application window framebuffer as PNG (never the OS desktop). Returns MCP image content plus structured metadata/base64; optional path saves the PNG.",
 	 R"({"type":"object","properties":{"path":{"type":"string","description":"Optional PNG file path to save the Rack window screenshot."},"includeData":{"type":"boolean","default":true,"description":"Include base64 PNG data in the result."}},"additionalProperties":false})", false, false},
@@ -637,7 +637,7 @@ static const ToolSpec kTools[] = {
 	{"rack_read_script", "Read script", "Read a user script or bundled example.",
 	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", true, false},
 
-	{"rack_write_script", "Write script", "Create or overwrite a user script in the script library.",
+	{"rack_write_script", "Write script", "Create or overwrite a user tool in My tools.",
 	 R"({"type":"object","properties":{"name":{"type":"string"},"source":{"type":"string"}},"required":["name","source"],"additionalProperties":false})", false, false},
 
 	{"rack_delete_script", "Delete script", "Delete a user script.",
@@ -646,13 +646,13 @@ static const ToolSpec kTools[] = {
 	{"rack_rename_script", "Rename script", "Rename a user script.",
 	 R"({"type":"object","properties":{"oldName":{"type":"string"},"newName":{"type":"string"}},"required":["oldName","newName"],"additionalProperties":false})", false, false},
 
-	{"rack_copy_example_script", "Copy example script", "Copy a bundled example script into the user script library.",
+	{"rack_copy_example_script", "Copy example script", "Copy a bundled example into My tools under a unique non-overwriting name (returns the created name).",
 	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_list_attached_scripts", "List attached scripts", "List scripts attached to the current patch.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
-	{"rack_attach_script", "Attach script", "Attach a repository script to the current patch (disabled until enabled).",
+	{"rack_attach_script", "Attach script", "Attach a tool or example to the current patch as a patch script (disabled until enabled).",
 	 R"({"type":"object","properties":{"name":{"type":"string"},"autorun":{"type":"boolean","default":false},"builtin":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_detach_script", "Detach script", "Detach a script from the current patch.",
@@ -664,7 +664,7 @@ static const ToolSpec kTools[] = {
 	{"rack_list_script_api", "List script API", "Return the AngelScript API manifest (types, methods, functions) with optional filter.",
 	 R"({"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"additionalProperties":false})", true, false},
 
-	{"rack_editor_state", "Read editor state", "Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs and dirty state).",
+	{"rack_editor_state", "Read editor state", "Return the active Scripts & tools editor buffer (text, cursor, selection, diagnostics, tabs, dirty state, editing context and source of truth).",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
 
 	{"rack_editor_diagnostics", "Read editor diagnostics", "Return the last diagnostics shown by the Script Panel editor for the active buffer.",
@@ -673,13 +673,13 @@ static const ToolSpec kTools[] = {
 	{"rack_editor_check", "Check script buffer", "Compile the active editor buffer (or provided source) without executing it and return structured diagnostics.",
 	 R"({"type":"object","properties":{"source":{"type":"string"},"filename":{"type":"string"},"mode":{"type":"string","enum":["script","panel"]}},"additionalProperties":false})", true, false},
 
-	{"rack_editor_open", "Open script in editor", "Open a user script or bundled example in a Script Panel editor tab.",
+	{"rack_editor_open", "Open script in editor", "Open a user tool or bundled example in a Scripts & tools editor tab.",
 	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_editor_apply_edit", "Edit active buffer", "Replace the active Script Panel editor buffer text, or replace a [start, length) byte range with text. The edit is undoable.",
 	 R"({"type":"object","properties":{"source":{"type":"string"},"start":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"text":{"type":"string"}},"additionalProperties":false})", false, false},
 
-	{"rack_editor_save", "Save editor buffer", "Save the active editor buffer to the script library (optional name) or apply it when editing a panel/presentation source.",
+	{"rack_editor_save", "Save editor buffer", "Save the active editor buffer to My tools (optional name) or apply it when editing a panel/presentation interface source.",
 	 R"({"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false})", false, false},
 
 	{"rack_editor_debug", "Debug script", "Control the AngelScript debugger: start (active editor buffer or source, optional breakpoints), continue, stepOver, stepInto, stepOut, stop, or read state (paused line, stack, variables).",
