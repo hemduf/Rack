@@ -92,7 +92,6 @@ BrandListWidget::BrandListWidget(const std::vector<BrandMenuEntry>& entries, con
 	scroll = new ui::ScrollWidget;
 	scroll->box.pos = math::Vec(0.f, 44.f);
 	scroll->box.size = math::Vec(width, listHeight);
-	scroll->verticalScrollbar->box.size.x = 18.f;
 	addChild(scroll);
 
 	content = new widget::Widget;

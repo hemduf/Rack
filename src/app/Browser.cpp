@@ -889,7 +889,6 @@ struct Browser : widget::OpaqueWidget {
 
 		// Model container
 		modelScroll = new ui::ScrollWidget;
-		modelScroll->verticalScrollbar->box.size.x = 18.f;
 		addChild(modelScroll);
 
 		modelMargin = new widget::Widget;
