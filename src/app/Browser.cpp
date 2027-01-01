@@ -620,8 +620,8 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 	fb->step();
 
 	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = std::fmax(1.f, APP->window->pixelRatio);
-	fb->render(math::Vec(zoom * dpr, zoom * dpr));
+	// FramebufferWidget::render() applies the window pixel ratio itself.
+	fb->render(math::Vec(zoom, zoom));
 	NVGLUframebuffer* framebuffer = fb->getFramebuffer();
 	if (!framebuffer) {
 		delete fb;
