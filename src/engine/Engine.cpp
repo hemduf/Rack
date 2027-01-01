@@ -259,7 +259,7 @@ struct Engine::Internal {
 	// For worker threads
 	Context* context;
 
-	std::atomic<AudioTapListener*> audioTapListener;
+	std::atomic<AudioTapListener*> audioTapListener{nullptr};
 
 	bool fallbackRunning = false;
 	std::thread fallbackThread;
@@ -437,7 +437,7 @@ static void Engine_stepFrame(Engine* that) {
 		int smoothParamId = internal->smoothParamId;
 		float smoothValue = internal->smoothValue;
 		Param* smoothParam = &smoothModule->params[smoothParamId];
-		float value = smoothParam->value;
+		float value = smoothParam->getValue();
 		// Use decay rate of roughly 1 graphics frame
 		const float smoothLambda = 60.f;
 		float newValue = value + (smoothValue - value) * smoothLambda * internal->sampleTime;
@@ -492,11 +492,19 @@ Engine::Engine() {
 	internal = new Internal;
 
 	internal->context = contextGet();
+	// Ensure the tap listener is null before any block can be stepped.
+	internal->audioTapListener.store(nullptr, std::memory_order_relaxed);
 	setSuggestedSampleRate(0.f);
 }
 
 
 Engine::~Engine() {
+	// Stop delivering audio tap callbacks before tearing down the engine.
+	{
+		std::lock_guard<std::mutex> stepLock(internal->blockMutex);
+		internal->audioTapListener.store(nullptr, std::memory_order_release);
+	}
+
 	// Stop fallback thread if running
 	{
 		std::lock_guard<std::mutex> lock(internal->fallbackMutex);
@@ -653,6 +661,8 @@ Module* Engine::getMasterModule() {
 
 
 void Engine::setAudioTapListener(AudioTapListener* listener) {
+	// Lock ordering: always blockMutex -> engine mutex (never the reverse).
+	// This only takes blockMutex, so it cannot deadlock with stepBlock().
 	// Wait for an in-flight block to finish so the old listener is never used
 	// after this call returns (Document/plugin teardown safe).
 	std::lock_guard<std::mutex> stepLock(internal->blockMutex);
@@ -1158,6 +1168,11 @@ float Engine::getParamValue(Module* module, int paramId) {
 
 
 bool Engine::getModuleParamValue(int64_t moduleId, int paramId, float* value) {
+	// Param::getValue()/setValue() use atomic loads/stores on the plain float
+	// storage, so the shared engine lock is sufficient to pin the Module while
+	// remaining safe against the audio thread reading the same parameter.
+	// Do not upgrade to an exclusive lock while holding the shared lock from
+	// the audio thread (lock order is blockMutex -> engine mutex).
 	SharedLock<SharedMutex> lock(internal->mutex);
 	Module* module = getModule_NoLock(moduleId);
 	if (!module || paramId < 0 || paramId >= (int) module->params.size())

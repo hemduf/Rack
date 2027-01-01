@@ -32,11 +32,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 
@@ -202,21 +204,43 @@ static float measureText(NVGcontext* vg, const std::string& text, float size, in
 }
 
 
+static int utf8SeqLen(unsigned char c);
+
+
 static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, float maxW, int weight = 0, bool mono = false) {
 	if (text.empty() || maxW <= 0.f)
 		return "";
 	if (measureText(vg, text, size, weight, mono) <= maxW)
 		return text;
-	std::string s = text;
-	while (!s.empty() && measureText(vg, s + "…", size, weight, mono) > maxW) {
-		while (!s.empty()) {
-			unsigned char c = (unsigned char) s.back();
-			s.pop_back();
-			if ((c & 0xC0) != 0x80)
-				break;
-		}
+	static const std::string ellipsis = "…";
+	std::vector<int> offsets;
+	offsets.reserve(text.size() + 1);
+	offsets.push_back(0);
+	for (size_t i = 0; i < text.size();) {
+		int step = utf8SeqLen((unsigned char) text[i]);
+		if (step <= 0)
+			step = 1;
+		if (i + (size_t) step > text.size())
+			step = (int) (text.size() - i);
+		i += (size_t) step;
+		offsets.push_back((int) i);
 	}
-	return s + "…";
+	int cpCount = (int) offsets.size() - 1;
+	int lo = 0, hi = cpCount;
+	while (lo < hi) {
+		int mid = (lo + hi + 1) / 2;
+		std::string candidate = text.substr(0, offsets[mid]);
+		candidate += ellipsis;
+		if (measureText(vg, candidate, size, weight, mono) <= maxW)
+			lo = mid;
+		else
+			hi = mid - 1;
+	}
+	if (lo == 0)
+		return ellipsis;
+	std::string out = text.substr(0, offsets[lo]);
+	out += ellipsis;
+	return out;
 }
 
 
@@ -268,8 +292,12 @@ static std::string lowerStr(const std::string& s) {
 }
 
 
-static std::string tr(const char* id) {
-	return string::translate(id);
+static const std::string& tr(const char* id) {
+	static std::map<std::string, std::string> cache;
+	auto it = cache.find(id);
+	if (it != cache.end())
+		return it->second;
+	return cache.emplace(id, string::translate(id)).first->second;
 }
 
 
@@ -385,29 +413,6 @@ static int utf8ByteOfColumn(const std::string& s, int col) {
 		i += step;
 	}
 	return i;
-}
-
-
-static void utf8LineColumn(const std::string& s, int bytePos, int* lineOut, int* colOut) {
-	bytePos = std::max(0, std::min(bytePos, (int) s.size()));
-	int line = 0, col = 0;
-	for (int i = 0; i < bytePos;) {
-		unsigned char c = (unsigned char) s[i];
-		if (c == '\n') {
-			line++;
-			col = 0;
-			i++;
-		}
-		else {
-			int step = std::max(1, std::min(utf8SeqLen(c), bytePos - i));
-			i += step;
-			col++;
-		}
-	}
-	if (lineOut)
-		*lineOut = line;
-	if (colOut)
-		*colOut = col;
 }
 
 
@@ -638,6 +643,42 @@ struct CodeEditor : MonoTextField {
 	editor::UndoHistory history;
 	std::vector<editor::Diagnostic> diagnostics;
 	editor::LineCache lineCache;
+	bool lineCacheDirty = true;
+
+	struct LineDiagnosticInfo {
+		bool has = false;
+		bool warning = false;
+		int column = 0;
+	};
+	std::unordered_map<int, LineDiagnosticInfo> diagnosticsByLine;
+	unsigned long long diagnosticsRevision = 0;
+
+	NVGcontext* cachedCharWVg = NULL;
+	float cachedCharWSize = -1.f;
+	float cachedCharWValue = 0.f;
+
+	int cursorLineCacheLine = 0;
+	int cursorLineCacheCol = 0;
+	int cursorLineCacheCursor = -1;
+	unsigned long long cursorLineCacheRevision = 0;
+	bool cursorLineCacheValid = false;
+
+	// Cached search state (keyed by query/options/text revision).
+	std::string searchCachedQuery;
+	editor::SearchOptions searchCachedOptions;
+	unsigned long long searchCachedRevision = 0;
+	bool searchCacheValid = false;
+
+	// Cached document symbols for completion/go-to-definition.
+	std::vector<editor::SymbolInfo> symbolCache;
+	unsigned long long symbolCacheRevision = 0;
+	bool symbolCacheValid = false;
+
+	// Signature help result cache keyed by function name and argument index.
+	std::string signatureCacheName;
+	int signatureCacheArgIndex = -1;
+	std::string signatureCacheResult;
+	bool signatureCacheValid = false;
 
 	/** Only scroll to reveal the cursor after an edit/move, not every frame. */
 	bool cursorVisiblePending = true;
@@ -686,9 +727,90 @@ struct CodeEditor : MonoTextField {
 		padding = 8.f;
 	}
 
+	void ensureLineCache() {
+		if (lineCacheDirty || lineCache.lineCount() == 0) {
+			lineCache.update(text);
+			lineCacheDirty = false;
+		}
+	}
+
+	void setBufferText(const std::string& source) {
+		text = source;
+		lineCacheDirty = true;
+		ensureLineCache();
+		bracketCacheDirty = true;
+		bracketCacheCursor = -1;
+		bracketMatchA = -1;
+		bracketMatchB = -1;
+		signatureDirty = true;
+		signatureCacheValid = false;
+		symbolCacheValid = false;
+	}
+
+	void resetTransientCaches() {
+		bracketCacheDirty = true;
+		bracketCacheCursor = -1;
+		bracketMatchA = -1;
+		bracketMatchB = -1;
+		signatureDirty = true;
+		signatureCacheValid = false;
+		symbolCacheValid = false;
+	}
+
+	const std::vector<editor::SymbolInfo>& symbolsCached() {
+		ensureLineCache();
+		if (!symbolCacheValid || symbolCacheRevision != lineCache.revision()) {
+			symbolCache = editor::collectSymbols(lineCache);
+			symbolCacheRevision = lineCache.revision();
+			symbolCacheValid = true;
+		}
+		return symbolCache;
+	}
+
+	void cursorLineColumn(int* lineOut, int* colOut) {
+		ensureLineCache();
+		unsigned long long rev = lineCache.revision();
+		if (!cursorLineCacheValid || cursorLineCacheCursor != cursor || cursorLineCacheRevision != rev) {
+			int l = lineCache.lineAt(cursor);
+			const std::string& lineText = lineCache.line(l);
+			int start = lineCache.lineStart(l);
+			cursorLineCacheLine = l;
+			cursorLineCacheCol = utf8ColumnOfByte(lineText, cursor - start);
+			cursorLineCacheCursor = cursor;
+			cursorLineCacheRevision = rev;
+			cursorLineCacheValid = true;
+		}
+		*lineOut = cursorLineCacheLine;
+		*colOut = cursorLineCacheCol;
+	}
+
+	float charWidth(NVGcontext* vg) {
+		if (vg && vg == cachedCharWVg && cachedCharWSize == fontSize && cachedCharWValue > 0.f)
+			return cachedCharWValue;
+		float w = measureText(vg, "M", fontSize, 0, true);
+		if (w < 1.f)
+			w = fontSize * 0.55f;
+		cachedCharWVg = vg;
+		cachedCharWSize = fontSize;
+		cachedCharWValue = w;
+		return w;
+	}
+
+	bool lineDiagnostic(int line, bool* warningOut, int* columnOut) const {
+		auto it = diagnosticsByLine.find(line);
+		if (it == diagnosticsByLine.end() || !it->second.has)
+			return false;
+		if (warningOut)
+			*warningOut = it->second.warning;
+		if (columnOut)
+			*columnOut = it->second.column;
+		return true;
+	}
+
 	void setFontSize(float size) {
 		fontSize = math::clamp(size, 8.f, 32.f);
 		lineH = fontSize * 1.36f;
+		cachedCharWSize = -1.f;
 		cursorVisiblePending = true;
 	}
 
@@ -706,9 +828,14 @@ struct CodeEditor : MonoTextField {
 		editor::SignatureContext ctx = editor::signatureContext(text, cursor);
 		if (!ctx.valid)
 			return;
-		std::string text = signatureProvider(ctx.name, ctx.argIndex);
-		if (!text.empty()) {
-			signatureText = text;
+		if (!signatureCacheValid || ctx.name != signatureCacheName || ctx.argIndex != signatureCacheArgIndex) {
+			signatureCacheResult = signatureProvider(ctx.name, ctx.argIndex);
+			signatureCacheName = ctx.name;
+			signatureCacheArgIndex = ctx.argIndex;
+			signatureCacheValid = true;
+		}
+		if (!signatureCacheResult.empty()) {
+			signatureText = signatureCacheResult;
 			signatureVisible = true;
 		}
 	}
@@ -720,7 +847,7 @@ struct CodeEditor : MonoTextField {
 			w = editor::wordAt(text, cursor - 1, &s, &e);
 		if (w.empty())
 			return false;
-		for (const editor::SymbolInfo& sym : editor::collectSymbols(text)) {
+		for (const editor::SymbolInfo& sym : symbolsCached()) {
 			if (sym.name == w) {
 				goToLocation(sym.line, 1);
 				return true;
@@ -747,8 +874,10 @@ struct CodeEditor : MonoTextField {
 	}
 
 	void onChange(const ChangeEvent& e) override {
-		if (lineCache.source() != text)
-			lineCache.update(text);
+		lineCache.update(text);
+		lineCacheDirty = false;
+		if (!searchQuery.empty())
+			refreshSearch();
 		if (onChangeCallback)
 			onChangeCallback();
 	}
@@ -764,12 +893,32 @@ struct CodeEditor : MonoTextField {
 		scrollAccum = 0.f;
 		cursorVisiblePending = true;
 		bracketCacheDirty = true;
+		bracketCacheCursor = -1;
+		bracketMatchA = -1;
+		bracketMatchB = -1;
 		signatureDirty = true;
+		signatureCacheValid = false;
+		cursorLineCacheValid = false;
 		hideCompletion();
 	}
 
 	void setDiagnostics(const std::vector<editor::Diagnostic>& d) {
 		diagnostics = d;
+		diagnosticsRevision++;
+		diagnosticsByLine.clear();
+		for (const editor::Diagnostic& diag : diagnostics) {
+			if (diag.line <= 0)
+				continue;
+			LineDiagnosticInfo& info = diagnosticsByLine[diag.line];
+			bool isWarning = (diag.severity == editor::DiagnosticSeverity::Warning);
+			if (!info.has || (info.warning && !isWarning)) {
+				info.has = true;
+				info.warning = isWarning;
+			}
+			int col = std::max(1, diag.column);
+			if (info.column == 0 || col < info.column)
+				info.column = col;
+		}
 	}
 
 	bool canUndo() const {
@@ -784,9 +933,25 @@ struct CodeEditor : MonoTextField {
 		if (searchQuery.empty()) {
 			searchMatches.clear();
 			activeSearchIndex = -1;
+			searchCacheValid = false;
 			return;
 		}
-		searchMatches = editor::findMatches(text, searchQuery, searchOptions);
+		ensureLineCache();
+		unsigned long long rev = lineCache.revision();
+		if (searchCacheValid && searchCachedRevision == rev &&
+		    searchCachedQuery == searchQuery &&
+		    searchCachedOptions.caseSensitive == searchOptions.caseSensitive &&
+		    searchCachedOptions.wholeWord == searchOptions.wholeWord &&
+		    searchCachedOptions.regex == searchOptions.regex) {
+			if (activeSearchIndex >= (int) searchMatches.size())
+				activeSearchIndex = searchMatches.empty() ? -1 : (int) searchMatches.size() - 1;
+			return;
+		}
+		searchMatches = editor::findMatches(lineCache.source(), searchQuery, searchOptions);
+		searchCachedQuery = searchQuery;
+		searchCachedOptions = searchOptions;
+		searchCachedRevision = rev;
+		searchCacheValid = true;
 		if (activeSearchIndex >= (int) searchMatches.size())
 			activeSearchIndex = searchMatches.empty() ? -1 : (int) searchMatches.size() - 1;
 	}
@@ -795,9 +960,9 @@ struct CodeEditor : MonoTextField {
 		cursorVisiblePending = true;
 		bracketCacheDirty = true;
 		signatureDirty = true;
-		refreshSearch();
 		ChangeEvent eChange;
 		onChange(eChange);
+		refreshSearch();
 	}
 
 	void undo() {
@@ -814,7 +979,7 @@ struct CodeEditor : MonoTextField {
 		markChanged();
 	}
 
-	/** Replaces the entire text as one undoable change (used by indent/format). */
+	/** Replaces text as one undoable change, recording only the differing middle. */
 	void applyTextReplacement(const std::string& newText, int newCursor, int newSelection) {
 		if (newText == text) {
 			cursor = std::max(0, std::min(newCursor, (int) text.size()));
@@ -824,15 +989,23 @@ struct CodeEditor : MonoTextField {
 		}
 		int beforeCursor = cursor;
 		int beforeSelection = selection;
-		int start = 0;
-		std::string erased = text;
+		int oldLen = (int) text.size();
+		int newLen = (int) newText.size();
+		int prefix = 0;
+		int maxPrefix = std::min(oldLen, newLen);
+		while (prefix < maxPrefix && text[prefix] == newText[prefix])
+			prefix++;
+		int suffix = 0;
+		int maxSuffix = maxPrefix - prefix;
+		while (suffix < maxSuffix && text[oldLen - 1 - suffix] == newText[newLen - 1 - suffix])
+			suffix++;
+		editor::TextChange change;
+		change.start = prefix;
+		change.erased = text.substr(prefix, oldLen - prefix - suffix);
+		change.inserted = newText.substr(prefix, newLen - prefix - suffix);
 		text = newText;
 		cursor = std::max(0, std::min(newCursor, (int) text.size()));
 		selection = std::max(0, std::min(newSelection, (int) text.size()));
-		editor::TextChange change;
-		change.start = start;
-		change.erased = erased;
-		change.inserted = newText;
 		change.cursorBefore = beforeCursor;
 		change.selectionBefore = beforeSelection;
 		change.cursorAfter = cursor;
@@ -875,16 +1048,14 @@ struct CodeEditor : MonoTextField {
 		cursorVisiblePending = true;
 		bracketCacheDirty = true;
 		signatureDirty = true;
+		ensureLineCache();
 		refreshSearch();
-		if (lineCache.source() != text)
-			lineCache.update(text);
 	}
 
 	void goToLocation(int line, int column) {
 		int targetLine = std::max(0, line - 1);
 		int targetCol = std::max(0, column - 1);
-		if (lineCache.source() != text)
-			lineCache.update(text);
+		ensureLineCache();
 		int clampedLine = std::max(0, std::min(targetLine, lineCache.lineCount() - 1));
 		int lineStart = lineCache.lineStart(clampedLine);
 		const std::string& lineText = lineCache.line(clampedLine);
@@ -899,12 +1070,13 @@ struct CodeEditor : MonoTextField {
 	}
 
 	void moveCursorByLines(int delta, bool select) {
-		if (lineCache.source() != text)
-			lineCache.update(text);
-		string::Location loc = string::positionToLocation(text, cursor);
-		int line = std::max(0, std::min(lineCache.lineCount() - 1, (int) loc.line + delta));
-		loc.line = (size_t) line;
-		cursor = (int) locationToPosition(text, loc);
+		ensureLineCache();
+		int line = 0, col = 0;
+		cursorLineColumn(&line, &col);
+		int targetLine = std::max(0, std::min(lineCache.lineCount() - 1, line + delta));
+		const std::string& target = lineCache.line(targetLine);
+		int byteOffset = utf8ByteOfColumn(target, col);
+		cursor = std::min((int) text.size(), lineCache.lineStart(targetLine) + byteOffset);
 		if (!select)
 			selection = cursor;
 		bracketCacheDirty = true;
@@ -947,8 +1119,7 @@ struct CodeEditor : MonoTextField {
 	}
 
 	void formatDocument() {
-		if (lineCache.source() != text)
-			lineCache.update(text);
+		ensureLineCache();
 		int line = lineCache.lineAt(cursor);
 		int col = utf8ColumnOfByte(lineCache.line(line), cursor - lineCache.lineStart(line));
 		std::string result = editor::formatScriptText(text, 2);
@@ -1143,8 +1314,7 @@ struct CodeEditor : MonoTextField {
 			hideCompletion();
 			const float gutterW = 42.f;
 			if (e.pos.x >= 0.f && e.pos.x < gutterW) {
-				if (lineCache.source() != text)
-					lineCache.update(text);
+				ensureLineCache();
 				int line = scrollLine + (int) std::floor((e.pos.y - padding) / lineH);
 				if (line >= 0 && line < std::max(1, lineCache.lineCount())) {
 					int lineNum = line + 1;
@@ -1418,6 +1588,7 @@ struct CodeEditor : MonoTextField {
 				return;
 			}
 			if (e.isKeyCommand(GLFW_KEY_F9)) {
+				ensureLineCache();
 				int line = lineCache.lineAt(cursor) + 1;
 				if (breakpoints.count(line))
 					breakpoints.erase(line);
@@ -1514,8 +1685,7 @@ struct CodeEditor : MonoTextField {
 		signatureDirty = true;
 			if (pressed) {
 				// Editing via TextField (backspace/delete/paste) may change text.
-				if (lineCache.source() != text)
-					lineCache.update(text);
+				ensureLineCache();
 				refreshSearch();
 			}
 			return;
@@ -1561,7 +1731,7 @@ struct CodeEditor : MonoTextField {
 	void ensureCursorVisible() {
 		int line = 0;
 		int col = 0;
-		utf8LineColumn(text, cursor, &line, &col);
+		cursorLineColumn(&line, &col);
 		int visible = std::max(1, (int) std::floor((box.size.y - padding * 2.f) / lineH));
 		if (line < scrollLine)
 			scrollLine = line;
@@ -1570,7 +1740,8 @@ struct CodeEditor : MonoTextField {
 		if (scrollLine < 0)
 			scrollLine = 0;
 		// horizontal scroll
-		int cols = std::max(1, (int) std::floor((box.size.x - padding * 2.f - 44.f) / std::max(1.f, measureText(APP->window->vg, "M", fontSize, 0, true))));
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		int cols = std::max(1, (int) std::floor((box.size.x - padding * 2.f - 44.f) / std::max(1.f, charWidth(vg))));
 		if (col < scrollCol)
 			scrollCol = col;
 		if (col >= scrollCol + cols)
@@ -1623,7 +1794,8 @@ struct CodeEditor : MonoTextField {
 		}
 	}
 
-	void drawCompletion(NVGcontext* vg, float charW, float textX, float topY, const ScriptPalette& p) {
+	void drawCompletion(NVGcontext* vg, float charW, float textX, float topY, const ScriptPalette& p,
+	                    int line, int col) {
 		if (!completionVisible || completionItems.empty())
 			return;
 		int n = (int) completionItems.size();
@@ -1633,8 +1805,6 @@ struct CodeEditor : MonoTextField {
 			first = completionIndex - maxRows + 1;
 		float rowH = 17.f;
 		float w = std::min(std::max(180.f, box.size.x - 24.f), 260.f);
-		int line = 0, col = 0;
-		utf8LineColumn(text, cursor, &line, &col);
 		float cx = textX + col * charW;
 		float cy = topY + (line - scrollLine) * lineH;
 		float x = std::max(4.f, std::min(cx, box.size.x - w - 4.f));
@@ -1673,16 +1843,13 @@ struct CodeEditor : MonoTextField {
 		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
 		if (font < 0)
 			return;
-		if (lineCache.source() != text)
-			lineCache.update(text);
+		ensureLineCache();
 		nvgSave(vg);
 		nvgScissor(vg, 0.f, 0.f, box.size.x, box.size.y);
 		nvgFontFaceId(vg, font);
 		nvgFontSize(vg, fontSize);
 		nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-		float charW = measureText(vg, "M", fontSize, 0, true);
-		if (charW < 1.f)
-			charW = fontSize * 0.55f;
+		float charW = charWidth(vg);
 		float gutterW = 42.f;
 		float textX = gutterW + padding - scrollCol * charW;
 		float topY = padding;
@@ -1732,16 +1899,12 @@ struct CodeEditor : MonoTextField {
 				}
 			}
 		}
+		int currentLine = 0, currentCol = 0;
+		cursorLineColumn(&currentLine, &currentCol);
 		if (signatureDirty)
 			updateSignatureHelp();
 		int bracketPosA = bracketMatchA;
 		int bracketPosB = bracketMatchB;
-		int currentLine = 0;
-		{
-			int line0 = 0, col0 = 0;
-			utf8LineColumn(text, cursor, &line0, &col0);
-			currentLine = line0;
-		}
 
 		int searchHint = 0;
 		for (int li = firstLine; li <= lastLine; li++) {
@@ -1750,20 +1913,9 @@ struct CodeEditor : MonoTextField {
 			const std::string& line = lineCache.line(li);
 			int lineStart = lineCache.lineStart(li);
 
-			bool lineHasDiag = false;
 			bool lineDiagWarning = false;
 			int lineDiagColumn = 0;
-			for (const editor::Diagnostic& d : diagnostics) {
-				if (d.line != li + 1)
-					continue;
-				if (!lineHasDiag || (lineDiagWarning && d.severity != editor::DiagnosticSeverity::Warning)) {
-					lineHasDiag = true;
-					lineDiagWarning = (d.severity == editor::DiagnosticSeverity::Warning);
-				}
-				int col = std::max(1, d.column);
-				if (lineDiagColumn == 0 || col < lineDiagColumn)
-					lineDiagColumn = col;
-			}
+			bool lineHasDiag = lineDiagnostic(li + 1, &lineDiagWarning, &lineDiagColumn);
 			if (li == currentLine && this == APP->event->selectedWidget) {
 				nvgBeginPath(vg);
 				nvgRect(vg, gutterW, lineTop + 1.f, box.size.x - gutterW, lineH - 1.f);
@@ -1864,14 +2016,13 @@ struct CodeEditor : MonoTextField {
 
 			// Syntax-highlighted tokens from cache.
 			nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+			const char* lineData = line.c_str();
 			for (const editor::Token& tok : lineCache.lineTokens(li)) {
 				int len = tok.end - tok.start;
 				if (len <= 0)
 					continue;
-				std::string piece = line.substr(tok.start, len);
-				int startCol = utf8ColumnOfByte(line, tok.start);
 				nvgFillColor(vg, tokenColor(tok.kind, p));
-				nvgText(vg, textX + startCol * charW, y, piece.c_str(), NULL);
+				nvgText(vg, textX + tok.startCol * charW, y, lineData + tok.start, lineData + tok.end);
 			}
 			if (lineHasDiag) {
 				int cols = utf8ColumnOfByte(line, (int) line.size());
@@ -1886,11 +2037,9 @@ struct CodeEditor : MonoTextField {
 		}
 		// caret
 		if (this == APP->event->selectedWidget) {
-			int line = 0, col = 0;
-			utf8LineColumn(text, cursor, &line, &col);
-			if (line >= scrollLine && line < scrollLine + visibleLines) {
-				float cx = textX + col * charW;
-				float cy = topY + (line - scrollLine) * lineH;
+			if (currentLine >= scrollLine && currentLine < scrollLine + visibleLines) {
+				float cx = textX + currentCol * charW;
+				float cy = topY + (currentLine - scrollLine) * lineH;
 				nvgBeginPath(vg);
 				nvgRect(vg, cx, cy + 1.f, 1.5f, lineH - 2.f);
 				nvgFillColor(vg, nvgRGB(0xff, 0xd7, 0x14));
@@ -1901,12 +2050,10 @@ struct CodeEditor : MonoTextField {
 
 		// Popups are drawn unclipped within the widget box.
 		if (completionVisible)
-			drawCompletion(vg, charW, textX, topY, p);
+			drawCompletion(vg, charW, textX, topY, p, currentLine, currentCol);
 		else if (signatureVisible && !signatureText.empty()) {
-			int sigLine = 0, sigCol = 0;
-			utf8LineColumn(text, cursor, &sigLine, &sigCol);
-			float sx = textX + sigCol * charW;
-			float sy = topY + (sigLine - scrollLine) * lineH + lineH + 2.f;
+			float sx = textX + currentCol * charW;
+			float sy = topY + (currentLine - scrollLine) * lineH + lineH + 2.f;
 			drawTooltip(vg, sx, sy, std::min(360.f, std::max(140.f, box.size.x - 16.f)), signatureText, p);
 		}
 		else if (!hoverText.empty() && APP && APP->event && APP->event->hoveredWidget == this) {
@@ -1917,11 +2064,9 @@ struct CodeEditor : MonoTextField {
 	}
 
 	int getTextPosition(math::Vec mousePos) override {
-		NVGcontext* vg = APP->window->vg;
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		ensureFonts(vg);
-		float charW = measureText(vg, "M", fontSize, 0, true);
-		if (charW < 1.f)
-			charW = fontSize * 0.55f;
+		float charW = charWidth(vg);
 		float gutterW = 42.f;
 		float textX = gutterW + padding - scrollCol * charW;
 		float topY = padding;
@@ -1931,31 +2076,13 @@ struct CodeEditor : MonoTextField {
 		int col = (int) std::round((mousePos.x - textX) / charW);
 		if (col < 0)
 			col = 0;
-		// Clamp to lines
-		int curLine = 0;
-		int pos = 0;
-		while (pos < (int) text.size() && curLine < line) {
-			if (text[pos] == '\n')
-				curLine++;
-			pos++;
-		}
-		if (curLine < line)
+		ensureLineCache();
+		if (line >= lineCache.lineCount())
 			return (int) text.size();
-		int lineEnd = pos;
-		while (lineEnd < (int) text.size() && text[lineEnd] != '\n')
-			lineEnd++;
-		// Map requested display column to a UTF-8 byte offset without splitting codepoints.
-		int byteOffset = 0;
-		int curCol = 0;
-		while (pos + byteOffset < lineEnd && curCol < col) {
-			unsigned char c = (unsigned char) text[pos + byteOffset];
-			(void) c;
-			byteOffset++;
-			while (pos + byteOffset < lineEnd && ((unsigned char) text[pos + byteOffset] & 0xC0) == 0x80)
-				byteOffset++;
-			curCol++;
-		}
-		return pos + byteOffset;
+		const std::string& lineText = lineCache.line(line);
+		int lineStart = lineCache.lineStart(line);
+		int byteOffset = utf8ByteOfColumn(lineText, col);
+		return std::min((int) text.size(), lineStart + byteOffset);
 	}
 };
 
@@ -1971,16 +2098,135 @@ struct LogLine {
 	/** 1-based source location when this log line is clickable, 0 otherwise. */
 	int line;
 	int column;
+	/** Monotonic sequence used by the console wrap cache to track trimming. */
+	unsigned long long seq;
 
-	LogLine() : line(0), column(0) {}
-	LogLine(const std::string& text, NVGcolor color) : text(text), color(color), line(0), column(0) {}
+	LogLine() : line(0), column(0), seq(0) {}
+	LogLine(const std::string& text, NVGcolor color) : text(text), color(color), line(0), column(0), seq(0) {}
+};
+
+
+struct ConsoleRow {
+	std::string text;
+	NVGcolor color;
+	int linkLine = 0;
+	int linkColumn = 0;
+	unsigned long long entrySeq = 0;
+};
+
+
+/** Bounded console log: deque ring semantics with sequence numbers for incremental wrapping. */
+struct ConsoleLog {
+	std::deque<LogLine> lines;
+	size_t totalBytes = 0;
+	unsigned long long nextSeq = 1;
+	unsigned long long revision = 0;
+	static const size_t kMaxEntries = 3000;
+	static const size_t kMaxBytes = 512 * 1024;
+	static const size_t kMaxEntryBytes = 32 * 1024;
+
+	unsigned long long frontSeq() const {
+		return lines.empty() ? nextSeq : lines.front().seq;
+	}
+
+	void push_back(const LogLine& line) {
+		LogLine entry = line;
+		append(std::move(entry));
+	}
+
+	void push_back(LogLine&& line) {
+		append(std::move(line));
+	}
+
+	void append(LogLine entry) {
+		if (entry.text.size() > kMaxEntryBytes) {
+			size_t cut = kMaxEntryBytes - 3;
+			while (cut > 0 && ((unsigned char) entry.text[cut] & 0xC0) == 0x80)
+				cut--;
+			entry.text.resize(cut);
+			entry.text += "…";
+		}
+		entry.seq = nextSeq++;
+		totalBytes += entry.text.size();
+		lines.push_back(std::move(entry));
+		while (lines.size() > kMaxEntries || (totalBytes > kMaxBytes && lines.size() > 1)) {
+			totalBytes -= lines.front().text.size();
+			lines.pop_front();
+		}
+		revision++;
+	}
+
+	void clear() {
+		lines.clear();
+		totalBytes = 0;
+		revision++;
+	}
+
+	size_t size() const { return lines.size(); }
+	bool empty() const { return lines.empty(); }
+	LogLine& operator[](size_t i) { return lines[i]; }
+	const LogLine& operator[](size_t i) const { return lines[i]; }
+};
+
+
+enum class HitAction : unsigned char {
+	None,
+	Tab,
+	ClosePanel,
+	PaletteRow,
+	ConsoleCopySelection,
+	ConsoleClear,
+	EditorRun,
+	EditorSave,
+	EditorReload,
+	EditorNew,
+	EditorCopy,
+	EditorPaste,
+	EditorCheck,
+	SwitchBuffer,
+	CloseBuffer,
+	NewBuffer,
+	FindToggleCase,
+	FindToggleWord,
+	FindToggleRegex,
+	FindPrev,
+	FindNext,
+	FindClose,
+	FindReplace,
+	FindReplaceAll,
+	DiagnosticJumpCurrent,
+	DiagnosticToggleProblems,
+	DiagnosticJumpRow,
+	DebugContinue,
+	DebugStepOver,
+	DebugStepInto,
+	DebugStepOut,
+	DebugStop,
+	StatusJumpDiagnostic,
+	LibOpen,
+	LibRun,
+	LibAttach,
+	LibDetach,
+	LibToggleEnable,
+	LibToggleAutorun,
+	LibCopy,
+	LibDelete,
+	LibRefresh,
+	LibSelectRow,
+	LibOpenRow,
+	ApiCopy,
+	ApiInsert,
+	ApiRefresh,
+	ApiSelectRow,
+	ApiRowDouble,
 };
 
 
 struct Hit {
 	math::Rect rect;
-	std::function<void()> action;
-	std::function<void()> doubleAction;
+	HitAction action = HitAction::None;
+	HitAction doubleAction = HitAction::None;
+	int arg = 0;
 	bool enabled = true;
 };
 
@@ -2242,6 +2488,16 @@ struct PaletteRow {
 };
 
 
+struct ApiEntry {
+	std::string kind;
+	std::string category;
+	std::string name;
+	std::string signature;
+	std::string description;
+	std::string searchKey;
+};
+
+
 struct EditorBuffer {
 	std::string editorName = "untitled.as";
 	std::string nameField = "untitled.as";
@@ -2261,6 +2517,10 @@ struct EditorBuffer {
 	double dirtyAt = 0.0;
 	std::string status;
 	bool statusError = false;
+	unsigned long long cachedTextRevision = 0;
+	unsigned long long cachedHistoryRevision = 0;
+	unsigned long long cachedDiagnosticsRevision = 0;
+	bool snapshotValid = false;
 };
 
 
@@ -2290,7 +2550,7 @@ struct ScriptPanel::Internal {
 	int debugInfoLines = 0;
 	size_t debugOutputLen = 0;
 
-	std::vector<LogLine> log;
+	ConsoleLog log;
 	int logScroll = 0;
 	std::vector<std::string> history;
 	int historyPos = -1;
@@ -2322,10 +2582,28 @@ struct ScriptPanel::Internal {
 	int apiTotal = 0;
 	bool ensureApiVisible = false;
 	bool apiLoaded = false;
+	std::vector<ApiEntry> apiEntries;
+	std::unordered_map<std::string, std::vector<int>> apiByName;
+	std::unordered_map<std::string, std::vector<int>> apiByCategory;
+	std::vector<int> apiTypeEntries;
+	std::vector<int> apiGlobalEntries;
+	bool apiIndexLoaded = false;
+	Document* apiIndexDoc = NULL;
+
+	// Polling state for externally modified script files.
+	double polledMtime = -1.0;
+	long long polledSize = -1;
+	std::string polledScriptName;
+	bool wasVisible = false;
 
 	int consolePageLines = 8;
-	std::vector<std::string> wrappedLog;
-	std::vector<int> wrappedLogSource;
+	std::deque<ConsoleRow> consoleRows;
+	unsigned long long consoleWrapRevision = (unsigned long long) -1;
+	int consoleWrapColsCached = -1;
+	unsigned long long consoleWrappedThroughSeq = 0;
+	float consoleCharWCache = 0.f;
+	float consoleCharWCacheSize = -1.f;
+	NVGcontext* consoleCharWVg = NULL;
 	std::vector<editor::Diagnostic> diagnostics;
 	int diagnosticIndex = 0;
 	double dirtyAt = 0.0;
@@ -2352,6 +2630,42 @@ struct ScriptPanel::Internal {
 	std::vector<Hit> hits;
 	NVGcolor hoverColor;
 
+	// Cached layouts shared between step() and draw().
+	bool editorToolbarValid = false;
+	NVGcontext* editorToolbarVg = NULL;
+	float editorToolbarWidth = -1.f;
+	float editorToolbarStartY = -1.f;
+	float editorToolbarButtonH = -1.f;
+	EditorToolbarLayout editorToolbar;
+	bool findBarValid = false;
+	float findBarWidth = -1.f;
+	float findBarTop = -1.f;
+	bool findBarReplace = false;
+	FindBarLayout findBar;
+	bool bufferTabsValid = false;
+	float bufferTabsWidth = -1.f;
+	float bufferTabsTop = -1.f;
+	int bufferTabsCount = -1;
+	BufferTabLayout bufferTabs;
+	bool headerTabsValid = false;
+	NVGcontext* headerTabsVg = NULL;
+	float headerTabsWidth = -1.f;
+	float headerTabWidths[4] = {0.f, 0.f, 0.f, 0.f};
+	float headerShortcutW = 0.f;
+	bool libToolbarValid = false;
+	NVGcontext* libToolbarVg = NULL;
+	float libToolbarWidth = -1.f;
+	float libToolbarStartY = -1.f;
+	float libToolbarButtonH = -1.f;
+	float libToolbarBottom = 0.f;
+	std::vector<math::Rect> libToolbarRects;
+	bool apiToolbarValid = false;
+	NVGcontext* apiToolbarVg = NULL;
+	float apiToolbarWidth = -1.f;
+	float apiToolbarHeaderH = -1.f;
+	float apiToolbarBottom = 0.f;
+	std::vector<math::Rect> apiToolbarRects;
+
 	std::vector<LibRow> libraryRows() const {
 		std::vector<LibRow> rows;
 		rows.push_back({-1, true, tr("Script.lib.patchScripts")});
@@ -2372,6 +2686,230 @@ struct ScriptPanel::Internal {
 		return rows;
 	}
 };
+
+
+static const EditorToolbarLayout& cachedEditorToolbarLayout(ScriptPanel::Internal* internal, NVGcontext* vg,
+                                                            float panelWidth, float startY, float buttonH) {
+	if (!internal->editorToolbarValid || internal->editorToolbarVg != vg ||
+	    internal->editorToolbarWidth != panelWidth || internal->editorToolbarStartY != startY ||
+	    internal->editorToolbarButtonH != buttonH) {
+		internal->editorToolbar = layoutEditorToolbar(vg, panelWidth, startY, buttonH);
+		internal->editorToolbarVg = vg;
+		internal->editorToolbarWidth = panelWidth;
+		internal->editorToolbarStartY = startY;
+		internal->editorToolbarButtonH = buttonH;
+		internal->editorToolbarValid = true;
+	}
+	return internal->editorToolbar;
+}
+
+
+static const FindBarLayout& cachedFindBarLayout(ScriptPanel::Internal* internal, float panelWidth, float top,
+                                                bool replaceVisible) {
+	if (!internal->findBarValid || internal->findBarWidth != panelWidth ||
+	    internal->findBarTop != top || internal->findBarReplace != replaceVisible) {
+		internal->findBar = layoutFindBar(panelWidth, top, replaceVisible);
+		internal->findBarWidth = panelWidth;
+		internal->findBarTop = top;
+		internal->findBarReplace = replaceVisible;
+		internal->findBarValid = true;
+	}
+	return internal->findBar;
+}
+
+
+static const BufferTabLayout& cachedBufferTabLayout(ScriptPanel::Internal* internal, float panelWidth, float top,
+                                                    int count) {
+	if (!internal->bufferTabsValid || internal->bufferTabsWidth != panelWidth ||
+	    internal->bufferTabsTop != top || internal->bufferTabsCount != count) {
+		internal->bufferTabs = layoutBufferTabs(panelWidth, top, count);
+		internal->bufferTabsWidth = panelWidth;
+		internal->bufferTabsTop = top;
+		internal->bufferTabsCount = count;
+		internal->bufferTabsValid = true;
+	}
+	return internal->bufferTabs;
+}
+
+
+static const std::vector<math::Rect>& cachedLibraryToolbar(ScriptPanel::Internal* internal, NVGcontext* vg,
+                                                           float panelWidth, float startY, float buttonH,
+                                                           float* bottomOut) {
+	if (!internal->libToolbarValid || internal->libToolbarVg != vg ||
+	    internal->libToolbarWidth != panelWidth || internal->libToolbarStartY != startY ||
+	    internal->libToolbarButtonH != buttonH) {
+		float bottom = startY + buttonH;
+		internal->libToolbarRects = layoutLibraryToolbar(vg, panelWidth, startY, buttonH, &bottom);
+		internal->libToolbarVg = vg;
+		internal->libToolbarWidth = panelWidth;
+		internal->libToolbarStartY = startY;
+		internal->libToolbarButtonH = buttonH;
+		internal->libToolbarBottom = bottom;
+		internal->libToolbarValid = true;
+	}
+	if (bottomOut)
+		*bottomOut = internal->libToolbarBottom;
+	return internal->libToolbarRects;
+}
+
+
+static const std::vector<math::Rect>& cachedApiToolbar(ScriptPanel::Internal* internal, NVGcontext* vg,
+                                                       float panelWidth, float headerH, float* bottomOut) {
+	if (!internal->apiToolbarValid || internal->apiToolbarVg != vg ||
+	    internal->apiToolbarWidth != panelWidth || internal->apiToolbarHeaderH != headerH) {
+		float bottom = headerH + 7.f + 26.f;
+		internal->apiToolbarRects = layoutApiToolbar(vg, panelWidth, headerH, &bottom);
+		internal->apiToolbarVg = vg;
+		internal->apiToolbarWidth = panelWidth;
+		internal->apiToolbarHeaderH = headerH;
+		internal->apiToolbarBottom = bottom;
+		internal->apiToolbarValid = true;
+	}
+	if (bottomOut)
+		*bottomOut = internal->apiToolbarBottom;
+	return internal->apiToolbarRects;
+}
+
+
+static void clearApiIndex(ScriptPanel::Internal* internal) {
+	internal->apiEntries.clear();
+	internal->apiByName.clear();
+	internal->apiByCategory.clear();
+	internal->apiTypeEntries.clear();
+	internal->apiGlobalEntries.clear();
+	internal->apiIndexLoaded = false;
+	internal->apiIndexDoc = NULL;
+}
+
+
+static void ensureApiIndex(ScriptPanel::Internal* internal, bool force) {
+	Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	if (!force && internal->apiIndexLoaded && internal->apiIndexDoc == doc)
+		return;
+	clearApiIndex(internal);
+	if (!doc)
+		return;
+	json_t* manifest = doc->apiManifest();
+	if (!manifest || !json_is_array(manifest)) {
+		if (manifest)
+			json_decref(manifest);
+		return;
+	}
+	size_t n = json_array_size(manifest);
+	internal->apiEntries.reserve(n);
+	for (size_t i = 0; i < n; i++) {
+		json_t* e = json_array_get(manifest, i);
+		ApiEntry entry;
+		entry.kind = getString(e, "kind", "");
+		entry.category = getString(e, "category", "");
+		entry.name = getString(e, "name", "");
+		entry.signature = getString(e, "signature", "");
+		entry.description = getString(e, "description", "");
+		entry.searchKey = lowerStr(entry.signature + " " + entry.description + " " + entry.category);
+		int idx = (int) internal->apiEntries.size();
+		internal->apiEntries.push_back(std::move(entry));
+		const ApiEntry& stored = internal->apiEntries.back();
+		internal->apiByName[stored.name].push_back(idx);
+		internal->apiByCategory[stored.category].push_back(idx);
+		if (stored.kind == "type")
+			internal->apiTypeEntries.push_back(idx);
+		else if (stored.category == "Global")
+			internal->apiGlobalEntries.push_back(idx);
+	}
+	json_decref(manifest);
+	internal->apiIndexLoaded = true;
+	internal->apiIndexDoc = doc;
+}
+
+
+static void wrapConsoleEntry(const LogLine& entry, int maxCols, std::deque<ConsoleRow>& rows) {
+	size_t start = 0;
+	while (start <= entry.text.size()) {
+		size_t nl = entry.text.find('\n', start);
+		size_t rawEnd = (nl == std::string::npos) ? entry.text.size() : nl;
+		if (rawEnd == start) {
+			ConsoleRow row;
+			row.color = entry.color;
+			row.linkLine = entry.line;
+			row.linkColumn = entry.column;
+			row.entrySeq = entry.seq;
+			rows.push_back(std::move(row));
+		}
+		else {
+			size_t pos = start;
+			while (pos < rawEnd) {
+				size_t end = pos;
+				int cols = 0;
+				while (end < rawEnd && cols < maxCols) {
+					unsigned char ch = (unsigned char) entry.text[end];
+					size_t step = (size_t) utf8SeqLen(ch);
+					if (step > rawEnd - end)
+						step = rawEnd - end;
+					end += std::max<size_t>(1, step);
+					cols++;
+				}
+				if (end <= pos)
+					end = pos + 1;
+				ConsoleRow row;
+				row.text.assign(entry.text, pos, end - pos);
+				row.color = entry.color;
+				row.linkLine = entry.line;
+				row.linkColumn = entry.column;
+				row.entrySeq = entry.seq;
+				rows.push_back(std::move(row));
+				pos = end;
+			}
+		}
+		if (nl == std::string::npos)
+			break;
+		start = nl + 1;
+	}
+}
+
+
+static void syncConsoleRows(ScriptPanel::Internal* internal, int maxCols) {
+	bool widthChanged = (internal->consoleWrapColsCached != maxCols);
+	if (!widthChanged && internal->consoleWrapRevision == internal->log.revision)
+		return;
+	if (widthChanged) {
+		internal->consoleRows.clear();
+		internal->consoleWrapColsCached = maxCols;
+		internal->consoleWrappedThroughSeq = 0;
+	}
+	unsigned long long frontSeq = internal->log.frontSeq();
+	size_t popped = 0;
+	if (!widthChanged) {
+		while (!internal->consoleRows.empty() && internal->consoleRows.front().entrySeq < frontSeq) {
+			internal->consoleRows.pop_front();
+			popped++;
+		}
+		if (popped > 0) {
+			internal->consoleSelAnchorLine = -1;
+			internal->consoleSelFocusLine = -1;
+		}
+	}
+	if (internal->consoleWrappedThroughSeq < frontSeq - 1)
+		internal->consoleWrappedThroughSeq = frontSeq - 1;
+	unsigned long long firstWanted = internal->consoleWrappedThroughSeq + 1;
+	size_t startIndex = 0;
+	if (firstWanted > frontSeq)
+		startIndex = (size_t) (firstWanted - frontSeq);
+	for (size_t i = startIndex; i < internal->log.lines.size(); i++) {
+		const LogLine& entry = internal->log.lines[i];
+		if (entry.seq <= internal->consoleWrappedThroughSeq)
+			continue;
+		wrapConsoleEntry(entry, maxCols, internal->consoleRows);
+		internal->consoleWrappedThroughSeq = entry.seq;
+	}
+	static const size_t kMaxConsoleRows = 20000;
+	if (internal->consoleRows.size() > kMaxConsoleRows) {
+		while (internal->consoleRows.size() > kMaxConsoleRows)
+			internal->consoleRows.pop_front();
+		internal->consoleSelAnchorLine = -1;
+		internal->consoleSelFocusLine = -1;
+	}
+	internal->consoleWrapRevision = internal->log.revision;
+}
 
 
 static void pushLogWithLocations(ScriptPanel::Internal* internal, const std::string& text, NVGcolor color) {
@@ -2665,7 +3203,7 @@ ScriptPanel::ScriptPanel() {
 				showTab(3);
 				if (internal->apiSearch)
 					internal->apiSearch->setText(arg);
-				refreshApi();
+				reloadApi();
 				internal->apiScroll = 0;
 				internal->apiSel = -1;
 			}
@@ -3203,7 +3741,7 @@ ScriptPanel::~ScriptPanel() {
 }
 
 
-void ScriptPanel::snapshotActiveBuffer() {
+void ScriptPanel::snapshotActiveBuffer(bool copyHistory) {
 	if (!internal->editor)
 		return;
 	if (internal->activeBuffer < 0 || internal->activeBuffer >= (int) internal->buffers.size()) {
@@ -3211,37 +3749,55 @@ void ScriptPanel::snapshotActiveBuffer() {
 		internal->activeBuffer = (int) internal->buffers.size() - 1;
 	}
 	EditorBuffer& b = internal->buffers[internal->activeBuffer];
+	CodeEditor* ed = internal->editor;
+	ed->ensureLineCache();
+	unsigned long long textRev = ed->lineCache.revision();
+	unsigned long long historyRev = ed->history.revision();
+	unsigned long long diagnosticsRev = ed->diagnosticsRevision;
+	bool first = !b.snapshotValid;
 	b.editorName = internal->editorName;
 	b.nameField = internal->nameField ? internal->nameField->getText() : internal->editorName;
 	b.panelEditKind = internal->panelEditKind;
 	b.panelEditSubpatchId = internal->panelEditSubpatchId;
 	b.panelEditName = internal->panelEditName;
-	b.baseline = internal->editorBaseline;
-	b.text = internal->editor->text;
-	b.cursor = internal->editor->cursor;
-	b.selection = internal->editor->selection;
-	b.scrollLine = internal->editor->scrollLine;
-	b.scrollCol = internal->editor->scrollCol;
-	b.history = internal->editor->history;
-	b.breakpoints = internal->editor->breakpoints;
-	b.diagnostics = internal->diagnostics;
+	if (first || b.baseline != internal->editorBaseline)
+		b.baseline = internal->editorBaseline;
+	if (first || b.cachedTextRevision != textRev) {
+		b.text = ed->text;
+		b.cachedTextRevision = textRev;
+	}
+	if (copyHistory && (first || b.cachedHistoryRevision != historyRev)) {
+		b.history = ed->history;
+		b.cachedHistoryRevision = historyRev;
+	}
+	if (first || b.cachedDiagnosticsRevision != diagnosticsRev) {
+		b.diagnostics = internal->diagnostics;
+		b.cachedDiagnosticsRevision = diagnosticsRev;
+	}
+	b.cursor = ed->cursor;
+	b.selection = ed->selection;
+	b.scrollLine = ed->scrollLine;
+	b.scrollCol = ed->scrollCol;
+	b.breakpoints = ed->breakpoints;
 	b.dirty = internal->editorDirty;
 	b.dirtyAt = internal->dirtyAt;
-	b.status = internal->status;
+	if (b.status != internal->status)
+		b.status = internal->status;
 	b.statusError = internal->statusError;
+	b.snapshotValid = true;
 }
 
 
 void ScriptPanel::restoreActiveBuffer() {
 	if (internal->activeBuffer < 0 || internal->activeBuffer >= (int) internal->buffers.size())
 		return;
-	const EditorBuffer& b = internal->buffers[internal->activeBuffer];
+	EditorBuffer& b = internal->buffers[internal->activeBuffer];
 	internal->editorName = b.editorName;
 	internal->panelEditKind = b.panelEditKind;
 	internal->panelEditSubpatchId = b.panelEditSubpatchId;
 	internal->panelEditName = b.panelEditName;
 	internal->editorBaseline = b.baseline;
-	internal->editor->text = b.text;
+	internal->editor->setBufferText(b.text);
 	internal->editor->cursor = b.cursor;
 	internal->editor->selection = b.selection;
 	internal->editor->scrollLine = b.scrollLine;
@@ -3250,6 +3806,7 @@ void ScriptPanel::restoreActiveBuffer() {
 	internal->editor->breakpoints = b.breakpoints;
 	internal->editor->cursorVisiblePending = false;
 	internal->editor->hideCompletion();
+	internal->editor->resetTransientCaches();
 	internal->editor->hoverText.clear();
 	internal->editor->hoverWord.clear();
 	internal->editor->hoverWordStart = -1;
@@ -3267,6 +3824,12 @@ void ScriptPanel::restoreActiveBuffer() {
 		updateFindSearch();
 	else if (internal->editor)
 		internal->editor->setSearch("", editor::SearchOptions());
+	if (internal->editor) {
+		b.cachedTextRevision = internal->editor->lineCache.revision();
+		b.cachedHistoryRevision = internal->editor->history.revision();
+		b.cachedDiagnosticsRevision = internal->editor->diagnosticsRevision;
+		b.snapshotValid = true;
+	}
 }
 
 
@@ -3322,10 +3885,12 @@ void ScriptPanel::closeBuffer(int index) {
 		internal->panelEditKind = 0;
 		internal->panelEditSubpatchId = 0;
 		internal->panelEditName.clear();
-		internal->editor->text.clear();
+		internal->editor->setBufferText("");
 		internal->editor->cursor = internal->editor->selection = 0;
 		internal->editor->scrollLine = internal->editor->scrollCol = 0;
 		internal->editor->history.clear();
+		internal->editor->resetTransientCaches();
+		internal->editor->refreshSearch();
 		internal->editor->cursorVisiblePending = true;
 		internal->editor->hideCompletion();
 		clearErrorDiagnostics(internal);
@@ -3350,7 +3915,7 @@ void ScriptPanel::closeBuffer(int index) {
 
 
 bool ScriptPanel::anyDirtyBuffers() {
-	snapshotActiveBuffer();
+	snapshotActiveBuffer(false);
 	for (const EditorBuffer& b : internal->buffers) {
 		if (b.dirty)
 			return true;
@@ -3391,7 +3956,7 @@ bool ScriptPanel::confirmQuit() {
 void ScriptPanel::saveDraft() {
 	if (!internal->editor)
 		return;
-	snapshotActiveBuffer();
+	snapshotActiveBuffer(false);
 	bool hasContent = internal->buffers.size() > 1;
 	bool anyDirty = false;
 	for (const EditorBuffer& b : internal->buffers) {
@@ -3454,7 +4019,6 @@ void ScriptPanel::clearDraft() {
 void ScriptPanel::syncDraft() {
 	if (!internal->editor)
 		return;
-	snapshotActiveBuffer();
 	saveDraft();
 }
 
@@ -3613,30 +4177,22 @@ void ScriptPanel::refreshApi() {
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc)
 		return;
-	json_t* manifest = doc->apiManifest();
+	ensureApiIndex(internal, false);
 	internal->api.clear();
-	internal->apiTotal = 0;
+	internal->apiTotal = (int) internal->apiEntries.size();
 	std::string filter = internal->apiSearch ? lowerStr(trim(internal->apiSearch->getText())) : "";
-	if (manifest && json_is_array(manifest)) {
-		size_t n = json_array_size(manifest);
-		internal->apiTotal = (int) n;
-		for (size_t i = 0; i < n; i++) {
-			json_t* e = json_array_get(manifest, i);
-			ApiItem it;
-			it.kind = getString(e, "kind", "");
-			it.category = getString(e, "category", "");
-			it.name = getString(e, "name", "");
-			it.signature = getString(e, "signature", "");
-			it.description = getString(e, "description", "");
-			if (!filter.empty()) {
-				std::string hay = lowerStr(it.signature + " " + it.description + " " + it.category);
-				if (hay.find(filter) == std::string::npos)
-					continue;
-			}
-			internal->api.push_back(it);
-		}
+	internal->api.reserve(internal->apiEntries.size());
+	for (const ApiEntry& entry : internal->apiEntries) {
+		if (!filter.empty() && entry.searchKey.find(filter) == std::string::npos)
+			continue;
+		ApiItem it;
+		it.kind = entry.kind;
+		it.category = entry.category;
+		it.name = entry.name;
+		it.signature = entry.signature;
+		it.description = entry.description;
+		internal->api.push_back(std::move(it));
 	}
-	if (manifest) json_decref(manifest);
 	auto catRank = [](const std::string& c) -> int {
 		if (c == "Rack") return 0;
 		if (c == "Module") return 1;
@@ -3675,6 +4231,12 @@ void ScriptPanel::refreshApi() {
 	internal->apiLoaded = true;
 	if (internal->apiSel >= (int) internal->api.size())
 		internal->apiSel = (int) internal->api.size() - 1;
+}
+
+
+void ScriptPanel::reloadApi() {
+	ensureApiIndex(internal, true);
+	refreshApi();
 }
 
 
@@ -3953,16 +4515,13 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 		return;
 	auto applySource = [&](const std::string& source) {
 		if (internal->editor->text != source) {
-			internal->editor->text = source;
+			internal->editor->setBufferText(source);
 			int len = (int) source.size();
 			internal->editor->cursor = std::max(0, std::min(internal->editor->cursor, len));
 			internal->editor->selection = std::max(0, std::min(internal->editor->selection, len));
 			internal->editor->history.clear();
-			internal->editor->lineCache.update(source);
 			internal->editor->refreshSearch();
 			internal->editor->hideCompletion();
-			internal->editor->bracketCacheDirty = true;
-			internal->editor->signatureDirty = true;
 			internal->editor->cursorVisiblePending = false;
 		}
 		internal->editorDirty = false;
@@ -3970,18 +4529,19 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 	};
 	auto persist = [&]() {
 		snapshotActiveBuffer();
-		syncDraft();
+		saveDraft();
 	};
 
 	// Panel/presentation source scripts: live-synchronize with document/MCP edits.
 	if (internal->panelEditKind == 1 || internal->panelEditKind == 2) {
-		std::string source, name;
+		const std::string* sourcePtr = NULL;
+		std::string name;
 		bool exists = false;
 		if (internal->panelEditKind == 1) {
 			subpatch::Info* info = doc->presentationInfo();
 			if (info) {
 				exists = true;
-				source = info->panelSource;
+				sourcePtr = &info->panelSource;
 				name = info->panelName.empty() ? "presentation.as" : info->panelName;
 			}
 			else {
@@ -3993,14 +4553,14 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 			auto it = sm.subpatches.find(internal->panelEditSubpatchId);
 			if (it != sm.subpatches.end()) {
 				exists = true;
-				source = it->second.panelSource;
+				sourcePtr = &it->second.panelSource;
 				name = it->second.panelName.empty() ? "panel.as" : it->second.panelName;
 			}
 			else {
 				name = internal->panelEditName.empty() ? "panel.as" : internal->panelEditName;
 			}
 		}
-		if (!exists || source.empty()) {
+		if (!exists || !sourcePtr || sourcePtr->empty()) {
 			// Panel/presentation was cleared or removed: release the binding.
 			if (!internal->editorDirty) {
 				applySource("");
@@ -4016,8 +4576,8 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 			}
 			return;
 		}
-		if (source != internal->editorBaseline && !internal->editorDirty) {
-			applySource(source);
+		if (*sourcePtr != internal->editorBaseline && !internal->editorDirty) {
+			applySource(*sourcePtr);
 			internal->editorName = name;
 			internal->panelEditName = name;
 			internal->nameField->setText(name);
@@ -4028,27 +4588,49 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 		return;
 	}
 	double now = system::getTime();
-	bool checkFiles = allowBind || internal->lastSourceCheck < 0.0 || now - internal->lastSourceCheck >= 0.2;
+	bool checkFiles = allowBind || internal->lastSourceCheck < 0.0 || now - internal->lastSourceCheck >= 0.5;
 	if (checkFiles)
 		internal->lastSourceCheck = now;
 	// Script library/attached script currently open: refresh when changed on disk/patch.
 	if (internal->editorName != "untitled.as") {
 		if (checkFiles && !internal->editorDirty) {
-			std::string source;
-			bool found = false;
+			ScriptAttachment* attached = NULL;
 			for (ScriptAttachment& s : doc->attachedScripts()) {
 				if (s.name == internal->editorName) {
-					source = s.source;
-					found = true;
+					attached = &s;
 					break;
 				}
 			}
-			if (!found) {
-				bool builtin = !scriptrepo::exists(internal->editorName, false) && scriptrepo::exists(internal->editorName, true);
-				std::string err;
-				found = scriptrepo::read(internal->editorName, &source, builtin, &err);
+			if (attached) {
+				internal->polledScriptName.clear();
+				if (attached->source != internal->editorBaseline) {
+					applySource(attached->source);
+					internal->status.clear();
+					internal->statusError = false;
+					persist();
+				}
+				return;
 			}
-			if (found && source != internal->editorBaseline) {
+			double mtime = -1.0;
+			long long size = -1;
+			bool builtin = false;
+			bool statOk = scriptrepo::statScript(internal->editorName, false, &mtime, &size);
+			if (!statOk) {
+				builtin = true;
+				statOk = scriptrepo::statScript(internal->editorName, true, &mtime, &size);
+			}
+			if (!statOk)
+				return;
+			if (internal->polledScriptName == internal->editorName &&
+			    internal->polledMtime == mtime && internal->polledSize == size)
+				return;
+			std::string source, err;
+			if (!scriptrepo::read(internal->editorName, &source, builtin, &err))
+				return;
+			internal->polledScriptName = internal->editorName;
+			internal->polledMtime = mtime;
+			internal->polledSize = size;
+			if (source != internal->editorBaseline) {
 				applySource(source);
 				internal->status.clear();
 				internal->statusError = false;
@@ -4057,7 +4639,7 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 		}
 		return;
 	}
-	if (internal->autoBindSuppressed || internal->editorDirty || !internal->editor->getText().empty())
+	if (internal->autoBindSuppressed || internal->editorDirty || !internal->editor->text.empty())
 		return;
 	// Untouched untitled editor: bind to the loaded presentation script, else the
 	// first script attached to the patch.
@@ -4141,7 +4723,8 @@ void ScriptPanel::saveEditor(const std::string& name) {
 		return;
 	}
 	std::string err;
-	if (!scriptrepo::write(normalized, internal->editor->getText(), &err)) {
+	const std::string& source = internal->editor->text;
+	if (!scriptrepo::write(normalized, source, &err)) {
 		internal->status = err;
 		internal->statusError = true;
 		LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
@@ -4151,13 +4734,13 @@ void ScriptPanel::saveEditor(const std::string& name) {
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (doc) {
 		if (ScriptAttachment* attachment = doc->findAttachedScript(normalized)) {
-			attachment->source = internal->editor->getText();
+			attachment->source = source;
 			attachment->builtin = false;
 		}
 	}
 	internal->editorName = normalized;
 	internal->editorDirty = false;
-	internal->editorBaseline = internal->editor->getText();
+	internal->editorBaseline = source;
 	if (internal->nameField)
 		internal->nameField->setText(normalized);
 	internal->status = string::f(tr("Script.savedStatus").c_str(), normalized.c_str());
@@ -4495,6 +5078,7 @@ void ScriptPanel::openPalette(const std::string& initial) {
 		internal->paletteField->setText(initial);
 		internal->paletteField->cursor = internal->paletteField->selection = (int) internal->paletteField->text.size();
 	}
+	refreshLibrary();
 	rebuildPalette();
 	if (APP && APP->event)
 		APP->event->setSelectedWidget(internal->paletteField);
@@ -4565,7 +5149,7 @@ void ScriptPanel::rebuildPalette() {
 
 	if (!query.empty() && query[0] == '@') {
 		std::string symQuery = lowerStr(trim(query.substr(1)));
-		std::vector<editor::SymbolInfo> symbols = editor::collectSymbols(internal->editor->getText());
+		const std::vector<editor::SymbolInfo>& symbols = internal->editor->symbolsCached();
 		for (const editor::SymbolInfo& sym : symbols) {
 			if (!symQuery.empty() && lowerStr(sym.name).find(symQuery) == std::string::npos)
 				continue;
@@ -4650,8 +5234,7 @@ void ScriptPanel::rebuildPalette() {
 		internal->editor->insertSnippet("bool buildPanel(Panel@ p) {\n  $0\n  return true;\n}");
 	});
 
-	// Script library entries.
-	refreshLibrary();
+	// Script library entries (library list is cached/refreshed on showTab(2) and operations).
 	for (const LibItem& it : internal->lib) {
 		if (!contains(it.name))
 			continue;
@@ -4660,6 +5243,19 @@ void ScriptPanel::rebuildPalette() {
 		if (internal->paletteRows.size() >= 80)
 			break;
 	}
+}
+
+
+static bool completionLabelHasPrefix(const std::string& label, const std::string& lowerPrefix) {
+	if (lowerPrefix.empty())
+		return true;
+	if (label.size() < lowerPrefix.size())
+		return false;
+	for (size_t i = 0; i < lowerPrefix.size(); i++) {
+		if ((char) std::tolower((unsigned char) label[i]) != lowerPrefix[i])
+			return false;
+	}
+	return true;
 }
 
 
@@ -4673,36 +5269,31 @@ std::string ScriptPanel::hoverDocFor(const std::string& word) {
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc)
 		return "";
-	json_t* manifest = doc->apiManifest();
+	ensureApiIndex(internal, false);
+	auto it = internal->apiByName.find(word);
+	if (it == internal->apiByName.end())
+		return "";
 	std::string result;
-	if (manifest && json_is_array(manifest)) {
-		size_t n = json_array_size(manifest);
-		std::string signatures;
-		for (size_t i = 0; i < n; i++) {
-			json_t* e = json_array_get(manifest, i);
-			std::string name = getString(e, "name", "");
-			if (name != word)
-				continue;
-			std::string sig = getString(e, "signature", "");
-			std::string desc = getString(e, "description", "");
-			if (signatures.find(sig) == std::string::npos) {
-				if (!signatures.empty())
-					signatures += "\n";
-				signatures += sig.empty() ? word : sig;
-			}
-			if (!desc.empty() && result.find(desc) == std::string::npos) {
-				if (!result.empty())
-					result += "\n";
-				result += desc;
-			}
-			if (signatures.size() > 400)
-				break;
+	std::string signatures;
+	for (int idx : it->second) {
+		if (idx < 0 || idx >= (int) internal->apiEntries.size())
+			continue;
+		const ApiEntry& entry = internal->apiEntries[idx];
+		if (signatures.find(entry.signature) == std::string::npos) {
+			if (!signatures.empty())
+				signatures += "\n";
+			signatures += entry.signature.empty() ? word : entry.signature;
 		}
-		if (!signatures.empty())
-			result = signatures + (result.empty() ? "" : "\n" + result);
+		if (!entry.description.empty() && result.find(entry.description) == std::string::npos) {
+			if (!result.empty())
+				result += "\n";
+			result += entry.description;
+		}
+		if (signatures.size() > 400)
+			break;
 	}
-	if (manifest)
-		json_decref(manifest);
+	if (!signatures.empty())
+		result = signatures + (result.empty() ? "" : "\n" + result);
 	return result;
 }
 
@@ -4713,28 +5304,25 @@ std::string ScriptPanel::signatureHelpFor(const std::string& name, int argIndex)
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc)
 		return "";
-	json_t* manifest = doc->apiManifest();
+	ensureApiIndex(internal, false);
+	auto it = internal->apiByName.find(name);
+	if (it == internal->apiByName.end())
+		return "";
 	std::string result;
-	if (manifest && json_is_array(manifest)) {
-		size_t n = json_array_size(manifest);
-		for (size_t i = 0; i < n && result.size() < 360; i++) {
-			json_t* e = json_array_get(manifest, i);
-			std::string entryName = getString(e, "name", "");
-			if (entryName != name)
-				continue;
-			std::string kind = getString(e, "kind", "");
-			if (kind != "function" && kind != "method" && kind != "type")
-				continue;
-			std::string sig = getString(e, "signature", "");
-			if (sig.empty() || result.find(sig) != std::string::npos)
-				continue;
-			if (!result.empty())
-				result += "\n";
-			result += sig;
-		}
+	for (int idx : it->second) {
+		if (result.size() >= 360)
+			break;
+		if (idx < 0 || idx >= (int) internal->apiEntries.size())
+			continue;
+		const ApiEntry& entry = internal->apiEntries[idx];
+		if (entry.kind != "function" && entry.kind != "method" && entry.kind != "type")
+			continue;
+		if (entry.signature.empty() || result.find(entry.signature) != std::string::npos)
+			continue;
+		if (!result.empty())
+			result += "\n";
+		result += entry.signature;
 	}
-	if (manifest)
-		json_decref(manifest);
 	if (!result.empty())
 		result += "\narg " + std::to_string(argIndex + 1);
 	return result;
@@ -4745,18 +5333,27 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 	std::vector<editor::CompletionItem> items;
 	using editor::CompletionItem;
 	using editor::CompletionKind;
+	std::string lowerPrefix = lowerStr(ctx.prefix);
 	for (const std::string& kw : editor::LineCache::keywords()) {
 		if (editor::LineCache::types().count(kw))
 			continue;
+		if (!completionLabelHasPrefix(kw, lowerPrefix))
+			continue;
 		items.push_back(editor::makeCompletionItem(kw, "keyword", "", CompletionKind::Keyword));
 	}
-	for (const std::string& ty : editor::LineCache::types())
+	for (const std::string& ty : editor::LineCache::types()) {
+		if (!completionLabelHasPrefix(ty, lowerPrefix))
+			continue;
 		items.push_back(editor::makeCompletionItem(ty, "type", "", CompletionKind::Type));
+	}
 	static const char* builtinGlobals[] = {
 		"rack", "scripts", "state", "panel", "canvas", "print", "println", "warn", "error", "help", "assert"
 	};
-	for (const char* b : builtinGlobals)
+	for (const char* b : builtinGlobals) {
+		if (!completionLabelHasPrefix(b, lowerPrefix))
+			continue;
 		items.push_back(editor::makeCompletionItem(b, "global", "", CompletionKind::Variable));
+	}
 	static const char* snippetLabels[] = {"snippet: for loop", "snippet: if block", "snippet: while loop", "snippet: function", "snippet: onTick", "snippet: buildPanel"};
 	static const char* snippetBodies[] = {
 		"for (int i = 0; i < count; i++) {\n  $0\n}",
@@ -4766,11 +5363,15 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 		"void onTick(double dt) {\n  $0\n}",
 		"bool buildPanel(Panel@ p) {\n  $0\n  return true;\n}",
 	};
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < 6; i++) {
+		if (!completionLabelHasPrefix(snippetLabels[i], lowerPrefix))
+			continue;
 		items.push_back(editor::makeCompletionItem(snippetLabels[i], "snippet", "", CompletionKind::Snippet, snippetBodies[i]));
+	}
 
-	std::string text = internal->editor->getText();
-	for (const editor::SymbolInfo& sym : editor::collectSymbols(text)) {
+	for (const editor::SymbolInfo& sym : internal->editor->symbolsCached()) {
+		if (!completionLabelHasPrefix(sym.name, lowerPrefix))
+			continue;
 		CompletionKind kind = sym.kind == "function" ? CompletionKind::Function :
 		                      sym.kind == "type" ? CompletionKind::Type : CompletionKind::Variable;
 		items.push_back(editor::makeCompletionItem(sym.name, sym.kind, "", kind));
@@ -4779,15 +5380,10 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc)
 		return items;
-	json_t* manifest = doc->apiManifest();
-	if (!manifest || !json_is_array(manifest)) {
-		if (manifest)
-			json_decref(manifest);
-		return items;
-	}
+	ensureApiIndex(internal, false);
 
-	std::string targetCategory;
 	if (ctx.afterDot) {
+		std::string targetCategory;
 		const std::string& qual = ctx.qualifier;
 		if (qual == "rack")
 			targetCategory = "Rack";
@@ -4800,42 +5396,45 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 		else if (qual == "audio")
 			targetCategory = "AudioAPI";
 		else {
-			targetCategory = editor::inferVariableType(text, qual);
+			internal->editor->ensureLineCache();
+			targetCategory = editor::inferVariableType(internal->editor->lineCache, qual);
 			if (targetCategory.empty() && editor::LineCache::types().count(qual))
 				targetCategory = qual;
 		}
-		size_t n = json_array_size(manifest);
-		for (size_t i = 0; i < n; i++) {
-			json_t* e = json_array_get(manifest, i);
-			std::string category = getString(e, "category", "");
-			std::string kind = getString(e, "kind", "");
-			if (category != targetCategory)
-				continue;
-			if (kind != "method" && kind != "property" && kind != "function")
-				continue;
-			CompletionKind ck = kind == "property" ? CompletionKind::Property : CompletionKind::Method;
-			items.push_back(editor::makeCompletionItem(getString(e, "name", ""), getString(e, "signature", ""),
-				getString(e, "description", ""), ck));
+		auto it = internal->apiByCategory.find(targetCategory);
+		if (it != internal->apiByCategory.end()) {
+			for (int idx : it->second) {
+				if (idx < 0 || idx >= (int) internal->apiEntries.size())
+					continue;
+				const ApiEntry& entry = internal->apiEntries[idx];
+				if (entry.kind != "method" && entry.kind != "property" && entry.kind != "function")
+					continue;
+				if (!completionLabelHasPrefix(entry.name, lowerPrefix))
+					continue;
+				CompletionKind ck = entry.kind == "property" ? CompletionKind::Property : CompletionKind::Method;
+				items.push_back(editor::makeCompletionItem(entry.name, entry.signature, entry.description, ck));
+			}
 		}
 	}
 	else {
-		size_t n = json_array_size(manifest);
-		for (size_t i = 0; i < n; i++) {
-			json_t* e = json_array_get(manifest, i);
-			std::string category = getString(e, "category", "");
-			std::string kind = getString(e, "kind", "");
-			if (kind == "type") {
-				items.push_back(editor::makeCompletionItem(getString(e, "name", ""), "type", "",
-					CompletionKind::Type));
-			}
-			else if (category == "Global") {
-				CompletionKind ck = kind == "property" ? CompletionKind::Property : CompletionKind::Function;
-				items.push_back(editor::makeCompletionItem(getString(e, "name", ""), getString(e, "signature", ""),
-					getString(e, "description", ""), ck));
-			}
+		for (int idx : internal->apiTypeEntries) {
+			if (idx < 0 || idx >= (int) internal->apiEntries.size())
+				continue;
+			const ApiEntry& entry = internal->apiEntries[idx];
+			if (!completionLabelHasPrefix(entry.name, lowerPrefix))
+				continue;
+			items.push_back(editor::makeCompletionItem(entry.name, "type", "", CompletionKind::Type));
+		}
+		for (int idx : internal->apiGlobalEntries) {
+			if (idx < 0 || idx >= (int) internal->apiEntries.size())
+				continue;
+			const ApiEntry& entry = internal->apiEntries[idx];
+			if (!completionLabelHasPrefix(entry.name, lowerPrefix))
+				continue;
+			CompletionKind ck = entry.kind == "property" ? CompletionKind::Property : CompletionKind::Function;
+			items.push_back(editor::makeCompletionItem(entry.name, entry.signature, entry.description, ck));
 		}
 	}
-	json_decref(manifest);
 	return items;
 }
 
@@ -4885,7 +5484,7 @@ void ScriptPanel::toggle() {
 
 
 bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col) {
-	if (!internal->consoleMetricsValid || internal->wrappedLog.empty())
+	if (!internal->consoleMetricsValid || internal->consoleRows.empty())
 		return false;
 	if (pos.x < internal->consoleOutX || pos.x > internal->consoleOutX + internal->consoleOutW)
 		return false;
@@ -4897,7 +5496,7 @@ bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col)
 	if (row < 0 || row >= visible)
 		return false;
 	int idx = internal->consoleFirstLine + row;
-	int total = (int) internal->wrappedLog.size();
+	int total = (int) internal->consoleRows.size();
 	if (idx < 0)
 		idx = 0;
 	if (idx >= total)
@@ -4908,7 +5507,7 @@ bool ScriptPanel::consolePosFromMouse(const math::Vec& pos, int* line, int* col)
 	int colIdx = (int) std::lround(relX / std::max(1.f, internal->consoleCharW));
 	if (colIdx < 0)
 		colIdx = 0;
-	int byte = utf8ByteOfColumn(internal->wrappedLog[idx], colIdx);
+	int byte = utf8ByteOfColumn(internal->consoleRows[idx].text, colIdx);
 	*line = idx;
 	*col = byte;
 	return true;
@@ -4929,13 +5528,14 @@ bool ScriptPanel::copyConsoleOutput(bool all, bool fallbackToAll) {
 		int aC = internal->consoleSelAnchorCol;
 		int bL = internal->consoleSelFocusLine;
 		int bC = internal->consoleSelFocusCol;
-		int n = (int) internal->wrappedLog.size();
+		int n = (int) internal->consoleRows.size();
 		if (n == 0 || aL < 0 || bL < 0 || aL >= n || bL >= n)
 			return fallbackToAll ? copyConsoleOutput(true, true) : false;
 		auto clampCol = [&](int l, int c) {
-			int len = (int) internal->wrappedLog[l].size();
+			const std::string& rowText = internal->consoleRows[l].text;
+			int len = (int) rowText.size();
 			int clamped = math::clamp(c, 0, len);
-			while (clamped > 0 && clamped < len && ((unsigned char) internal->wrappedLog[l][clamped] & 0xC0) == 0x80)
+			while (clamped > 0 && clamped < len && ((unsigned char) rowText[clamped] & 0xC0) == 0x80)
 				clamped--;
 			return clamped;
 		};
@@ -4951,11 +5551,11 @@ bool ScriptPanel::copyConsoleOutput(bool all, bool fallbackToAll) {
 			return copyConsoleOutput(true, true);
 		}
 		for (int l = aL; l <= bL; l++) {
-			std::string line = internal->wrappedLog[l];
+			const std::string& line = internal->consoleRows[l].text;
 			int start = (l == aL) ? aC : 0;
 			int end = (l == bL) ? bC : (int) line.size();
 			if (end > start)
-				out += line.substr(start, end - start);
+				out.append(line, start, end - start);
 			if (l < bL)
 				out += "\n";
 		}
@@ -5127,12 +5727,12 @@ void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
 			return;
 		}
 		if (e.isKeyCommand(GLFW_KEY_A, RACK_MOD_CTRL)) {
-			int total = (int) internal->wrappedLog.size();
+			int total = (int) internal->consoleRows.size();
 			if (total > 0) {
 				internal->consoleSelAnchorLine = 0;
 				internal->consoleSelAnchorCol = 0;
 				internal->consoleSelFocusLine = total - 1;
-				internal->consoleSelFocusCol = (int) internal->wrappedLog[total - 1].size();
+				internal->consoleSelFocusCol = (int) internal->consoleRows[total - 1].text.size();
 			}
 			e.consume(this);
 			return;
@@ -5154,8 +5754,20 @@ void ScriptPanel::onSelectKey(const SelectKeyEvent& e) {
 
 
 void ScriptPanel::step() {
-	syncEditorFromDocument(false);
-	if (isVisible()) {
+	bool visible = isVisible();
+	if (visible) {
+		if (!internal->wasVisible) {
+			internal->wasVisible = true;
+			syncEditorFromDocument(true);
+		}
+		else {
+			syncEditorFromDocument(false);
+		}
+	}
+	else {
+		internal->wasVisible = false;
+	}
+	if (visible) {
 		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 		if (doc) {
 			std::string msgs;
@@ -5199,7 +5811,7 @@ void ScriptPanel::step() {
 		double now = nowSeconds();
 		double sinceEdit = now - internal->dirtyAt;
 		double sinceDraft = now - internal->draftSavedAt;
-		if ((sinceEdit >= 0.6 && sinceDraft >= 0.6) || sinceDraft >= 5.0)
+		if ((sinceEdit >= 0.8 && sinceDraft >= 0.8) || sinceDraft >= 8.0)
 			saveDraft();
 	}
 	// Layout child widgets according to tab and the measured width of localized labels
@@ -5226,13 +5838,13 @@ void ScriptPanel::step() {
 		internal->consoleInput->box.size = math::Vec(w - 16.f, inputH);
 	}
 	else if (internal->tab == 1) {
-		EditorToolbarLayout layout = layoutEditorToolbar(layoutVg, box.size.x, headerH + 7.f, 24.f);
+		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, layoutVg, box.size.x, headerH + 7.f, 24.f);
 		internal->nameField->box.pos = math::Vec(layout.name.pos.x, layout.name.pos.y);
 		internal->nameField->box.size = math::Vec(layout.name.size.x, layout.name.size.y);
 		bool showTabs = internal->buffers.size() > 1;
 		float afterToolbar = showTabs ? layout.bottom + 5.f + 22.f + 5.f : layout.bottom;
 		float findTop = afterToolbar + 6.f;
-		FindBarLayout fl = layoutFindBar(box.size.x, findTop, internal->replaceVisible);
+		const FindBarLayout& fl = cachedFindBarLayout(internal, box.size.x, findTop, internal->replaceVisible);
 		internal->findField->box.pos = math::Vec(fl.find.pos.x, fl.find.pos.y);
 		internal->findField->box.size = math::Vec(fl.find.size.x, fl.find.size.y);
 		internal->replaceField->box.pos = math::Vec(fl.replace.pos.x, fl.replace.pos.y);
@@ -5293,53 +5905,66 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	drawLine(vg, 0.f, headerH - 0.5f, box.size.x, headerH - 0.5f, p.separator);
 
 	internal->hits.clear();
+	if (internal->hits.capacity() < 64)
+		internal->hits.reserve(64);
 	internal->consoleMetricsValid = false;
 
-	auto addHit = [&](math::Rect r, std::function<void()> fn, std::function<void()> doubleFn = std::function<void()>()) {
-		Hit h; h.rect = r; h.action = fn; h.doubleAction = doubleFn; h.enabled = true;
+	auto addHit = [&](math::Rect r, HitAction action, int arg = 0, HitAction doubleAction = HitAction::None) {
+		Hit h;
+		h.rect = r;
+		h.action = action;
+		h.doubleAction = doubleAction;
+		h.arg = arg;
+		h.enabled = true;
 		internal->hits.push_back(h);
 	};
-	auto drawButton = [&](math::Rect r, const std::string& label, bool active, bool enabled, std::function<void()> fn, const std::string& icon = "") {
+	auto drawButton = [&](math::Rect r, const std::string& label, bool active, bool enabled, HitAction action,
+	                      const char* icon = "", int arg = 0) {
 		bool hover = enabled && r.contains(mouse);
 		NVGcolor fill = active ? alpha(p.accent, 0.16f) : (hover ? p.controlHover : alpha(p.control, 0.6f));
 		NVGcolor border = active ? alpha(p.accent, 0.65f) : alpha(p.border, 0.9f);
 		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, fill, border, 1.f);
 		NVGcolor tc = !enabled ? alpha(p.muted, 0.4f) : (active ? p.accent : p.text);
-		float labelMaxW = std::max(8.f, r.size.x - (icon.empty() ? 10.f : 32.f));
+		bool hasIcon = icon && *icon;
+		float labelMaxW = std::max(8.f, r.size.x - (hasIcon ? 32.f : 10.f));
 		std::string trimmedLabel = ellipsizeText(vg, label, 10.5f, labelMaxW, 1);
-		if (!icon.empty()) {
+		if (hasIcon) {
 			float iconSize = 13.f;
-			ui::drawIcon(vg, icon, math::Vec(r.pos.x + 7.f, r.pos.y + (r.size.y - iconSize) * 0.5f), iconSize, tc);
+			ui::drawIcon(vg, std::string(icon), math::Vec(r.pos.x + 7.f, r.pos.y + (r.size.y - iconSize) * 0.5f), iconSize, tc);
 			drawText(vg, trimmedLabel, r.pos.x + 24.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
 		else {
 			drawText(vg, trimmedLabel, r.pos.x + r.size.x * 0.5f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, tc, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
 		}
 		if (enabled)
-			addHit(r, fn);
+			addHit(r, action, arg);
 	};
 
 	// Tabs: icons + localized labels, measured and shrunk only when the header width is tight.
-	std::string tabLabels[4] = {tr("Script.tab.console"), tr("Script.tab.editor"), tr("Script.tab.library"), tr("Script.tab.api")};
-	const char* tabIcons[4] = {"terminal", "pen-line", "library", "book-open"};
-	float tabWidths[4];
-	float tabTotal = 0.f;
-	for (int i = 0; i < 4; i++) {
-		tabWidths[i] = std::max(76.f, measureText(vg, tabLabels[i], 11.5f, 1) + 40.f);
-		tabTotal += tabWidths[i];
-	}
-	std::string shortcut = "⌘/Ctrl+Shift+J";
-	float shortcutW = measureText(vg, shortcut, 9.f, 0);
-	float tabsRightLimit = std::max(8.f + 160.f, box.size.x - 44.f - shortcutW - 8.f);
-	float tabsAvail = std::max(160.f, tabsRightLimit - 8.f);
-	if (tabTotal > tabsAvail) {
-		float scale = tabsAvail / tabTotal;
-		for (int i = 0; i < 4; i++)
-			tabWidths[i] = std::max(40.f, tabWidths[i] * scale);
+	static const char* tabLabelIds[4] = {"Script.tab.console", "Script.tab.editor", "Script.tab.library", "Script.tab.api"};
+	static const char* tabIcons[4] = {"terminal", "pen-line", "library", "book-open"};
+	static const std::string kShortcut = "⌘/Ctrl+Shift+J";
+	if (!internal->headerTabsValid || internal->headerTabsVg != vg || internal->headerTabsWidth != box.size.x) {
+		float tabTotal = 0.f;
+		for (int i = 0; i < 4; i++) {
+			internal->headerTabWidths[i] = std::max(76.f, measureText(vg, tr(tabLabelIds[i]), 11.5f, 1) + 40.f);
+			tabTotal += internal->headerTabWidths[i];
+		}
+		internal->headerShortcutW = measureText(vg, kShortcut, 9.f, 0);
+		float tabsRightLimit = std::max(8.f + 160.f, box.size.x - 44.f - internal->headerShortcutW - 8.f);
+		float tabsAvail = std::max(160.f, tabsRightLimit - 8.f);
+		if (tabTotal > tabsAvail) {
+			float scale = tabsAvail / tabTotal;
+			for (int i = 0; i < 4; i++)
+				internal->headerTabWidths[i] = std::max(40.f, internal->headerTabWidths[i] * scale);
+		}
+		internal->headerTabsVg = vg;
+		internal->headerTabsWidth = box.size.x;
+		internal->headerTabsValid = true;
 	}
 	float tabX = 8.f;
 	for (int i = 0; i < 4; i++) {
-		float tw = tabWidths[i];
+		float tw = internal->headerTabWidths[i];
 		math::Rect r(tabX, layoutTop, tw, kScriptHeaderH);
 		bool active = internal->tab == i;
 		bool hover = r.contains(mouse);
@@ -5356,19 +5981,19 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		if (showIcon)
 			ui::drawIcon(vg, tabIcons[i], math::Vec(r.pos.x + 11.f, tabMidY - 6.f), 12.f, tabColor);
 		float labelMaxW = std::max(12.f, r.size.x - (showIcon ? 34.f : 12.f));
-		std::string tabLabel = ellipsizeText(vg, tabLabels[i], 11.5f, labelMaxW, 1);
+		std::string tabLabel = ellipsizeText(vg, tr(tabLabelIds[i]), 11.5f, labelMaxW, 1);
 		if (showIcon)
 			drawText(vg, tabLabel, r.pos.x + 27.f, tabMidY + 0.5f, 11.5f, tabColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 2 : 1);
 		else
 			drawText(vg, tabLabel, r.pos.x + r.size.x * 0.5f, tabMidY + 0.5f, 11.5f, tabColor, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, active ? 2 : 1);
-		addHit(r, [this, i]() { showTab(i); });
+		addHit(r, HitAction::Tab, i);
 		tabX += tw;
 	}
 	// Right side: status/close
 	math::Rect closeR(box.size.x - 34.f, layoutTop + 4.f, 26.f, 22.f);
-	drawButton(closeR, "", false, true, [this]() { toggle(); }, "x");
+	drawButton(closeR, "", false, true, HitAction::ClosePanel, "x");
 	// shortcut hint
-	drawText(vg, shortcut, box.size.x - 44.f, layoutTop + kScriptHeaderH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+	drawText(vg, kShortcut, box.size.x - 44.f, layoutTop + kScriptHeaderH * 0.5f + 0.5f, 9.f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
 	if (internal->paletteVisible) {
 		math::Rect fr = paletteFieldRect(box.size.x, headerH);
@@ -5405,7 +6030,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.accent, 0.18f), alpha(p.accent, 0.45f));
 				else if (rr.contains(mouse))
 					drawRoundRect(vg, rr.pos.x, rr.pos.y, rr.size.x, rr.size.y, 2.f, alpha(p.control, 0.45f));
-				std::string detail = row.detail;
+				const std::string& detail = row.detail;
 				float detailW = detail.empty() ? 0.f : measureText(vg, detail, 8.5f, 0, true);
 				float labelMaxW = std::max(20.f, rr.size.x - 16.f - detailW - (detail.empty() ? 0.f : 10.f));
 				drawText(vg, ellipsizeText(vg, row.label, 10.f, labelMaxW, 0, true), rr.pos.x + 8.f,
@@ -5414,7 +6039,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					drawText(vg, ellipsizeText(vg, detail, 8.5f, std::max(20.f, rr.size.x * 0.5f), 0, true),
 						rr.pos.x + rr.size.x - 8.f, rr.pos.y + rowH * 0.5f + 0.5f, 8.5f, p.muted,
 						NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 0, true);
-				addHit(rr, [this, idx]() { executePaletteRow(idx); });
+				addHit(rr, HitAction::PaletteRow, idx);
 			}
 		}
 		drawText(vg, tr("Script.paletteHint"), listX, box.size.y - 14.f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
@@ -5435,60 +6060,23 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		ensureFonts(vg);
 		float fs = 11.5f;
 		float lineH = 15.5f;
-		float charW = measureText(vg, "M", fs, 0, true);
-		if (charW < 1.f) charW = fs * 0.55f;
-		int maxCols = std::max(10, (int) std::floor((outW - 16.f) / charW));
-		// Wrap all log entries, remembering which source entry each visual row belongs to.
-		std::vector<LogLine> wrapped;
-		std::vector<int> wrappedSource;
-		wrapped.reserve(internal->log.size() * 2);
-		wrappedSource.reserve(internal->log.size() * 2);
-		for (int entryIdx = 0; entryIdx < (int) internal->log.size(); entryIdx++) {
-			const LogLine& entry = internal->log[entryIdx];
-			// split on newlines first
-			size_t start = 0;
-			while (start <= entry.text.size()) {
-				size_t nl = entry.text.find('\n', start);
-				std::string raw = (nl == std::string::npos) ? entry.text.substr(start) : entry.text.substr(start, nl - start);
-				if (raw.empty()) {
-					wrapped.push_back(LogLine{"", entry.color});
-					wrappedSource.push_back(entryIdx);
-				}
-				else {
-					// Wrap by Unicode codepoints (columns), never splitting a UTF-8 sequence.
-					size_t pos = 0;
-					while (pos < raw.size()) {
-						size_t end = pos;
-						int cols = 0;
-						while (end < raw.size() && cols < maxCols) {
-							unsigned char ch = (unsigned char) raw[end];
-							size_t step = (size_t) utf8SeqLen(ch);
-							if (step > raw.size() - end)
-								step = raw.size() - end;
-							end += std::max<size_t>(1, step);
-							cols++;
-						}
-						if (end <= pos)
-							end = pos + 1;
-						wrapped.push_back(LogLine{raw.substr(pos, end - pos), entry.color});
-						wrappedSource.push_back(entryIdx);
-						pos = end;
-					}
-				}
-				if (nl == std::string::npos)
-					break;
-				start = nl + 1;
-			}
+		float charW;
+		if (internal->consoleCharWCache > 0.f && internal->consoleCharWVg == vg &&
+		    internal->consoleCharWCacheSize == fs) {
+			charW = internal->consoleCharWCache;
 		}
+		else {
+			charW = measureText(vg, "M", fs, 0, true);
+			if (charW < 1.f) charW = fs * 0.55f;
+			internal->consoleCharWCache = charW;
+			internal->consoleCharWCacheSize = fs;
+			internal->consoleCharWVg = vg;
+		}
+		int maxCols = std::max(10, (int) std::floor((outW - 16.f) / charW));
+		syncConsoleRows(internal, maxCols);
 		int visible = std::max(1, (int) std::floor((outH - 10.f) / lineH));
 		internal->consolePageLines = visible;
-		int total = (int) wrapped.size();
-		internal->wrappedLog.resize(total);
-		internal->wrappedLogSource.resize(total);
-		for (int i = 0; i < total; i++) {
-			internal->wrappedLog[i] = wrapped[i].text;
-			internal->wrappedLogSource[i] = wrappedSource[i];
-		}
+		int total = (int) internal->consoleRows.size();
 		if (internal->consoleWrapCols != maxCols || internal->consoleWrapTotal != total) {
 			internal->consoleWrapCols = maxCols;
 			internal->consoleWrapTotal = total;
@@ -5502,9 +6090,10 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		auto clampSelCol = [&](int line, int col) {
 			if (line < 0 || line >= total)
 				return 0;
-			int len = (int) wrapped[line].text.size();
+			const std::string& rowText = internal->consoleRows[line].text;
+			int len = (int) rowText.size();
 			int clamped = math::clamp(col, 0, len);
-			while (clamped > 0 && clamped < len && ((unsigned char) wrapped[line].text[clamped] & 0xC0) == 0x80)
+			while (clamped > 0 && clamped < len && ((unsigned char) rowText[clamped] & 0xC0) == 0x80)
 				clamped--;
 			return clamped;
 		};
@@ -5542,12 +6131,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					break;
 				if (idx < selALine || idx > selBLine)
 					continue;
+				const std::string& rowText = internal->consoleRows[idx].text;
 				int sc = (idx == selALine) ? selACol : 0;
-				int ec = (idx == selBLine) ? selBCol : (int) wrapped[idx].text.size();
+				int ec = (idx == selBLine) ? selBCol : (int) rowText.size();
 				if (ec <= sc)
 					continue;
-				int colSc = utf8ColumnOfByte(wrapped[idx].text, sc);
-				int colEc = utf8ColumnOfByte(wrapped[idx].text, ec);
+				int colSc = utf8ColumnOfByte(rowText, sc);
+				int colEc = utf8ColumnOfByte(rowText, ec);
 				float sx = outX + 8.f + colSc * charW;
 				float sw = (colEc - colSc) * charW;
 				float sy = outY + 6.f + i * lineH + 1.f;
@@ -5561,8 +6151,9 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			int idx = first + i;
 			if (idx >= total)
 				break;
+			const ConsoleRow& row = internal->consoleRows[idx];
 			float y = outY + 6.f + i * lineH + lineH * 0.5f;
-			drawText(vg, wrapped[idx].text, outX + 8.f, y, fs, wrapped[idx].color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
+			drawText(vg, row.text, outX + 8.f, y, fs, row.color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 		}
 		nvgRestore(vg);
 		// scrollbar
@@ -5577,25 +6168,19 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		drawText(vg, ">", 12.f, inputY + inputH * 0.5f, 13.f, p.accent, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2, true);
 		// Footer actions and hint
 		float footerY = inputY - footerH * 0.5f - 1.f;
-		std::string copyLabel = tr("Script.copy");
-		std::string clearLabel = tr("Script.clear");
+		const std::string& copyLabel = tr("Script.copy");
+		const std::string& clearLabel = tr("Script.clear");
 		float copyW = measureText(vg, copyLabel, 8.5f, 1);
 		float clearW = measureText(vg, clearLabel, 8.5f, 1);
 		float fx = outX + 2.f;
 		drawText(vg, copyLabel, fx, footerY, 8.5f, alpha(p.accent, 0.9f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
-		addHit(math::Rect(fx - 4.f, footerY - 6.f, copyW + 8.f, 12.f), [this]() { copyConsoleOutput(false, true); });
+		addHit(math::Rect(fx - 4.f, footerY - 6.f, copyW + 8.f, 12.f), HitAction::ConsoleCopySelection);
 		fx += copyW + 12.f;
 		drawText(vg, clearLabel, fx, footerY, 8.5f, alpha(p.muted, 0.85f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
-		addHit(math::Rect(fx - 4.f, footerY - 6.f, clearW + 8.f, 12.f), [this]() {
-			internal->log.clear();
-			internal->logScroll = 0;
-			internal->consoleSelAnchorLine = -1;
-			internal->consoleSelFocusLine = -1;
-		});
+		addHit(math::Rect(fx - 4.f, footerY - 6.f, clearW + 8.f, 12.f), HitAction::ConsoleClear);
 		float hintLeft = fx + clearW + 12.f;
 		float hintMaxW = std::max(30.f, box.size.x - 12.f - hintLeft);
-		std::string hint = tr("Script.consoleHint");
-		drawText(vg, ellipsizeText(vg, hint, 7.5f, hintMaxW), box.size.x - 12.f, footerY, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+		drawText(vg, ellipsizeText(vg, tr("Script.consoleHint"), 7.5f, hintMaxW), box.size.x - 12.f, footerY, 7.5f, alpha(p.muted, 0.65f), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
 		return;
 	}
@@ -5604,7 +6189,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		// Editor toolbar: flow layout adapts to localized label widths.
 		const float toolbarY = headerH + 7.f;
 		const float bh = 24.f;
-		EditorToolbarLayout layout = layoutEditorToolbar(vg, box.size.x, toolbarY, bh);
+		const EditorToolbarLayout& layout = cachedEditorToolbarLayout(internal, vg, box.size.x, toolbarY, bh);
 		static const ToolbarButtonSpec specs[] = {
 			{"Script.run", "play"},
 			{"Script.save", "save"},
@@ -5614,35 +6199,14 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			{"Script.paste", "clipboard-paste"},
 			{"Script.check", "check"},
 		};
-		std::function<void()> actions[] = {
-			[this]() {
-				if (internal->panelEditKind != 0)
-					applyPanelScript();
-				else
-					runEditor();
-			},
-			[this]() { saveEditor(); },
-			[this]() { reloadActiveEditor(); },
-			[this]() { createNewEditor(); },
-			[this]() {
-				if (internal->editor->cursor != internal->editor->selection)
-					internal->editor->copyClipboard();
-				else if (APP && APP->window)
-					APP->window->setClipboardString(internal->editor->getText());
-				if (APP && APP->event)
-					APP->event->setSelectedWidget(internal->editor);
-			},
-			[this]() {
-				internal->editor->pasteClipboard();
-				if (APP && APP->event)
-					APP->event->setSelectedWidget(internal->editor);
-			},
-			[this]() { checkEditor(); },
+		static const HitAction editorActions[7] = {
+			HitAction::EditorRun, HitAction::EditorSave, HitAction::EditorReload, HitAction::EditorNew,
+			HitAction::EditorCopy, HitAction::EditorPaste, HitAction::EditorCheck
 		};
 		float firstRowRight = kToolbarMargin;
 		for (size_t i = 0; i < layout.buttons.size() && i < 7; i++) {
 			const math::Rect& r = layout.buttons[i];
-			drawButton(r, tr(specs[i].key), false, true, actions[i], specs[i].icon);
+			drawButton(r, tr(specs[i].key), false, true, editorActions[i], specs[i].icon);
 			if (std::fabs(r.pos.y - toolbarY) < 0.5f)
 				firstRowRight = std::max(firstRowRight, r.pos.x + r.size.x);
 		}
@@ -5659,7 +6223,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		bool showBufferTabs = internal->buffers.size() > 1;
 		float afterToolbar = showBufferTabs ? layout.bottom + 5.f + 22.f + 5.f : layout.bottom;
 		if (showBufferTabs) {
-			BufferTabLayout tbl = layoutBufferTabs(box.size.x, layout.bottom + 5.f, (int) internal->buffers.size());
+			const BufferTabLayout& tbl = cachedBufferTabLayout(internal, box.size.x, layout.bottom + 5.f, (int) internal->buffers.size());
 			for (int i = 0; i < (int) internal->buffers.size() && i < (int) tbl.tabs.size(); i++) {
 				const EditorBuffer& b = internal->buffers[i];
 				const math::Rect& r = tbl.tabs[i];
@@ -5680,37 +6244,23 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				math::Rect closeR = tbl.closes[i];
 				NVGcolor xc = closeR.contains(mouse) ? p.text : alpha(p.muted, 0.8f);
 				ui::drawIcon(vg, "x", math::Vec(closeR.pos.x + 2.f, closeR.pos.y + 2.f), 12.f, xc);
-				addHit(math::Rect(r.pos.x, r.pos.y, r.size.x - 20.f, r.size.y), [this, i]() { switchBuffer(i); });
-				addHit(closeR, [this, i]() { closeBuffer(i); });
+				addHit(math::Rect(r.pos.x, r.pos.y, r.size.x - 20.f, r.size.y), HitAction::SwitchBuffer, i);
+				addHit(closeR, HitAction::CloseBuffer, i);
 			}
-			drawButton(tbl.add, "", false, true, [this]() { createNewEditor(); }, "plus");
+			drawButton(tbl.add, "", false, true, HitAction::NewBuffer, "plus");
 		}
 		// Find / replace bar (fields are child widgets drawn by Widget::draw below).
 		if (internal->findVisible) {
-			FindBarLayout fl = layoutFindBar(box.size.x, afterToolbar + 6.f, internal->replaceVisible);
-			drawButton(fl.toggleCase, "Aa", internal->findCaseSensitive, true, [this]() {
-				internal->findCaseSensitive = !internal->findCaseSensitive;
-				updateFindSearch();
-			});
-			drawButton(fl.toggleWord, "W", internal->findWholeWord, true, [this]() {
-				internal->findWholeWord = !internal->findWholeWord;
-				updateFindSearch();
-			});
-			drawButton(fl.toggleRegex, ".*", internal->findRegex, true, [this]() {
-				internal->findRegex = !internal->findRegex;
-				updateFindSearch();
-			});
-			drawButton(fl.prev, "", false, true, [this]() { internal->editor->findNext(false); }, "arrow-left");
-			drawButton(fl.next, "", false, true, [this]() { internal->editor->findNext(true); }, "arrow-right");
-			drawButton(fl.close, "", false, true, [this]() { closeFind(); }, "x");
+			const FindBarLayout& fl = cachedFindBarLayout(internal, box.size.x, afterToolbar + 6.f, internal->replaceVisible);
+			drawButton(fl.toggleCase, "Aa", internal->findCaseSensitive, true, HitAction::FindToggleCase);
+			drawButton(fl.toggleWord, "W", internal->findWholeWord, true, HitAction::FindToggleWord);
+			drawButton(fl.toggleRegex, ".*", internal->findRegex, true, HitAction::FindToggleRegex);
+			drawButton(fl.prev, "", false, true, HitAction::FindPrev, "arrow-left");
+			drawButton(fl.next, "", false, true, HitAction::FindNext, "arrow-right");
+			drawButton(fl.close, "", false, true, HitAction::FindClose, "x");
 			if (internal->replaceVisible) {
-				drawButton(fl.replaceBtn, tr("Script.replace"), false, true, [this]() {
-					internal->editor->replaceCurrent(internal->replaceField ? internal->replaceField->getText() : "");
-				});
-				drawButton(fl.replaceAllBtn, tr("Script.replaceAll"), false, true, [this]() {
-					int count = internal->editor->replaceAll(internal->replaceField ? internal->replaceField->getText() : "");
-					internal->status = string::f(tr("Script.replacedCount").c_str(), count);
-				});
+				drawButton(fl.replaceBtn, tr("Script.replace"), false, true, HitAction::FindReplace);
+				drawButton(fl.replaceAllBtn, tr("Script.replaceAll"), false, true, HitAction::FindReplaceAll);
 			}
 		}
 		// Diagnostics strip between the editor and the status bar. Clicking it jumps
@@ -5741,13 +6291,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				bar.pos.x + 6.f, bar.pos.y + bar.size.y * 0.5f + 0.5f, 9.5f, dc,
 				NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			math::Rect leftBar(bar.pos.x, bar.pos.y, std::max(10.f, bar.size.x - toggleW), bar.size.y);
-			addHit(leftBar, [this]() { jumpToDiagnostic(internal->diagnosticIndex); });
+			addHit(leftBar, HitAction::DiagnosticJumpCurrent);
 			math::Rect toggle(bar.pos.x + bar.size.x - toggleW, bar.pos.y, toggleW, bar.size.y);
 			if (toggle.contains(mouse))
 				drawRoundRect(vg, toggle.pos.x, toggle.pos.y, toggle.size.x, toggle.size.y, 2.f, alpha(dc, 0.20f));
 			drawText(vg, string::f("%s (%d)", problemsLabel.c_str(), diagCount), toggle.pos.x + toggle.size.x - 6.f,
 				toggle.pos.y + toggle.size.y * 0.5f + 0.5f, 8.5f, dc, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
-			addHit(toggle, [this]() { internal->problemsExpanded = !internal->problemsExpanded; });
+			addHit(toggle, HitAction::DiagnosticToggleProblems);
 			if (internal->problemsExpanded && diagCount > 1) {
 				int shown = std::min(diagCount, 4);
 				float listY = barY + 21.f;
@@ -5761,7 +6311,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 					drawText(vg, ellipsizeText(vg, rlabel, 8.5f, row.size.x - 10.f, 0, true),
 						row.pos.x + 4.f, row.pos.y + row.size.y * 0.5f + 0.5f, 8.5f, rowColor,
 						NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
-					addHit(row, [this, i]() { jumpToDiagnostic(i); });
+					addHit(row, HitAction::DiagnosticJumpRow, i);
 				}
 			}
 		}
@@ -5786,16 +6336,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			drawText(vg, string::f(tr("Script.debugPaused").c_str(), internal->debugLine), 14.f,
 				debugBarY + 11.5f, 9.f, p.warning, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			static const char* debugKeys[] = {"Script.debugContinue", "Script.debugOver", "Script.debugInto", "Script.debugOut", "Script.debugStop"};
-			std::function<void()> debugActions[] = {
-				[this]() { debugResume(doc::DEBUG_CONTINUE); },
-				[this]() { debugResume(doc::DEBUG_STEP_OVER); },
-				[this]() { debugResume(doc::DEBUG_STEP_INTO); },
-				[this]() { debugResume(doc::DEBUG_STEP_OUT); },
-				[this]() { debugStop(); },
+			static const HitAction debugActions[5] = {
+				HitAction::DebugContinue, HitAction::DebugStepOver, HitAction::DebugStepInto,
+				HitAction::DebugStepOut, HitAction::DebugStop
 			};
 			float bx = box.size.x - 8.f;
 			for (int i = 4; i >= 0; i--) {
-				std::string label = tr(debugKeys[i]);
+				const std::string& label = tr(debugKeys[i]);
 				float bw = std::max(34.f, measureText(vg, label, 8.f, 1) + 12.f);
 				bx -= bw;
 				math::Rect br(bx, debugBarY + 2.f, bw, 22.f - 5.f);
@@ -5808,29 +6355,20 @@ void ScriptPanel::draw(const DrawArgs& args) {
 		// status bar: reserve the measured width of the localized line/column label.
 		float statusY = box.size.y - 12.f;
 		drawLine(vg, 8.f, statusY - 10.f, box.size.x - 8.f, statusY - 10.f, alpha(p.separator, 0.8f));
-		int line = 1, col = 1;
-		for (int i = 0; i < internal->editor->cursor && i < (int) internal->editor->text.size();) {
-			if (internal->editor->text[i] == '\n') {
-				line++;
-				col = 1;
-				i++;
-			}
-			else {
-				int step = std::max(1, std::min(utf8SeqLen((unsigned char) internal->editor->text[i]), (int) internal->editor->text.size() - i));
-				i += step;
-				col++;
-			}
-		}
+		int cursorLine = 0, cursorCol = 0;
+		internal->editor->cursorLineColumn(&cursorLine, &cursorCol);
+		int line = cursorLine + 1;
+		int col = cursorCol + 1;
 		std::string lineColText = string::f(tr("Script.lineCol").c_str(), line, col);
 		float lineColW = measureText(vg, lineColText, 9.f, 0);
 		float statusMaxW = std::max(40.f, box.size.x - 20.f - lineColW - 16.f);
-		std::string statusText = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
-		drawText(vg, ellipsizeText(vg, statusText, 9.f, statusMaxW), 10.f, statusY, 9.f,
+		const std::string& statusBase = internal->status.empty() ? tr("Script.readyShortcut") : internal->status;
+		std::string statusText = ellipsizeText(vg, statusBase, 9.f, statusMaxW);
+		drawText(vg, statusText, 10.f, statusY, 9.f,
 		         internal->statusError ? p.danger : p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		if (!internal->diagnostics.empty()) {
-			float statusTextW = measureText(vg, ellipsizeText(vg, statusText, 9.f, statusMaxW), 9.f, 0);
-			addHit(math::Rect(8.f, statusY - 8.f, statusTextW + 4.f, 16.f),
-				[this]() { jumpToDiagnostic(internal->diagnosticIndex); });
+			float statusTextW = measureText(vg, statusText, 9.f, 0);
+			addHit(math::Rect(8.f, statusY - 8.f, statusTextW + 4.f, 16.f), HitAction::StatusJumpDiagnostic);
 		}
 		drawText(vg, lineColText, box.size.x - 10.f, statusY, 9.f, p.muted, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
@@ -5840,109 +6378,8 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	if (internal->tab == 2) {
 		// Library toolbar
 		float bh = 24.f;
-		auto selected = [&]() -> LibItem* {
-			if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
-				return &internal->lib[internal->libSel];
-			return NULL;
-		};
 		float toolbarBottom = headerH + 7.f + bh;
-		std::vector<math::Rect> buttonRects = layoutLibraryToolbar(vg, box.size.x, headerH + 7.f, bh, &toolbarBottom);
-		std::function<void()> actions[] = {
-			[this, selected]() {
-				if (LibItem* it = selected()) {
-					openScript(it->name, it->builtin);
-				}
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it) return;
-				std::string source, err;
-				bool ok = false;
-				Document* doc = APP->scene ? APP->scene->document : NULL;
-				if (it->attached && doc) {
-					for (ScriptAttachment& s : doc->attachedScripts()) {
-						if (s.name == it->name) { source = s.source; ok = true; break; }
-					}
-				}
-				else {
-					ok = scriptrepo::read(it->name, &source, it->builtin, &err);
-				}
-				if (!ok) {
-					LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
-					return;
-				}
-				if (doc) {
-					std::string out, rerr;
-					bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
-					if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
-					if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
-				}
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || it->attached) return;
-				Document* doc = APP->scene ? APP->scene->document : NULL;
-				if (!doc) return;
-				std::string source, err;
-				if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
-					doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
-					refreshLibrary();
-				}
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || !it->attached) return;
-				Document* doc = APP->scene ? APP->scene->document : NULL;
-				if (doc) {
-					doc->detachScript(it->name);
-					refreshLibrary();
-				}
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || !it->attached) return;
-				Document* doc = APP->scene ? APP->scene->document : NULL;
-				if (!doc) return;
-				ScriptAttachment* s = doc->findAttachedScript(it->name);
-				if (!s) return;
-				s->enabled = !s->enabled;
-				if (s->enabled) {
-					std::string out, err;
-					bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
-					if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
-					if (!ok) {
-						s->enabled = false;
-						LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
-					}
-				}
-				refreshLibrary();
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || !it->attached) return;
-				Document* doc = APP->scene ? APP->scene->document : NULL;
-				if (!doc) return;
-				if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
-					s->autorun = !s->autorun;
-					refreshLibrary();
-				}
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || !it->builtin || it->attached) return;
-				std::string err;
-				scriptrepo::copyExample(it->name, &err);
-				refreshLibrary();
-			},
-			[this, selected]() {
-				LibItem* it = selected();
-				if (!it || it->builtin || it->attached) return;
-				std::string err;
-				scriptrepo::remove(it->name, &err);
-				refreshLibrary();
-			},
-			[this]() { refreshLibrary(); },
-		};
+		const std::vector<math::Rect>& buttonRects = cachedLibraryToolbar(internal, vg, box.size.x, headerH + 7.f, bh, &toolbarBottom);
 		static const ToolbarButtonSpec libSpecs[] = {
 			{"Script.open", "file-text"},
 			{"Script.run", "play"},
@@ -5954,8 +6391,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			{"Script.delete", ""},
 			{"Script.refresh", "refresh-cw"},
 		};
+		static const HitAction libActions[9] = {
+			HitAction::LibOpen, HitAction::LibRun, HitAction::LibAttach, HitAction::LibDetach,
+			HitAction::LibToggleEnable, HitAction::LibToggleAutorun, HitAction::LibCopy,
+			HitAction::LibDelete, HitAction::LibRefresh
+		};
 		for (size_t i = 0; i < buttonRects.size() && i < 9; i++)
-			drawButton(buttonRects[i], tr(libSpecs[i].key), false, true, actions[i], libSpecs[i].icon);
+			drawButton(buttonRects[i], tr(libSpecs[i].key), false, true, libActions[i], libSpecs[i].icon);
 
 		// List
 		const float footerH = 16.f;
@@ -6027,12 +6469,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 				continue;
 			int itemIdx = rows[ri].item;
 			math::Rect rr(listX + 3.f, listY + 4.f + r * rowH + 1.f, listW - 6.f, rowH - 2.f);
-			addHit(rr, [this, itemIdx]() { internal->libSel = itemIdx; }, [this, itemIdx]() {
-				if (itemIdx >= 0 && itemIdx < (int) internal->lib.size()) {
-					LibItem& it = internal->lib[itemIdx];
-					openScript(it.name, it.builtin);
-				}
-			});
+			addHit(rr, HitAction::LibSelectRow, itemIdx, HitAction::LibOpenRow);
 		}
 		drawText(vg, ellipsizeText(vg, tr("Script.libHint"), 8.5f, std::max(20.f, listW - 4.f)), listX + 2.f, box.size.y - 10.f, 8.5f, alpha(p.muted, 0.75f), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		Widget::draw(args);
@@ -6042,31 +6479,13 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	if (internal->tab == 3) {
 		// API tab toolbar flows after the search field and wraps if labels do not fit.
 		float apiBottom = headerH + 7.f + 26.f;
-		std::vector<math::Rect> apiRects = layoutApiToolbar(vg, box.size.x, headerH, &apiBottom);
-		std::function<void()> apiActions[] = {
-			[this]() {
-				if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
-					APP->window->setClipboardString(internal->api[internal->apiSel].signature);
-					internal->status = tr("Script.signatureCopied");
-				}
-			},
-			[this]() {
-				if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
-					const ApiItem& it = internal->api[internal->apiSel];
-					std::string insert = it.name;
-					if (it.kind == "type")
-						insert = it.name;
-					showTab(1);
-					internal->editor->insertText(insert);
-				}
-			},
-			[this]() { refreshApi(); },
-		};
+		const std::vector<math::Rect>& apiRects = cachedApiToolbar(internal, vg, box.size.x, headerH, &apiBottom);
 		static const ToolbarButtonSpec apiSpecs[] = {
 			{"Script.copy", "copy"},
 			{"Script.insert", ""},
 			{"Script.refresh", "refresh-cw"},
 		};
+		static const HitAction apiActions[3] = {HitAction::ApiCopy, HitAction::ApiInsert, HitAction::ApiRefresh};
 		for (size_t i = 0; i < apiRects.size() && i < 3; i++)
 			drawButton(apiRects[i], tr(apiSpecs[i].key), false, true, apiActions[i], apiSpecs[i].icon);
 
@@ -6107,10 +6526,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 			         it.kind == "type" ? p.warning : nvgRGB(0x9b, 0xd1, 0x7a), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0, true);
 			if (!it.description.empty())
 				drawText(vg, ellipsizeText(vg, it.description, 9.5f, listW - 20.f), listX + 10.f, y + 28.f, 9.5f, p.muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-			addHit(rr, [this, idx]() { internal->apiSel = idx; }, [this, idx]() {
-				internal->apiSel = idx;
-				insertApiSelection();
-			});
+			addHit(rr, HitAction::ApiSelectRow, idx, HitAction::ApiRowDouble);
 		}
 		nvgRestore(vg);
 		if (internal->api.empty())
@@ -6128,6 +6544,294 @@ void ScriptPanel::draw(const DrawArgs& args) {
 }
 
 
+static void performScriptHit(ScriptPanel* panel, HitAction action, int arg) {
+	if (!panel || !panel->internal)
+		return;
+	ScriptPanel::Internal* internal = panel->internal;
+	auto selectedLib = [&]() -> LibItem* {
+		if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
+			return &internal->lib[internal->libSel];
+		return NULL;
+	};
+	switch (action) {
+		case HitAction::Tab:
+			panel->showTab(arg);
+			break;
+		case HitAction::ClosePanel:
+			panel->toggle();
+			break;
+		case HitAction::PaletteRow:
+			panel->executePaletteRow(arg);
+			break;
+		case HitAction::ConsoleCopySelection:
+			panel->copyConsoleOutput(false, true);
+			break;
+		case HitAction::ConsoleClear:
+			internal->log.clear();
+			internal->logScroll = 0;
+			internal->consoleSelAnchorLine = -1;
+			internal->consoleSelFocusLine = -1;
+			break;
+		case HitAction::EditorRun:
+			if (internal->panelEditKind != 0)
+				panel->applyPanelScript();
+			else
+				panel->runEditor();
+			break;
+		case HitAction::EditorSave:
+			panel->saveEditor();
+			break;
+		case HitAction::EditorReload:
+			panel->reloadActiveEditor();
+			break;
+		case HitAction::EditorNew:
+			panel->createNewEditor();
+			break;
+		case HitAction::EditorCopy:
+			if (internal->editor->cursor != internal->editor->selection)
+				internal->editor->copyClipboard();
+			else if (APP && APP->window)
+				APP->window->setClipboardString(internal->editor->text);
+			if (APP && APP->event)
+				APP->event->setSelectedWidget(internal->editor);
+			break;
+		case HitAction::EditorPaste:
+			internal->editor->pasteClipboard();
+			if (APP && APP->event)
+				APP->event->setSelectedWidget(internal->editor);
+			break;
+		case HitAction::EditorCheck:
+			panel->checkEditor();
+			break;
+		case HitAction::SwitchBuffer:
+			panel->switchBuffer(arg);
+			break;
+		case HitAction::CloseBuffer:
+			panel->closeBuffer(arg);
+			break;
+		case HitAction::NewBuffer:
+			panel->createNewEditor();
+			break;
+		case HitAction::FindToggleCase:
+			internal->findCaseSensitive = !internal->findCaseSensitive;
+			panel->updateFindSearch();
+			break;
+		case HitAction::FindToggleWord:
+			internal->findWholeWord = !internal->findWholeWord;
+			panel->updateFindSearch();
+			break;
+		case HitAction::FindToggleRegex:
+			internal->findRegex = !internal->findRegex;
+			panel->updateFindSearch();
+			break;
+		case HitAction::FindPrev:
+			if (internal->editor)
+				internal->editor->findNext(false);
+			break;
+		case HitAction::FindNext:
+			if (internal->editor)
+				internal->editor->findNext(true);
+			break;
+		case HitAction::FindClose:
+			panel->closeFind();
+			break;
+		case HitAction::FindReplace:
+			if (internal->editor)
+				internal->editor->replaceCurrent(internal->replaceField ? internal->replaceField->getText() : "");
+			break;
+		case HitAction::FindReplaceAll: {
+			int count = internal->editor ? internal->editor->replaceAll(internal->replaceField ? internal->replaceField->getText() : "") : 0;
+			internal->status = string::f(tr("Script.replacedCount").c_str(), count);
+			break;
+		}
+		case HitAction::DiagnosticJumpCurrent:
+			panel->jumpToDiagnostic(internal->diagnosticIndex);
+			break;
+		case HitAction::DiagnosticToggleProblems:
+			internal->problemsExpanded = !internal->problemsExpanded;
+			break;
+		case HitAction::DiagnosticJumpRow:
+			panel->jumpToDiagnostic(arg);
+			break;
+		case HitAction::DebugContinue:
+			panel->debugResume(doc::DEBUG_CONTINUE);
+			break;
+		case HitAction::DebugStepOver:
+			panel->debugResume(doc::DEBUG_STEP_OVER);
+			break;
+		case HitAction::DebugStepInto:
+			panel->debugResume(doc::DEBUG_STEP_INTO);
+			break;
+		case HitAction::DebugStepOut:
+			panel->debugResume(doc::DEBUG_STEP_OUT);
+			break;
+		case HitAction::DebugStop:
+			panel->debugStop();
+			break;
+		case HitAction::StatusJumpDiagnostic:
+			panel->jumpToDiagnostic(internal->diagnosticIndex);
+			break;
+		case HitAction::LibOpen: {
+			if (LibItem* it = selectedLib())
+				panel->openScript(it->name, it->builtin);
+			break;
+		}
+		case HitAction::LibRun: {
+			LibItem* it = selectedLib();
+			if (!it)
+				break;
+			std::string source, err;
+			bool ok = false;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (it->attached && doc) {
+				for (ScriptAttachment& s : doc->attachedScripts()) {
+					if (s.name == it->name) {
+						source = s.source;
+						ok = true;
+						break;
+					}
+				}
+			}
+			else {
+				ok = scriptrepo::read(it->name, &source, it->builtin, &err);
+			}
+			if (!ok) {
+				LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+				break;
+			}
+			if (doc) {
+				std::string out, rerr;
+				bool rok = doc->runScript(source, scriptrepo::normalizeName(it->name), "script", !it->attached, &out, &rerr, 1500);
+				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+				if (!rok) { LogLine l; l.text = rerr; l.color = theme::palette().danger; internal->log.push_back(l); }
+			}
+			break;
+		}
+		case HitAction::LibAttach: {
+			LibItem* it = selectedLib();
+			if (!it || it->attached)
+				break;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			std::string source, err;
+			if (scriptrepo::read(it->name, &source, it->builtin, &err)) {
+				doc->attachScript(scriptrepo::normalizeName(it->name), source, it->builtin, false);
+				panel->refreshLibrary();
+			}
+			break;
+		}
+		case HitAction::LibDetach: {
+			LibItem* it = selectedLib();
+			if (!it || !it->attached)
+				break;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (doc) {
+				doc->detachScript(it->name);
+				panel->refreshLibrary();
+			}
+			break;
+		}
+		case HitAction::LibToggleEnable: {
+			LibItem* it = selectedLib();
+			if (!it || !it->attached)
+				break;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			ScriptAttachment* s = doc->findAttachedScript(it->name);
+			if (!s)
+				break;
+			s->enabled = !s->enabled;
+			if (s->enabled) {
+				std::string out, err;
+				bool ok = doc->runScript(s->source, s->name, "script", false, &out, &err, 1500);
+				if (!out.empty()) { LogLine l; l.text = out; l.color = theme::palette().text; internal->log.push_back(l); }
+				if (!ok) {
+					s->enabled = false;
+					LogLine l; l.text = err; l.color = theme::palette().danger; internal->log.push_back(l);
+				}
+			}
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::LibToggleAutorun: {
+			LibItem* it = selectedLib();
+			if (!it || !it->attached)
+				break;
+			Document* doc = APP->scene ? APP->scene->document : NULL;
+			if (!doc)
+				break;
+			if (ScriptAttachment* s = doc->findAttachedScript(it->name)) {
+				s->autorun = !s->autorun;
+				panel->refreshLibrary();
+			}
+			break;
+		}
+		case HitAction::LibCopy: {
+			LibItem* it = selectedLib();
+			if (!it || !it->builtin || it->attached)
+				break;
+			std::string err;
+			scriptrepo::copyExample(it->name, &err);
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::LibDelete: {
+			LibItem* it = selectedLib();
+			if (!it || it->builtin || it->attached)
+				break;
+			std::string err;
+			scriptrepo::remove(it->name, &err);
+			panel->refreshLibrary();
+			break;
+		}
+		case HitAction::LibRefresh:
+			panel->refreshLibrary();
+			break;
+		case HitAction::LibSelectRow:
+			if (arg >= 0 && arg < (int) internal->lib.size())
+				internal->libSel = arg;
+			break;
+		case HitAction::LibOpenRow:
+			if (arg >= 0 && arg < (int) internal->lib.size()) {
+				LibItem& it = internal->lib[arg];
+				panel->openScript(it.name, it.builtin);
+			}
+			break;
+		case HitAction::ApiCopy:
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				if (APP && APP->window)
+					APP->window->setClipboardString(internal->api[internal->apiSel].signature);
+				internal->status = tr("Script.signatureCopied");
+			}
+			break;
+		case HitAction::ApiInsert:
+			if (internal->apiSel >= 0 && internal->apiSel < (int) internal->api.size()) {
+				const ApiItem& it = internal->api[internal->apiSel];
+				panel->showTab(1);
+				internal->editor->insertText(it.name);
+			}
+			break;
+		case HitAction::ApiRefresh:
+			panel->reloadApi();
+			break;
+		case HitAction::ApiSelectRow:
+			if (arg >= 0 && arg < (int) internal->api.size())
+				internal->apiSel = arg;
+			break;
+		case HitAction::ApiRowDouble:
+			if (arg >= 0 && arg < (int) internal->api.size()) {
+				internal->apiSel = arg;
+				panel->insertApiSelection();
+			}
+			break;
+		default:
+			break;
+	}
+}
+
+
 void ScriptPanel::onButton(const ButtonEvent& e) {
 	if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 		internal->prevMousePos = internal->lastMousePos;
@@ -6142,10 +6846,9 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		if (internal->tab == 0) {
 			int line = 0, col = 0;
 			if (consolePosFromMouse(e.pos, &line, &col)) {
-				int sourceIdx = (line >= 0 && line < (int) internal->wrappedLogSource.size()) ? internal->wrappedLogSource[line] : -1;
-				if (sourceIdx >= 0 && sourceIdx < (int) internal->log.size() && internal->log[sourceIdx].line > 0) {
-					const LogLine& entry = internal->log[sourceIdx];
-					jumpToLocation(entry.line, entry.column);
+				if (line >= 0 && line < (int) internal->consoleRows.size() && internal->consoleRows[line].linkLine > 0) {
+					const ConsoleRow& row = internal->consoleRows[line];
+					jumpToLocation(row.linkLine, row.linkColumn);
 					e.consume(this);
 					return;
 				}
@@ -6160,9 +6863,7 @@ void ScriptPanel::onButton(const ButtonEvent& e) {
 		}
 		for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
 			if (it->enabled && it->rect.contains(e.pos)) {
-				auto action = it->action;
-				if (action)
-					action();
+				performScriptHit(this, it->action, it->arg);
 				widget::Widget* focus = (APP && APP->event && APP->event->selectedWidget) ? APP->event->selectedWidget : this;
 				e.consume(focus);
 				return;
@@ -6183,9 +6884,8 @@ void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
 		return;
 	}
 	for (auto it = internal->hits.rbegin(); it != internal->hits.rend(); ++it) {
-		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction) {
-			auto action = it->doubleAction;
-			action();
+		if (it->enabled && it->rect.contains(internal->lastMousePos) && it->doubleAction != HitAction::None) {
+			performScriptHit(this, it->doubleAction, it->arg);
 			e.consume(this);
 			return;
 		}
@@ -6365,7 +7065,6 @@ json_t* scriptPanelEditorStateJson() {
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return NULL;
 	ScriptPanel::Internal* in = panel->internal;
-	panel->snapshotActiveBuffer();
 	json_t* out = json_object();
 	json_object_set_new(out, "active", json_integer(in->activeBuffer));
 	json_object_set_new(out, "name", json_string(in->editorName.c_str()));
@@ -6404,16 +7103,68 @@ json_t* scriptPanelEditorStateJson() {
 	json_t* tabs = json_array();
 	for (int i = 0; i < (int) in->buffers.size(); i++) {
 		const EditorBuffer& b = in->buffers[i];
+		bool isActive = (i == in->activeBuffer);
+		int panelKind = isActive ? in->panelEditKind : b.panelEditKind;
+		int64_t subpatchId = isActive ? in->panelEditSubpatchId : b.panelEditSubpatchId;
+		std::string name = isActive ? (in->panelEditKind != 0 ? in->panelEditName : in->editorName)
+		                           : (b.panelEditKind != 0 ? b.panelEditName : b.editorName);
+		bool dirty = isActive ? in->editorDirty : b.dirty;
+		int64_t length = isActive ? (int64_t) in->editor->text.size() : (int64_t) b.text.size();
 		json_t* tj = json_object();
-		json_object_set_new(tj, "name", json_string((b.panelEditKind != 0 ? b.panelEditName : b.editorName).c_str()));
-		json_object_set_new(tj, "panelKind", json_integer(b.panelEditKind));
-		json_object_set_new(tj, "panelSubpatchId", json_integer(b.panelEditSubpatchId));
-		json_object_set_new(tj, "dirty", json_boolean(b.dirty));
-		json_object_set_new(tj, "active", json_boolean(i == in->activeBuffer));
-		json_object_set_new(tj, "length", json_integer((int64_t) b.text.size()));
+		json_object_set_new(tj, "name", json_string(name.c_str()));
+		json_object_set_new(tj, "panelKind", json_integer(panelKind));
+		json_object_set_new(tj, "panelSubpatchId", json_integer(subpatchId));
+		json_object_set_new(tj, "dirty", json_boolean(dirty));
+		json_object_set_new(tj, "active", json_boolean(isActive));
+		json_object_set_new(tj, "length", json_integer(length));
 		json_array_append_new(tabs, tj);
 	}
 	json_object_set_new(out, "tabs", tabs);
+	return out;
+}
+
+
+json_t* scriptPanelEditorDiagnosticsJson() {
+	if (!APP || !APP->scene)
+		return NULL;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (!panel || !panel->internal || !panel->internal->editor)
+		return NULL;
+	ScriptPanel::Internal* in = panel->internal;
+	json_t* out = json_object();
+	json_object_set_new(out, "name", json_string(in->editorName.c_str()));
+	json_object_set_new(out, "fileName", json_string((in->panelEditKind != 0 ? in->panelEditName : in->editorName).c_str()));
+	json_object_set_new(out, "panelKind", json_integer(in->panelEditKind));
+	json_object_set_new(out, "panelSubpatchId", json_integer(in->panelEditSubpatchId));
+	json_object_set_new(out, "dirty", json_boolean(in->editorDirty));
+	json_object_set_new(out, "cursor", json_integer(in->editor->cursor));
+	json_object_set_new(out, "selection", json_integer(in->editor->selection));
+	int cursorLine = 0, cursorCol = 0;
+	in->editor->cursorLineColumn(&cursorLine, &cursorCol);
+	json_object_set_new(out, "line", json_integer(cursorLine + 1));
+	json_object_set_new(out, "column", json_integer(cursorCol + 1));
+	json_object_set_new(out, "length", json_integer((int64_t) in->editor->text.size()));
+	json_object_set_new(out, "status", json_string(in->status.c_str()));
+	json_object_set_new(out, "statusError", json_boolean(in->statusError));
+	bool dbgActive = in->debugActive;
+	int dbgLine = in->debugLine;
+	if (APP && APP->scene && APP->scene->document) {
+		dbgActive = APP->scene->document->debugActive();
+		dbgLine = dbgActive ? APP->scene->document->debugLine() : 0;
+	}
+	json_object_set_new(out, "debugActive", json_boolean(dbgActive));
+	json_object_set_new(out, "debugLine", json_integer(dbgLine));
+	json_t* diags = json_array();
+	for (const editor::Diagnostic& d : in->diagnostics) {
+		json_t* dj = json_object();
+		json_object_set_new(dj, "line", json_integer(d.line));
+		json_object_set_new(dj, "column", json_integer(d.column));
+		json_object_set_new(dj, "severity", json_string(d.severity == editor::DiagnosticSeverity::Warning ? "warning" : "error"));
+		json_object_set_new(dj, "message", json_string(d.message.c_str()));
+		json_object_set_new(dj, "raw", json_string(d.raw.c_str()));
+		json_array_append_new(diags, dj);
+	}
+	json_object_set_new(out, "diagnostics", diags);
 	return out;
 }
 
@@ -6425,7 +7176,6 @@ bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* p
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return false;
 	ScriptPanel::Internal* in = panel->internal;
-	panel->snapshotActiveBuffer();
 	if (source)
 		*source = in->editor->text;
 	if (filename)
@@ -6445,8 +7195,8 @@ bool scriptPanelEditorApplyText(const std::string& source) {
 	ScriptPanel::Internal* in = panel->internal;
 	int cursor = std::min(in->editor->cursor, (int) source.size());
 	in->editor->applyTextReplacement(source, cursor, cursor);
-	panel->snapshotActiveBuffer();
-	panel->syncDraft();
+	// Draft persistence is debounced by ScriptPanel::step(). Avoid an immediate
+	// full snapshot + draft rewrite on every MCP edit.
 	return true;
 }
 

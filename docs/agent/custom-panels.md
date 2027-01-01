@@ -291,7 +291,7 @@ void drawScope(Panel@ p, Canvas@ c, Component@ w) {
   Limits: **64** images per panel, max **4096** px per side, **4 Mpx** logical
   per image and **6 Mpx** logical combined per panel. The framebuffer is
   allocated lazily on the first draw; its resolution follows
-  `Window::pixelRatio` (auto, scales 1–2×) and is capped at **8 Mpx** physical
+  `Window::pixelRatio` (auto, scales 1–3×) and is capped at **8 Mpx** physical
   per image. The image is re-rendered automatically when the panel rebuilds
   (including presentation resize), the pixel ratio changes or the window
   render context is recreated.
@@ -480,7 +480,7 @@ void drawKnob(Panel@ p, Canvas@ c, Component@ w) {
 ```
 
 Limits: **64** images per panel, **4096 px** per side, **4 Mpx** logical/image,
-**6 Mpx** logical/panel, **8 Mpx** physical/image (DPR auto scale ≤ 2×).
+**6 Mpx** logical/panel, **8 Mpx** physical/image (DPR auto scale ≤ 3×).
 Prioritize repeated heavy components; use a shared atlas with
 `Canvas.drawImageRegion` when the 64-image budget is tight.
 

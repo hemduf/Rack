@@ -1,8 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,12 @@ struct ParameterSlotBinding {
 	int32_t paramId = 0;
 };
 
+/** Immutable metadata snapshot published by ParameterSurface::refresh(). */
+struct ParameterSnapshot {
+	ParameterSlotInfo slots[kAutomationSlotCount];
+	std::vector<uint16_t> activeSlots;
+};
+
 /** Dynamic all-module-parameter surface exposed to the VST3 host.
  *
  * Like Rack Pro, a fixed pool of 1024 automation slots (VST3 ParamIDs
@@ -52,6 +59,15 @@ struct ParameterSlotBinding {
  * newly added modules; DAW automation clips keep referencing the slot ID, so
  * they become ineffective until that slot is reused (exactly the documented
  * Rack Pro behavior).
+ *
+ * Threading:
+ *  - refresh()/importMapping()/clear() serialize on a private writer mutex
+ *    and publish a new immutable metadata snapshot (atomic shared_ptr) plus
+ *    lock-free numeric fields.
+ *  - getNormalized()/setNormalized() read the numeric fields through a
+ *    seqlock without taking any lock, so the audio thread never blocks on UI
+ *    metadata refreshes.
+ *  - info()/snapshot() read the immutable metadata snapshot without locking.
  */
 class ParameterSurface {
 public:
@@ -64,6 +80,9 @@ public:
 	 * Returns true if any slot metadata/assignment changed.
 	 */
 	bool refresh(rack::engine::Engine* engine);
+
+	/** Returns the current immutable metadata snapshot. */
+	std::shared_ptr<const ParameterSnapshot> snapshot() const;
 
 	ParameterSlotInfo info(int slot) const;
 	bool isActive(int slot) const;
@@ -82,8 +101,32 @@ public:
 	void clear();
 
 private:
-	mutable std::shared_mutex mutex_;
-	ParameterSlotInfo slots_[kSlotCount];
+	struct NumericSlot {
+		std::atomic<uint8_t> active;
+		std::atomic<int64_t> moduleId;
+		std::atomic<int32_t> paramId;
+		std::atomic<float> minValue;
+		std::atomic<float> maxValue;
+
+		NumericSlot();
+	};
+
+	struct NumericValues {
+		bool active = false;
+		int64_t moduleId = -1;
+		int32_t paramId = 0;
+		float minValue = 0.f;
+		float maxValue = 1.f;
+	};
+
+	void publishSnapshotLocked(const std::shared_ptr<const ParameterSnapshot>& snapshot);
+	void publishNumericLocked(const ParameterSnapshot& snapshot);
+	bool readNumeric(int slot, NumericValues* out) const;
+
+	mutable std::mutex writeMutex_;
+	std::shared_ptr<const ParameterSnapshot> snapshot_;
+	std::atomic<uint32_t> numericVersion_;
+	NumericSlot numeric_[kSlotCount];
 };
 
 } // namespace rackvst3

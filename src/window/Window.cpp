@@ -17,6 +17,7 @@
 #include <asset.hpp>
 #include <widget/Widget.hpp>
 #include <app/Scene.hpp>
+#include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <keyboard.hpp>
 #include <gamepad.hpp>
@@ -581,17 +582,23 @@ void Window::step() {
 	windowRatio = (float)fbWidth / winWidth;
 	// t1 = system::getTime();
 
+	bool visible = internal->backend ? internal->backend->isVisible() : (glfwGetWindowAttrib(win, GLFW_VISIBLE) && !glfwGetWindowAttrib(win, GLFW_ICONIFIED));
 	if (APP->scene) {
 		// DEBUG("%f %f %d %d", pixelRatio, windowRatio, fbWidth, winWidth);
 		// Resize scene
 		APP->scene->box.size = math::Vec(fbWidth, fbHeight).div(pixelRatio);
 
-		// Step scene
-		APP->scene->step();
+		// Step scene. When hidden/iconified, skip the heavy widget/layout/render
+		// work but keep the document ticking for MCP, onTick and audio setup.
+		if (visible) {
+			APP->scene->step();
+		}
+		else if (APP->scene->document) {
+			APP->scene->document->step();
+		}
 		// t2 = system::getTime();
 
 		// Render scene
-		bool visible = internal->backend ? internal->backend->isVisible() : (glfwGetWindowAttrib(win, GLFW_VISIBLE) && !glfwGetWindowAttrib(win, GLFW_ICONIFIED));
 		if (visible) {
 			// Update and render
 			nvgBeginFrame(vg, fbWidth, fbHeight, pixelRatio);
@@ -612,10 +619,12 @@ void Window::step() {
 		// t4 = system::getTime();
 	}
 
-	if (internal->backend)
-		internal->backend->swapBuffers();
-	else
-		glfwSwapBuffers(win);
+	if (visible) {
+		if (internal->backend)
+			internal->backend->swapBuffers();
+		else
+			glfwSwapBuffers(win);
+	}
 
 	// Limit frame rate
 	if (!internal->backend && getEffectiveFrameRateLimit() > 0) {

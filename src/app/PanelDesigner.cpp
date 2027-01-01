@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 
@@ -61,8 +64,58 @@ static bool gDesignClipboardPanel = false;
 static int gDesignPasteSerial = 0;
 
 
-static std::string tr(const char* id) {
-	return string::translate(id);
+static std::string gTrLanguage;
+static std::unordered_map<const char*, std::string> gTrCache;
+
+static const std::string& tr(const char* id) {
+	if (gTrLanguage != settings::language) {
+		gTrLanguage = settings::language;
+		gTrCache.clear();
+	}
+	auto it = gTrCache.find(id);
+	if (it != gTrCache.end())
+		return it->second;
+	std::string translated = string::translate(id);
+	auto inserted = gTrCache.emplace(id, std::move(translated));
+	return inserted.first->second;
+}
+
+
+static uint64_t hashBytes(const char* data, size_t len) {
+	uint64_t h = 1469598103934665603ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (unsigned char) data[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static uint64_t hashString(const std::string& s) {
+	return hashBytes(s.empty() ? "" : s.data(), s.size());
+}
+
+static const char* jsonStrPtr(json_t* obj, const char* key, size_t* lenOut = NULL) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v || !json_is_string(v)) {
+		if (lenOut)
+			*lenOut = 0;
+		return NULL;
+	}
+	if (lenOut)
+		*lenOut = json_string_length(v);
+	return json_string_value(v);
+}
+
+static bool jsonStrEquals(json_t* obj, const char* key, const char* value) {
+	size_t len = 0;
+	const char* s = jsonStrPtr(obj, key, &len);
+	return s && std::strlen(value) == len && (len == 0 || std::memcmp(s, value, len) == 0);
+}
+
+static bool jsonStrEquals(json_t* obj, const char* key, const std::string& value) {
+	size_t len = 0;
+	const char* s = jsonStrPtr(obj, key, &len);
+	return s && len == value.size() && (len == 0 || std::memcmp(s, value.data(), len) == 0);
 }
 
 
@@ -140,16 +193,45 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return "";
 	if (measureText(vg, text, size, weight) <= maxW)
 		return text;
-	std::string s = text;
-	while (!s.empty() && measureText(vg, s + "…", size, weight) > maxW) {
-		while (!s.empty()) {
-			unsigned char c = (unsigned char) s.back();
-			s.pop_back();
+	int codepoints = 0;
+	for (unsigned char c : text) {
+		if ((c & 0xC0) != 0x80)
+			codepoints++;
+	}
+	auto byteOffsetForCodepoints = [&](int count) -> size_t {
+		if (count <= 0)
+			return 0;
+		int seen = 0;
+		size_t off = 0;
+		while (off < text.size() && seen < count) {
+			unsigned char c = (unsigned char) text[off];
+			off++;
 			if ((c & 0xC0) != 0x80)
-				break;
+				seen++;
+			while (off < text.size() && (((unsigned char) text[off]) & 0xC0) == 0x80)
+				off++;
+		}
+		return off;
+	};
+	int lo = 0, hi = codepoints;
+	int best = 0;
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2;
+		size_t off = byteOffsetForCodepoints(mid);
+		std::string candidate(text, 0, off);
+		candidate += "\xE2\x80\xA6";
+		if (measureText(vg, candidate, size, weight) <= maxW) {
+			best = mid;
+			lo = mid + 1;
+		}
+		else {
+			hi = mid - 1;
 		}
 	}
-	return s + "…";
+	size_t bestOff = byteOffsetForCodepoints(best);
+	std::string out(text, 0, bestOff);
+	out += "\xE2\x80\xA6";
+	return out;
 }
 
 
@@ -527,20 +609,29 @@ struct DesignField : ui::TextField {
 			nvgFontFaceId(vg, font);
 			nvgFontSize(vg, fs);
 			nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-			int begin = std::max(0, std::min((int) text.size(), std::min(cursor, selection)));
-			int end = std::max(0, std::min((int) text.size(), std::max(cursor, selection)));
-			float fullW = text.empty() ? 0.f : nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
-			float cursorW = text.substr(0, std::max(0, std::min((int) text.size(), cursor))).empty()
-				? 0.f : nvgTextBounds(vg, 0.f, 0.f, text.substr(0, cursor).c_str(), NULL, NULL);
+			const char* data = text.empty() ? "" : text.data();
+			size_t textLen = text.size();
+			int begin = std::max(0, std::min((int) textLen, std::min(cursor, selection)));
+			int end = std::max(0, std::min((int) textLen, std::max(cursor, selection)));
+			int cursorPos = std::max(0, std::min((int) textLen, cursor));
+			auto measurePrefix = [&](int endByte) -> float {
+				if (endByte <= 0 || text.empty())
+					return 0.f;
+				return nvgTextBounds(vg, 0.f, 0.f, data, data + endByte, NULL);
+			};
+			float cursorW = measurePrefix(cursorPos);
 			float maxW = std::max(1.f, box.size.x - 14.f);
 			float scroll = 0.f;
-			if (focused && cursorW > maxW)
-				scroll = cursorW - maxW;
-			if (scroll > std::max(0.f, fullW - maxW))
-				scroll = std::max(0.f, fullW - maxW);
+			if (focused) {
+				float fullW = measurePrefix((int) textLen);
+				if (cursorW > maxW)
+					scroll = cursorW - maxW;
+				if (scroll > std::max(0.f, fullW - maxW))
+					scroll = std::max(0.f, fullW - maxW);
+			}
 			if (begin != end) {
-				float bx = tx + nvgTextBounds(vg, 0.f, 0.f, text.substr(0, begin).c_str(), NULL, NULL) - scroll;
-				float ex = tx + nvgTextBounds(vg, 0.f, 0.f, text.substr(0, end).c_str(), NULL, NULL) - scroll;
+				float bx = tx + measurePrefix(begin) - scroll;
+				float ex = tx + measurePrefix(end) - scroll;
 				nvgBeginPath(vg);
 				nvgRect(vg, bx, 4.f, ex - bx, box.size.y - 8.f);
 				nvgFillColor(vg, alpha(figma::accent, 0.4f));
@@ -548,7 +639,7 @@ struct DesignField : ui::TextField {
 			}
 			if (!text.empty()) {
 				nvgFillColor(vg, figma::text);
-				nvgText(vg, tx - scroll, ty, text.c_str(), NULL);
+				nvgText(vg, tx - scroll, ty, data, NULL);
 			}
 			else if (!placeholder.empty()) {
 				nvgFillColor(vg, figma::muted);
@@ -613,6 +704,11 @@ struct UiButton {
 	std::string tooltip;
 	std::string glyph; // custom vector glyph (component kinds, alignment tools)
 	std::string prefix; // small muted prefix inside value fields (X, Y, W, H...)
+	// Per-button ellipsized text cache (runtime draw only; reset on rebuild).
+	mutable std::string fittedText;
+	mutable float fittedMaxW = -1.f;
+	mutable float fittedSize = 0.f;
+	mutable int fittedWeight = -1;
 };
 
 
@@ -647,6 +743,9 @@ struct ViewCard {
 	math::Rect rect;
 	int index = 0;
 	std::string name;
+	mutable std::string fittedName;
+	mutable float fittedMaxW = -1.f;
+	mutable int fittedWeight = -1;
 };
 
 
@@ -663,9 +762,12 @@ struct ModuleOption {
 		std::string name;
 		std::string label;
 		std::string display;
+		std::string lowerName;
+		std::string lowerLabel;
 	};
 	int64_t id = 0;
 	std::string fullName;
+	std::string lowerFullName;
 	std::string query;
 	std::vector<ParamOption> params;
 };
@@ -693,6 +795,11 @@ static int targetIdFor(bool presentation, int64_t subpatchId) {
 
 
 static const char* kDesignClipboardFormat = "rack-panel-designer-clipboard";
+static bool gDesignClipboardPersistPending = false;
+static double gDesignClipboardDirtyTime = 0.0;
+static bool gDesignClipboardRejectedValid = false;
+static size_t gDesignClipboardRejectedSize = 0;
+static uint64_t gDesignClipboardRejectedHash = 0;
 
 
 static std::string designClipboardPath() {
@@ -720,7 +827,9 @@ static json_t* parseDesignClipboardRoot(const std::string& text) {
 	}
 	json_t* fmt = json_object_get(root, "format");
 	if (fmt) {
-		if (!json_is_string(fmt) || std::string(json_string_value(fmt)) != kDesignClipboardFormat) {
+		if (!json_is_string(fmt) ||
+		    json_string_length(fmt) != std::strlen(kDesignClipboardFormat) ||
+		    std::memcmp(json_string_value(fmt), kDesignClipboardFormat, json_string_length(fmt)) != 0) {
 			json_decref(root);
 			return NULL;
 		}
@@ -742,6 +851,20 @@ static void persistDesignClipboard() {
 	}
 	catch (...) {
 	}
+}
+
+static void schedulePersistDesignClipboard() {
+	gDesignClipboardPersistPending = true;
+	gDesignClipboardDirtyTime = system::getTime();
+}
+
+static void flushDesignClipboardPersist(bool force = false) {
+	if (!gDesignClipboardPersistPending)
+		return;
+	if (!force && system::getTime() - gDesignClipboardDirtyTime < 0.15)
+		return;
+	gDesignClipboardPersistPending = false;
+	persistDesignClipboard();
 }
 
 
@@ -777,9 +900,18 @@ static void syncDesignClipboardWithSystem() {
 	std::string sys = APP->window->getClipboardString();
 	if (sys.empty() || sys == gDesignClipboard)
 		return;
-	json_t* root = parseDesignClipboardRoot(sys);
-	if (!root)
+	uint64_t sysHash = hashString(sys);
+	if (gDesignClipboardRejectedValid && sys.size() == gDesignClipboardRejectedSize &&
+	    sysHash == gDesignClipboardRejectedHash)
 		return;
+	json_t* root = parseDesignClipboardRoot(sys);
+	if (!root) {
+		gDesignClipboardRejectedValid = true;
+		gDesignClipboardRejectedSize = sys.size();
+		gDesignClipboardRejectedHash = sysHash;
+		return;
+	}
+	gDesignClipboardRejectedValid = false;
 	gDesignClipboard = sys;
 	gDesignClipboardView = getStr(root, "sourceView");
 	json_decref(root);
@@ -788,7 +920,7 @@ static void syncDesignClipboardWithSystem() {
 	gDesignClipboardPanel = false;
 	gDesignClipboardTarget = 0;
 	gDesignPasteSerial = 0;
-	persistDesignClipboard();
+	schedulePersistDesignClipboard();
 }
 
 
@@ -804,8 +936,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 	json_t* design = NULL;
 	std::string panelName;
 
-	std::string lastStoredDesign;
-	std::string lastStoredSource;
+	// Cached fingerprint of the stored panel info (no duplicate multi-MB strings).
+	size_t lastStoredDesignSize = 0;
+	size_t lastStoredSourceSize = 0;
+	uint64_t lastStoredDesignHash = 0;
+	uint64_t lastStoredSourceHash = 0;
+	uint64_t lastStoredStamp = 0;
+	bool storedCacheValid = false;
+	uint32_t syncCheckCounter = 0;
 	bool scriptAuthored = false;
 	bool synced = true;
 	bool promptReplace = false;
@@ -815,6 +953,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	/** Primary (last selected) component; selectedComps holds the full multi-selection. */
 	std::string selectedComp;
 	std::vector<std::string> selectedComps;
+	std::unordered_set<std::string> selectedSet;
 	int selectedMacro = -1;
 	int inspectorTab = 0; // 0 Component, 1 Macros, 2 Views
 	int leftTab = 0; // 0 Components, 1 Patch, 2 Layers
@@ -856,6 +995,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	double dragOrigX = 0.0, dragOrigY = 0.0, dragOrigW = 0.0, dragOrigH = 0.0;
 	std::string dragCompName;
 	struct DragItem {
+		json_t* comp = NULL;
 		std::string name;
 		std::string kind;
 		double origX = 0.0, origY = 0.0;
@@ -863,7 +1003,20 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double origFontSize = 11.0;
 		double bx = 0.0, by = 0.0, bw = 0.0, bh = 0.0;
 	};
+	struct GeometryValue {
+		const DragItem* item = NULL;
+		double x = 0.0, y = 0.0, w = 0.0, h = 0.0, fontSize = 0.0;
+		bool hasSize = false;
+		bool hasFont = false;
+	};
 	std::vector<DragItem> dragItems;
+	json_t* dragResizeComp = NULL;
+	bool dragResizeLabel = false;
+	bool dragResizeSquare = false;
+	double dragLastPreviewTime = 0.0;
+	std::vector<double> dragGuideLinesV;
+	std::vector<double> dragGuideLinesH;
+	std::vector<GeometryValue> dragGeoms;
 	// Selection bounds snapshotted at drag start (smart guides use it + current delta)
 	double dragSelX = 0.0, dragSelY = 0.0, dragSelW = 0.0, dragSelH = 0.0;
 	// Marquee (rubber-band) selection
@@ -905,6 +1058,48 @@ struct DesignerWidget : widget::OpaqueWidget {
 	std::vector<ViewCard> viewCards;
 	std::vector<ViewCard> overviewCards;
 	std::vector<DropZone> dropZones;
+
+	// Toolbar layout (updated without rebuilding the whole UI while dragging).
+	size_t toolbarButtonStart = 0;
+	size_t toolbarButtonCount = 0;
+	math::Rect toolbarLayoutRect;
+
+	// Cached component name index / pointer list for the current view.
+	uint64_t designRevision = 0;
+	uint64_t componentIndexRevision = (uint64_t) -1;
+	json_t* componentIndexDesign = NULL;
+	int componentIndexView = -1;
+	std::unordered_map<std::string, json_t*> componentIndex;
+	std::vector<json_t*> viewComponents;
+	struct CachedBounds {
+		double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+	};
+	std::unordered_map<json_t*, CachedBounds> boundsCache;
+	uint64_t boundsCacheRevision = (uint64_t) -1;
+	json_t* lastBuiltDesign = NULL;
+
+	// Cached module/param list used by bindings, patch tab and pickers.
+	std::shared_ptr<const std::vector<ModuleOption>> moduleOptionsCache;
+	uint64_t moduleOptionsStamp = 0;
+	bool moduleOptionsValid = false;
+
+	// Per-revision view preview layout cache (sidebar thumbnails + overview).
+	struct PreviewShape {
+		float x = 0.f, y = 0.f, w = 0.f, h = 0.f;
+		uint8_t type = 0; // 0 rect, 1 label, 2 circle, 3 button, 4 image
+	};
+	struct ViewPreviewCache {
+		uint64_t revision = (uint64_t) -1;
+		double cw = 0.0, ch = 0.0;
+		std::vector<PreviewShape> shapes;
+	};
+	std::vector<ViewPreviewCache> previewCaches;
+	uint64_t overviewLayoutRevision = (uint64_t) -1;
+	math::Rect overviewLayoutViewport;
+	int overviewLayoutCount = -1;
+
+	// Monotonic paste suffix counters.
+	std::map<std::string, int> pasteNameCounters;
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -950,42 +1145,86 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return v ? json_object_get(v, "components") : NULL;
 	}
 
-	int selectedCompIndex() {
+	void invalidateComponentCache() {
+		componentIndexRevision = (uint64_t) -1;
+		componentIndexDesign = NULL;
+		componentIndexView = -1;
+		componentIndex.clear();
+		viewComponents.clear();
+	}
+
+	void ensureComponentCache() {
+		if (componentIndexDesign == design && componentIndexRevision == designRevision && componentIndexView == editView)
+			return;
+		componentIndex.clear();
+		viewComponents.clear();
+		componentIndexDesign = design;
+		componentIndexRevision = designRevision;
+		componentIndexView = editView;
 		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps) || selectedComp.empty())
-			return -1;
+		if (!comps || !json_is_array(comps))
+			return;
 		size_t i;
 		json_t* c;
 		json_array_foreach(comps, i, c) {
-			if (getStr(c, "name") == selectedComp)
+			if (!json_is_object(c))
+				continue;
+			viewComponents.push_back(c);
+			size_t nlen = 0;
+			const char* n = jsonStrPtr(c, "name", &nlen);
+			if (n)
+				componentIndex[std::string(n, nlen)] = c;
+		}
+	}
+
+	int selectedCompIndex() {
+		ensureComponentCache();
+		json_t* comps = currentComponents();
+		if (!comps || !json_is_array(comps) || selectedComp.empty())
+			return -1;
+		for (size_t i = 0; i < viewComponents.size(); i++) {
+			if (jsonStrEquals(viewComponents[i], "name", selectedComp))
 				return (int) i;
 		}
 		return -1;
 	}
 
 	json_t* selectedCompJson() {
-		int idx = selectedCompIndex();
-		if (idx < 0)
+		if (selectedComp.empty())
 			return NULL;
-		json_t* comps = currentComponents();
-		return comps ? json_array_get(comps, (size_t) idx) : NULL;
+		return componentByName(selectedComp);
 	}
 
 	json_t* componentByName(const std::string& name) {
-		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps) || name.empty())
+		if (name.empty())
 			return NULL;
-		size_t i;
-		json_t* c;
-		json_array_foreach(comps, i, c) {
-			if (json_is_object(c) && getStr(c, "name") == name)
-				return c;
+		ensureComponentCache();
+		auto it = componentIndex.find(name);
+		return it == componentIndex.end() ? NULL : it->second;
+	}
+
+	bool isJsonSelected(json_t* c) const {
+		if (!c)
+			return false;
+		size_t len = 0;
+		const char* n = jsonStrPtr(c, "name", &len);
+		if (!n || len == 0)
+			return false;
+		if (selectedComps.size() == 1) {
+			const std::string& s = selectedComps[0];
+			return s.size() == len && std::memcmp(s.data(), n, len) == 0;
 		}
-		return NULL;
+		if (!selectedSet.empty())
+			return selectedSet.find(std::string(n, len)) != selectedSet.end();
+		for (const std::string& s : selectedComps) {
+			if (s.size() == len && std::memcmp(s.data(), n, len) == 0)
+				return true;
+		}
+		return false;
 	}
 
 	bool isSelected(const std::string& name) const {
-		return !name.empty() && std::find(selectedComps.begin(), selectedComps.end(), name) != selectedComps.end();
+		return !name.empty() && selectedSet.find(name) != selectedSet.end();
 	}
 
 	int selectedCount() const {
@@ -995,13 +1234,16 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void clearSelection() {
 		selectedComp.clear();
 		selectedComps.clear();
+		selectedSet.clear();
 	}
 
 	void selectOnly(const std::string& name) {
 		selectedComps.clear();
+		selectedSet.clear();
 		selectedComp.clear();
 		if (!name.empty()) {
 			selectedComps.push_back(name);
+			selectedSet.insert(name);
 			selectedComp = name;
 		}
 	}
@@ -1009,7 +1251,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void selectAdd(const std::string& name) {
 		if (name.empty())
 			return;
-		if (!isSelected(name))
+		if (selectedSet.insert(name).second)
 			selectedComps.push_back(name);
 		selectedComp = name;
 	}
@@ -1020,31 +1262,47 @@ struct DesignerWidget : widget::OpaqueWidget {
 		auto it = std::find(selectedComps.begin(), selectedComps.end(), name);
 		if (it != selectedComps.end()) {
 			selectedComps.erase(it);
+			selectedSet.erase(name);
 			if (selectedComp == name)
 				selectedComp = selectedComps.empty() ? "" : selectedComps.back();
 		}
 		else {
 			selectedComps.push_back(name);
+			selectedSet.insert(name);
 			selectedComp = name;
 		}
 	}
 
 	void normalizeSelection() {
 		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps)) {
-			clearSelection();
+		if (!comps || !json_is_array(comps) || selectedComps.empty()) {
+			if (selectedComps.empty()) {
+				selectedComp.clear();
+				selectedSet.clear();
+			}
+			else {
+				clearSelection();
+			}
 			return;
 		}
+		ensureComponentCache();
 		std::vector<std::string> kept;
+		kept.reserve(selectedComps.size());
+		std::unordered_set<std::string> seen;
 		for (const std::string& n : selectedComps) {
-			if (componentByName(n) && std::find(kept.begin(), kept.end(), n) == kept.end())
+			if (seen.insert(n).second && componentIndex.count(n))
 				kept.push_back(n);
 		}
 		selectedComps.swap(kept);
-		if (selectedComps.empty())
-			clearSelection();
-		else if (!isSelected(selectedComp))
+		selectedSet.clear();
+		for (const std::string& n : selectedComps)
+			selectedSet.insert(n);
+		if (selectedComps.empty()) {
+			selectedComp.clear();
+		}
+		else if (!isSelected(selectedComp)) {
 			selectedComp = selectedComps.back();
+		}
 	}
 
 	bool selectionBounds(double* xOut, double* yOut, double* wOut, double* hOut) {
@@ -1099,6 +1357,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 		suppressFieldCommits = true;
 		for (DesignField* f : fields) {
 			f->onCommit = nullptr;
+			if (APP && APP->event && APP->event->selectedWidget == f)
+				APP->event->setSelectedWidget(NULL);
 			removeChild(f);
 			delete f;
 		}
@@ -1111,6 +1371,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_decref(design);
 			design = NULL;
 		}
+		lastBuiltDesign = NULL;
+		invalidateComponentCache();
+		boundsCache.clear();
+		boundsCacheRevision = (uint64_t) -1;
 	}
 
 	void clearUi() {
@@ -1124,14 +1388,66 @@ struct DesignerWidget : widget::OpaqueWidget {
 		dropZones.clear();
 	}
 
+	uint64_t computeStoredStamp(subpatch::Info* info) {
+		if (!info)
+			return 0;
+		uint64_t h = 1469598103934665603ULL;
+		auto mix = [&](uint64_t v) {
+			h ^= v;
+			h *= 1099511628211ULL;
+		};
+		mix((uint64_t) info->panelDesign.size());
+		mix((uint64_t) info->panelSource.size());
+		mix((uint64_t) (uintptr_t) (info->panelDesign.empty() ? "" : info->panelDesign.data()));
+		mix((uint64_t) (uintptr_t) (info->panelSource.empty() ? "" : info->panelSource.data()));
+		mix((uint64_t) info->panelName.size());
+		mix((uint64_t) info->panelHp);
+		if (!presentation)
+			mix(subpatch::get().revision);
+		if (APP && APP->history) {
+			mix((uint64_t) APP->history->actions.size());
+			mix((uint64_t) APP->history->actionIndex);
+			if (APP->history->actionIndex > 0 && APP->history->actionIndex <= (int) APP->history->actions.size())
+				mix((uint64_t) (uintptr_t) APP->history->actions[APP->history->actionIndex - 1]);
+			if (APP->history->actionIndex >= 0 && APP->history->actionIndex < (int) APP->history->actions.size())
+				mix((uint64_t) (uintptr_t) APP->history->actions[APP->history->actionIndex]);
+		}
+		return h;
+	}
+
+	void cacheStoredInfo(subpatch::Info* info) {
+		if (!info) {
+			storedCacheValid = false;
+			return;
+		}
+		lastStoredDesignSize = info->panelDesign.size();
+		lastStoredSourceSize = info->panelSource.size();
+		lastStoredDesignHash = hashString(info->panelDesign);
+		lastStoredSourceHash = hashString(info->panelSource);
+		lastStoredStamp = computeStoredStamp(info);
+		storedCacheValid = true;
+	}
+
+	bool storedInfoDiffers(subpatch::Info* info) {
+		if (!info)
+			return false;
+		if (!storedCacheValid)
+			return true;
+		if (info->panelDesign.size() != lastStoredDesignSize || info->panelSource.size() != lastStoredSourceSize)
+			return true;
+		if (hashString(info->panelDesign) != lastStoredDesignHash)
+			return true;
+		if (hashString(info->panelSource) != lastStoredSourceHash)
+			return true;
+		return false;
+	}
+
 	void loadFromStored() {
 		subpatch::Info* info = targetInfo();
 		if (!info) {
 			closeSelf();
 			return;
 		}
-		lastStoredDesign = info->panelDesign;
-		lastStoredSource = info->panelSource;
 		panelName = info->panelName;
 		destroyDesign();
 		scriptAuthored = false;
@@ -1142,6 +1458,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		selectedMacro = -1;
 		dragging = false;
 		dragChanged = false;
+		dragResizeComp = NULL;
 		marqueeCandidate = false;
 		marqueeActive = false;
 		dragItems.clear();
@@ -1193,6 +1510,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 			else
 				synced = false;
 		}
+		designRevision++;
+		cacheStoredInfo(info);
 		pendingRebuild = true;
 	}
 
@@ -1202,11 +1521,26 @@ struct DesignerWidget : widget::OpaqueWidget {
 			closeSelf();
 			return;
 		}
-		if (info->panelDesign != lastStoredDesign || info->panelSource != lastStoredSource) {
+		uint64_t stamp = computeStoredStamp(info);
+		bool check = !storedCacheValid || stamp != lastStoredStamp;
+		// Small designs are cheap to hash every frame (guaranteed immediate detection).
+		// Multi-MB stored strings rely on stamp/revision plus a throttled hash fallback.
+		if (!check) {
+			if (info->panelDesign.size() + info->panelSource.size() <= 4096)
+				check = true;
+			else if ((++syncCheckCounter & 63u) == 0u)
+				check = true;
+		}
+		if (!check)
+			return;
+		if (storedInfoDiffers(info)) {
 			// External change (Rack undo/redo, MCP or script): abort local drag.
 			dragging = false;
 			dragChanged = false;
 			loadFromStored();
+		}
+		else {
+			lastStoredStamp = stamp;
 		}
 	}
 
@@ -1242,14 +1576,16 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		lastError.clear();
 		lastErrorSource.clear();
+		designRevision++;
 		if (subpatch::Info* info = targetInfo()) {
-			lastStoredDesign = info->panelDesign;
-			lastStoredSource = info->panelSource;
 			panelName = info->panelName;
-			synced = paneldesign::generateScript(design, presentation) == info->panelSource;
+			// design.set regenerated the source from this exact design.
+			synced = true;
+			cacheStoredInfo(info);
 		}
-		if (structural)
-			pendingRebuild = true;
+		// Non-structural commits must still refresh cached UI/layout.
+		pendingRebuild = true;
+		(void) structural;
 		return true;
 	}
 
@@ -1260,7 +1596,10 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_t* res = NULL;
 		std::string err;
 		int hpFallback = presentation ? 12 : (targetInfo() ? targetInfo()->panelHp : 12);
-		bool ok = paneldesign::applyOperation(design, presentation, hpFallback, op, reqArgs, &res, &err);
+		bool wantResult = resultOut != NULL;
+		// design.set validates/generates once; avoid the duplicate validation here.
+		bool ok = paneldesign::applyOperation(design, presentation, hpFallback, op, reqArgs,
+		                                      wantResult ? &res : NULL, &err, false);
 		if (!args && reqArgs)
 			json_decref(reqArgs);
 		if (!ok) {
@@ -1271,13 +1610,18 @@ struct DesignerWidget : widget::OpaqueWidget {
 			pendingRebuild = true;
 			return false;
 		}
+		bool applied = applyLocalDesign(structural);
+		if (!applied) {
+			if (res)
+				json_decref(res);
+			return false;
+		}
 		if (resultOut) {
 			*resultOut = res;
 		}
 		else if (res) {
 			json_decref(res);
 		}
-		applyLocalDesign(structural);
 		return true;
 	}
 
@@ -1346,39 +1690,60 @@ struct DesignerWidget : widget::OpaqueWidget {
 		*y = getNum(c, "y", 0.0);
 		*w = getNum(c, "w", 0.0);
 		*h = getNum(c, "h", 0.0);
-		std::string kind = getStr(c, "kind");
-		if (kind == "knob" || kind == "led") {
+		bool isRound = jsonStrEquals(c, "kind", "knob") || jsonStrEquals(c, "kind", "led");
+		if (isRound) {
 			double side = std::min(*w, *h);
 			*x += (*w - side) * 0.5;
 			*y += (*h - side) * 0.5;
 			*w = side;
 			*h = side;
 		}
-		if (kind == "label") {
+		else if (jsonStrEquals(c, "kind", "label")) {
 			double fs = getNum(c, "fontSize", 11.0);
-			std::string label = getStr(c, "label");
+			size_t labelLen = 0;
+			const char* label = jsonStrPtr(c, "label", &labelLen);
 			int codepoints = 0;
-			for (unsigned char ch : label) {
-				if ((ch & 0xC0) != 0x80)
-					codepoints++;
+			if (label) {
+				for (size_t i = 0; i < labelLen; i++) {
+					if (((unsigned char) label[i] & 0xC0) != 0x80)
+						codepoints++;
+				}
 			}
 			*w = std::max(fs * 2.0, codepoints * fs * 0.58);
 			*h = std::max(fs * 1.4, 10.0);
 		}
 	}
 
-	// ---- UI building ----
-	bool cullInspectorRect(float y, float h, bool strict) const {
-		if (!cullingInspector)
-			return false;
-		if (strict)
-			return y < cullTop - 0.5f || y + h > cullBottom + 0.5f;
-		return y + h <= cullTop || y >= cullBottom;
+	void componentBoundsCached(json_t* c, double* x, double* y, double* w, double* h) {
+		if (!c) {
+			*x = *y = *w = *h = 0.0;
+			return;
+		}
+		if (boundsCacheRevision != designRevision) {
+			boundsCache.clear();
+			boundsCacheRevision = designRevision;
+		}
+		auto it = boundsCache.find(c);
+		if (it != boundsCache.end()) {
+			*x = it->second.x;
+			*y = it->second.y;
+			*w = it->second.w;
+			*h = it->second.h;
+			return;
+		}
+		CachedBounds cb;
+		componentBounds(c, &cb.x, &cb.y, &cb.w, &cb.h);
+		boundsCache[c] = cb;
+		*x = cb.x;
+		*y = cb.y;
+		*w = cb.w;
+		*h = cb.h;
 	}
 
+	// ---- UI building ----
+	// While cullingInspector is true we are building scrollable inspector content:
+	// it tags items for clipping/scroll shifting and tracks the total content height.
 	void addButton(UiButton b) {
-		if (cullInspectorRect(b.rect.pos.y, b.rect.size.y, false))
-			return;
 		if (cullingInspector) {
 			b.inspector = true;
 			inspectorContentMaxY = std::max(inspectorContentMaxY, b.rect.pos.y + b.rect.size.y);
@@ -1387,8 +1752,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void addRule(float x, float y, float w, float h = 1.f) {
-		if (cullingInspector && (y + h <= cullTop || y >= cullBottom))
-			return;
 		if (cullingInspector)
 			inspectorContentMaxY = std::max(inspectorContentMaxY, y + h);
 		rules.push_back(math::Rect(x, y, w, h));
@@ -1396,10 +1759,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	void addLabel(const std::string& text, float x, float y, float size = 10.f, int style = 0, int align = 0, int weight = 0) {
 		if (cullingInspector) {
-			float top = y - size * 0.7f;
 			float bottom = y + size * 0.7f;
-			if (bottom <= cullTop || top >= cullBottom)
-				return;
 			inspectorContentMaxY = std::max(inspectorContentMaxY, bottom);
 		}
 		UiLabel l;
@@ -1416,11 +1776,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	DesignField* addFieldAt(math::Rect r, const std::string& value, const std::string& placeholder,
 	                        std::function<void(const std::string&)> commit) {
-		if (cullInspectorRect(r.pos.y, r.size.y, true))
-			return NULL;
-		if (cullingInspector) {
+		if (cullingInspector)
 			inspectorContentMaxY = std::max(inspectorContentMaxY, r.pos.y + r.size.y);
-		}
 		DesignField* f = new DesignField;
 		f->box.pos = r.pos;
 		f->box.size = r.size;
@@ -1430,6 +1787,53 @@ struct DesignerWidget : widget::OpaqueWidget {
 		addChild(f);
 		fields.push_back(f);
 		return f;
+	}
+
+	void shiftInspectorContent(float dy) {
+		if (dy == 0.f)
+			return;
+		for (UiButton& b : buttons) {
+			if (b.inspector)
+				b.rect.pos.y += dy;
+		}
+		for (UiLabel& l : labels) {
+			if (l.inspector)
+				l.y += dy;
+		}
+		for (math::Rect& r : rules)
+			r.pos.y += dy;
+		for (DesignField* f : fields) {
+			if (f)
+				f->box.pos.y += dy;
+		}
+		for (DropZone& dz : dropZones)
+			dz.rect.pos.y += dy;
+	}
+
+	void updateFieldVisibility() {
+		if (cullBottom <= cullTop)
+			return;
+		for (DesignField* f : fields) {
+			if (!f)
+				continue;
+			float top = f->box.pos.y;
+			float bottom = top + f->box.size.y;
+			bool visible = bottom > cullTop && top < cullBottom;
+			if (visible)
+				f->show();
+			else
+				f->hide();
+		}
+	}
+
+	void setInspectorScroll(float newScroll) {
+		newScroll = std::max(0.f, std::min(inspectorMaxScroll, newScroll));
+		float delta = newScroll - inspectorScroll;
+		if (delta == 0.f)
+			return;
+		inspectorScroll = newScroll;
+		shiftInspectorContent(-delta);
+		updateFieldVisibility();
 	}
 
 	DesignField* addRowField(float x, float y, float labelW, float fieldW, const char* labelKey,
@@ -1622,47 +2026,84 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return "asset";
 	}
 
-	std::vector<ModuleOption> collectModuleOptions() const {
-		std::vector<ModuleOption> out;
+	uint64_t computeModuleOptionsStamp() const {
+		uint64_t h = 1469598103934665603ULL;
+		auto mix = [&](uint64_t v) {
+			h ^= v;
+			h *= 1099511628211ULL;
+		};
+		mix(presentation ? 1u : 0u);
+		mix((uint64_t) subpatchId);
 		if (!APP || !APP->scene || !APP->scene->rack)
-			return out;
-		std::set<int64_t> scope;
-		if (!presentation) {
-			std::vector<int64_t> ids = subpatch::subtreeModules(subpatch::get(), subpatchId);
-			scope.insert(ids.begin(), ids.end());
-		}
-		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
-			if (!mw || !mw->module)
-				continue;
-			engine::Module* m = mw->module;
-			if (!presentation && !scope.count(m->id))
-				continue;
-			ModuleOption mo;
-			mo.id = m->id;
-			mo.fullName = m->model ? m->model->getFullName() : ("Module " + std::to_string((long long) m->id));
-			mo.query = mo.fullName;
-			for (int pi = 0; pi < (int) m->paramQuantities.size(); pi++) {
-				engine::ParamQuantity* pq = m->paramQuantities[pi];
-				if (!pq)
+			return h;
+		mix(subpatch::get().revision);
+		widget::Widget* container = APP->scene->rack->getModuleContainer();
+		if (container) {
+			for (widget::Widget* w : container->children) {
+				ModuleWidget* mw = dynamic_cast<ModuleWidget*>(w);
+				if (!mw || !mw->module)
 					continue;
-				ModuleOption::ParamOption po;
-				po.index = pi;
-				po.name = pq->name.empty() ? ("param" + std::to_string(pi)) : pq->name;
-				std::string pl = pq->getLabel();
-				po.label = pl.empty() ? po.name : pl;
-				std::string disp = pq->getDisplayValueString();
-				std::string unit = pq->getUnit();
-				if (!unit.empty() && disp.find(unit) == std::string::npos)
-					disp += unit;
-				po.display = disp;
-				mo.params.push_back(po);
+				mix((uint64_t) mw->module->id);
+				mix((uint64_t) (uintptr_t) mw->module);
 			}
-			out.push_back(std::move(mo));
 		}
-		return out;
+		return h;
 	}
 
-	engine::Module* findModuleForBinding(json_t* b) const {
+	std::shared_ptr<const std::vector<ModuleOption>> getModuleOptions() {
+		uint64_t stamp = computeModuleOptionsStamp();
+		if (moduleOptionsCache && moduleOptionsValid && stamp == moduleOptionsStamp)
+			return moduleOptionsCache;
+		std::shared_ptr<std::vector<ModuleOption>> out = std::make_shared<std::vector<ModuleOption>>();
+		if (APP && APP->scene && APP->scene->rack) {
+			std::set<int64_t> scope;
+			if (!presentation) {
+				std::vector<int64_t> ids = subpatch::subtreeModules(subpatch::get(), subpatchId);
+				scope.insert(ids.begin(), ids.end());
+			}
+			widget::Widget* container = APP->scene->rack->getModuleContainer();
+			if (container) {
+				for (widget::Widget* w : container->children) {
+					ModuleWidget* mw = dynamic_cast<ModuleWidget*>(w);
+					if (!mw || !mw->module)
+						continue;
+					engine::Module* m = mw->module;
+					if (!presentation && !scope.count(m->id))
+						continue;
+					ModuleOption mo;
+					mo.id = m->id;
+					mo.fullName = m->model ? m->model->getFullName() : ("Module " + std::to_string((long long) m->id));
+					mo.lowerFullName = string::lowercase(mo.fullName);
+					mo.query = mo.fullName;
+					for (int pi = 0; pi < (int) m->paramQuantities.size(); pi++) {
+						engine::ParamQuantity* pq = m->paramQuantities[pi];
+						if (!pq)
+							continue;
+						ModuleOption::ParamOption po;
+						po.index = pi;
+						po.name = pq->name.empty() ? ("param" + std::to_string(pi)) : pq->name;
+						std::string pl = pq->getLabel();
+						po.label = pl.empty() ? po.name : pl;
+						std::string disp = pq->getDisplayValueString();
+						std::string unit = pq->getUnit();
+						if (!unit.empty() && disp.find(unit) == std::string::npos)
+							disp += unit;
+						po.display = disp;
+						po.lowerName = string::lowercase(po.name);
+						po.lowerLabel = string::lowercase(po.label);
+						mo.params.push_back(std::move(po));
+					}
+					out->push_back(std::move(mo));
+				}
+			}
+		}
+		moduleOptionsCache = out;
+		moduleOptionsStamp = stamp;
+		moduleOptionsValid = true;
+		return moduleOptionsCache;
+	}
+
+	engine::Module* findModuleForBinding(json_t* b) {
 		if (!b || !APP || !APP->engine)
 			return NULL;
 		int64_t id = (int64_t) getNum(b, "moduleId", 0.0);
@@ -1672,18 +2113,30 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (q.empty())
 			return NULL;
 		std::string ql = string::lowercase(q);
-		std::vector<ModuleOption> mods = collectModuleOptions();
-		for (const ModuleOption& mo : mods) {
-			if (string::lowercase(mo.fullName) == ql || mo.query == q)
+		std::shared_ptr<const std::vector<ModuleOption>> mods = getModuleOptions();
+		for (const ModuleOption& mo : *mods) {
+			if (mo.lowerFullName == ql || mo.query == q)
 				return APP->engine->getModule(mo.id);
 		}
 		return NULL;
 	}
 
-	engine::ParamQuantity* findParamForBinding(engine::Module* m, const std::string& param) const {
+	engine::ParamQuantity* findParamForBinding(engine::Module* m, const std::string& param) {
 		if (!m)
 			return NULL;
 		std::string pl = string::lowercase(param);
+		std::shared_ptr<const std::vector<ModuleOption>> mods = getModuleOptions();
+		for (const ModuleOption& mo : *mods) {
+			if (mo.id != m->id)
+				continue;
+			for (const ModuleOption::ParamOption& po : mo.params) {
+				if (po.lowerName == pl || po.lowerLabel == pl) {
+					if (po.index >= 0 && po.index < (int) m->paramQuantities.size())
+						return m->paramQuantities[po.index];
+					return NULL;
+				}
+			}
+		}
 		for (int i = 0; i < (int) m->paramQuantities.size(); i++) {
 			engine::ParamQuantity* pq = m->paramQuantities[i];
 			if (!pq)
@@ -1694,7 +2147,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return NULL;
 	}
 
-	std::string bindingModuleText(json_t* b) const {
+	std::string bindingModuleText(json_t* b) {
 		engine::Module* m = findModuleForBinding(b);
 		if (m && m->model) {
 			std::string name = m->model->name.empty() ? m->model->getFullName() : m->model->name;
@@ -1703,7 +2156,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return getStr(b, "module");
 	}
 
-	std::string bindingParamText(json_t* b) const {
+	std::string bindingParamText(json_t* b) {
 		engine::Module* m = findModuleForBinding(b);
 		std::string p = getStr(b, "param");
 		if (m) {
@@ -1730,42 +2183,23 @@ struct DesignerWidget : widget::OpaqueWidget {
 	bool runBatch(const std::vector<std::pair<std::string, json_t*>>& ops) {
 		if (!design)
 			return false;
-		json_t* backup = json_deep_copy(design);
 		std::string err;
-		bool ok = true;
 		int hpFallback = presentation ? 12 : (targetInfo() ? targetInfo()->panelHp : 12);
-		for (const auto& op : ops) {
-			json_t* res = NULL;
-			if (!paneldesign::applyOperation(design, presentation, hpFallback, op.first, op.second, &res, &err)) {
-				ok = false;
-				if (res)
-					json_decref(res);
-				break;
-			}
-			if (res)
-				json_decref(res);
-		}
+		// One backup copy for the whole batch. Validation and script generation happen
+		// once in design.set below (validateAfter=false avoids a duplicate validate).
+		bool ok = paneldesign::applyOperations(design, presentation, hpFallback, ops, NULL, &err, false);
 		for (const auto& op : ops) {
 			if (op.second)
 				json_decref(op.second);
 		}
 		if (!ok) {
-			if (backup) {
-				json_object_clear(design);
-				const char* key;
-				json_t* value;
-				json_object_foreach(backup, key, value)
-					json_object_set(design, key, value);
-				json_decref(backup);
-			}
 			lastError = err.empty() ? "Invalid design operation" : err;
 			lastErrorSource = "design.op";
 			pendingRebuild = true;
 			return false;
 		}
-		if (backup)
-			json_decref(backup);
-		applyLocalDesign(true);
+		if (!applyLocalDesign(true))
+			return false;
 		return true;
 	}
 
@@ -1776,35 +2210,31 @@ struct DesignerWidget : widget::OpaqueWidget {
 		*oy = y - getNum(c, "y", 0.0);
 	}
 
-	void collectGuideLines(bool vertical, std::vector<double>& lines) {
-		lines.clear();
-		if (vertical)
-			lines = {0.0, designW * 0.5, designW};
-		else
-			lines = {0.0, designH * 0.5, designH};
-		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps))
-			return;
-		size_t i;
-		json_t* c;
-		json_array_foreach(comps, i, c) {
-			if (!json_is_object(c) || !getBoolVal(c, "visible", true))
+	void snapshotGuideLines() {
+		dragGuideLinesV.clear();
+		dragGuideLinesH.clear();
+		dragGuideLinesV.reserve(4 + viewComponents.size() * 3);
+		dragGuideLinesH.reserve(4 + viewComponents.size() * 3);
+		dragGuideLinesV.push_back(0.0);
+		dragGuideLinesV.push_back(designW * 0.5);
+		dragGuideLinesV.push_back(designW);
+		dragGuideLinesH.push_back(0.0);
+		dragGuideLinesH.push_back(designH * 0.5);
+		dragGuideLinesH.push_back(designH);
+		ensureComponentCache();
+		for (json_t* c : viewComponents) {
+			if (!c || !getBoolVal(c, "visible", true))
 				continue;
-			std::string nm = getStr(c, "name");
-			if (isSelected(nm))
+			if (isJsonSelected(c))
 				continue;
 			double cx, cy, cw, ch;
 			componentBounds(c, &cx, &cy, &cw, &ch);
-			if (vertical) {
-				lines.push_back(cx);
-				lines.push_back(cx + cw * 0.5);
-				lines.push_back(cx + cw);
-			}
-			else {
-				lines.push_back(cy);
-				lines.push_back(cy + ch * 0.5);
-				lines.push_back(cy + ch);
-			}
+			dragGuideLinesV.push_back(cx);
+			dragGuideLinesV.push_back(cx + cw * 0.5);
+			dragGuideLinesV.push_back(cx + cw);
+			dragGuideLinesH.push_back(cy);
+			dragGuideLinesH.push_back(cy + ch * 0.5);
+			dragGuideLinesH.push_back(cy + ch);
 		}
 	}
 
@@ -1812,8 +2242,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	bool snapEdgeToGuide(double* value, bool vertical, double* guideLineOut) {
 		double scale = std::max(0.05, ds * viewScale);
 		double threshold = 6.0 / scale;
-		std::vector<double> lines;
-		collectGuideLines(vertical, lines);
+		const std::vector<double>& lines = vertical ? dragGuideLinesV : dragGuideLinesH;
 		double bestAbs = threshold + 1.0, bestDelta = 0.0, bestLine = 0.0;
 		for (double line : lines) {
 			double d = line - *value;
@@ -1842,11 +2271,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 		dragSelY = sby;
 		dragSelW = sbw;
 		dragSelH = sbh;
+		dragItems.reserve(selectedComps.size());
 		for (const std::string& name : selectedComps) {
 			json_t* c = componentByName(name);
 			if (!c || getBoolVal(c, "locked", false))
 				continue;
 			DragItem it;
+			it.comp = c;
 			it.name = name;
 			it.kind = getStr(c, "kind");
 			it.origX = getNum(c, "x", 0.0);
@@ -1855,27 +2286,19 @@ struct DesignerWidget : widget::OpaqueWidget {
 			it.origH = getNum(c, "h", 0.0);
 			it.origFontSize = getNum(c, "fontSize", 11.0);
 			componentBounds(c, &it.bx, &it.by, &it.bw, &it.bh);
-			dragItems.push_back(it);
+			dragItems.push_back(std::move(it));
 		}
 	}
 
-	struct GeometryValue {
-		std::string name;
-		std::string kind;
-		double x = 0.0, y = 0.0, w = 0.0, h = 0.0, fontSize = 0.0;
-		bool hasSize = false;
-		bool hasFont = false;
-	};
-
 	// Scale the snapshotted selection into the destination union rect
 	// (top-left destX/destY, scale factors sx/sy relative to the snapshot).
-	std::vector<GeometryValue> computeTransformGeometry(double destX, double destY, double sx, double sy) {
+	void computeTransformGeometry(double destX, double destY, double sx, double sy, std::vector<GeometryValue>& out) {
 		auto r3 = [](double v) { return std::round(v * 1000.0) / 1000.0; };
-		std::vector<GeometryValue> out;
+		out.clear();
+		out.reserve(dragItems.size());
 		for (const DragItem& it : dragItems) {
 			GeometryValue g;
-			g.name = it.name;
-			g.kind = it.kind;
+			g.item = &it;
 			if (it.kind == "label") {
 				g.x = r3(destX + (it.bx - dragSelX) * sx);
 				g.y = r3(destY + (it.by - dragSelY) * sy);
@@ -1907,11 +2330,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 			out.push_back(g);
 		}
-		return out;
 	}
 
-	bool applyGeometryToComponent(const GeometryValue& g) {
-		json_t* c = componentByName(g.name);
+	bool applyGeometryToComponentJson(json_t* c, const GeometryValue& g) {
 		if (!c)
 			return false;
 		bool changed = false;
@@ -1937,6 +2358,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 		return changed;
 	}
 
+	bool applyGeometryToComponent(const GeometryValue& g) {
+		json_t* c = g.item ? g.item->comp : NULL;
+		return applyGeometryToComponentJson(c, g);
+	}
+
 	// Apply an exact target width/height to the multi-selection bounds (inspector W/H).
 	bool resizeSelectionTo(double targetW, double targetH) {
 		normalizeSelection();
@@ -1949,11 +2375,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return false;
 		double sx = targetW / dragSelW;
 		double sy = targetH / dragSelH;
-		std::vector<GeometryValue> geoms = computeTransformGeometry(dragSelX, dragSelY, sx, sy);
+		std::vector<GeometryValue> geoms;
+		computeTransformGeometry(dragSelX, dragSelY, sx, sy, geoms);
 		std::vector<std::pair<std::string, json_t*>> ops;
 		for (const GeometryValue& g : geoms) {
+			if (!g.item)
+				continue;
 			json_t* a = json_object();
-			json_object_set_new(a, "name", json_string(g.name.c_str()));
+			json_object_set_new(a, "name", json_string(g.item->name.c_str()));
 			json_object_set_new(a, "x", json_real(g.x));
 			json_object_set_new(a, "y", json_real(g.y));
 			if (g.hasFont)
@@ -2246,28 +2675,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double scale = std::max(0.05, ds * viewScale);
 		double threshold = 6.0 / scale;
 		double mx = dragSelX + dx, my = dragSelY + dy;
-		std::vector<double> vLines = {0.0, designW * 0.5, designW};
-		std::vector<double> hLines = {0.0, designH * 0.5, designH};
-		json_t* comps = currentComponents();
-		if (comps && json_is_array(comps)) {
-			size_t i;
-			json_t* c;
-			json_array_foreach(comps, i, c) {
-				if (!json_is_object(c) || !getBoolVal(c, "visible", true))
-					continue;
-				std::string nm = getStr(c, "name");
-				if (isSelected(nm))
-					continue;
-				double cx, cy, cw, ch;
-				componentBounds(c, &cx, &cy, &cw, &ch);
-				vLines.push_back(cx);
-				vLines.push_back(cx + cw * 0.5);
-				vLines.push_back(cx + cw);
-				hLines.push_back(cy);
-				hLines.push_back(cy + ch * 0.5);
-				hLines.push_back(cy + ch);
-			}
-		}
+		const std::vector<double>& vLines = dragGuideLinesV;
+		const std::vector<double>& hLines = dragGuideLinesH;
 		double selV[3] = {mx, mx + sw * 0.5, mx + sw};
 		double selH[3] = {my, my + sh * 0.5, my + sh};
 		double bestAbsX = threshold + 1.0, bestDx = 0.0, bestLineX = 0.0;
@@ -2360,26 +2769,38 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	// Deep-copy selected components (in z-order) and the assets they reference.
-	bool buildSelectionSnapshot(json_t** compsOut, json_t** assetsOut) {
+	bool buildSelectionSnapshot(json_t** compsOut, json_t** assetsOut, json_t** audioOut = NULL) {
 		*compsOut = NULL;
 		*assetsOut = NULL;
+		if (audioOut)
+			*audioOut = NULL;
 		normalizeSelection();
 		if (selectedComps.empty())
 			return false;
-		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps))
-			return false;
+		ensureComponentCache();
 		json_t* arr = json_array();
 		std::vector<std::string> assetIds;
-		size_t i;
-		json_t* c;
-		json_array_foreach(comps, i, c) {
-			if (!json_is_object(c) || !isSelected(getStr(c, "name")))
+		std::set<std::string> seenAssets;
+		std::vector<std::string> audioNames;
+		std::set<std::string> seenAudio;
+		for (json_t* c : viewComponents) {
+			if (!json_is_object(c) || !isJsonSelected(c))
 				continue;
 			json_array_append_new(arr, json_deep_copy(c));
-			std::string aid = getStr(c, "asset");
-			if (!aid.empty() && std::find(assetIds.begin(), assetIds.end(), aid) == assetIds.end())
-				assetIds.push_back(aid);
+			size_t alen = 0;
+			const char* aidPtr = jsonStrPtr(c, "asset", &alen);
+			if (aidPtr && alen > 0) {
+				std::string aid(aidPtr, alen);
+				if (seenAssets.insert(aid).second)
+					assetIds.push_back(aid);
+			}
+			size_t slen = 0;
+			const char* srcPtr = jsonStrPtr(c, "source", &slen);
+			if (srcPtr && slen > 0) {
+				std::string sn(srcPtr, slen);
+				if (seenAudio.insert(sn).second)
+					audioNames.push_back(sn);
+			}
 		}
 		if (json_array_size(arr) == 0) {
 			json_decref(arr);
@@ -2389,17 +2810,38 @@ struct DesignerWidget : widget::OpaqueWidget {
 		for (const std::string& id : assetIds) {
 			json_t* a = findDesignAssetById(id);
 			if (a)
-				json_array_append_new(assets, json_deep_copy(a));
+				json_array_append(assets, a); // shares immutable asset data, no base64 copy
+		}
+		json_t* audio = json_array();
+		json_t* audioSources = json_object_get(design, "audioSources");
+		if (audioSources && json_is_array(audioSources)) {
+			size_t ai;
+			json_t* sJ;
+			json_array_foreach(audioSources, ai, sJ) {
+				if (!json_is_object(sJ))
+					continue;
+				size_t nlen = 0;
+				const char* n = jsonStrPtr(sJ, "name", &nlen);
+				if (!n)
+					continue;
+				if (seenAudio.count(std::string(n, nlen)))
+					json_array_append(audio, sJ);
+			}
 		}
 		*compsOut = arr;
 		*assetsOut = assets;
+		if (audioOut)
+			*audioOut = audio;
+		else
+			json_decref(audio);
 		return true;
 	}
 
 	bool copySelection() {
 		json_t* comps = NULL;
 		json_t* assets = NULL;
-		if (!buildSelectionSnapshot(&comps, &assets))
+		json_t* audio = NULL;
+		if (!buildSelectionSnapshot(&comps, &assets, &audio))
 			return false;
 		json_t* root = json_object();
 		json_object_set_new(root, "format", json_string(kDesignClipboardFormat));
@@ -2407,6 +2849,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_object_set_new(root, "sourceView", json_string(currentViewName().c_str()));
 		json_object_set_new(root, "components", comps);
 		json_object_set_new(root, "assets", assets);
+		json_object_set_new(root, "audioSources", audio);
 		char* dumped = json_dumps(root, JSON_COMPACT);
 		gDesignClipboard = dumped ? dumped : "";
 		if (dumped)
@@ -2417,13 +2860,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 		gDesignClipboardPanel = !presentation;
 		gDesignClipboardTarget = presentation ? 0 : (int) subpatchId;
 		gDesignPasteSerial = 0;
-		persistDesignClipboard();
+		gDesignClipboardRejectedValid = false;
+		schedulePersistDesignClipboard();
 		publishDesignClipboardToSystem();
 		return !gDesignClipboard.empty();
 	}
 
 	// Paste component snapshots into the current page with fresh unique names and remapped assets.
-	bool pasteSnapshot(json_t* compsArr, json_t* clipAssets, double offsetX, double offsetY) {
+	bool pasteSnapshot(json_t* compsArr, json_t* clipAssets, json_t* clipAudio, double offsetX, double offsetY) {
 		if (!design || !compsArr || !json_is_array(compsArr) || json_array_size(compsArr) == 0)
 			return false;
 		std::string viewName = currentViewName();
@@ -2440,7 +2884,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			ops.clear();
 		};
 		std::map<std::string, std::string> assetRemap;
-		std::set<std::string> reservedAssets;
+		std::unordered_set<std::string> reservedAssets;
 		auto makeAssetId = [&]() -> std::string {
 			for (int i = 1; i < 10000; i++) {
 				std::string candidate = "asset" + std::to_string(i);
@@ -2457,14 +2901,19 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_array_foreach(clipAssets, ai, a) {
 				if (!json_is_object(a))
 					continue;
-				std::string id = getStr(a, "id");
-				std::string data = getStr(a, "data");
-				if (id.empty() || data.empty())
+				size_t idLen = 0;
+				const char* idPtr = jsonStrPtr(a, "id", &idLen);
+				json_t* dataJ = json_object_get(a, "data");
+				if (!idPtr || idLen == 0 || !dataJ || !json_is_string(dataJ) || json_string_length(dataJ) == 0)
 					continue;
+				std::string id(idPtr, idLen);
 				std::string newId = id;
 				json_t* existing = findDesignAssetById(id);
 				if (existing) {
-					if (getStr(existing, "data") == data) {
+					json_t* exData = json_object_get(existing, "data");
+					if (exData && json_is_string(exData) &&
+					    json_string_length(exData) == json_string_length(dataJ) &&
+					    std::memcmp(json_string_value(exData), json_string_value(dataJ), json_string_length(dataJ)) == 0) {
 						assetRemap[id] = id;
 						continue;
 					}
@@ -2480,31 +2929,90 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				json_t* aa = json_object();
 				json_object_set_new(aa, "id", json_string(newId.c_str()));
-				json_object_set_new(aa, "name", json_string(getStr(a, "name", newId).c_str()));
-				json_object_set_new(aa, "format", json_string(getStr(a, "format", "png").c_str()));
+				size_t nameLen = 0, formatLen = 0;
+				const char* namePtr = jsonStrPtr(a, "name", &nameLen);
+				const char* formatPtr = jsonStrPtr(a, "format", &formatLen);
+				json_object_set_new(aa, "name", json_stringn(namePtr && nameLen ? namePtr : newId.c_str(), namePtr && nameLen ? nameLen : newId.size()));
+				json_object_set_new(aa, "format", json_stringn(formatPtr && formatLen ? formatPtr : "png", formatPtr && formatLen ? formatLen : 3));
 				json_object_set_new(aa, "width", json_real(getNum(a, "width", 1.0)));
 				json_object_set_new(aa, "height", json_real(getNum(a, "height", 1.0)));
-				json_object_set_new(aa, "data", json_string(data.c_str()));
+				json_object_set_new(aa, "data", json_incref(dataJ));
 				ops.push_back({"addAsset", aa});
 				assetRemap[id] = newId;
 			}
 		}
-		std::vector<std::string> reservedNames;
+		// Names already used across all views + monotonic per-base paste suffixes.
+		std::unordered_set<std::string> usedNames;
+		json_t* allViews = json_object_get(design, "views");
+		if (allViews && json_is_array(allViews)) {
+			size_t vi, ci2;
+			json_t* vJ;
+			json_t* c2;
+			json_array_foreach(allViews, vi, vJ) {
+				json_t* comps = json_is_object(vJ) ? json_object_get(vJ, "components") : NULL;
+				if (!comps || !json_is_array(comps))
+					continue;
+				json_array_foreach(comps, ci2, c2) {
+					size_t nlen = 0;
+					const char* n = jsonStrPtr(c2, "name", &nlen);
+					if (n)
+						usedNames.insert(std::string(n, nlen));
+				}
+			}
+		}
 		std::vector<std::string> newNames;
 		auto uniqueForPaste = [&](const std::string& raw, const std::string& fallback) -> std::string {
 			std::string base = sanitizeName(raw.empty() ? fallback : raw, fallback.empty() ? "comp" : fallback);
 			if (base.empty())
 				base = "comp";
-			for (int i = 1; i < 10000; i++) {
+			int& next = pasteNameCounters[base];
+			if (next < 1)
+				next = 1;
+			for (int i = next; i < 10000; i++) {
 				std::string cand = base + std::to_string(i);
 				if (cand.size() > 64)
 					cand.resize(64);
-				if (!designComponentNameExists(cand) && std::find(reservedNames.begin(), reservedNames.end(), cand) == reservedNames.end()) {
-					reservedNames.push_back(cand);
+				if (!usedNames.count(cand)) {
+					usedNames.insert(cand);
+					next = i + 1;
 					return cand;
 				}
 			}
 			return base;
+		};
+		// Audio sources available in target and clipboard.
+		std::unordered_map<std::string, json_t*> targetAudio;
+		json_t* targetAudioJ = json_object_get(design, "audioSources");
+		if (targetAudioJ && json_is_array(targetAudioJ)) {
+			size_t ai;
+			json_t* sJ;
+			json_array_foreach(targetAudioJ, ai, sJ) {
+				if (!json_is_object(sJ))
+					continue;
+				size_t nlen = 0;
+				const char* n = jsonStrPtr(sJ, "name", &nlen);
+				if (n)
+					targetAudio[std::string(n, nlen)] = sJ;
+			}
+		}
+		std::unordered_map<std::string, json_t*> clipAudioByName;
+		if (clipAudio && json_is_array(clipAudio)) {
+			size_t ai;
+			json_t* sJ;
+			json_array_foreach(clipAudio, ai, sJ) {
+				if (!json_is_object(sJ))
+					continue;
+				size_t nlen = 0;
+				const char* n = jsonStrPtr(sJ, "name", &nlen);
+				if (n)
+					clipAudioByName[std::string(n, nlen)] = sJ;
+			}
+		}
+		std::unordered_set<std::string> addedAudioNames;
+		auto setStrFrom = [](json_t* obj, const char* key, json_t* src) {
+			json_t* v = src ? json_object_get(src, key) : NULL;
+			if (v && json_is_string(v))
+				json_object_set_new(obj, key, json_incref(v));
 		};
 		size_t ci;
 		json_t* cJ;
@@ -2531,7 +3039,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(args, "kind", json_string(kind.c_str()));
 			json_object_set_new(args, "name", json_string(newName.c_str()));
 			json_object_set_new(args, "view", json_string(viewName.c_str()));
-			json_object_set_new(args, "label", json_string(getStr(cJ, "label").c_str()));
+			setStrFrom(args, "label", cJ);
+			if (!json_object_get(args, "label"))
+				json_object_set_new(args, "label", json_string(""));
 			json_object_set_new(args, "x", json_real(getNum(cJ, "x", 0.0) + offsetX));
 			json_object_set_new(args, "y", json_real(getNum(cJ, "y", 0.0) + offsetY));
 			const char* nums[] = {"w", "h", "fontSize", "value", "opacity", "smoothing", "tilt", "calDb", "waveformSpeed"};
@@ -2550,7 +3060,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			for (const char* key : strs) {
 				json_t* v = json_object_get(cJ, key);
 				if (v && json_is_string(v))
-					json_object_set_new(args, key, json_string(json_string_value(v)));
+					json_object_set_new(args, key, json_incref(v));
 			}
 			const char* ints[] = {"frames", "columns", "rows", "fftSize", "cycles", "historyColumns"};
 			for (const char* key : ints) {
@@ -2563,13 +3073,39 @@ struct DesignerWidget : widget::OpaqueWidget {
 			if (isAudioKindStr(kind)) {
 				// Preserve the referenced audio tap when pasting into a design that does not declare it yet.
 				json_t* srcName = json_object_get(args, "source");
-				std::string sn = srcName && json_is_string(srcName) ? json_string_value(srcName) : "";
-				json_t* audioSources = json_object_get(design, "audioSources");
+				std::string sn = srcName && json_is_string(srcName) ? std::string(json_string_value(srcName), json_string_length(srcName)) : "";
 				json_t* foundSrc = NULL;
-				if (audioSources && json_is_array(audioSources) && !sn.empty()) {
-					size_t si; json_t* sJ;
-					json_array_foreach(audioSources, si, sJ) {
-						if (json_is_object(sJ) && getStr(sJ, "name") == sn) { foundSrc = sJ; break; }
+				if (!sn.empty()) {
+					auto tit = targetAudio.find(sn);
+					if (tit != targetAudio.end()) {
+						foundSrc = tit->second;
+					}
+					else if (!addedAudioNames.count(sn)) {
+						auto cit = clipAudioByName.find(sn);
+						if (cit != clipAudioByName.end()) {
+							json_t* cs = cit->second;
+							json_t* addSrc = json_object();
+							json_object_set_new(addSrc, "name", json_string(sn.c_str()));
+							setStrFrom(addSrc, "label", cs);
+							if (!json_object_get(addSrc, "label"))
+								json_object_set_new(addSrc, "label", json_string(""));
+							json_object_set_new(addSrc, "moduleId", json_integer((json_int_t) getNum(cs, "moduleId", 0.0)));
+							json_object_set_new(addSrc, "portId", json_integer((json_int_t) getNum(cs, "portId", 0.0)));
+							setStrFrom(addSrc, "portName", cs);
+							if (!json_object_get(addSrc, "portName"))
+								json_object_set_new(addSrc, "portName", json_string(""));
+							size_t cmlen = 0;
+							const char* cmPtr = jsonStrPtr(cs, "channelMode", &cmlen);
+							json_object_set_new(addSrc, "channelMode", json_stringn(cmPtr && cmlen ? cmPtr : "mono", cmPtr && cmlen ? cmlen : 4));
+							ops.push_back({"addAudioSource", addSrc});
+							addedAudioNames.insert(sn);
+							foundSrc = cs;
+						}
+					}
+					else {
+						auto tit2 = targetAudio.find(sn);
+						if (tit2 != targetAudio.end())
+							foundSrc = tit2->second;
 					}
 				}
 				if (foundSrc) {
@@ -2597,9 +3133,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 					json_t* ba = json_object();
 					json_object_set_new(ba, "target", json_string("component"));
 					json_object_set_new(ba, "name", json_string(newName.c_str()));
-					json_object_set_new(ba, "module", json_string(getStr(b, "module").c_str()));
+					setStrFrom(ba, "module", b);
+					if (!json_object_get(ba, "module"))
+						json_object_set_new(ba, "module", json_string(""));
 					json_object_set_new(ba, "moduleId", json_integer((json_int_t) std::llround(getNum(b, "moduleId", 0.0))));
-					json_object_set_new(ba, "param", json_string(getStr(b, "param").c_str()));
+					setStrFrom(ba, "param", b);
+					if (!json_object_get(ba, "param"))
+						json_object_set_new(ba, "param", json_string(""));
 					json_object_set_new(ba, "min", json_real(getNum(b, "min", 0.0)));
 					json_object_set_new(ba, "max", json_real(getNum(b, "max", 1.0)));
 					ops.push_back({"addBinding", ba});
@@ -2643,6 +3183,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		json_t* comps = json_object_get(root, "components");
 		json_t* assets = json_object_get(root, "assets");
+		json_t* audio = json_object_get(root, "audioSources");
 		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
 		bool sameTarget = (gDesignClipboardDoc == (const void*) currentDoc()) && gDesignClipboardPanel == !presentation &&
 		                  gDesignClipboardTarget == (presentation ? 0 : (int) subpatchId);
@@ -2650,7 +3191,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (!inPlace && sameTarget && gDesignClipboardView == currentViewName())
 			index += 1;
 		double offset = inPlace ? 0.0 : step * (double) index;
-		bool ok = pasteSnapshot(comps, assets, offset, offset);
+		bool ok = pasteSnapshot(comps, assets, audio, offset, offset);
 		json_decref(root);
 		if (ok && !inPlace)
 			gDesignPasteSerial++;
@@ -2672,12 +3213,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 	bool duplicateSelection() {
 		json_t* comps = NULL;
 		json_t* assets = NULL;
-		if (!buildSelectionSnapshot(&comps, &assets))
+		json_t* audio = NULL;
+		if (!buildSelectionSnapshot(&comps, &assets, &audio))
 			return false;
 		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
-		bool ok = pasteSnapshot(comps, assets, step, step);
+		bool ok = pasteSnapshot(comps, assets, audio, step, step);
 		json_decref(comps);
 		json_decref(assets);
+		json_decref(audio);
 		return ok;
 	}
 
@@ -2781,38 +3324,43 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void openParamPicker(const std::string& target, const std::string& ownerName, int index, bool addNew) {
-		std::vector<ModuleOption> mods = collectModuleOptions();
+		std::shared_ptr<const std::vector<ModuleOption>> mods = getModuleOptions();
 		ui::Menu* menu = createMenu();
 		menu->addChild(createMenuLabel(tr("Designer.pickParam")));
-		if (mods.empty()) {
+		if (mods->empty()) {
 			menu->addChild(createMenuItem(tr("Designer.noModules"), "", []() {}, true));
 			return;
 		}
-		for (const ModuleOption& mo : mods) {
-			menu->addChild(createSubmenuItem(mo.fullName, "", [this, mo, target, ownerName, index, addNew](ui::Menu* sub) {
-				if (mo.params.empty()) {
+		for (size_t mi = 0; mi < mods->size(); mi++) {
+			const ModuleOption& mo = (*mods)[mi];
+			menu->addChild(createSubmenuItem(mo.fullName, "", [this, mods, mi, target, ownerName, index, addNew](ui::Menu* sub) {
+				const ModuleOption& mopt = (*mods)[mi];
+				if (mopt.params.empty()) {
 					sub->addChild(createMenuItem(tr("Designer.noParams"), "", []() {}, true));
 					return;
 				}
-				for (const ModuleOption::ParamOption& po : mo.params) {
+				for (size_t pi = 0; pi < mopt.params.size(); pi++) {
+					const ModuleOption::ParamOption& po = mopt.params[pi];
 					sub->addChild(createMenuItem(po.label + "  [" + po.name + "]", po.display,
-						[this, target, ownerName, index, addNew, mo, po]() {
+						[this, mods, mi, pi, target, ownerName, index, addNew]() {
+							const ModuleOption& mo2 = (*mods)[mi];
+							const ModuleOption::ParamOption& po2 = mo2.params[pi];
 							json_t* args = json_object();
 							json_object_set_new(args, "target", json_string(target.c_str()));
 							json_object_set_new(args, "name", json_string(ownerName.c_str()));
 							if (addNew) {
-								json_object_set_new(args, "module", json_string(mo.query.c_str()));
-								json_object_set_new(args, "moduleId", json_integer(mo.id));
-								json_object_set_new(args, "param", json_string(po.name.c_str()));
+								json_object_set_new(args, "module", json_string(mo2.query.c_str()));
+								json_object_set_new(args, "moduleId", json_integer(mo2.id));
+								json_object_set_new(args, "param", json_string(po2.name.c_str()));
 								json_object_set_new(args, "min", json_real(0.0));
 								json_object_set_new(args, "max", json_real(1.0));
 								runOp("addBinding", args);
 							}
 							else {
 								json_object_set_new(args, "index", json_integer(index));
-								json_object_set_new(args, "module", json_string(mo.query.c_str()));
-								json_object_set_new(args, "moduleId", json_integer(mo.id));
-								json_object_set_new(args, "param", json_string(po.name.c_str()));
+								json_object_set_new(args, "module", json_string(mo2.query.c_str()));
+								json_object_set_new(args, "moduleId", json_integer(mo2.id));
+								json_object_set_new(args, "param", json_string(po2.name.c_str()));
 								runOp("updateBinding", args);
 							}
 							json_decref(args);
@@ -3373,15 +3921,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	json_t* componentAtLogical(double lx, double ly) {
-		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps))
-			return NULL;
-		for (int i = (int) json_array_size(comps) - 1; i >= 0; i--) {
-			json_t* c = json_array_get(comps, (size_t) i);
-			if (getBoolVal(c, "locked", false) || !getBoolVal(c, "visible", true))
+		ensureComponentCache();
+		for (int i = (int) viewComponents.size() - 1; i >= 0; i--) {
+			json_t* c = viewComponents[(size_t) i];
+			if (!c || getBoolVal(c, "locked", false) || !getBoolVal(c, "visible", true))
 				continue;
 			double cx, cy, cw, ch;
-			componentBounds(c, &cx, &cy, &cw, &ch);
+			componentBoundsCached(c, &cx, &cy, &cw, &ch);
 			if (lx >= cx && ly >= cy && lx <= cx + cw && ly <= cy + ch)
 				return c;
 		}
@@ -3721,7 +4267,70 @@ struct DesignerWidget : widget::OpaqueWidget {
 		pressedSourceRow = -1;
 	}
 
+	void computeToolbarRect(math::Rect* out) const {
+		const float btnS = 26.f, gap = 2.f, pad = 6.f, grip = 12.f, sep = 7.f, tbH = 36.f;
+		const int kindCount = (int) (sizeof(kKinds) / sizeof(kKinds[0]));
+		float tbW = pad * 2.f + grip + kindCount * (btnS + gap) + sep + btnS;
+		float tbX = viewportRect.pos.x + (viewportRect.size.x - tbW) * 0.5f + toolbarDx;
+		float tbY = viewportRect.pos.y + viewportRect.size.y - tbH - 12.f + toolbarDy;
+		tbX = std::max(viewportRect.pos.x + 4.f, std::min(viewportRect.pos.x + viewportRect.size.x - tbW - 4.f, tbX));
+		tbY = std::max(viewportRect.pos.y + 4.f, std::min(viewportRect.pos.y + viewportRect.size.y - tbH - 4.f, tbY));
+		*out = math::Rect(tbX, tbY, tbW, tbH);
+	}
+
+	void updateToolbarLayout() {
+		math::Rect newRect;
+		computeToolbarRect(&newRect);
+		float dx = newRect.pos.x - toolbarLayoutRect.pos.x;
+		float dy = newRect.pos.y - toolbarLayoutRect.pos.y;
+		toolbarRect = newRect;
+		toolbarLayoutRect = newRect;
+		if (dx == 0.f && dy == 0.f)
+			return;
+		for (size_t i = toolbarButtonStart; i < toolbarButtonStart + toolbarButtonCount && i < buttons.size(); i++) {
+			buttons[i].rect.pos.x += dx;
+			buttons[i].rect.pos.y += dy;
+		}
+	}
+
 	void rebuildUi() {
+		// Preserve/commit focus before widgets are recreated.
+		DesignField* oldFocused = NULL;
+		size_t oldFocusedIndex = 0;
+		size_t oldFieldCount = fields.size();
+		std::string oldFocusedText, oldFocusedCommitted, oldFocusedPlaceholder;
+		int oldFocusedCursor = 0, oldFocusedSelection = 0;
+		bool oldFocusedWasFocused = false;
+		std::string oldContext;
+		if (APP && APP->event && APP->event->selectedWidget) {
+			for (size_t i = 0; i < fields.size(); i++) {
+				if (fields[i] == APP->event->selectedWidget) {
+					oldFocused = fields[i];
+					oldFocusedIndex = i;
+					oldFocusedText = oldFocused->text;
+					oldFocusedCommitted = oldFocused->committed;
+					oldFocusedPlaceholder = oldFocused->placeholder;
+					oldFocusedCursor = oldFocused->cursor;
+					oldFocusedSelection = oldFocused->selection;
+					oldFocusedWasFocused = true;
+					break;
+				}
+			}
+		}
+		auto inspectorContext = [&]() -> std::string {
+			std::string ctx = std::to_string(inspectorTab) + "|" + std::to_string(selectedMacro) + "|" +
+			                  std::to_string(editView) + "|" + selectedComp + "|" + currentViewName();
+			for (const std::string& n : selectedComps)
+				ctx += "|" + n;
+			return ctx;
+		};
+		oldContext = inspectorContext();
+		bool committedFocus = false;
+		if (oldFocused && oldFocusedText != oldFocusedCommitted && design && design == lastBuiltDesign) {
+			// Commit uncommitted text before dropping the field (unless it can be preserved below).
+			oldFocused->commit();
+			committedFocus = true;
+		}
 		clearUi();
 		if (!APP || !APP->window || !APP->window->vg)
 			return;
@@ -3815,8 +4424,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 				int hp = info->panelHp > 0 ? info->panelHp : 12;
 				json_t* d = paneldesign::createDefault(presentation, hp, cw2, ch2);
-				if (design)
-					json_decref(design);
+				destroyDesign();
 				design = d;
 				scriptAuthored = false;
 				promptReplace = false;
@@ -3907,18 +4515,18 @@ struct DesignerWidget : widget::OpaqueWidget {
 		float contentBottom = paletteRect.pos.y + paletteRect.size.y - 8.f;
 		float viewH = std::max(1.f, contentBottom - contentY);
 		if (leftTab == 1) {
-			std::vector<ModuleOption> mods = collectModuleOptions();
+			std::shared_ptr<const std::vector<ModuleOption>> mods = getModuleOptions();
 			// Clamp scrolling BEFORE laying out rows so the last overscrolled frame never renders empty.
 			float totalH = 0.f;
-			for (const ModuleOption& mo : mods)
+			for (const ModuleOption& mo : *mods)
 				totalH += 22.f + (float) mo.params.size() * 24.f + 6.f;
 			int maxScroll = (int) std::ceil(std::max(0.f, totalH + 8.f - viewH));
 			patchScroll = std::max(0, std::min(patchScroll, maxScroll));
 			float y = contentY - (float) patchScroll;
-			if (mods.empty()) {
+			if (mods->empty()) {
 				addLabel(tr("Designer.noModules"), paletteRect.pos.x + paletteRect.size.x * 0.5f, contentY + 20.f, 10.f, 1, 1, 1);
 			}
-			for (const ModuleOption& mo : mods) {
+			for (const ModuleOption& mo : *mods) {
 				if (y + 18.f >= contentY - 10.f && y <= contentBottom + 10.f)
 					addLabel(ellipsizeText(vg, mo.fullName, 10.f, pw, 1), px, y + 10.f, 10.f, 0, 0, 2);
 				y += 22.f;
@@ -4006,12 +4614,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 		{
 			const float btnS = 26.f, gap = 2.f, pad = 6.f, grip = 12.f, sep = 7.f, tbH = 36.f;
 			const int kindCount = (int) (sizeof(kKinds) / sizeof(kKinds[0]));
-			float tbW = pad * 2.f + grip + kindCount * (btnS + gap) + sep + btnS;
-			float tbX = viewportRect.pos.x + (viewportRect.size.x - tbW) * 0.5f + toolbarDx;
-			float tbY = viewportRect.pos.y + viewportRect.size.y - tbH - 12.f + toolbarDy;
-			tbX = std::max(viewportRect.pos.x + 4.f, std::min(viewportRect.pos.x + viewportRect.size.x - tbW - 4.f, tbX));
-			tbY = std::max(viewportRect.pos.y + 4.f, std::min(viewportRect.pos.y + viewportRect.size.y - tbH - 4.f, tbY));
-			toolbarRect = math::Rect(tbX, tbY, tbW, tbH);
+			computeToolbarRect(&toolbarRect);
+			toolbarLayoutRect = toolbarRect;
+			toolbarButtonStart = buttons.size();
+			float tbX = toolbarRect.pos.x;
+			float tbY = toolbarRect.pos.y;
 			float bx0 = tbX + pad + grip;
 			for (int i = 0; i < kindCount; i++) {
 				std::string kind = kKinds[i];
@@ -4043,6 +4650,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			imp.tooltip = tr("Designer.importImage");
 			imp.onClick = [this]() { openImportImageDialog(); };
 			addButton(std::move(imp));
+			toolbarButtonCount = buttons.size() - toolbarButtonStart;
 		}
 
 		// Grid / snap chips (floating top-left of canvas)
@@ -4104,17 +4712,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 			addButton(std::move(b));
 		}
 
-		size_t baseButtons = buttons.size();
-		size_t baseLabels = labels.size();
-		size_t baseRules = rules.size();
-		size_t baseDropZones = dropZones.size();
-		auto clearInspectorPass = [&]() {
-			removeFields();
-			buttons.resize(baseButtons);
-			labels.resize(baseLabels);
-			rules.resize(baseRules);
-			dropZones.resize(baseDropZones);
-		};
 		auto addCompCheckAt = [&](float lx, float ly, float lw, const char* labelKey, const char* key, bool checked, const std::string& compName) {
 			UiButton b;
 			float tw = measureText(vg, tr(labelKey), 10.5f, 0);
@@ -4992,30 +5589,51 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		};
 
-		// Two-pass inspector layout: measure full content height without culling and at scroll 0,
-		// clamp scroll to the real content height, then build the visible items.
+		// One-pass inspector layout: build all content once (tagged for clipping/scroll),
+		// measure total height, then shift it to the clamped scroll offset.
 		float desiredScroll = inspectorScroll;
-		inspectorScroll = 0.f;
 		contentTop = iy + 44.f;
 		cullingInspector = true;
-		cullTop = -1e9f;
-		cullBottom = 1e9f;
 		inspectorContentMaxY = contentTop;
 		buildInspectorBody();
 		float contentBottomY = inspectorContentMaxY;
 		float viewBottom = inspectorRect.pos.y + inspectorRect.size.y - 50.f;
 		inspectorMaxScroll = std::max(0.f, contentBottomY + 8.f - viewBottom);
 		inspectorScroll = std::max(0.f, std::min(desiredScroll, inspectorMaxScroll));
-		clearInspectorPass();
+		cullingInspector = false;
 		cullTop = iy + 34.f;
 		cullBottom = viewBottom;
-		inspectorContentMaxY = cullTop;
-		contentTop = iy + 44.f - inspectorScroll;
-		buildInspectorBody();
-		cullingInspector = false;
+		if (inspectorScroll > 0.f)
+			shiftInspectorContent(-inspectorScroll);
+		updateFieldVisibility();
+
+		// Restore focus/text if the same field still exists in the same context.
+		std::string newContext = inspectorContext();
+		if (oldFocusedWasFocused && oldContext == newContext && oldFieldCount == fields.size() &&
+		    oldFocusedIndex < fields.size()) {
+			DesignField* nf = fields[oldFocusedIndex];
+			bool sameValue = nf && (committedFocus ? (nf->text == oldFocusedText)
+			                                       : (nf->committed == oldFocusedCommitted));
+			if (nf && sameValue && nf->placeholder == oldFocusedPlaceholder) {
+				if (!committedFocus) {
+					nf->text = oldFocusedText;
+					nf->committed = oldFocusedCommitted;
+				}
+				int textLen = (int) nf->text.size();
+				nf->cursor = std::max(0, std::min(textLen, oldFocusedCursor));
+				nf->selection = std::max(0, std::min(textLen, oldFocusedSelection));
+				if (APP && APP->event)
+					APP->event->setSelectedWidget(nf);
+				updateFieldVisibility();
+			}
+		}
+		lastBuiltDesign = design;
+		if (committedFocus && lastError.empty())
+			pendingRebuild = false;
 	}
 
 	void step() override {
+		flushDesignClipboardPersist();
 		if (!gDesignerActive)
 			return;
 		if (APP && APP->event && !APP->event->selectedWidget)
@@ -5053,6 +5671,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 		bool drawBg = true;
 		int align = 0; // 0 center, 1 left
 		int textWeight = 0;
+		auto fitted = [&](float maxW, float size, int weight) -> const std::string& {
+			if (b.fittedMaxW != maxW || b.fittedSize != size || b.fittedWeight != weight) {
+				b.fittedText = ellipsizeText(vg, b.text, size, maxW, weight);
+				b.fittedMaxW = maxW;
+				b.fittedSize = size;
+				b.fittedWeight = weight;
+			}
+			return b.fittedText;
+		};
 		if (!b.enabled)
 			fg = alpha(figma::muted, 0.45f);
 		if (b.style == 1) {
@@ -5069,7 +5696,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				ui::drawIcon(vg, "check", math::Vec(x + 2.5f, y + h * 0.5f - 4.5f), 9.f, figma::accentText);
 			else if (b.mixed)
 				drawRoundRect(vg, x + 4.f, y + h * 0.5f - 1.f, 6.f, 2.f, 1.f, figma::accent);
-			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 20.f, 0), x + 19.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
+			drawText(vg, fitted(w - 20.f, 10.5f, 0), x + 19.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 0);
 			return;
 		}
 		else if (b.style == 3) {
@@ -5083,7 +5710,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				drawRoundRect(vg, x + 2.f, y + 2.f, w - 4.f, h - 4.f, 4.f, alpha(figma::field, 0.55f));
 			if (b.active)
 				drawRoundRect(vg, x + w * 0.5f - std::min(28.f, w * 0.35f), y + h - 2.5f, std::min(56.f, w * 0.7f), 2.f, 1.f, figma::text);
-			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 8.f, b.active ? 1 : 0), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
+			drawText(vg, fitted(w - 8.f, 10.5f, b.active ? 1 : 0), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
 				NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, b.active ? 1 : 0);
 			return;
 		}
@@ -5103,7 +5730,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 			}
 			else {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 4.f, 1), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
+				drawText(vg, fitted(w - 4.f, 10.5f, 1), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg,
 					NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
 				return;
 			}
@@ -5141,17 +5768,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 			if (!b.prefix.empty())
 				drawText(vg, b.prefix, x + 8.f, y + h * 0.5f + 0.5f, 9.5f, figma::muted, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			NVGcolor valueColor = stepper ? fg : figma::secondary;
-			float tw = measureText(vg, b.text, 10.5f, 1);
 			if (stepper && !b.prefix.empty()) {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 62.f, 1), x + w - 44.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, fitted(w - 62.f, 10.5f, 1), x + w - 44.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
 			}
 			else if (stepper) {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 54.f, 1), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, fitted(w - 54.f, 10.5f, 1), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			}
 			else {
-				drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - (b.prefix.empty() ? 16.f : 36.f), 1), x + w - 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, fitted(w - (b.prefix.empty() ? 16.f : 36.f), 10.5f, 1), x + w - 8.f, y + h * 0.5f + 0.5f, 10.5f, valueColor, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, 1);
 			}
-			(void) tw;
 			return;
 		}
 		else {
@@ -5164,7 +5789,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			if (b.swatchColor[0] == '#')
 				sw = color::fromHexString(b.swatchColor);
 			drawRoundRect(vg, x + 5.f, y + (h - 14.f) * 0.5f, 14.f, 14.f, 3.f, sw, figma::border, 1.f);
-			drawText(vg, ellipsizeText(vg, b.text, 10.f, w - 30.f, 1), x + 25.f, y + h * 0.5f + 0.5f, 10.f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+			drawText(vg, fitted(w - 30.f, 10.f, 1), x + 25.f, y + h * 0.5f + 0.5f, 10.f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			return;
 		}
 		if (!b.icon.empty()) {
@@ -5174,7 +5799,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				return;
 			}
 			if (b.icon == "chevron-down" || b.icon == "chevron-right") {
-				drawText(vg, ellipsizeText(vg, b.text, 10.f, w - 30.f, 1), x + 9.f, y + h * 0.5f + 0.5f, 10.f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+				drawText(vg, fitted(w - 30.f, 10.f, 1), x + 9.f, y + h * 0.5f + 0.5f, 10.f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 				ui::drawIcon(vg, b.icon, math::Vec(x + w - 18.f, y + (h - 10.f) * 0.5f), 10.f, figma::muted);
 				return;
 			}
@@ -5186,14 +5811,68 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		}
 		if (align == 1)
-			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 14.f, textWeight), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, textWeight);
+			drawText(vg, fitted(w - 14.f, 10.5f, textWeight), x + 8.f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, textWeight);
 		else
-			drawText(vg, ellipsizeText(vg, b.text, 10.5f, w - 8.f, textWeight), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, textWeight);
+			drawText(vg, fitted(w - 8.f, 10.5f, textWeight), x + w * 0.5f, y + h * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, textWeight);
 	}
 
-	void drawViewPreview(NVGcontext* vg, math::Rect r, json_t* view, bool active) {
-		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, figma::canvas, active ? figma::accent : figma::border, active ? 1.5f : 1.f);
+	const std::vector<PreviewShape>& ensurePreviewShapes(int viewIndex, json_t* view, double cw, double ch) {
+		if (viewIndex < 0)
+			viewIndex = 0;
+		if ((int) previewCaches.size() <= viewIndex)
+			previewCaches.resize(viewIndex + 1);
+		ViewPreviewCache& cache = previewCaches[viewIndex];
+		if (cache.revision == designRevision && cache.cw == cw && cache.ch == ch)
+			return cache.shapes;
+		cache.revision = designRevision;
+		cache.cw = cw;
+		cache.ch = ch;
+		cache.shapes.clear();
 		if (!view || !json_is_object(view))
+			return cache.shapes;
+		json_t* comps = json_object_get(view, "components");
+		if (!comps || !json_is_array(comps))
+			return cache.shapes;
+		size_t n = json_array_size(comps);
+		cache.shapes.reserve(n);
+		size_t i;
+		json_t* c;
+		json_array_foreach(comps, i, c) {
+			if (!json_is_object(c) || !getBoolVal(c, "visible", true))
+				continue;
+			PreviewShape sh;
+			sh.x = (float) getNum(c, "x", 0.0);
+			sh.y = (float) getNum(c, "y", 0.0);
+			sh.w = (float) getNum(c, "w", 0.0);
+			sh.h = (float) getNum(c, "h", 0.0);
+			if (jsonStrEquals(c, "kind", "label")) {
+				sh.type = 1;
+				double fs = getNum(c, "fontSize", 10.0);
+				json_t* labelJ = json_object_get(c, "label");
+				size_t labelLen = (labelJ && json_is_string(labelJ)) ? json_string_length(labelJ) : 0;
+				sh.w = (float) (labelLen * fs * 0.5);
+				sh.h = (float) (fs * 0.6);
+			}
+			else if (jsonStrEquals(c, "kind", "knob") || jsonStrEquals(c, "kind", "led")) {
+				sh.type = 2;
+			}
+			else if (jsonStrEquals(c, "kind", "button") || jsonStrEquals(c, "kind", "toggle")) {
+				sh.type = 3;
+			}
+			else if (jsonStrEquals(c, "kind", "image") || jsonStrEquals(c, "kind", "filmstrip")) {
+				sh.type = jsonStrEquals(c, "kind", "image") ? 4 : 5;
+			}
+			else {
+				sh.type = 0;
+			}
+			cache.shapes.push_back(sh);
+		}
+		return cache.shapes;
+	}
+
+	void drawViewPreview(NVGcontext* vg, math::Rect r, json_t* view, bool active, int viewIndex = 0) {
+		drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 3.f, figma::canvas, active ? figma::accent : figma::border, active ? 1.5f : 1.f);
+		if (!view || !json_is_object(view) || !design)
 			return;
 		double cw = presentation ? getNum(design, "canvasWidth", 1024.0) : std::max(1.0, getNum(design, "hp", 12) * 15.0);
 		double ch = presentation ? getNum(design, "canvasHeight", 720.0) : 340.0;
@@ -5205,39 +5884,31 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double oy = r.pos.y + (r.size.y - ch * sc) * 0.5;
 		nvgSave(vg);
 		nvgIntersectScissor(vg, r.pos.x + 1.f, r.pos.y + 1.f, std::max(1.f, r.size.x - 2.f), std::max(1.f, r.size.y - 2.f));
-		json_t* comps = json_object_get(view, "components");
-		if (comps && json_is_array(comps)) {
-			size_t i;
-			json_t* c;
-			json_array_foreach(comps, i, c) {
-				if (!json_is_object(c) || !getBoolVal(c, "visible", true))
-					continue;
-				double x = ox + getNum(c, "x", 0) * sc;
-				double y = oy + getNum(c, "y", 0) * sc;
-				double w = getNum(c, "w", 0) * sc;
-				double h = getNum(c, "h", 0) * sc;
-				std::string kind = getStr(c, "kind");
-				NVGcolor col = alpha(figma::accent, 0.85f);
-				if (kind == "label") {
-					double fs = getNum(c, "fontSize", 10.0) * sc;
-					drawRoundRect(vg, x, y, std::max(4.0, getStr(c, "label").size() * fs * 0.5), std::max(1.5, fs * 0.6), 1.f, alpha(figma::secondary, 0.7f));
-				}
-				else if (kind == "knob" || kind == "led") {
-					double rad = std::max(1.5, std::min(w, h) * 0.5);
-					nvgBeginPath(vg);
-					nvgCircle(vg, x + rad, y + rad, rad);
-					nvgFillColor(vg, col);
-					nvgFill(vg);
-				}
-				else if (kind == "button" || kind == "toggle") {
-					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.5f, alpha(figma::fieldHover, 0.9f), alpha(figma::border, 0.9f), 1.f);
-				}
-				else if (kind == "image" || kind == "filmstrip") {
-					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f, alpha(figma::secondary, kind == "image" ? 0.35f : 0.55f));
-				}
-				else {
-					drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f, alpha(figma::field, 0.9f), alpha(figma::border, 0.9f), 1.f);
-				}
+		const std::vector<PreviewShape>& shapes = ensurePreviewShapes(viewIndex, view, cw, ch);
+		for (const PreviewShape& sh : shapes) {
+			double x = ox + sh.x * sc;
+			double y = oy + sh.y * sc;
+			double w = sh.w * sc;
+			double h = sh.h * sc;
+			if (sh.type == 1) {
+				drawRoundRect(vg, x, y, std::max(4.0, w), std::max(1.5, h), 1.f, alpha(figma::secondary, 0.7f));
+			}
+			else if (sh.type == 2) {
+				double rad = std::max(1.5, std::min(w, h) * 0.5);
+				nvgBeginPath(vg);
+				nvgCircle(vg, x + rad, y + rad, rad);
+				nvgFillColor(vg, alpha(figma::accent, 0.85f));
+				nvgFill(vg);
+			}
+			else if (sh.type == 3) {
+				drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.5f, alpha(figma::fieldHover, 0.9f), alpha(figma::border, 0.9f), 1.f);
+			}
+			else if (sh.type == 4 || sh.type == 5) {
+				drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f,
+					alpha(figma::secondary, sh.type == 4 ? 0.35f : 0.55f));
+			}
+			else {
+				drawRoundRect(vg, x, y, std::max(2.0, w), std::max(2.0, h), 1.f, alpha(figma::field, 0.9f), alpha(figma::border, 0.9f), 1.f);
 			}
 		}
 		nvgRestore(vg);
@@ -5264,20 +5935,28 @@ struct DesignerWidget : widget::OpaqueWidget {
 			float th = std::max(8.f, r.size.y - 8.f);
 			float tw = std::max(12.f, std::min(r.size.x * 0.42f, th * 1.35f));
 			math::Rect pr(r.pos.x + 4.f, r.pos.y + (r.size.y - th) * 0.5f, tw, th);
-			drawViewPreview(vg, pr, vJ, active);
-			std::string nm = ellipsizeText(vg, vc.name, 10.5f, r.size.x - tw - 14.f, active ? 1 : 0);
-			drawText(vg, nm, pr.pos.x + pr.size.x + 6.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f,
-				active ? figma::accent : figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, active ? 1 : 0);
+			drawViewPreview(vg, pr, vJ, active, vc.index);
+			float nmMaxW = r.size.x - tw - 14.f;
+			int nmWeight = active ? 1 : 0;
+			if (vc.fittedMaxW != nmMaxW || vc.fittedWeight != nmWeight) {
+				vc.fittedName = ellipsizeText(vg, vc.name, 10.5f, nmMaxW, nmWeight);
+				vc.fittedMaxW = nmMaxW;
+				vc.fittedWeight = nmWeight;
+			}
+			drawText(vg, vc.fittedName, pr.pos.x + pr.size.x + 6.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f,
+				active ? figma::accent : figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, nmWeight);
 		}
 	}
 
 	void drawOverview(NVGcontext* vg) {
-		overviewCards.clear();
 		drawRoundRect(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y, 8.f, figma::canvas, nvgRGB(0x2e, 0x2e, 0x2e), 1.f);
 		json_t* views = design ? json_object_get(design, "views") : NULL;
 		int count = views && json_is_array(views) ? (int) json_array_size(views) : 0;
-		if (count == 0)
+		if (count == 0) {
+			overviewCards.clear();
+			overviewLayoutCount = 0;
 			return;
+		}
 		float gap = 10.f;
 		int cols = std::max(1, (int) std::floor(viewportRect.size.x / 200.f));
 		cols = std::min(cols, count);
@@ -5285,26 +5964,45 @@ struct DesignerWidget : widget::OpaqueWidget {
 		float cardW = (viewportRect.size.x - gap * (cols + 1)) / cols;
 		float cardH = std::min(175.f, (viewportRect.size.y - gap * (rows + 1)) / std::max(1, rows));
 		cardH = std::max(84.f, cardH);
+		bool layoutChanged = overviewLayoutRevision != designRevision || overviewLayoutCount != count ||
+		                     overviewLayoutViewport.pos.x != viewportRect.pos.x || overviewLayoutViewport.pos.y != viewportRect.pos.y ||
+		                     overviewLayoutViewport.size.x != viewportRect.size.x || overviewLayoutViewport.size.y != viewportRect.size.y;
+		if (layoutChanged) {
+			overviewLayoutRevision = designRevision;
+			overviewLayoutCount = count;
+			overviewLayoutViewport = viewportRect;
+			overviewCards.clear();
+			overviewCards.reserve(count);
+			for (int i = 0; i < count; i++) {
+				int col = i % cols;
+				int row = i / cols;
+				ViewCard vc;
+				vc.rect = math::Rect(viewportRect.pos.x + gap + col * (cardW + gap), viewportRect.pos.y + gap + row * (cardH + gap), cardW, cardH);
+				vc.index = i;
+				vc.name = getStr(json_array_get(views, (size_t) i), "name");
+				overviewCards.push_back(vc);
+			}
+		}
 		nvgSave(vg);
 		nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
-		for (int i = 0; i < count; i++) {
-			int col = i % cols;
-			int row = i / cols;
-			math::Rect r(viewportRect.pos.x + gap + col * (cardW + gap), viewportRect.pos.y + gap + row * (cardH + gap), cardW, cardH);
-			ViewCard vc;
-			vc.rect = r;
-			vc.index = i;
-			vc.name = getStr(json_array_get(views, (size_t) i), "name");
-			overviewCards.push_back(vc);
+		for (int i = 0; i < count && i < (int) overviewCards.size(); i++) {
+			const ViewCard& vc = overviewCards[i];
+			math::Rect r = vc.rect;
 			bool active = editView == i;
 			bool hovered = r.contains(mouse);
 			drawRoundRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 6.f, hovered ? figma::field : figma::panel,
 				active ? figma::accent : figma::border, active ? 1.5f : 1.f);
 			math::Rect preview(r.pos.x + 6.f, r.pos.y + 6.f, r.size.x - 12.f, r.size.y - 28.f);
 			json_t* vJ = json_array_get(views, (size_t) i);
-			drawViewPreview(vg, preview, vJ, active);
-			drawText(vg, ellipsizeText(vg, vc.name, 10.5f, r.size.x - 34.f, 1), r.pos.x + 7.f, r.pos.y + r.size.y - 12.f, 10.5f,
+			drawViewPreview(vg, preview, vJ, active, i);
+			float ovMaxW = r.size.x - 34.f;
+			if (vc.fittedMaxW != ovMaxW || vc.fittedWeight != 1) {
+				vc.fittedName = ellipsizeText(vg, vc.name, 10.5f, ovMaxW, 1);
+				vc.fittedMaxW = ovMaxW;
+				vc.fittedWeight = 1;
+			}
+			drawText(vg, vc.fittedName, r.pos.x + 7.f, r.pos.y + r.size.y - 12.f, 10.5f,
 				active ? figma::accent : figma::text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 			int ccount = 0;
 			json_t* comps = json_object_get(vJ, "components");
@@ -5349,27 +6047,41 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double step = g * mult;
 		nvgSave(vg);
 		nvgIntersectScissor(vg, viewportRect.pos.x, viewportRect.pos.y, viewportRect.size.x, viewportRect.size.y);
-		for (double x = 0.0; x <= designW + 0.001; x += step) {
-			math::Vec a = logicalToLocal(x, 0.0);
-			math::Vec b = logicalToLocal(x, designH);
-			bool major = ((int) std::lround(x / g)) % 4 == 0;
-			nvgBeginPath(vg);
-			nvgMoveTo(vg, a.x, a.y);
-			nvgLineTo(vg, b.x, b.y);
-			nvgStrokeWidth(vg, 1.f);
-			nvgStrokeColor(vg, major ? nvgRGBAf(1.f, 1.f, 1.f, 0.09f) : nvgRGBAf(1.f, 1.f, 1.f, 0.04f));
-			nvgStroke(vg);
-		}
-		for (double y = 0.0; y <= designH + 0.001; y += step) {
-			math::Vec a = logicalToLocal(0.0, y);
-			math::Vec b = logicalToLocal(designW, y);
-			bool major = ((int) std::lround(y / g)) % 4 == 0;
-			nvgBeginPath(vg);
-			nvgMoveTo(vg, a.x, a.y);
-			nvgLineTo(vg, b.x, b.y);
-			nvgStrokeWidth(vg, 1.f);
-			nvgStrokeColor(vg, major ? nvgRGBAf(1.f, 1.f, 1.f, 0.09f) : nvgRGBAf(1.f, 1.f, 1.f, 0.04f));
-			nvgStroke(vg);
+		// Batch grid lines into four paths (vertical/horizontal, major/minor).
+		for (int orientation = 0; orientation < 2; orientation++) {
+			for (int majorPass = 0; majorPass < 2; majorPass++) {
+				bool any = false;
+				nvgBeginPath(vg);
+				if (orientation == 0) {
+					for (double x = 0.0; x <= designW + 0.001; x += step) {
+						bool major = ((int) std::lround(x / g)) % 4 == 0;
+						if (major != (majorPass == 1))
+							continue;
+						math::Vec a = logicalToLocal(x, 0.0);
+						math::Vec b = logicalToLocal(x, designH);
+						nvgMoveTo(vg, a.x, a.y);
+						nvgLineTo(vg, b.x, b.y);
+						any = true;
+					}
+				}
+				else {
+					for (double y = 0.0; y <= designH + 0.001; y += step) {
+						bool major = ((int) std::lround(y / g)) % 4 == 0;
+						if (major != (majorPass == 1))
+							continue;
+						math::Vec a = logicalToLocal(0.0, y);
+						math::Vec b = logicalToLocal(designW, y);
+						nvgMoveTo(vg, a.x, a.y);
+						nvgLineTo(vg, b.x, b.y);
+						any = true;
+					}
+				}
+				if (!any)
+					continue;
+				nvgStrokeWidth(vg, 1.f);
+				nvgStrokeColor(vg, majorPass == 1 ? nvgRGBAf(1.f, 1.f, 1.f, 0.09f) : nvgRGBAf(1.f, 1.f, 1.f, 0.04f));
+				nvgStroke(vg);
+			}
 		}
 		nvgRestore(vg);
 	}
@@ -5485,8 +6197,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (!promptReplace && !scriptAuthored && design) {
 			math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 			int selCount = 0;
+			ensureComponentCache();
 			for (const std::string& n : selectedComps) {
-				if (componentByName(n))
+				if (componentIndex.count(n))
 					selCount++;
 			}
 			json_t* comp = selCount == 1 ? selectedCompJson() : NULL;
@@ -5498,7 +6211,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			else if (!dragging && !sourceDragActive && !marqueeActive && selCount > 0 && viewportRect.contains(mouse) && !overviewMode) {
 				math::Vec l = localToLogical(mouse);
 				json_t* hc = componentAtLogical(l.x, l.y);
-				if (hc && !isSelected(getStr(hc, "name")))
+				if (hc && !isJsonSelected(hc))
 					hoverComp = hc;
 			}
 			if (hoverComp) {
@@ -5517,8 +6230,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				nvgStrokeWidth(vg, 1.5f);
 				nvgStrokeColor(vg, figma::accent);
 				nvgStroke(vg);
-				std::string kind = getStr(comp, "kind");
-				if (kind != "label") {
+				if (!jsonStrEquals(comp, "kind", "label")) {
 					float hs = 3.5f;
 					math::Vec corners[4] = {
 						math::Vec(sel.pos.x, sel.pos.y),
@@ -5530,7 +6242,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 						drawRoundRect(vg, corners[i].x - hs, corners[i].y - hs, hs * 2.f, hs * 2.f, 2.f, figma::text, figma::accent, 1.5f);
 					}
 				}
-				std::string nm = getStr(comp, "name");
+				size_t nmLen = 0;
+				const char* nmPtr = jsonStrPtr(comp, "name", &nmLen);
+				std::string nm = nmPtr ? std::string(nmPtr, nmLen) : "";
 				if (!nm.empty()) {
 					std::string nmTxt = ellipsizeText(vg, nm, 9.f, 140.f, 1);
 					float tw = measureText(vg, nmTxt, 9.f, 1);
@@ -5786,7 +6500,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 				drawText(vg, ellipsizeText(vg, hint, 9.f, hintW, 0), hintX + hintW * 0.5f, hintY, 9.f, figma::muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 0);
 		}
 		drawDragGhost(vg);
-		Widget::draw(args);
+		if (!fields.empty() && cullBottom > cullTop) {
+			nvgSave(vg);
+			nvgIntersectScissor(vg, inspectorRect.pos.x, cullTop, inspectorRect.size.x, std::max(1.f, cullBottom - cullTop));
+			Widget::draw(args);
+			nvgRestore(vg);
+		}
+		else {
+			Widget::draw(args);
+		}
 	}
 
 	// ---- interactions ----
@@ -5798,6 +6520,79 @@ struct DesignerWidget : widget::OpaqueWidget {
 			fn();
 	}
 
+	void updateRuntimeDragPreview() {
+		if (!dragging || !design)
+			return;
+		double now = system::getTime();
+		if (now - dragLastPreviewTime < 0.05)
+			return;
+		dragLastPreviewTime = now;
+		panel::Manager* pm = panelManager();
+		if (!pm)
+			return;
+		panel::Panel* p = pm->panel(presentation ? 0 : subpatchId);
+		if (!p)
+			return;
+		double scale = 1.0, ox = 0.0, oy = 0.0;
+		if (presentation) {
+			double dw = std::max(1.0, getNum(design, "canvasWidth", 1024.0));
+			double dh = std::max(1.0, getNum(design, "canvasHeight", 720.0));
+			double pw = std::max(1.0, (double) p->presentationWidth);
+			double ph = std::max(1.0, (double) p->presentationHeight);
+			scale = std::min(pw / dw, ph / dh);
+			ox = (pw - dw * scale) * 0.5;
+			oy = (ph - dh * scale) * 0.5;
+		}
+		auto previewComp = [&](json_t* c) {
+			if (!c)
+				return;
+			std::string name = getStr(c, "name");
+			if (name.empty())
+				return;
+			panel::Component* rc = p->findComponent(name);
+			if (!rc)
+				return;
+			double x = getNum(c, "x", 0.0), y = getNum(c, "y", 0.0);
+			double w = getNum(c, "w", 0.0), h = getNum(c, "h", 0.0);
+			if (jsonStrEquals(c, "kind", "label")) {
+				double fs = getNum(c, "fontSize", 11.0);
+				if (presentation)
+					fs = std::max(4.0, std::min(128.0, fs * scale));
+				rc->x = (float) (ox + x * scale);
+				rc->y = (float) (oy + y * scale);
+				rc->fontSize = (float) fs;
+				return;
+			}
+			bool round = jsonStrEquals(c, "kind", "knob") || jsonStrEquals(c, "kind", "led");
+			if (round) {
+				bool knob = jsonStrEquals(c, "kind", "knob");
+				double r = std::min(w, h) * 0.5;
+				if (presentation)
+					r = std::max(knob ? 3.0 : 2.0, std::min(knob ? 200.0 : 100.0, r * scale));
+				rc->x = (float) (ox + x * scale);
+				rc->y = (float) (oy + y * scale);
+				rc->w = rc->h = (float) (r * 2.0);
+				rc->radius = (float) r;
+				return;
+			}
+			rc->x = (float) (ox + x * scale);
+			rc->y = (float) (oy + y * scale);
+			rc->w = (float) std::max(0.01, std::min(4096.0, w * scale));
+			rc->h = (float) std::max(0.01, std::min(4096.0, h * scale));
+		};
+		if (dragMode != 0 && dragGroup) {
+			for (const DragItem& it : dragItems)
+				previewComp(it.comp);
+		}
+		else if (dragMode != 0) {
+			previewComp(dragResizeComp);
+		}
+		else {
+			for (const DragItem& it : dragItems)
+				previewComp(it.comp);
+		}
+	}
+
 	void beginDrag(int mode, math::Vec logical, json_t* comp) {
 		dragging = true;
 		dragChanged = false;
@@ -5805,13 +6600,16 @@ struct DesignerWidget : widget::OpaqueWidget {
 		dragStartLogical = logical;
 		dragCompName = getStr(comp, "name");
 		dragItems.clear();
+		dragResizeComp = NULL;
 		dragGroup = false;
+		dragLastPreviewTime = 0.0;
 		guideV = guideH = false;
 		if (mode == 0) {
 			normalizeSelection();
 			if (!isSelected(dragCompName))
 				selectOnly(dragCompName);
 			snapshotSelectionForResize();
+			snapshotGuideLines();
 			return;
 		}
 		if (selectedComps.size() > 1) {
@@ -5819,21 +6617,26 @@ struct DesignerWidget : widget::OpaqueWidget {
 			dragGroup = true;
 			normalizeSelection();
 			snapshotSelectionForResize();
+			snapshotGuideLines();
 			return;
 		}
+		dragResizeComp = comp;
 		double x, y, w, h;
 		componentBounds(comp, &x, &y, &w, &h);
 		dragOrigX = x;
 		dragOrigY = y;
 		dragOrigW = w;
 		dragOrigH = h;
-		std::string kind = getStr(comp, "kind");
-		if (kind != "label") {
+		bool isLabel = jsonStrEquals(comp, "kind", "label");
+		bool isRound = jsonStrEquals(comp, "kind", "knob") || jsonStrEquals(comp, "kind", "led");
+		dragResizeLabel = isLabel;
+		dragResizeSquare = isRound;
+		if (!isLabel) {
 			dragOrigX = getNum(comp, "x", 0.0);
 			dragOrigY = getNum(comp, "y", 0.0);
 			dragOrigW = getNum(comp, "w", w);
 			dragOrigH = getNum(comp, "h", h);
-			if (kind == "knob" || kind == "led") {
+			if (isRound) {
 				double side = std::min(dragOrigW, dragOrigH);
 				dragOrigX += (dragOrigW - side) * 0.5;
 				dragOrigY += (dragOrigH - side) * 0.5;
@@ -5841,6 +6644,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				dragOrigH = side;
 			}
 		}
+		snapshotGuideLines();
 		dragStartLogical = logical;
 	}
 
@@ -5913,11 +6717,16 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double nh = std::max(1.0, y2 - y1);
 		double sx = nw / dragSelW;
 		double sy = nh / dragSelH;
-		std::vector<GeometryValue> geoms = computeTransformGeometry(x1, y1, sx, sy);
-		for (const GeometryValue& g : geoms) {
-			if (applyGeometryToComponent(g))
+		computeTransformGeometry(x1, y1, sx, sy, dragGeoms);
+		bool changed = false;
+		for (const GeometryValue& g : dragGeoms) {
+			if (applyGeometryToComponent(g)) {
 				dragChanged = true;
+				changed = true;
+			}
 		}
+		if (changed)
+			updateRuntimeDragPreview();
 	}
 
 	void updateDrag(math::Vec logical) {
@@ -5964,8 +6773,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 				}
 			}
 			double ax = dx + adjX, ay = dy + adjY;
+			bool changed = false;
 			for (const DragItem& it : dragItems) {
-				json_t* c = componentByName(it.name);
+				json_t* c = it.comp;
 				if (!c)
 					continue;
 				double nx = it.origX + ax;
@@ -5974,19 +6784,23 @@ struct DesignerWidget : widget::OpaqueWidget {
 					json_object_set_new(c, "x", json_real(nx));
 					json_object_set_new(c, "y", json_real(ny));
 					dragChanged = true;
+					changed = true;
 				}
 			}
+			if (changed)
+				updateRuntimeDragPreview();
 			return;
 		}
-		json_t* comp = componentByName(dragCompName);
+		json_t* comp = dragResizeComp;
 		if (!comp)
 			return;
-		std::string kind = getStr(comp, "kind");
 		auto snap = [&](double v) { return gridSnap(v, mods); };
-		if (kind == "label")
+		if (dragResizeLabel)
 			return;
-		bool square = (kind == "knob" || kind == "led");
-		double minSize = (kind == "knob") ? 6.0 : (kind == "led" ? 4.0 : 12.0);
+		bool square = dragResizeSquare;
+		bool isKnob = jsonStrEquals(comp, "kind", "knob");
+		bool isLed = jsonStrEquals(comp, "kind", "led");
+		double minSize = isKnob ? 6.0 : (isLed ? 4.0 : 12.0);
 		double x1 = dragOrigX, y1 = dragOrigY;
 		double x2 = dragOrigX + dragOrigW, y2 = dragOrigY + dragOrigH;
 		if (dragMode == 1) { x1 = dragOrigX + dx; y1 = dragOrigY + dy; }
@@ -6061,6 +6875,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(comp, "w", json_real(nw));
 			json_object_set_new(comp, "h", json_real(nh));
 			dragChanged = true;
+			updateRuntimeDragPreview();
 		}
 	}
 
@@ -6071,8 +6886,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 		guideV = guideH = false;
 		bool changed = dragChanged;
 		dragChanged = false;
-		if (changed)
-			applyLocalDesign(true);
+		dragResizeComp = NULL;
+		if (changed) {
+			if (!applyLocalDesign(true))
+				pendingRebuild = true;
+		}
 	}
 
 	void finishMarquee() {
@@ -6093,15 +6911,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 		double y2 = std::max((double) la.y, (double) lb.y);
 		if (x2 - x1 < 3.0 && y2 - y1 < 3.0)
 			return;
-		json_t* comps = currentComponents();
-		if (!comps || !json_is_array(comps)) {
+		ensureComponentCache();
+		if (viewComponents.empty()) {
 			pendingRebuild = true;
 			return;
 		}
-		size_t i;
-		json_t* c;
-		json_array_foreach(comps, i, c) {
-			if (!json_is_object(c) || !getBoolVal(c, "visible", true) || getBoolVal(c, "locked", false))
+		for (json_t* c : viewComponents) {
+			if (!c || !getBoolVal(c, "visible", true) || getBoolVal(c, "locked", false))
 				continue;
 			double cx, cy, cw, ch;
 			componentBounds(c, &cx, &cy, &cw, &ch);
@@ -6206,10 +7022,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 					if (comp && selectedComps.size() == 1 && !getBoolVal(comp, "locked", false)) {
 						double x, y, w, h;
 						componentBounds(comp, &x, &y, &w, &h);
-						std::string kind = getStr(comp, "kind");
-						if (kind != "label") {
+						if (!jsonStrEquals(comp, "kind", "label")) {
 							r = logicalRectToLocal(getNum(comp, "x", 0.0), getNum(comp, "y", 0.0), getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
-							if (kind == "knob" || kind == "led") {
+							if (jsonStrEquals(comp, "kind", "knob") || jsonStrEquals(comp, "kind", "led")) {
 								double side = std::min(getNum(comp, "w", 0.0), getNum(comp, "h", 0.0));
 								r = logicalRectToLocal(x, y, side, side);
 							}
@@ -6240,37 +7055,27 @@ struct DesignerWidget : widget::OpaqueWidget {
 						}
 					}
 				}
-				// Hit test components in current view (topmost last)
-				json_t* comps = currentComponents();
-				if (comps && json_is_array(comps)) {
-					for (int i = (int) json_array_size(comps) - 1; i >= 0; i--) {
-						json_t* c = json_array_get(comps, (size_t) i);
-						if (getBoolVal(c, "locked", false))
-							continue;
-						double cx, cy, cw, ch;
-						componentBounds(c, &cx, &cy, &cw, &ch);
-						if (logical.x >= cx && logical.y >= cy && logical.x <= cx + cw && logical.y <= cy + ch) {
-							std::string hitName = getStr(c, "name");
-							if (multiMod) {
-								selectToggle(hitName);
-								inspectorTab = 0;
-								inspectorScroll = 0.f;
-								pendingRebuild = true;
-								e.consume(this);
-								return;
-							}
-							if (!isSelected(hitName))
-								selectOnly(hitName);
-							else
-								selectedComp = hitName;
-							inspectorTab = 0;
-							inspectorScroll = 0.f;
-							pendingRebuild = true;
-							beginDrag(0, logical, c);
-							e.consume(this);
-							return;
-						}
+				// Hit test components in current view (topmost last, skipping hidden/locked)
+				if (json_t* c = componentAtLogical(logical.x, logical.y)) {
+					std::string hitName = getStr(c, "name");
+					if (multiMod) {
+						selectToggle(hitName);
+						inspectorTab = 0;
+						inspectorScroll = 0.f;
+						pendingRebuild = true;
+						e.consume(this);
+						return;
 					}
+					if (!isSelected(hitName))
+						selectOnly(hitName);
+					else
+						selectedComp = hitName;
+					inspectorTab = 0;
+					inspectorScroll = 0.f;
+					pendingRebuild = true;
+					beginDrag(0, logical, c);
+					e.consume(this);
+					return;
 				}
 				// Empty canvas: start a marquee (rubber-band) selection.
 				if (!multiMod)
@@ -6371,9 +7176,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void onHoverScroll(const HoverScrollEvent& e) override {
 		math::Vec pos = e.pos;
 		if (inspectorRect.contains(pos)) {
-			inspectorScroll -= (float) e.scrollDelta.y * 28.f;
-			inspectorScroll = std::max(0.f, std::min(inspectorMaxScroll, inspectorScroll));
-			pendingRebuild = true;
+			setInspectorScroll(inspectorScroll - (float) e.scrollDelta.y * 28.f);
 			e.consume(this);
 			return;
 		}
@@ -6405,7 +7208,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (toolbarDragging) {
 			toolbarDx = toolbarDragDx0 + (e.pos.x - toolbarDragStart.x);
 			toolbarDy = toolbarDragDy0 + (e.pos.y - toolbarDragStart.y);
-			pendingRebuild = true;
+			updateToolbarLayout();
 			e.consume(this);
 			return;
 		}
@@ -6637,6 +7440,7 @@ static bool panelTargetIsScriptAuthored(bool presentation, int64_t subpatchId) {
 void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 	if (!gDesignerView)
 		return;
+	flushDesignClipboardPersist(true);
 	presentationSetActive(false);
 	DesignerWidget* w = dynamic_cast<DesignerWidget*>(gDesignerView);
 	if (!w)
@@ -6687,6 +7491,7 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 
 
 void panelDesignerClose() {
+	flushDesignClipboardPersist(true);
 	if (gDesignerView) {
 		if (DesignerWidget* w = dynamic_cast<DesignerWidget*>(gDesignerView)) {
 			w->clearUi();

@@ -92,6 +92,10 @@ std::vector<int64_t> childSubpatches(Manager& m, int64_t parentId);
 std::vector<int64_t> subtreeModules(Manager& m, int64_t subpatchId);
 std::vector<int64_t> subtreeSubpatches(Manager& m, int64_t subpatchId);
 std::vector<int64_t> pathToRoot(Manager& m, int64_t id);
+/** Builds a parent -> direct children subpatch id index in one pass. */
+std::map<int64_t, std::vector<int64_t>> childSubpatchIndex(Manager& m);
+/** Builds a subpatch id -> depth map (root children have depth 1) without per-node path allocations. */
+std::map<int64_t, int> subpatchDepthIndex(Manager& m);
 int64_t deepestSubpatchForModule(Manager& m, int64_t moduleId);
 
 int64_t createSubpatch(Manager& m, int64_t parentId, const std::string& name,

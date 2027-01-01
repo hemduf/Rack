@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -18,6 +21,11 @@ public:
  *
  * One device exists per Rack Context. Device ID 0 is stable across instances;
  * the driver resolves the concrete device through the current Rack context.
+ *
+ * Subscriber sets are published as immutable snapshots so the audio injection
+ * path never iterates a set being mutated by UI/patch edits. Subscribe and
+ * unsubscribe wait for any in-flight injection (bounded, audio never blocks)
+ * before replacing the snapshot, preserving pointer lifetimes.
  */
 class VstMidiDevice {
 public:
@@ -35,9 +43,20 @@ public:
 private:
 	class InputDevice;
 	class OutputDevice;
+	struct InputSnapshot;
+
+	void publishInputSnapshotLocked();
+	void waitForInjections();
+
 	MidiOutputSink* sink_;
 	InputDevice* input_;
 	OutputDevice* output_;
+
+	std::mutex subscriberMutex_;
+	std::vector<std::unique_ptr<InputSnapshot>> retainedSnapshots_;
+	std::atomic<const InputSnapshot*> inputSnapshot_;
+	std::atomic<int> activeInjections_;
+	std::atomic<bool> inputReconfig_;
 };
 
 /** Registers the VST3 MIDI driver once (process-wide). */

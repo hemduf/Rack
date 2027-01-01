@@ -20,6 +20,7 @@
 #include <asset.hpp>
 #include <settings.hpp>
 #include <ui/Icon.hpp>
+#include <ui/common.hpp>
 #include <window/Window.hpp>
 
 #include <angelscript.h>
@@ -115,48 +116,55 @@ static inline bool colorNameEq(const char* s, size_t len, const char* lit) {
 }
 
 
-static NVGcolor parseColor(const std::string& input, NVGcolor fallback) {
+static bool parseColorRaw(const std::string& input, NVGcolor* out) {
 	const char* raw = input.c_str();
 	size_t len = input.size();
 	size_t start = 0;
 	while (start < len && std::isspace((unsigned char) raw[start])) start++;
 	while (len > start && std::isspace((unsigned char) raw[len - 1])) len--;
-	if (start >= len) return fallback;
+	if (start >= len) return false;
 	const char* p = raw + start;
 	size_t n = len - start;
 	if (p[0] == '#') {
 		if (n == 4) {
 			int r = hexNibble(p[1]); int g = hexNibble(p[2]); int b = hexNibble(p[3]);
-			if (r < 0 || g < 0 || b < 0) return fallback;
-			return nvgRGBA((unsigned char) (r * 17), (unsigned char) (g * 17), (unsigned char) (b * 17), 255);
+			if (r < 0 || g < 0 || b < 0) return false;
+			*out = nvgRGBA((unsigned char) (r * 17), (unsigned char) (g * 17), (unsigned char) (b * 17), 255);
+			return true;
 		}
 		if (n == 7 || n == 9) {
 			int r1 = hexNibble(p[1]); int r0 = hexNibble(p[2]);
 			int g1 = hexNibble(p[3]); int g0 = hexNibble(p[4]);
 			int b1 = hexNibble(p[5]); int b0 = hexNibble(p[6]);
-			if (r1 < 0 || r0 < 0 || g1 < 0 || g0 < 0 || b1 < 0 || b0 < 0) return fallback;
+			if (r1 < 0 || r0 < 0 || g1 < 0 || g0 < 0 || b1 < 0 || b0 < 0) return false;
 			int al = 255;
 			if (n == 9) {
 				int a1 = hexNibble(p[7]); int a0 = hexNibble(p[8]);
-				if (a1 < 0 || a0 < 0) return fallback;
+				if (a1 < 0 || a0 < 0) return false;
 				al = a1 * 16 + a0;
 			}
-			return nvgRGBA((unsigned char) (r1 * 16 + r0), (unsigned char) (g1 * 16 + g0), (unsigned char) (b1 * 16 + b0), (unsigned char) al);
+			*out = nvgRGBA((unsigned char) (r1 * 16 + r0), (unsigned char) (g1 * 16 + g0), (unsigned char) (b1 * 16 + b0), (unsigned char) al);
+			return true;
 		}
-		return fallback;
+		return false;
 	}
-	if (colorNameEq(p, n, "transparent") || colorNameEq(p, n, "none")) return nvgRGBA(0, 0, 0, 0);
-	if (colorNameEq(p, n, "white")) return nvgRGB(0xff, 0xff, 0xff);
-	if (colorNameEq(p, n, "black")) return nvgRGB(0x00, 0x00, 0x00);
-	if (colorNameEq(p, n, "red")) return nvgRGB(0xff, 0x00, 0x00);
-	if (colorNameEq(p, n, "green")) return nvgRGB(0x00, 0xff, 0x00);
-	if (colorNameEq(p, n, "blue")) return nvgRGB(0x00, 0x00, 0xff);
-	if (colorNameEq(p, n, "yellow")) return nvgRGB(0xff, 0xff, 0x00);
-	if (colorNameEq(p, n, "orange")) return nvgRGB(0xff, 0xa5, 0x00);
-	if (colorNameEq(p, n, "cyan")) return nvgRGB(0x00, 0xff, 0xff);
-	if (colorNameEq(p, n, "magenta")) return nvgRGB(0xff, 0x00, 0xff);
-	if (colorNameEq(p, n, "gray") || colorNameEq(p, n, "grey")) return nvgRGB(0x80, 0x80, 0x80);
-	return fallback;
+	if (colorNameEq(p, n, "transparent") || colorNameEq(p, n, "none")) { *out = nvgRGBA(0, 0, 0, 0); return true; }
+	if (colorNameEq(p, n, "white")) { *out = nvgRGB(0xff, 0xff, 0xff); return true; }
+	if (colorNameEq(p, n, "black")) { *out = nvgRGB(0x00, 0x00, 0x00); return true; }
+	if (colorNameEq(p, n, "red")) { *out = nvgRGB(0xff, 0x00, 0x00); return true; }
+	if (colorNameEq(p, n, "green")) { *out = nvgRGB(0x00, 0xff, 0x00); return true; }
+	if (colorNameEq(p, n, "blue")) { *out = nvgRGB(0x00, 0x00, 0xff); return true; }
+	if (colorNameEq(p, n, "yellow")) { *out = nvgRGB(0xff, 0xff, 0x00); return true; }
+	if (colorNameEq(p, n, "orange")) { *out = nvgRGB(0xff, 0xa5, 0x00); return true; }
+	if (colorNameEq(p, n, "cyan")) { *out = nvgRGB(0x00, 0xff, 0xff); return true; }
+	if (colorNameEq(p, n, "magenta")) { *out = nvgRGB(0xff, 0x00, 0xff); return true; }
+	if (colorNameEq(p, n, "gray") || colorNameEq(p, n, "grey")) { *out = nvgRGB(0x80, 0x80, 0x80); return true; }
+	return false;
+}
+
+static NVGcolor parseColor(const std::string& input, NVGcolor fallback) {
+	NVGcolor parsed;
+	return parseColorRaw(input, &parsed) ? parsed : fallback;
 }
 
 
@@ -237,12 +245,11 @@ static float panelMeasureTextSpaced(NVGcontext* vg, const std::string& text, flo
 	int font = bold ? gPanelFontSemi : gPanelFontRegular;
 	if (font < 0)
 		return 0.f;
-	nvgSave(vg);
 	nvgFontFaceId(vg, font);
 	nvgFontSize(vg, size);
 	nvgTextLetterSpacing(vg, spacing);
 	float w = nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
-	nvgRestore(vg);
+	nvgTextLetterSpacing(vg, 0.f);
 	return w;
 }
 
@@ -255,32 +262,105 @@ static void panelSpacedText(NVGcontext* vg, const std::string& text, float x, fl
 	int font = bold ? gPanelFontSemi : gPanelFontRegular;
 	if (font < 0)
 		return;
-	nvgSave(vg);
 	nvgFontFaceId(vg, font);
 	nvgFontSize(vg, size);
 	nvgTextAlign(vg, align);
 	nvgFillColor(vg, color);
 	nvgTextLetterSpacing(vg, spacing);
 	nvgText(vg, x, y, text.c_str(), NULL);
-	nvgRestore(vg);
+	nvgTextLetterSpacing(vg, 0.f);
 }
 
+
+struct EllipsizeCacheEntry {
+	char key[96];
+	uint8_t keyLen;
+	char out[96];
+	uint8_t outLen;
+	float size;
+	float maxWidth;
+	bool bold;
+	int fontRegular;
+	int fontSemi;
+	bool valid;
+};
+static thread_local EllipsizeCacheEntry gEllipsizeCache[128];
+
+static size_t utf8CodepointOffset(const std::string& s, size_t codepoints) {
+	size_t count = 0;
+	size_t i = 0;
+	while (i < s.size() && count < codepoints) {
+		i++;
+		while (i < s.size() && (((unsigned char) s[i]) & 0xC0) == 0x80)
+			i++;
+		count++;
+	}
+	return i;
+}
 
 static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, bool bold, float maxWidth) {
 	if (text.empty() || maxWidth <= 0.f)
 		return "";
+	ensurePanelFonts(vg);
 	if (panelMeasureText(vg, text, size, bold) <= maxWidth)
 		return text;
-	std::string s = text;
-	while (!s.empty() && panelMeasureText(vg, s + "…", size, bold) > maxWidth) {
-		while (!s.empty()) {
-			unsigned char ch = (unsigned char) s.back();
-			s.pop_back();
-			if ((ch & 0xC0) != 0x80)
-				break;
+	bool cacheable = text.size() < sizeof(gEllipsizeCache[0].key);
+	EllipsizeCacheEntry* entry = NULL;
+	if (cacheable) {
+		uint32_t h = 2166136261u;
+		for (size_t i = 0; i < text.size(); i++) {
+			h ^= (uint8_t) text[i];
+			h *= 16777619u;
+		}
+		uint32_t bits = 0;
+		std::memcpy(&bits, &size, sizeof(bits));
+		h ^= bits; h *= 16777619u;
+		std::memcpy(&bits, &maxWidth, sizeof(bits));
+		h ^= bits; h *= 16777619u;
+		h ^= bold ? 0x9e3779b9u : 0u;
+		entry = &gEllipsizeCache[h & 127u];
+		if (entry->valid && entry->keyLen == text.size() && entry->size == size &&
+		    entry->maxWidth == maxWidth && entry->bold == bold &&
+		    entry->fontRegular == gPanelFontRegular && entry->fontSemi == gPanelFontSemi &&
+		    std::memcmp(entry->key, text.data(), text.size()) == 0) {
+			return std::string(entry->out, entry->outLen);
 		}
 	}
-	return s + "…";
+	size_t cpCount = 0;
+	for (size_t i = 0; i < text.size(); i++) {
+		if ((((unsigned char) text[i]) & 0xC0) != 0x80)
+			cpCount++;
+	}
+	size_t lo = 0;
+	size_t hi = cpCount;
+	std::string candidate;
+	candidate.reserve(text.size() + 3);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo + 1) / 2;
+		size_t off = utf8CodepointOffset(text, mid);
+		candidate.assign(text, 0, off);
+		candidate.append("…");
+		if (panelMeasureText(vg, candidate, size, bold) <= maxWidth)
+			lo = mid;
+		else
+			hi = mid - 1;
+	}
+	size_t off = utf8CodepointOffset(text, lo);
+	std::string result(text, 0, off);
+	result.append("…");
+	if (entry && result.size() < sizeof(entry->out)) {
+		std::memcpy(entry->key, text.data(), text.size());
+		entry->keyLen = (uint8_t) text.size();
+		std::memcpy(entry->out, result.data(), result.size());
+		entry->outLen = (uint8_t) result.size();
+		entry->size = size;
+		entry->maxWidth = maxWidth;
+		entry->bold = bold;
+		entry->fontRegular = gPanelFontRegular;
+		entry->fontSemi = gPanelFontSemi;
+		entry->valid = true;
+	}
+	return result;
 }
 
 
@@ -322,6 +402,7 @@ void Canvas::resetPaint() {
 	saveDepth = 0;
 	lineCap = 0;
 	lineJoin = 0;
+	nestedRenderSkipped = false;
 	if (vg) {
 		nvgLineCap(vg, 0);
 		nvgLineJoin(vg, 0);
@@ -697,36 +778,29 @@ static void Path_circle(Path* self, double cx, double cy, double r) {
 }
 
 
-static bool pathValidateArray(CScriptArray* points) {
+static inline const double* pathArrayData(CScriptArray* points, asUINT* nOut) {
 	if (!points) {
 		scriptError("Path method requires an array of coordinates");
-		return false;
+		* nOut = 0;
+		return NULL;
 	}
-	asUINT n = points->GetSize();
-	for (asUINT i = 0; i < n; i++) {
-		double v = *(const double*) points->At(i);
-		if (!std::isfinite(v)) {
-			scriptError("Path coordinates must be finite");
-			return false;
-		}
+	* nOut = points->GetSize();
+	if (*nOut == 0)
+		return NULL;
+	if (points->GetElementTypeId() != asTYPEID_DOUBLE) {
+		scriptError("Path method requires an array<double>");
+		* nOut = 0;
+		return NULL;
 	}
-	return true;
-}
-
-
-static inline double pathArrayValue(CScriptArray* points, asUINT index) {
-	return *(const double*) points->At(index);
+	return (const double*) points->GetBuffer();
 }
 
 
 static void Path_addPolyline(Path* self, CScriptArray* points, bool closed) {
 	if (!self)
 		return;
-	if (!points) {
-		scriptError("addPolyline() requires an array of coordinates");
-		return;
-	}
-	asUINT n = points->GetSize();
+	asUINT n = 0;
+	const double* vals = pathArrayData(points, &n);
 	if (n == 0)
 		return;
 	if (n % 2 != 0) {
@@ -739,19 +813,32 @@ static void Path_addPolyline(Path* self, CScriptArray* points, bool closed) {
 	}
 	size_t pts = n / 2;
 	size_t needed = pts + (closed ? 1 : 0);
-	if (!Path_checkCapacity(self, needed) || !pathValidateArray(points))
+	if (!Path_checkCapacity(self, needed))
 		return;
+	size_t oldSize = self->commands.size();
 	PathCommand cmd;
 	cmd.type = PathCommand::MoveTo;
-	cmd.a = (float) pathArrayValue(points, 0);
-	cmd.b = (float) pathArrayValue(points, 1);
+	cmd.a = (float) vals[0];
+	cmd.b = (float) vals[1];
 	self->commands.push_back(cmd);
 	for (size_t i = 1; i < pts; i++) {
+		double x = vals[i * 2];
+		double y = vals[i * 2 + 1];
+		if (!std::isfinite(x) || !std::isfinite(y)) {
+			self->commands.resize(oldSize);
+			scriptError("Path coordinates must be finite");
+			return;
+		}
 		cmd = PathCommand();
 		cmd.type = PathCommand::LineTo;
-		cmd.a = (float) pathArrayValue(points, (asUINT) (i * 2));
-		cmd.b = (float) pathArrayValue(points, (asUINT) (i * 2 + 1));
+		cmd.a = (float) x;
+		cmd.b = (float) y;
 		self->commands.push_back(cmd);
+	}
+	if (!std::isfinite(vals[0]) || !std::isfinite(vals[1])) {
+		self->commands.resize(oldSize);
+		scriptError("Path coordinates must be finite");
+		return;
 	}
 	if (closed) {
 		cmd = PathCommand();
@@ -764,11 +851,8 @@ static void Path_addPolyline(Path* self, CScriptArray* points, bool closed) {
 static void Path_addLines(Path* self, CScriptArray* points) {
 	if (!self)
 		return;
-	if (!points) {
-		scriptError("addLines() requires an array of coordinates");
-		return;
-	}
-	asUINT n = points->GetSize();
+	asUINT n = 0;
+	const double* vals = pathArrayData(points, &n);
 	if (n == 0)
 		return;
 	if (n % 4 != 0) {
@@ -777,20 +861,29 @@ static void Path_addLines(Path* self, CScriptArray* points) {
 	}
 	size_t segments = n / 4;
 	size_t needed = segments * 2;
-	if (!Path_checkCapacity(self, needed) || !pathValidateArray(points))
+	if (!Path_checkCapacity(self, needed))
 		return;
+	size_t oldSize = self->commands.size();
 	PathCommand cmd;
 	for (size_t i = 0; i < segments; i++) {
-		asUINT base = (asUINT) (i * 4);
+		double x1 = vals[i * 4];
+		double y1 = vals[i * 4 + 1];
+		double x2 = vals[i * 4 + 2];
+		double y2 = vals[i * 4 + 3];
+		if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) {
+			self->commands.resize(oldSize);
+			scriptError("Path coordinates must be finite");
+			return;
+		}
 		cmd = PathCommand();
 		cmd.type = PathCommand::MoveTo;
-		cmd.a = (float) pathArrayValue(points, base);
-		cmd.b = (float) pathArrayValue(points, base + 1);
+		cmd.a = (float) x1;
+		cmd.b = (float) y1;
 		self->commands.push_back(cmd);
 		cmd = PathCommand();
 		cmd.type = PathCommand::LineTo;
-		cmd.a = (float) pathArrayValue(points, base + 2);
-		cmd.b = (float) pathArrayValue(points, base + 3);
+		cmd.a = (float) x2;
+		cmd.b = (float) y2;
 		self->commands.push_back(cmd);
 	}
 }
@@ -813,8 +906,10 @@ Panel::~Panel() {
 			m->owner = NULL;
 	}
 	for (auto& img : images) {
-		if (img)
+		if (img) {
+			releaseCanvasImageFramebuffer(img.get());
 			img->owner = NULL;
+		}
 	}
 }
 
@@ -939,10 +1034,9 @@ bool Panel::removeComponent(const std::string& componentName) {
 
 
 CanvasImage* Panel::findImage(const std::string& imageName) {
-	for (auto& img : images) {
-		if (img && img->name == imageName)
-			return img.get();
-	}
+	auto it = imageLookup.find(imageName);
+	if (it != imageLookup.end())
+		return it->second;
 	return NULL;
 }
 
@@ -968,6 +1062,7 @@ void Panel::clear() {
 	components.clear();
 	macros.clear();
 	images.clear();
+	imageLookup.clear();
 	views.clear();
 	activeView.clear();
 	nextComponentId = 1;
@@ -1381,6 +1476,7 @@ static CanvasImage* Panel_createImage(Panel* self, const std::string& name, doub
 	entry->dirty = true;
 	CanvasImage* img = entry.get();
 	self->images.push_back(std::move(entry));
+	self->imageLookup[name] = img;
 	gCanvasImageRegistry.insert(img);
 	return retainScriptHandle(img);
 }
@@ -1778,8 +1874,8 @@ static void Canvas_drawImageHandle(Canvas* self, CanvasImage* img, double x, dou
 	}
 	if (w <= 0.0 || h <= 0.0)
 		return;
-	std::string fitMode = fit.empty() ? "stretch" : fit;
-	if (fitMode != "stretch" && fitMode != "contain" && fitMode != "cover") {
+	const char* fitMode = fit.empty() ? "stretch" : fit.c_str();
+	if (std::strcmp(fitMode, "stretch") != 0 && std::strcmp(fitMode, "contain") != 0 && std::strcmp(fitMode, "cover") != 0) {
 		scriptError("Image fit must be stretch, contain or cover");
 		return;
 	}
@@ -2061,9 +2157,6 @@ static void Canvas_drawPath(Canvas* self, Path* path, const std::string& fillCol
 	else
 		applyFill(self);
 	nvgFill(self->vg);
-	// Replay the path for the stroke so fill tessellation never affects it.
-	nvgBeginPath(self->vg);
-	replayPath(self->vg, path);
 	applyStroke(self, strokeColor, width);
 	nvgStroke(self->vg);
 }
@@ -2220,7 +2313,7 @@ struct TextWidthCacheEntry {
 	int fontSemi;
 	float width;
 };
-static thread_local TextWidthCacheEntry gTextWidthCache[64];
+static thread_local TextWidthCacheEntry gTextWidthCache[256];
 
 static double canvasTextWidthInternal(Canvas* self, const std::string& text, double size, double spacing) {
 	if (!self->valid())
@@ -2242,7 +2335,7 @@ static double canvasTextWidthInternal(Canvas* self, const std::string& text, dou
 	std::memcpy(&spbits, &sp, sizeof(spbits));
 	h ^= spbits; h *= 16777619u;
 	h ^= bold ? 0x9e3779b9u : 0u;
-	TextWidthCacheEntry& e = gTextWidthCache[h & 63u];
+	TextWidthCacheEntry& e = gTextWidthCache[h & 255u];
 	if (cacheable && e.length == text.size() && e.fontRegular == gPanelFontRegular &&
 	    e.fontSemi == gPanelFontSemi && e.size == fs && e.spacing == sp && e.bold == bold &&
 	    std::memcmp(e.text, text.data(), text.size()) == 0) {
@@ -2925,14 +3018,7 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 	nvgStrokeColor(vg, pal.border);
 	nvgStroke(vg);
 
-	doc::Document* document = doc::get();
-	AudioAnalysis* analysis = document ? document->audioAnalysis() : NULL;
 	AudioSnapshotPtr snap = audioSnapshotFor(c);
-	if (analysis && !snap && c->audioConfigured)
-		c->audioConfigured = false;
-	if (analysis)
-		configureAudioComponent(c, analysis);
-	snap = audioSnapshotFor(c);
 	const AudioSnapshot* s = snap.get();
 
 	// Label overlay
@@ -3137,22 +3223,28 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 			bool vertical = (c->orientation == "vertical");
 			float cellW = pw / (float) visCols;
 			float cellH = ph / (float) visRows;
+			double rowTilt[64];
+			int rowIndex[64];
+			int boundedRows = std::min(visRows, 64);
+			for (int ri = 0; ri < boundedRows; ri++) {
+				int row = (int) ((double) ri * (rows - 1) / std::max(1, visRows - 1));
+				rowIndex[ri] = row;
+				// Rows are log-spaced 20 Hz .. 20 kHz (top = high frequency)
+				double rowT = (double) (rows - 1 - row) / (double) std::max(1, rows - 1);
+				double rowFreq = 20.0 * std::pow(1000.0, rowT);
+				rowTilt[ri] = c->tilt * std::log2(std::max(20.0, rowFreq) / 1000.0);
+			}
 			for (int ci = 0; ci < visCols; ci++) {
 				int col = (int) s->spectrogramColumnWrite - visCols + ci;
 				col %= cols;
 				if (col < 0) col += cols;
 				if ((uint64_t) col >= s->spectrogramFrames && s->spectrogramFrames < (uint64_t) cols)
 					continue;
-				for (int ri = 0; ri < visRows; ri++) {
-					int row = (int) ((double) ri * (rows - 1) / std::max(1, visRows - 1));
-					size_t idx = (size_t) (col * rows + row);
+				for (int ri = 0; ri < boundedRows; ri++) {
+					size_t idx = (size_t) (col * rows + rowIndex[ri]);
 					if (idx >= s->spectrogramDb.size())
 						continue;
-					double db = s->spectrogramDb[idx];
-					// Rows are log-spaced 20 Hz .. 20 kHz (top = high frequency)
-					double rowT = (double) (rows - 1 - row) / (double) std::max(1, rows - 1);
-					double rowFreq = 20.0 * std::pow(1000.0, rowT);
-					db += c->tilt * std::log2(std::max(20.0, rowFreq) / 1000.0);
+					double db = s->spectrogramDb[idx] + rowTilt[ri];
 					double t = (db - minDb) / (maxDb - minDb);
 					if (t <= 0.02)
 						continue;
@@ -3286,13 +3378,15 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 			int limit = std::min(n, 2048);
 			if (limit > 512)
 				limit = 512;
-			for (int i = 0; i < limit; i++) {
-				double L = s->stereoX[(size_t) i];
-				double R = s->stereoY[(size_t) i];
-				float xx = cx + (float) ((R - L) * scale);
-				float yy = cy - (float) ((L + R) * scale);
+			if (limit > 0) {
 				nvgBeginPath(vg);
-				nvgCircle(vg, xx, yy, 1.3f);
+				for (int i = 0; i < limit; i++) {
+					double L = s->stereoX[(size_t) i];
+					double R = s->stereoY[(size_t) i];
+					float xx = cx + (float) ((R - L) * scale);
+					float yy = cy - (float) ((L + R) * scale);
+					nvgCircle(vg, xx, yy, 1.3f);
+				}
 				nvgFillColor(vg, color::alpha(accent, 0.65f));
 				nvgFill(vg);
 			}
@@ -3326,12 +3420,15 @@ static double imageDeviceScale() {
 	float pr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
 	if (!std::isfinite(pr) || pr <= 0.f)
 		pr = 1.f;
-	int rounded = (int) std::floor(pr + 0.5f);
-	if (rounded < 1)
-		rounded = 1;
-	if (rounded > 2)
-		rounded = 2;
-	return (double) rounded;
+	// Match the exact UI pixel ratio (settings offer 1.5/2/2.5/3) instead of
+	// rounding+clamping to 2x, which blurred caches on high-DPI displays and
+	// wasted pixels at 1.5x. Snap to 0.25 steps and cap at 3x.
+	double scale = std::floor((double) pr * 4.0 + 0.5) / 4.0;
+	if (scale < 1.0)
+		scale = 1.0;
+	if (scale > 3.0)
+		scale = 3.0;
+	return scale;
 }
 
 
@@ -3415,6 +3512,12 @@ struct Manager::Impl {
 	int imageRenderDepth = 0;
 	std::set<int64_t> pendingReload;
 	std::map<int64_t, std::string> pendingViews;
+	std::vector<int64_t> panelIds;
+	uint64_t lastThemeGeneration = 0;
+	float targetPresentationWidth = 320.f;
+	float targetPresentationHeight = 240.f;
+	double presentationSizeChangeTime = 0.0;
+	bool hasPresentationSize = false;
 
 	Instance* findInstance(int64_t id) {
 		auto it = instances.find(id);
@@ -3501,19 +3604,23 @@ struct Manager::Impl {
 			inst.canvas->vg = nullptr;
 			inst.canvas->panel = nullptr;
 			inst.canvas->manager = nullptr;
+			inst.canvas->ownerInstance = nullptr;
 			inst.canvas->active = false;
 		}
 		if (inst.componentCanvas) {
 			inst.componentCanvas->vg = nullptr;
 			inst.componentCanvas->panel = nullptr;
 			inst.componentCanvas->manager = nullptr;
+			inst.componentCanvas->ownerInstance = nullptr;
 			inst.componentCanvas->active = false;
 		}
 		if (inst.imageCanvas) {
 			inst.imageCanvas->vg = nullptr;
 			inst.imageCanvas->panel = nullptr;
 			inst.imageCanvas->manager = nullptr;
+			inst.imageCanvas->ownerInstance = nullptr;
 			inst.imageCanvas->active = false;
+			inst.imageCanvas->imageName.clear();
 		}
 		if (focusedPanelId == inst.subpatchId)
 			focusedPanelId = 0;
@@ -3529,28 +3636,70 @@ struct Manager::Impl {
 	}
 
 	// Binding resolution
+	static bool asciiEqualsIgnoreCase(const std::string& hay, const std::string& lowerNeedle) {
+		if (hay.size() != lowerNeedle.size())
+			return false;
+		for (size_t i = 0; i < hay.size(); i++) {
+			char c = hay[i];
+			if (c >= 'A' && c <= 'Z')
+				c = (char) (c - 'A' + 'a');
+			if (c != lowerNeedle[i])
+				return false;
+		}
+		return true;
+	}
+
+	static bool asciiContainsIgnoreCase(const std::string& hay, const std::string& lowerNeedle) {
+		if (lowerNeedle.empty())
+			return true;
+		if (hay.size() < lowerNeedle.size())
+			return false;
+		char first = lowerNeedle[0];
+		for (size_t start = 0; start + lowerNeedle.size() <= hay.size(); start++) {
+			char c0 = hay[start];
+			if (c0 >= 'A' && c0 <= 'Z')
+				c0 = (char) (c0 - 'A' + 'a');
+			if (c0 != first)
+				continue;
+			bool match = true;
+			for (size_t j = 1; j < lowerNeedle.size(); j++) {
+				char c = hay[start + j];
+				if (c >= 'A' && c <= 'Z')
+					c = (char) (c - 'A' + 'a');
+				if (c != lowerNeedle[j]) {
+					match = false;
+					break;
+				}
+			}
+			if (match)
+				return true;
+		}
+		return false;
+	}
+
 	static int moduleMatchScore(engine::Module* m, const std::string& queryLower) {
 		if (!m || !m->model || queryLower.empty())
 			return 0;
-		std::string full = lowerStr(m->model->getFullName());
-		std::string name = lowerStr(m->model->name);
-		std::string slug = lowerStr(m->model->slug);
-		std::string plugin = m->model->plugin ? lowerStr(m->model->plugin->slug) : "";
+		const std::string& name = m->model->name;
+		const std::string& slug = m->model->slug;
+		const std::string plugin = m->model->plugin ? m->model->plugin->slug : std::string();
+		std::string full = m->model->getFullName();
 		std::string pluginSlug = plugin + ":" + slug;
-		if (full == queryLower || name == queryLower || slug == queryLower || pluginSlug == queryLower)
+		if (asciiEqualsIgnoreCase(full, queryLower) || asciiEqualsIgnoreCase(name, queryLower) ||
+		    asciiEqualsIgnoreCase(slug, queryLower) || asciiEqualsIgnoreCase(pluginSlug, queryLower))
 			return 2;
-		if (plugin == queryLower)
+		if (asciiEqualsIgnoreCase(plugin, queryLower))
 			return 1;
-		if (full.find(queryLower) != std::string::npos || name.find(queryLower) != std::string::npos ||
-		    slug.find(queryLower) != std::string::npos || pluginSlug.find(queryLower) != std::string::npos)
+		if (asciiContainsIgnoreCase(full, queryLower) || asciiContainsIgnoreCase(name, queryLower) ||
+		    asciiContainsIgnoreCase(slug, queryLower) || asciiContainsIgnoreCase(pluginSlug, queryLower))
 			return 1;
 		return 0;
 	}
 
-	static int findParamIndex(engine::Module* m, const std::string& param) {
+	static int findParamIndex(engine::Module* m, const std::string& paramLower) {
 		if (!m)
 			return -1;
-		std::string q = lowerStr(param);
+		const std::string& q = paramLower;
 		if (q.empty())
 			return -1;
 		bool numeric = true;
@@ -3569,14 +3718,14 @@ struct Manager::Impl {
 			engine::ParamQuantity* pq = m->paramQuantities[i];
 			if (!pq)
 				continue;
-			if (lowerStr(pq->name) == q || lowerStr(pq->getLabel()) == q)
+			if (asciiEqualsIgnoreCase(pq->name, q) || asciiEqualsIgnoreCase(pq->getLabel(), q))
 				return (int) i;
 		}
 		for (size_t i = 0; i < m->paramQuantities.size(); i++) {
 			engine::ParamQuantity* pq = m->paramQuantities[i];
 			if (!pq)
 				continue;
-			if (lowerStr(pq->name).find(q) != std::string::npos || lowerStr(pq->getLabel()).find(q) != std::string::npos)
+			if (asciiContainsIgnoreCase(pq->name, q) || asciiContainsIgnoreCase(pq->getLabel(), q))
 				return (int) i;
 		}
 		return -1;
@@ -3600,19 +3749,44 @@ struct Manager::Impl {
 	bool resolveBinding(Panel* p, const Binding& b, engine::Module** modOut, int* paramOut) {
 		if (!APP || !APP->engine || !APP->scene || !APP->scene->rack || !p)
 			return false;
-		if (b.moduleId > 0) {
-			ModuleWidget* mw = APP->scene->rack->getModule(b.moduleId);
-			engine::Module* m = mw ? mw->module : APP->engine->getModule(b.moduleId);
-			if (!m)
-				return false;
-			int pid = findParamIndex(m, b.param);
-			if (pid < 0)
-				return false;
+		subpatch::Manager& sm = subpatch::get();
+		int moduleCount = (int) APP->engine->getNumModules();
+		if (b.resolvedValid && b.resolvedRevision == sm.revision && b.resolvedModuleCount == moduleCount) {
+			engine::Module* cached = APP->engine->getModule_NoLock(b.resolvedModuleId);
+			if (cached && cached == (engine::Module*) b.resolvedModulePtr &&
+			    b.resolvedParamId >= 0 && b.resolvedParamId < (int) cached->paramQuantities.size() &&
+			    cached->paramQuantities[b.resolvedParamId]) {
+				*modOut = cached;
+				*paramOut = b.resolvedParamId;
+				return true;
+			}
+			b.resolvedValid = false;
+		}
+		if (b.paramLowerCache.empty() && !b.param.empty())
+			b.paramLowerCache = lowerStr(b.param);
+		if (b.queryLowerCache.empty() && !b.moduleQuery.empty())
+			b.queryLowerCache = lowerStr(b.moduleQuery);
+		auto store = [&](engine::Module* m, int pid) -> bool {
+			b.resolvedValid = true;
+			b.resolvedModuleId = m->id;
+			b.resolvedParamId = pid;
+			b.resolvedModulePtr = m;
+			b.resolvedRevision = sm.revision;
+			b.resolvedModuleCount = moduleCount;
 			*modOut = m;
 			*paramOut = pid;
 			return true;
+		};
+		if (b.moduleId > 0) {
+			engine::Module* m = APP->engine->getModule_NoLock(b.moduleId);
+			if (!m)
+				return false;
+			int pid = findParamIndex(m, b.paramLowerCache);
+			if (pid < 0)
+				return false;
+			return store(m, pid);
 		}
-		std::string q = lowerStr(b.moduleQuery);
+		const std::string& q = b.queryLowerCache;
 		std::vector<engine::Module*> mods = groupModules(p->subpatchId);
 		engine::Module* partial = NULL;
 		int partialParam = -1;
@@ -3620,24 +3794,18 @@ struct Manager::Impl {
 			int score = moduleMatchScore(m, q);
 			if (!q.empty() && score == 0)
 				continue;
-			int pid = findParamIndex(m, b.param);
+			int pid = findParamIndex(m, b.paramLowerCache);
 			if (pid < 0)
 				continue;
-			if (q.empty() || score >= 2) {
-				*modOut = m;
-				*paramOut = pid;
-				return true;
-			}
+			if (q.empty() || score >= 2)
+				return store(m, pid);
 			if (!partial) {
 				partial = m;
 				partialParam = pid;
 			}
 		}
-		if (partial) {
-			*modOut = partial;
-			*paramOut = partialParam;
-			return true;
-		}
+		if (partial)
+			return store(partial, partialParam);
 		return false;
 	}
 
@@ -3665,26 +3833,27 @@ struct Manager::Impl {
 		if (!pq)
 			return false;
 		double scaled = clamp01(b.min + (b.max - b.min) * clamp01(value));
-		if (withHistory && doc) {
-			json_t* args = json_object();
-			json_object_set_new(args, "id", json_integer(m->id));
-			json_object_set_new(args, "param", json_integer(pid));
-			json_object_set_new(args, "scaled", json_real(scaled));
-			json_t* res = NULL;
-			std::string err;
-			doc->dispatchCall("modules.setParam", args, false, &res, &err);
-			json_decref(args);
-			if (res)
-				json_decref(res);
-			return err.empty();
-		}
 		double raw = pq->fromScaled((float) scaled);
 		raw = math::clampSafe(raw, pq->getMinValue(), pq->getMaxValue());
 		if (pq->snapEnabled)
 			raw = std::round(raw);
 		raw = math::clampSafe(raw, pq->getMinValue(), pq->getMaxValue());
+		float newValue = (float) raw;
+		float oldValue = pq->getValue();
+		if (std::fabs(newValue - oldValue) < 1e-7f)
+			return true;
+		if (withHistory && APP && APP->history && APP->engine) {
+			history::ParamChange* h = new history::ParamChange;
+			h->moduleId = m->id;
+			h->paramId = pid;
+			h->oldValue = oldValue;
+			h->newValue = newValue;
+			APP->engine->setParamValue(m, pid, newValue);
+			APP->history->push(h);
+			return true;
+		}
 		if (APP && APP->engine)
-			APP->engine->setParamValue(m, pid, (float) raw);
+			APP->engine->setParamValue(m, pid, newValue);
 		return true;
 	}
 
@@ -3723,7 +3892,11 @@ struct Manager::Impl {
 			if (!c || c->removed)
 				continue;
 			if (!c->macroName.empty()) {
-				Macro* m = p->findMacro(c->macroName);
+				Macro* m = c->cachedMacro;
+				if (!m || m->owner != p || m->name != c->macroName) {
+					m = p->findMacro(c->macroName);
+					c->cachedMacro = m;
+				}
 				if (m && c->value != m->value) {
 					c->value = m->value;
 					c->lastValue = m->value;
@@ -3880,7 +4053,9 @@ struct Manager::Impl {
 		for (auto& cp : inst->panel->components) {
 			Component* c = cp.get();
 			if (c && !c->removed && !c->macroName.empty()) {
-				if (Macro* m = inst->panel->findMacro(c->macroName))
+				Macro* m = inst->panel->findMacro(c->macroName);
+				c->cachedMacro = m;
+				if (m)
 					c->value = m->value;
 			}
 		}
@@ -4418,7 +4593,7 @@ struct Manager::Impl {
 	}
 
 	bool drawCanvasImage(Instance& inst, Canvas* target, CanvasImage* img, double x, double y,
-	                     double w, double h, double alpha, const std::string& fit,
+	                     double w, double h, double alpha, const char* fit,
 	                     double sx = 0.0, double sy = 0.0, double sw = 0.0, double sh = 0.0) {
 		Panel* p = inst.panel.get();
 		if (!p || !inst.built || !target || !target->valid() || !img)
@@ -4436,7 +4611,21 @@ struct Manager::Impl {
 			return false;
 		int pw = 1;
 		int ph = 1;
-		desiredImageSize(img, &pw, &ph);
+		double currentScale = imageDeviceScale();
+		if (img->cachedDesiredW > 0 && img->cachedDesiredH > 0 &&
+		    img->cachedDesiredScale == (float) currentScale &&
+		    img->cachedDesiredLogicalW == img->width && img->cachedDesiredLogicalH == img->height) {
+			pw = img->cachedDesiredW;
+			ph = img->cachedDesiredH;
+		}
+		else {
+			desiredImageSize(img, &pw, &ph);
+			img->cachedDesiredW = pw;
+			img->cachedDesiredH = ph;
+			img->cachedDesiredScale = (float) currentScale;
+			img->cachedDesiredLogicalW = img->width;
+			img->cachedDesiredLogicalH = img->height;
+		}
 		if (img->fb && (img->fbCtx != hostVg || img->fbGeneration != generation || img->fbWidth != pw || img->fbHeight != ph)) {
 			releaseCanvasImageFramebuffer(img);
 			img->dirty = true;
@@ -4451,8 +4640,10 @@ struct Manager::Impl {
 				// Never begin an offscreen fbVg frame while the target itself is fbVg:
 				// that would reset/flush the enclosing NanoVG frame. In that case only
 				// already-cached textures may be blitted (cached layer sampling).
-				if (imageRenderDepth > 0 || target->vg == fbVg)
+				if (imageRenderDepth > 0 || target->vg == fbVg) {
+					target->nestedRenderSkipped = true;
 					return false;
+				}
 				if (!img->fb) {
 					img->fb = nvgluCreateFramebuffer(hostVg, pw, ph, 0);
 					if (!img->fb) {
@@ -4488,6 +4679,7 @@ struct Manager::Impl {
 				lc.vg = fbVg;
 				lc.panel = p;
 				lc.manager = manager;
+				lc.ownerInstance = &inst;
 				lc.imageName = img->name;
 				lc.width = (float) img->width;
 				lc.height = (float) img->height;
@@ -4523,6 +4715,8 @@ struct Manager::Impl {
 					nvgRestore(fbVg);
 					lc.saveDepth--;
 				}
+				if (lc.nestedRenderSkipped)
+					okRender = false;
 				glViewport(0, 0, img->fbWidth, img->fbHeight);
 				glClearColor(0.f, 0.f, 0.f, 0.f);
 				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -4534,9 +4728,11 @@ struct Manager::Impl {
 					glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 				glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
 				img->lastRenderMs = (system::getTime() - renderStart) * 1000.0;
+				bool nestedSkipped = lc.nestedRenderSkipped;
 				lc.vg = nullptr;
 				lc.panel = nullptr;
 				lc.manager = nullptr;
+				lc.ownerInstance = nullptr;
 				lc.imageName.clear();
 				lc.resetPaint();
 				if (okRender) {
@@ -4549,6 +4745,8 @@ struct Manager::Impl {
 					img->failed = true;
 					img->dirty = false;
 				}
+				if (nestedSkipped && img->onDraw.size())
+					recordError(inst, "CanvasImage draw callback attempted a nested dirty render: " + img->name);
 				img->rendering = false;
 				imageRenderDepth--;
 				if (!okRender)
@@ -4562,6 +4760,7 @@ struct Manager::Impl {
 		double ih = img->height;
 		if (!vg || iw <= 0.0 || ih <= 0.0 || w <= 0.0 || h <= 0.0)
 			return false;
+		bool coversTarget = (x <= 0.0 && y <= 0.0 && x + w >= (double) target->width && y + h >= (double) target->height);
 		if (sw > 0.0 && sh > 0.0) {
 			double scaleX = w / sw;
 			double scaleY = h / sh;
@@ -4569,15 +4768,18 @@ struct Manager::Impl {
 			double oy = y - sy * scaleY;
 			double pw2 = iw * scaleX;
 			double ph2 = ih * scaleY;
-			nvgSave(vg);
-			nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+			if (!coversTarget) {
+				nvgSave(vg);
+				nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+			}
 			nvgBeginPath(vg);
 			nvgRect(vg, (float) x, (float) y, (float) w, (float) h);
 			NVGpaint paint = nvgImagePattern(vg, (float) ox, (float) oy, (float) pw2, (float) ph2, 0.f,
 			                                 img->fb->image, (float) alpha);
 			nvgFillPaint(vg, paint);
 			nvgFill(vg);
-			nvgRestore(vg);
+			if (!coversTarget)
+				nvgRestore(vg);
 			img->blitCount++;
 			return true;
 		}
@@ -4585,7 +4787,7 @@ struct Manager::Impl {
 		double dy = y;
 		double dw = w;
 		double dh = h;
-		if (fit == "contain") {
+		if (fit && std::strcmp(fit, "contain") == 0) {
 			double s = std::min(dw / iw, dh / ih);
 			double nw = iw * s;
 			double nh = ih * s;
@@ -4594,7 +4796,7 @@ struct Manager::Impl {
 			dw = nw;
 			dh = nh;
 		}
-		else if (fit == "cover") {
+		else if (fit && std::strcmp(fit, "cover") == 0) {
 			double s = std::max(dw / iw, dh / ih);
 			double nw = iw * s;
 			double nh = ih * s;
@@ -4603,15 +4805,18 @@ struct Manager::Impl {
 			dw = nw;
 			dh = nh;
 		}
-		nvgSave(vg);
-		nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+		if (!coversTarget) {
+			nvgSave(vg);
+			nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+		}
 		nvgBeginPath(vg);
 		nvgRect(vg, (float) dx, (float) dy, (float) dw, (float) dh);
 		NVGpaint paint = nvgImagePattern(vg, (float) dx, (float) dy, (float) dw, (float) dh, 0.f,
 		                                 img->fb->image, (float) alpha);
 		nvgFillPaint(vg, paint);
 		nvgFill(vg);
-		nvgRestore(vg);
+		if (!coversTarget)
+			nvgRestore(vg);
 		img->blitCount++;
 		return true;
 	}
@@ -4626,6 +4831,7 @@ struct Manager::Impl {
 		canvas.vg = vg;
 		canvas.panel = p;
 		canvas.manager = manager;
+		canvas.ownerInstance = &inst;
 		canvas.width = bodyRect.size.x;
 		canvas.height = bodyRect.size.y;
 		canvas.resetPaint();
@@ -4640,6 +4846,9 @@ struct Manager::Impl {
 		nvgFill(vg);
 		// Optional panel-level background/extra drawing
 		if (!p->callbacksDisabled && doc && doc->scriptRuntime()) {
+			// Isolate the panel callback's NanoVG state (transform, alpha, scissor)
+			// so unbalanced script state cannot leak into C++-drawn components.
+			nvgSave(vg);
 			std::string cb = p->onDraw.empty() ? "onPanelDraw" : p->onDraw;
 			bool optional = p->onDraw.empty();
 			bool found = false;
@@ -4658,6 +4867,7 @@ struct Manager::Impl {
 				nvgRestore(vg);
 				canvas.saveDepth--;
 			}
+			nvgRestore(vg);
 		}
 		// Components
 		for (auto& cp : p->components) {
@@ -4670,6 +4880,7 @@ struct Manager::Impl {
 				cc.vg = vg;
 				cc.panel = p;
 				cc.manager = manager;
+				cc.ownerInstance = &inst;
 				cc.width = c->w;
 				cc.height = c->h;
 				cc.resetPaint();
@@ -4701,11 +4912,13 @@ struct Manager::Impl {
 		canvas.panel = nullptr;
 		canvas.manager = nullptr;
 		canvas.active = false;
+		canvas.ownerInstance = nullptr;
 		if (inst.componentCanvas) {
 			inst.componentCanvas->vg = nullptr;
 			inst.componentCanvas->panel = nullptr;
 			inst.componentCanvas->manager = nullptr;
 			inst.componentCanvas->active = false;
+			inst.componentCanvas->ownerInstance = nullptr;
 			inst.componentCanvas->imageName.clear();
 		}
 		p->lastDrawMs = (system::getTime() - drawStart) * 1000.0;
@@ -4751,6 +4964,23 @@ void Manager::invalidateAll() {
 void Manager::step() {
 	if (!internal || !internal->doc || !APP)
 		return;
+	uint64_t themeGen = ui::themeGeneration();
+	if (internal->lastThemeGeneration == 0)
+		internal->lastThemeGeneration = themeGen;
+	else if (themeGen != internal->lastThemeGeneration) {
+		internal->lastThemeGeneration = themeGen;
+		for (auto& ip : internal->instances) {
+			Impl::Instance* ist = ip.second.get();
+			if (!ist || !ist->panel)
+				continue;
+			for (auto& img : ist->panel->images) {
+				if (img) {
+					img->dirty = true;
+					img->failed = false;
+				}
+			}
+		}
+	}
 	subpatch::Manager& sm = subpatch::get();
 	subpatch::Info* pres = internal->doc->presentationInfo();
 	if (APP->scene) {
@@ -4759,8 +4989,27 @@ void Manager::step() {
 		math::Vec surface = presentationSurfaceSize();
 		if (surface.x <= 0.f || surface.y <= 0.f)
 			surface = APP->scene->box.size;
-		internal->presentationWidth = (float) std::max(1.0, (double) surface.x);
-		internal->presentationHeight = (float) std::max(1.0, (double) surface.y);
+		float sw = (float) std::max(1.0, (double) surface.x);
+		float sh = (float) std::max(1.0, (double) surface.y);
+		double now = system::getTime();
+		if (!internal->hasPresentationSize) {
+			internal->hasPresentationSize = true;
+			internal->presentationWidth = internal->targetPresentationWidth = sw;
+			internal->presentationHeight = internal->targetPresentationHeight = sh;
+		}
+		else if (presentationIsActive() && (sw != internal->targetPresentationWidth || sh != internal->targetPresentationHeight)) {
+			internal->targetPresentationWidth = sw;
+			internal->targetPresentationHeight = sh;
+			internal->presentationSizeChangeTime = now;
+		}
+		// Coalesce resize storms (window/split drags): rebuild once the surface is stable.
+		if (presentationIsActive() &&
+		    now - internal->presentationSizeChangeTime >= 0.08 &&
+		    (internal->presentationWidth != internal->targetPresentationWidth ||
+		     internal->presentationHeight != internal->targetPresentationHeight)) {
+			internal->presentationWidth = internal->targetPresentationWidth;
+			internal->presentationHeight = internal->targetPresentationHeight;
+		}
 	}
 	// Remove the root presentation instance when no presentation script is attached.
 	auto presIt = internal->instances.find(0);
@@ -4807,21 +5056,22 @@ void Manager::step() {
 			internal->restoreView(0, prevView);
 		}
 	}
-	// Build new or changed group panels. Collect ids/copies first so a panel callback
+	// Build new or changed group panels. Collect ids first so a panel callback
 	// cannot invalidate the subpatch map while we iterate it.
-	std::vector<int64_t> panelIds;
+	internal->panelIds.clear();
 	for (auto& pair : sm.subpatches) {
 		if (!pair.second.panelSource.empty())
-			panelIds.push_back(pair.first);
+			internal->panelIds.push_back(pair.first);
 	}
-	for (int64_t pid : panelIds) {
+	for (int64_t pid : internal->panelIds) {
 		auto sit = sm.subpatches.find(pid);
 		if (sit == sm.subpatches.end() || sit->second.panelSource.empty())
 			continue;
-		subpatch::Info infoCopy = sit->second;
 		Impl::Instance* inst = internal->findInstance(pid);
 		bool pending = internal->pendingReload.count(pid) > 0;
-		if (!inst || inst->source != infoCopy.panelSource || pending) {
+		if (!inst || inst->source != sit->second.panelSource || pending) {
+			// Copy only on the rebuild path: callbacks may invalidate the map.
+			subpatch::Info infoCopy = sit->second;
 			internal->pendingReload.erase(pid);
 			std::string prevView;
 			if (inst && inst->panel)
@@ -4838,6 +5088,25 @@ void Manager::step() {
 			}
 			internal->buildInstance(infoCopy);
 			internal->restoreView(pid, prevView);
+		}
+	}
+	// Configure audio monitor components outside the draw path so hidden views
+	// do not configure lazily and draw order cannot reset analysis state.
+	AudioAnalysis* analysis = internal->doc->audioAnalysis();
+	if (analysis) {
+		for (auto& pair : internal->instances) {
+			Impl::Instance* inst = pair.second.get();
+			if (!inst || !inst->built || !inst->panel)
+				continue;
+			Panel* p = inst->panel.get();
+			for (auto& cp : p->components) {
+				Component* c = cp.get();
+				if (!c || c->removed || !c->visible || !componentInView(p, c))
+					continue;
+				if (!isAudioComponentKind(c->kind) || c->audioSource.empty())
+					continue;
+				configureAudioComponent(c, analysis);
+			}
 		}
 	}
 	// Keep bound values in sync with live parameters.
@@ -4865,11 +5134,11 @@ bool Manager::drawPanel(int64_t subpatchId, NVGcontext* vg, const math::Rect& bo
 
 
 bool Manager::drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, double x, double y,
-                              double w, double h, double alpha, const std::string& fit) {
+                              double w, double h, double alpha, const char* fit) {
 	if (!internal || !panel || !target || !image || !panel->manager || panel->manager != this)
 		return false;
-	Impl::Instance* inst = internal->findBuilt(panel->subpatchId);
-	if (!inst || inst->panel.get() != panel)
+	Impl::Instance* inst = target->ownerInstance ? (Impl::Instance*) target->ownerInstance : internal->findBuilt(panel->subpatchId);
+	if (!inst || !inst->built || inst->panel.get() != panel)
 		return false;
 	return internal->drawCanvasImage(*inst, target, image, x, y, w, h, alpha, fit);
 }
@@ -4880,8 +5149,8 @@ bool Manager::drawCanvasImageRegion(Panel* panel, Canvas* target, CanvasImage* i
                                     double x, double y, double w, double h, double alpha) {
 	if (!internal || !panel || !target || !image || !panel->manager || panel->manager != this)
 		return false;
-	Impl::Instance* inst = internal->findBuilt(panel->subpatchId);
-	if (!inst || inst->panel.get() != panel)
+	Impl::Instance* inst = target->ownerInstance ? (Impl::Instance*) target->ownerInstance : internal->findBuilt(panel->subpatchId);
+	if (!inst || !inst->built || inst->panel.get() != panel)
 		return false;
 	return internal->drawCanvasImage(*inst, target, image, x, y, w, h, alpha, "stretch", sx, sy, sw, sh);
 }

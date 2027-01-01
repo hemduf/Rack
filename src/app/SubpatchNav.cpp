@@ -134,6 +134,11 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 	ui::Tooltip* tooltip = NULL;
 	uint64_t lastRevision = 0;
 	uint64_t lastFocus = 0;
+	NVGcontext* lastVg = NULL;
+	bool layoutValid = false;
+	math::Vec lastBoxSize;
+	std::string lastTheme;
+	std::string lastLanguage;
 
 	SubpatchNavBar() {
 		box.size = math::Vec(100.f, 38.f);
@@ -150,11 +155,39 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 		}
 	}
 
+	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
+		layoutValid = false;
+		lastVg = NULL;
+		gNavFontVg = NULL;
+		gNavFontRegular = -1;
+		gNavFontSemiBold = -1;
+		OpaqueWidget::onContextDestroy(e);
+	}
+
+	bool layoutNeedsUpdate(NVGcontext* vg) {
+		if (!layoutValid || !vg || vg != lastVg)
+			return true;
+		subpatch::Manager& m = subpatch::get();
+		if (m.revision != lastRevision || m.focus != lastFocus)
+			return true;
+		if (settings::uiTheme != lastTheme || settings::language != lastLanguage)
+			return true;
+		if (!box.size.equals(lastBoxSize))
+			return true;
+		if (items.empty())
+			return true;
+		return false;
+	}
+
 	void updateLayout(NVGcontext* vg) {
 		items.clear();
 		subpatch::Manager& m = subpatch::get();
-		if (!vg)
+		if (!vg) {
+			layoutValid = false;
+			lastVg = NULL;
 			return;
+		}
+		ensureNavFonts(vg);
 		const float h = 38.f;
 		const float btn = 28.f;
 		float x = 8.f;
@@ -186,37 +219,41 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 			std::string name;
 			bool hasColor;
 			NVGcolor color;
+			float width = 0.f;
 		};
 		std::vector<Crumb> crumbs;
-		crumbs.push_back({0, string::translate("Subpatch.root"), false, color::WHITE});
+		auto makeCrumb = [&](int64_t id, const std::string& name, bool hasColor, NVGcolor color) {
+			Crumb c;
+			c.id = id;
+			c.name = name;
+			c.hasColor = hasColor;
+			c.color = color;
+			bool active = (id == m.focus);
+			c.width = navMeasure(vg, name, active ? 13.f : 12.5f, active) + 20.f;
+			if (hasColor)
+				c.width += 14.f;
+			return c;
+		};
+		crumbs.push_back(makeCrumb(0, string::translate("Subpatch.root"), false, color::WHITE));
 		for (int64_t id : subpatch::pathToRoot(m, m.focus)) {
 			auto it = m.subpatches.find(id);
 			if (it != m.subpatches.end())
-				crumbs.push_back({id, it->second.name, true, it->second.color});
+				crumbs.push_back(makeCrumb(id, it->second.name, true, it->second.color));
 		}
 
-		auto crumbWidth = [&](const Crumb& c, bool active) {
-			float w = navMeasure(vg, c.name, active ? 13.f : 12.5f, active) + 20.f;
-			if (c.hasColor)
-				w += 14.f;
-			return w;
-		};
-
-		// Collapse middle crumbs when the path is too long
+		// Collapse middle crumbs when the path is too long, updating width incrementally.
 		const float maxPathWidth = 560.f;
-		auto totalWidth = [&](const std::vector<Crumb>& c) {
-			float w = 0.f;
-			for (size_t i = 0; i < c.size(); i++) {
-				w += crumbWidth(c[i], c[i].id == m.focus);
-				if (i > 0)
-					w += 18.f;
-			}
-			return w;
-		};
+		float pathWidth = 0.f;
+		for (size_t i = 0; i < crumbs.size(); i++) {
+			pathWidth += crumbs[i].width;
+			if (i > 0)
+				pathWidth += 18.f;
+		}
 		std::vector<int64_t> hidden;
-		if (crumbs.size() > 4 && totalWidth(crumbs) > maxPathWidth) {
-			while (crumbs.size() > 3 && totalWidth(crumbs) > maxPathWidth) {
+		if (crumbs.size() > 4 && pathWidth > maxPathWidth) {
+			while (crumbs.size() > 3 && pathWidth > maxPathWidth) {
 				hidden.push_back(crumbs[1].id);
+				pathWidth -= crumbs[1].width + 18.f;
 				crumbs.erase(crumbs.begin() + 1);
 			}
 		}
@@ -254,21 +291,24 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 			item.active = active;
 			item.hasColor = c.hasColor;
 			item.color = c.color;
-			item.rect = math::Rect(x, 6.f, crumbWidth(c, active), 26.f);
+			item.rect = math::Rect(x, 6.f, c.width, 26.f);
 			items.push_back(item);
 			x += item.rect.size.x;
 		}
 		box.size = math::Vec(x + 8.f, h);
+		lastRevision = m.revision;
+		lastFocus = m.focus;
+		lastVg = vg;
+		lastBoxSize = box.size;
+		lastTheme = settings::uiTheme;
+		lastLanguage = settings::language;
+		layoutValid = true;
 	}
 
 	void step() override {
-		subpatch::Manager& m = subpatch::get();
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
-		if (m.revision != lastRevision || m.focus != lastFocus || items.empty()) {
-			lastRevision = m.revision;
-			lastFocus = m.focus;
+		if (layoutNeedsUpdate(vg))
 			updateLayout(vg);
-		}
 		math::Vec mouse = APP->scene ? APP->scene->getMousePos().minus(getAbsoluteOffset(math::Vec(0.f, 0.f))) : math::Vec(-1.f, -1.f);
 		int newHover = -1;
 		if (box.contains(mouse)) {
@@ -294,7 +334,8 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 	void draw(const DrawArgs& args) override {
 		const NavPalette p = navPalette();
 		NVGcontext* vg = args.vg;
-		updateLayout(vg);
+		if (layoutNeedsUpdate(vg))
+			updateLayout(vg);
 		subpatch::Manager& m = subpatch::get();
 
 		// Soft shadow

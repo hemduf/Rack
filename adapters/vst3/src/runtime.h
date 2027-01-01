@@ -22,6 +22,11 @@ public:
 	void releaseInstance();
 	void startBackgroundPluginLoading();
 
+	/** Restores plugin-safe global settings that editor UI must not change
+	 * (DAW owns sample rate and worker thread count in plugin mode).
+	 */
+	static void enforcePluginSettings();
+
 	const std::string& bundlePath() const { return bundlePath_; }
 	const std::string& resourcesDir() const { return resourcesDir_; }
 

@@ -176,8 +176,7 @@ bool Runtime::init() {
 	rack::settings::isPlugin = true;
 	rack::settings::safeMode = false;
 	rack::settings::autosaveInterval = 0.f;
-	rack::settings::sampleRate = 0.f; // follow the DAW sample rate, never the standalone setting
-	rack::settings::threadCount = 1;  // avoid spawning Rack worker threads from the DAW audio thread
+	enforcePluginSettings();
 	rack::settings::autoCheckUpdates = false;
 
 	rack::network::init();
@@ -219,6 +218,7 @@ void Runtime::releaseInstance() {
 		// Make sure no background Rack plugin loader keeps executing code
 		// from libRack/plugins after the last VST3 component is destroyed.
 		rack::plugin::stopLoadingUserPlugins();
+		enforcePluginSettings();
 		try {
 			rack::settings::save();
 		}
@@ -229,6 +229,26 @@ void Runtime::releaseInstance() {
 
 void Runtime::startBackgroundPluginLoading() {
 	rack::plugin::startLoadingUserPlugins();
+}
+
+void Runtime::enforcePluginSettings() {
+	// In plugin mode the DAW owns sample rate and the audio thread; the
+	// standalone Settings UI must not override these process-wide values.
+	// Only write when changed so the audio-thread guard stays read-mostly.
+	if (rack::settings::sampleRate != 0.f)
+		rack::settings::sampleRate = 0.f;
+	if (rack::settings::threadCount != 1)
+		rack::settings::threadCount = 1;
+	if (rack::settings::devMode)
+		rack::settings::devMode = false;
+	if (!rack::settings::headless)
+		rack::settings::headless = true;
+	if (!rack::settings::isPlugin)
+		rack::settings::isPlugin = true;
+	if (rack::settings::safeMode)
+		rack::settings::safeMode = false;
+	if (rack::settings::autosaveInterval != 0.f)
+		rack::settings::autosaveInterval = 0.f;
 }
 
 int Runtime::allocateInstanceId() {

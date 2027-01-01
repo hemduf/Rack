@@ -15,7 +15,16 @@ void destroy() {
 }
 
 
+static uint64_t gThemeGeneration = 0;
+
+
+uint64_t themeGeneration() {
+	return gThemeGeneration;
+}
+
+
 void setTheme(NVGcolor bg, NVGcolor fg) {
+	gThemeGeneration++;
 	BNDwidgetTheme w;
 	w.outlineColor = color::lerp(bg, fg, 0.1);
 	w.itemColor = fg;

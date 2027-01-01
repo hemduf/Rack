@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <map>
 
@@ -81,6 +82,17 @@ struct Binding {
 	/** Scaled parameter range mapped from the component/macro 0..1 value. */
 	double min = 0.0;
 	double max = 1.0;
+
+	// Per-instance resolution cache (UI thread only). Invalidated when the
+	// subpatch revision or module count changes, or if the module/param disappears.
+	mutable std::string queryLowerCache;
+	mutable std::string paramLowerCache;
+	mutable int64_t resolvedModuleId = 0;
+	mutable int resolvedParamId = -1;
+	mutable void* resolvedModulePtr = nullptr;
+	mutable uint64_t resolvedRevision = 0;
+	mutable int resolvedModuleCount = -1;
+	mutable bool resolvedValid = false;
 };
 
 
@@ -111,6 +123,12 @@ struct CanvasImage : public std::enable_shared_from_this<CanvasImage> {
 	uint64_t fbGeneration = 0;
 	int fbWidth = 0;
 	int fbHeight = 0;
+	// Cached desired framebuffer size (invalidated by logical size / DPR changes).
+	int cachedDesiredW = 0;
+	int cachedDesiredH = 0;
+	float cachedDesiredScale = -1.f;
+	double cachedDesiredLogicalW = -1.0;
+	double cachedDesiredLogicalH = -1.0;
 	int scriptRefCount = 0;
 	std::shared_ptr<void> scriptKeepAlive;
 	~CanvasImage();
@@ -190,6 +208,7 @@ struct Component : public std::enable_shared_from_this<Component> {
 	std::string onClick;
 	std::string onChange;
 	std::string macroName;
+	mutable Macro* cachedMacro = nullptr;
 	std::vector<Binding> bindings;
 	// Audio monitor components
 	std::string audioSource;
@@ -264,6 +283,7 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 	std::vector<std::shared_ptr<Component>> components;
 	std::vector<std::shared_ptr<Macro>> macros;
 	std::vector<std::shared_ptr<CanvasImage>> images;
+	std::unordered_map<std::string, CanvasImage*> imageLookup;
 	int nextComponentId = 1;
 	double lastDrawMs = 0.0;
 	bool building = false;
@@ -309,6 +329,10 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 	int lineCap = 0;
 	int lineJoin = 0;
 	bool active = false;
+	/** Set when an offscreen image callback attempted a nested dirty render. */
+	bool nestedRenderSkipped = false;
+	/** Transient owning panel::Manager::Impl::Instance* while drawing. */
+	void* ownerInstance = nullptr;
 	int scriptRefCount = 0;
 	std::shared_ptr<void> scriptKeepAlive;
 	bool valid() const { return vg != NULL && active; }
@@ -380,7 +404,7 @@ public:
 
 	/** Renders a CanvasImage to its offscreen framebuffer if dirty, then draws it onto target. */
 	bool drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, double x, double y,
-	                     double w, double h, double alpha, const std::string& fit);
+	                     double w, double h, double alpha, const char* fit);
 	/** Draws a source sub-rectangle of a cached CanvasImage into a target rectangle. */
 	bool drawCanvasImageRegion(Panel* panel, Canvas* target, CanvasImage* image,
 	                           double sx, double sy, double sw, double sh,

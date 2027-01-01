@@ -19,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -49,6 +50,9 @@
 #endif
 
 namespace {
+
+
+static const size_t kMaxBridgeLineBytes = 32u * 1024u * 1024u;
 
 
 static std::string readFile(const std::string& path) {
@@ -170,6 +174,7 @@ static bool extractJsonInt(const std::string& json, const std::string& key, int*
 
 static bool sendAll(Socket s, const std::string& data) {
 	size_t offset = 0;
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 	while (offset < data.size()) {
 #if defined(__linux__)
 		int flags = MSG_NOSIGNAL;
@@ -177,37 +182,57 @@ static bool sendAll(Socket s, const std::string& data) {
 		int flags = 0;
 #endif
 		int n = (int) send(s, data.data() + offset, (int) std::min<size_t>(data.size() - offset, 1 << 20), flags);
-		if (n <= 0) {
-#if defined(_WIN32)
-			if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
-#else
-			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
-#endif
-			return false;
+		if (n > 0) {
+			offset += (size_t) n;
+			continue;
 		}
-		offset += (size_t) n;
+		bool retry = false;
+		if (n < 0) {
+#if defined(_WIN32)
+			int err = WSAGetLastError();
+			retry = (err == WSAEWOULDBLOCK || err == WSAETIMEDOUT || err == WSAEINTR);
+#else
+			retry = (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+#endif
+		}
+		if (!retry)
+			return false;
+		if (std::chrono::steady_clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	return true;
 }
 
 
-static bool readLine(Socket s, std::string* buffer, std::string* lineOut) {
+static bool readLine(Socket s, std::string* buffer, std::string* lineOut, size_t* scanFrom = nullptr) {
+	size_t localScan = 0;
+	size_t* scan = scanFrom ? scanFrom : &localScan;
 	while (true) {
-		size_t nl = buffer->find('\n');
+		if (buffer->size() > kMaxBridgeLineBytes)
+			return false;
+		if (*scan > buffer->size())
+			*scan = 0;
+		size_t nl = buffer->find('\n', *scan);
 		if (nl != std::string::npos) {
+			if (nl > kMaxBridgeLineBytes)
+				return false;
 			std::string line = buffer->substr(0, nl);
 			buffer->erase(0, nl + 1);
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			*lineOut = line;
+			*scan = 0;
 			return true;
 		}
+		size_t scanned = buffer->size();
 		char tmp[4096];
 		int n = (int) recv(s, tmp, sizeof(tmp), 0);
 		if (n > 0) {
 			buffer->append(tmp, n);
-			if (buffer->size() > 32u * 1024u * 1024u)
+			if (buffer->size() > kMaxBridgeLineBytes)
 				return false;
+			*scan = scanned;
 			continue;
 		}
 		if (n == 0)
@@ -216,6 +241,8 @@ static bool readLine(Socket s, std::string* buffer, std::string* lineOut) {
 		int err = WSAGetLastError();
 		if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK)
 			return false;
+		if (err == WSAEINTR)
+			continue;
 #else
 		if (errno == EAGAIN || errno == EWOULDBLOCK)
 			return false;
@@ -306,6 +333,15 @@ static Socket connectTo(const Endpoint& ep, const std::string& discoveryPath, st
 			*error = "Could not connect to Rack MCP server on 127.0.0.1:" + std::to_string(ep.port);
 		return kInvalidSocket;
 	}
+#if defined(_WIN32)
+	DWORD sendTimeout = 1000;
+	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*) &sendTimeout, sizeof(sendTimeout));
+#else
+	struct timeval sendTv;
+	sendTv.tv_sec = 1;
+	sendTv.tv_usec = 0;
+	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTv, sizeof(sendTv));
+#endif
 	// Authenticate with the per-process token.
 	std::string auth = "{\"rackAuth\":\"" + ep.token + "\"}\n";
 	if (!sendAll(s, auth)) {
@@ -330,7 +366,8 @@ static Socket connectTo(const Endpoint& ep, const std::string& discoveryPath, st
 #endif
 	std::string buffer;
 	std::string line;
-	if (!readLine(s, &buffer, &line) || line.find("\"ok\"") == std::string::npos) {
+	size_t authScan = 0;
+	if (!readLine(s, &buffer, &line, &authScan) || line.find("\"ok\"") == std::string::npos) {
 		closeSocket(s);
 		if (error)
 			*error = "Rack MCP authentication failed (stale discovery file? restart Rack)";
@@ -445,13 +482,20 @@ int main(int argc, char** argv) {
 
 #if !defined(_WIN32)
 	// Single-threaded poll loop: stdin <-> socket with line forwarding and reconnect.
-	auto emitSocketLines = [&](std::string* buffer) {
+	auto emitSocketLines = [&](std::string* buffer, size_t* scanFrom) -> bool {
 		while (true) {
-			size_t nl = buffer->find('\n');
-			if (nl == std::string::npos)
-				break;
+			if (*scanFrom > buffer->size())
+				*scanFrom = 0;
+			size_t nl = buffer->find('\n', *scanFrom);
+			if (nl == std::string::npos) {
+				*scanFrom = buffer->size();
+				return true;
+			}
+			if (nl > kMaxBridgeLineBytes)
+				return false;
 			std::string line = buffer->substr(0, nl);
 			buffer->erase(0, nl + 1);
+			*scanFrom = 0;
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			if (line.empty())
@@ -462,6 +506,7 @@ int main(int argc, char** argv) {
 		}
 	};
 	std::string inBuffer;
+	size_t emitScanFrom = 0;
 	bool stdinEof = false;
 	while (true) {
 		struct pollfd fds[2];
@@ -498,9 +543,10 @@ int main(int argc, char** argv) {
 			ssize_t n = recv(sock, buf, sizeof(buf), 0);
 			if (n > 0) {
 				inBuffer.append(buf, (size_t) n);
-				if (inBuffer.size() > 32u * 1024u * 1024u)
+				if (inBuffer.size() > kMaxBridgeLineBytes)
 					break;
-				emitSocketLines(&inBuffer);
+				if (!emitSocketLines(&inBuffer, &emitScanFrom))
+					break;
 			}
 			else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
 				socketClosed = true;
@@ -537,6 +583,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		inBuffer.clear();
+		emitScanFrom = 0;
 	}
 	if (sock != kInvalidSocket) {
 		shutdownSocket(sock);
@@ -544,39 +591,61 @@ int main(int argc, char** argv) {
 	}
 	return 0;
 #else
-	std::atomic<bool> closed{false};
-	std::mutex sendMutex;
-	std::thread stdinThread([&]() {
+	// Shared state keeps the detached stdin thread independent of main's locals.
+	struct BridgeState {
+		std::atomic<bool> closed{false};
+		std::mutex sendMutex;
+		Socket sock = kInvalidSocket;
+	};
+	std::shared_ptr<BridgeState> state = std::make_shared<BridgeState>();
+	state->sock = sock;
+	std::thread stdinThread([state]() {
 		std::string line;
-		while (!closed.load() && std::getline(std::cin, line)) {
+		while (!state->closed.load() && std::getline(std::cin, line)) {
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			if (line.empty())
 				continue;
 			line += "\n";
-			std::lock_guard<std::mutex> lock(sendMutex);
-			if (!sendAll(sock, line)) {
-				closed.store(true);
+			std::lock_guard<std::mutex> lock(state->sendMutex);
+			if (state->closed.load())
+				break;
+			if (!sendAll(state->sock, line)) {
+				state->closed.store(true);
+				shutdownSocket(state->sock);
 				break;
 			}
 		}
-		closed.store(true);
-		shutdownSocket(sock);
+		state->closed.store(true);
+		{
+			std::lock_guard<std::mutex> lock(state->sendMutex);
+			if (state->sock != kInvalidSocket)
+				shutdownSocket(state->sock);
+		}
 	});
 	stdinThread.detach();
 
 	std::string buffer;
 	std::string line;
-	while (!closed.load() && readLine(sock, &buffer, &line)) {
+	size_t scanFrom = 0;
+	while (!state->closed.load() && readLine(sock, &buffer, &line, &scanFrom)) {
 		if (line.empty())
 			continue;
 		std::fwrite(line.data(), 1, line.size(), stdout);
 		std::fputc('\n', stdout);
 		std::fflush(stdout);
 	}
-	closed.store(true);
+	state->closed.store(true);
 	shutdownSocket(sock);
-	closeSocket(sock);
+	{
+		std::lock_guard<std::mutex> lock(state->sendMutex);
+		if (state->sock != kInvalidSocket) {
+			shutdownSocket(state->sock);
+			closeSocket(state->sock);
+			state->sock = kInvalidSocket;
+		}
+	}
+	sock = kInvalidSocket;
 	return 0;
 #endif
 }

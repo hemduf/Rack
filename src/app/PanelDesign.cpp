@@ -28,9 +28,188 @@ static const int kMaxBindings = 32;
 static const int kMaxSource = 256 * 1024;
 
 
+static bool isValidKind(const std::string& kind);
+static bool isAudioKind(const std::string& kind);
+
 static std::string getStr(json_t* obj, const char* key, const std::string& fallback = "") {
 	json_t* v = obj ? json_object_get(obj, key) : NULL;
 	return (v && json_is_string(v)) ? std::string(json_string_value(v), json_string_length(v)) : fallback;
+}
+
+static const char* getJsonString(json_t* obj, const char* key, size_t* lenOut = NULL) {
+	json_t* v = obj ? json_object_get(obj, key) : NULL;
+	if (!v || !json_is_string(v)) {
+		if (lenOut)
+			*lenOut = 0;
+		return NULL;
+	}
+	if (lenOut)
+		*lenOut = json_string_length(v);
+	return json_string_value(v);
+}
+
+static bool jsonStrEq(json_t* obj, const char* key, const char* value) {
+	size_t len = 0;
+	const char* s = getJsonString(obj, key, &len);
+	return s && std::strlen(value) == len && (len == 0 || std::memcmp(s, value, len) == 0);
+}
+
+static bool jsonStrEquals(json_t* obj, const char* key, const std::string& value) {
+	size_t len = 0;
+	const char* s = getJsonString(obj, key, &len);
+	return s && len == value.size() && (len == 0 || std::memcmp(s, value.data(), len) == 0);
+}
+
+static bool base64LooksValidPtr(const char* text, size_t len, size_t maxDecodedLen) {
+	size_t nonPad = 0;
+	size_t pad = 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char) text[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+			continue;
+		if (c == '=') {
+			pad++;
+			continue;
+		}
+		if (pad || panelassets::base64Value(c) < 0)
+			return false;
+		nonPad++;
+	}
+	if (nonPad == 0 || pad > 2)
+		return false;
+	size_t decoded = (nonPad * 3) / 4;
+	return decoded <= maxDecodedLen;
+}
+
+static size_t quoteCost(const char* s, size_t len) {
+	// Upper bound of asQuote(s): quotes plus escaped bytes.
+	size_t cost = 2;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char) s[i];
+		if (c == '\\' || c == '"' || c == '\n' || c == '\r' || c == '\t')
+			cost += 2;
+		else if (c < 0x20)
+			cost += 4;
+		else
+			cost += 1;
+	}
+	return cost;
+}
+
+static size_t quoteCost(json_t* obj, const char* key) {
+	size_t len = 0;
+	const char* s = getJsonString(obj, key, &len);
+	return s ? quoteCost(s, len) : 0;
+}
+
+static size_t countBindings(json_t* owner) {
+	json_t* bindings = owner ? json_object_get(owner, "bindings") : NULL;
+	return (bindings && json_is_array(bindings)) ? json_array_size(bindings) : 0;
+}
+
+// Conservative upper bound of generateScript() output size. If the bound
+// exceeds the guard limit we fall back to generating to avoid false rejects.
+static size_t estimateScriptSize(json_t* design, bool presentation) {
+	if (!design || !json_is_object(design))
+		return 0;
+	size_t total = 512;
+	if (presentation)
+		total += 700;
+	total += quoteCost(design, "title") + 24;
+	total += quoteCost(design, "background") + 28;
+	total += quoteCost(design, "accent") + 28;
+	json_t* macros = json_object_get(design, "macros");
+	if (macros && json_is_array(macros)) {
+		size_t i;
+		json_t* m;
+		json_array_foreach(macros, i, m) {
+			if (!json_is_object(m))
+				continue;
+			total += 120 + quoteCost(m, "name");
+			json_t* bindings = json_object_get(m, "bindings");
+			if (bindings && json_is_array(bindings)) {
+				size_t bi;
+				json_t* b;
+				json_array_foreach(bindings, bi, b) {
+					if (!json_is_object(b))
+						continue;
+					total += 180 + quoteCost(b, "module") + quoteCost(b, "param");
+				}
+			}
+		}
+	}
+	json_t* audioSources = json_object_get(design, "audioSources");
+	if (audioSources && json_is_array(audioSources)) {
+		size_t ai;
+		json_t* a;
+		json_array_foreach(audioSources, ai, a) {
+			if (!json_is_object(a))
+				continue;
+			total += 160 + quoteCost(a, "name") + quoteCost(a, "channelMode");
+		}
+	}
+	json_t* views = json_object_get(design, "views");
+	if (views && json_is_array(views)) {
+		size_t vi;
+		json_t* v;
+		json_array_foreach(views, vi, v) {
+			if (!json_is_object(v))
+				continue;
+			size_t vnCost = quoteCost(v, "name");
+			total += 120 + vnCost * 3;
+			json_t* comps = json_object_get(v, "components");
+			if (!comps || !json_is_array(comps))
+				continue;
+			size_t ci;
+			json_t* c;
+			json_array_foreach(comps, ci, c) {
+				if (!json_is_object(c))
+					continue;
+				size_t kindLen = 0;
+				const char* kind = getJsonString(c, "kind", &kindLen);
+				std::string kindStr = kind ? std::string(kind, kindLen) : "";
+				if (!isValidKind(kindStr))
+					continue;
+				// Per-component fixed overhead: declaration, null check, flags, etc.
+				// Presentation coordinates are longer because of ox/oy/scale wrappers.
+				total += presentation ? 900 : 650;
+				total += quoteCost(c, "name") * 3;
+				total += quoteCost(c, "label");
+				total += quoteCost(c, "color") * 2;
+				total += quoteCost(c, "background") * 2;
+				total += quoteCost(c, "viewTarget") * 2;
+				total += quoteCost(c, "macro") * 2;
+				total += quoteCost(c, "asset") * 2;
+				total += quoteCost(c, "behavior") * 2;
+				total += quoteCost(c, "fit") * 2;
+				if (isAudioKind(kindStr)) {
+					total += 1100;
+					total += quoteCost(c, "source") * 2;
+					total += quoteCost(c, "scale") * 2;
+					total += quoteCost(c, "displayMode") * 2;
+					total += quoteCost(c, "trigger") * 2;
+					total += quoteCost(c, "colorMode") * 2;
+					total += quoteCost(c, "orientation") * 2;
+					total += quoteCost(c, "overlay") * 2;
+				}
+				size_t bindingCount = countBindings(c);
+				if (kindStr != "image") {
+					total += bindingCount * 200;
+					json_t* bindings = json_object_get(c, "bindings");
+					if (bindings && json_is_array(bindings)) {
+						size_t bi;
+						json_t* b;
+						json_array_foreach(bindings, bi, b) {
+							if (!json_is_object(b))
+								continue;
+							total += quoteCost(b, "module") + quoteCost(b, "param");
+						}
+					}
+				}
+			}
+		}
+	}
+	return total;
 }
 
 static double getNum(json_t* obj, const char* key, double fallback = 0.0) {
@@ -153,7 +332,7 @@ static json_t* findAsset(json_t* design, const std::string& id) {
 	size_t i;
 	json_t* a;
 	json_array_foreach(assets, i, a) {
-		if (json_is_object(a) && getStr(a, "id") == id)
+		if (json_is_object(a) && jsonStrEquals(a, "id", id))
 			return a;
 	}
 	return NULL;
@@ -235,7 +414,7 @@ json_t* findComponent(json_t* design, const std::string& name, int* viewIndexOut
 		size_t ci;
 		json_t* cJ;
 		json_array_foreach(comps, ci, cJ) {
-			if (getStr(cJ, "name") == name) {
+			if (jsonStrEquals(cJ, "name", name)) {
 				if (viewIndexOut)
 					*viewIndexOut = (int) vi;
 				if (componentIndexOut)
@@ -257,7 +436,7 @@ json_t* findMacro(json_t* design, const std::string& name, int* indexOut) {
 	size_t i;
 	json_t* m;
 	json_array_foreach(macros, i, m) {
-		if (getStr(m, "name") == name) {
+		if (jsonStrEquals(m, "name", name)) {
 			if (indexOut)
 				*indexOut = (int) i;
 			return m;
@@ -276,7 +455,7 @@ static json_t* findView(json_t* design, const std::string& name, int* indexOut =
 	size_t i;
 	json_t* v;
 	json_array_foreach(views, i, v) {
-		if (getStr(v, "name") == name) {
+		if (jsonStrEquals(v, "name", name)) {
 			if (indexOut)
 				*indexOut = (int) i;
 			return v;
@@ -389,15 +568,21 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 		json_array_foreach(assets, ai, a) {
 			if (!a || !json_is_object(a))
 				return fail("Asset must be an object");
-			std::string id = getStr(a, "id");
+			size_t idLen = 0;
+			const char* idPtr = getJsonString(a, "id", &idLen);
+			if (!idPtr)
+				return fail("Asset id must be 1..64 characters [A-Za-z0-9_-]");
+			// Reuse a small string for ids only (asset data itself is never copied).
+			std::string id(idPtr, idLen);
 			if (!isValidAssetId(id))
 				return fail("Asset id must be 1..64 characters [A-Za-z0-9_-]");
 			if (assetIds.count(id))
 				return fail("Duplicate asset id: " + id);
 			assetIds.insert(id);
-			std::string name = getStr(a, "name");
-			std::string format = getStr(a, "format");
-			if (name.size() > 128 || format.size() > 16)
+			size_t nameLen = 0, formatLen = 0;
+			getJsonString(a, "name", &nameLen);
+			getJsonString(a, "format", &formatLen);
+			if (nameLen > 128 || formatLen > 16)
 				return fail("Asset " + id + ": name/format too long");
 			double w = getNum(a, "width", 0.0);
 			double h = getNum(a, "height", 0.0);
@@ -406,17 +591,22 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 			json_t* dataJ = json_object_get(a, "data");
 			if (!dataJ || !json_is_string(dataJ) || json_string_length(dataJ) == 0)
 				return fail("Asset " + id + ": missing image data");
-			std::string data(json_string_value(dataJ), json_string_length(dataJ));
-			if (!panelassets::base64LooksValid(data, kMaxAssetBytes))
+			const char* dataPtr = json_string_value(dataJ);
+			size_t dataLen = json_string_length(dataJ);
+			if (!base64LooksValidPtr(dataPtr, dataLen, kMaxAssetBytes))
 				return fail("Asset " + id + ": invalid or oversized base64 data (max 2 MB)");
-			totalBytes += (data.size() * 3) / 4;
+			totalBytes += (dataLen * 3) / 4;
 			if (totalBytes > kMaxTotalAssetBytes)
 				return fail("Total embedded asset size exceeds 8 MB");
 		}
 	}
-	if (getStr(design, "title").size() > 128)
+	size_t titleLen = 0, bgLen = 0, accentLen = 0;
+	getJsonString(design, "title", &titleLen);
+	getJsonString(design, "background", &bgLen);
+	getJsonString(design, "accent", &accentLen);
+	if (titleLen > 128)
 		return fail("Panel title is too long");
-	if (getStr(design, "background").size() > 64 || getStr(design, "accent").size() > 64)
+	if (bgLen > 64 || accentLen > 64)
 		return fail("Panel color is too long");
 	int hp = (int) getNum(design, "hp", hpFallback);
 	if (hp < 1 || hp > 128)
@@ -651,10 +841,13 @@ bool validate(json_t* design, bool presentation, int hpFallback, std::string* er
 		// hp must be within bounds; real runtime validation happens at build.
 		(void) hpFallback;
 	}
-	// Generator source size guard (estimated)
-	std::string script = generateScript(design, presentation);
-	if (script.size() > (size_t) kMaxSource)
-		return fail("Generated panel script is too large (limit 256 KB)");
+	// Generator source size guard. Estimate first (no string allocation) and only
+	// generate when the upper bound is near/over the limit.
+	if (estimateScriptSize(design, presentation) > (size_t) kMaxSource) {
+		std::string script = generateScript(design, presentation);
+		if (script.size() > (size_t) kMaxSource)
+			return fail("Generated panel script is too large (limit 256 KB)");
+	}
 	return true;
 }
 
@@ -1161,19 +1354,39 @@ static void updateBindingField(json_t* b, json_t* args) {
 }
 
 
-bool applyOperation(json_t* design, bool presentation, int hpFallback, const std::string& op, json_t* args,
-                    json_t** resultOut, std::string* error) {
+static bool applyOperationInternal(json_t* design, bool presentation, int hpFallback, const std::string& op, json_t* args,
+                                   json_t** resultOut, bool validateAfter, bool makeBackup, bool wantResult,
+                                   std::string* error) {
 	if (resultOut)
 		*resultOut = NULL;
+	if (!design || !json_is_object(design)) {
+		if (error)
+			*error = "Design is not available";
+		return false;
+	}
+	if (!args || !json_is_object(args))
+		args = NULL;
+	// Save a copy for rollback only when this call is responsible for atomicity.
+	JsonHolder backup;
+	if (makeBackup)
+		backup.p = cloneJson(design);
+	bool rolledBack = false;
+	auto rollback = [&]() {
+		if (!backup.get() || rolledBack)
+			return;
+		rolledBack = true;
+		json_object_clear(design);
+		const char* key;
+		json_t* value;
+		json_object_foreach(backup.get(), key, value)
+			json_object_set(design, key, value);
+	};
 	auto fail = [&](const std::string& msg) -> bool {
+		rollback();
 		if (error)
 			*error = msg;
 		return false;
 	};
-	if (!design || !json_is_object(design))
-		return fail("Design is not available");
-	if (!args || !json_is_object(args))
-		args = NULL;
 	auto argStr = [&](const char* key, const char* fallback = "") -> std::string {
 		return getStr(args, key, fallback);
 	};
@@ -1188,20 +1401,8 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 			*has = false;
 		return 0.0;
 	};
-
-	// Save a copy for rollback if post-validation fails.
-	JsonHolder backup(cloneJson(design));
-	auto rollback = [&]() {
-		if (!backup.get())
-			return;
-		json_object_clear(design);
-		const char* key;
-		json_t* value;
-		json_object_foreach(backup.get(), key, value)
-			json_object_set(design, key, value);
-	};
-	auto finish = [&](json_t* result, bool validateAfter = true) -> bool {
-		if (validateAfter) {
+	auto finish = [&](json_t* result, bool validateThis = true) -> bool {
+		if (validateAfter && validateThis) {
 			std::string verr;
 			if (!validate(design, presentation, hpFallback, &verr)) {
 				rollback();
@@ -1210,7 +1411,7 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 				return fail(verr.empty() ? "Invalid panel design" : verr);
 			}
 		}
-		if (resultOut) {
+		if (resultOut && wantResult) {
 			*resultOut = result;
 		}
 		else if (result) {
@@ -2041,9 +2242,80 @@ bool applyOperation(json_t* design, bool presentation, int hpFallback, const std
 		val = argNum("canvasHeight", &has);
 		if (has)
 			json_object_set_new(design, "canvasHeight", json_real(val));
-		return finish(json_deep_copy(design));
+		json_t* result = (resultOut && wantResult) ? json_deep_copy(design) : NULL;
+		return finish(result);
 	}
 	return fail("Unknown design operation: " + op);
+}
+
+
+bool applyOperation(json_t* design, bool presentation, int hpFallback, const std::string& op, json_t* args,
+                    json_t** resultOut, std::string* error, bool validateAfter) {
+	if (resultOut)
+		*resultOut = NULL;
+	bool wantResult = resultOut != NULL;
+	return applyOperationInternal(design, presentation, hpFallback, op, args, resultOut, validateAfter, true, wantResult, error);
+}
+
+
+bool applyOperations(json_t* design, bool presentation, int hpFallback,
+                     const std::vector<std::pair<std::string, json_t*>>& ops,
+                     std::vector<json_t*>* resultsOut, std::string* error, bool validateAfter) {
+	if (resultsOut)
+		resultsOut->clear();
+	if (!design || !json_is_object(design)) {
+		if (error)
+			*error = "Design is not available";
+		return false;
+	}
+	// One backup snapshot for the whole batch.
+	JsonHolder backup(cloneJson(design));
+	auto rollback = [&]() {
+		if (!backup.get())
+			return;
+		json_object_clear(design);
+		const char* key;
+		json_t* value;
+		json_object_foreach(backup.get(), key, value)
+			json_object_set(design, key, value);
+	};
+	auto discardResults = [&]() {
+		if (!resultsOut)
+			return;
+		for (json_t* r : *resultsOut) {
+			if (r)
+				json_decref(r);
+		}
+		resultsOut->clear();
+	};
+	std::string err;
+	for (const auto& op : ops) {
+		json_t* res = NULL;
+		bool wantResult = resultsOut != NULL;
+		if (!applyOperationInternal(design, presentation, hpFallback, op.first, op.second,
+		                            wantResult ? &res : NULL, false, false, wantResult, &err)) {
+			rollback();
+			if (res)
+				json_decref(res);
+			discardResults();
+			if (error)
+				*error = err.empty() ? "Invalid design operation" : err;
+			return false;
+		}
+		if (resultsOut)
+			resultsOut->push_back(res);
+	}
+	if (validateAfter) {
+		std::string verr;
+		if (!validate(design, presentation, hpFallback, &verr)) {
+			rollback();
+			discardResults();
+			if (error)
+				*error = verr.empty() ? "Invalid panel design" : verr;
+			return false;
+		}
+	}
+	return true;
 }
 
 

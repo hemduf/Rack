@@ -26,6 +26,8 @@ PRIVATE void destroy();
 void setTheme(NVGcolor bg, NVGcolor fg);
 /** Sets theme from settings. */
 void refreshTheme();
+/** Monotonic counter incremented whenever the UI theme changes. */
+uint64_t themeGeneration();
 
 
 } // namespace ui

@@ -1,10 +1,14 @@
 #include "midi_driver.h"
 #include "vst3_ids.h"
 
-#include <context.hpp>
-
+#include <cmath>
 #include <map>
 #include <mutex>
+#include <thread>
+
+#include <context.hpp>
+#include <engine/Engine.hpp>
+#include <system.hpp>
 
 namespace rackvst3 {
 
@@ -32,33 +36,113 @@ private:
 	MidiOutputSink* sink_;
 };
 
+struct VstMidiDevice::InputSnapshot {
+	std::vector<rack::midi::Input*> inputs;
+};
+
 VstMidiDevice::VstMidiDevice(MidiOutputSink* sink)
-	: sink_(sink), input_(new InputDevice), output_(new OutputDevice(sink)) {}
+	: sink_(sink),
+	  input_(new InputDevice),
+	  output_(new OutputDevice(sink)),
+	  inputSnapshot_(nullptr),
+	  activeInjections_(0),
+	  inputReconfig_(false) {}
 
 VstMidiDevice::~VstMidiDevice() {
 	delete input_;
 	delete output_;
 }
 
+void VstMidiDevice::publishInputSnapshotLocked() {
+	std::unique_ptr<InputSnapshot> snapshot(new InputSnapshot);
+	snapshot->inputs.reserve(input_->subscribed.size());
+	for (rack::midi::Input* input : input_->subscribed) {
+		if (input)
+			snapshot->inputs.push_back(input);
+	}
+	const InputSnapshot* raw = snapshot.get();
+	retainedSnapshots_.push_back(std::move(snapshot));
+	inputSnapshot_.store(raw, std::memory_order_release);
+}
+
+void VstMidiDevice::waitForInjections() {
+	// The audio injection path never blocks: if it observes inputReconfig_
+	// it returns immediately without dereferencing the old snapshot. Wait for
+	// an already-entered injection to finish before swapping/freeing pointers.
+	while (activeInjections_.load(std::memory_order_seq_cst) != 0)
+		std::this_thread::yield();
+}
+
 void VstMidiDevice::injectMessage(const rack::midi::Message& message) {
-	input_->onMessage(message);
+	// Match Rack's InputDevice::onMessage behavior using an immutable
+	// subscriber snapshot without touching the mutable std::set.
+	struct ActiveGuard {
+		std::atomic<int>& counter;
+		explicit ActiveGuard(std::atomic<int>& c) : counter(c) {
+			counter.fetch_add(1, std::memory_order_seq_cst);
+		}
+		~ActiveGuard() {
+			counter.fetch_sub(1, std::memory_order_seq_cst);
+		}
+	} activeGuard(activeInjections_);
+	if (inputReconfig_.load(std::memory_order_seq_cst))
+		return;
+	const InputSnapshot* snapshot = inputSnapshot_.load(std::memory_order_acquire);
+	if (!snapshot)
+		return;
+	for (rack::midi::Input* input : snapshot->inputs) {
+		if (!input)
+			continue;
+		if (message.getStatus() != 0xf && input->channel >= 0 && message.getChannel() != input->channel)
+			continue;
+		rack::Context* previousContext = rack::contextGet();
+		rack::contextSet(input->context);
+		if (message.getFrame() < 0) {
+			rack::Context* context = input->context;
+			rack::engine::Engine* engine = context ? context->engine : nullptr;
+			if (engine) {
+				rack::midi::Message msg = message;
+				double deltaTime = rack::system::getTime() - engine->getBlockTime();
+				int64_t deltaFrames = static_cast<int64_t>(std::floor(deltaTime * engine->getSampleRate()));
+				deltaFrames += engine->getBlockFrames();
+				msg.setFrame(engine->getBlockFrame() + deltaFrames);
+				input->onMessage(msg);
+			}
+		}
+		else {
+			input->onMessage(message);
+		}
+		rack::contextSet(previousContext);
+	}
 }
 
 rack::midi::InputDevice* VstMidiDevice::subscribeInput(rack::midi::Input* input) {
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	inputReconfig_.store(true, std::memory_order_seq_cst);
+	waitForInjections();
 	input_->subscribe(input);
+	publishInputSnapshotLocked();
+	inputReconfig_.store(false, std::memory_order_seq_cst);
 	return input_;
 }
 
 void VstMidiDevice::unsubscribeInput(rack::midi::Input* input) {
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	inputReconfig_.store(true, std::memory_order_seq_cst);
+	waitForInjections();
 	input_->unsubscribe(input);
+	publishInputSnapshotLocked();
+	inputReconfig_.store(false, std::memory_order_seq_cst);
 }
 
 rack::midi::OutputDevice* VstMidiDevice::subscribeOutput(rack::midi::Output* output) {
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
 	output_->subscribe(output);
 	return output_;
 }
 
 void VstMidiDevice::unsubscribeOutput(rack::midi::Output* output) {
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
 	output_->unsubscribe(output);
 }
 

@@ -33,6 +33,41 @@ enum DebugResumeMode {
 /** Lightweight value handle for a module (shared by scripting and panel bindings). */
 struct ScriptModule {
 	int64_t id = -1;
+	/** Immutable metadata cached when the handle is created, so property reads
+	do not round-trip through the JSON facade. */
+	bool metaValid = false;
+	std::string plugin;
+	std::string brand;
+	std::string slug;
+	std::string name;
+	std::string fullName;
+	int paramCount = 0;
+	int inputCount = 0;
+	int outputCount = 0;
+};
+
+/** Cached immutable metadata for a parameter handle. */
+struct ScriptParam {
+	int64_t moduleId = -1;
+	int paramId = -1;
+	bool metaValid = false;
+	std::string name;
+	std::string label;
+	std::string description;
+	std::string unit;
+	double minValue = 0.0;
+	double maxValue = 0.0;
+	double defaultValue = 0.0;
+};
+
+/** Cached immutable metadata for a port handle. */
+struct ScriptPort {
+	int64_t moduleId = -1;
+	int portId = -1;
+	bool isInput = true;
+	bool metaValid = false;
+	std::string name;
+	std::string fullName;
 };
 
 

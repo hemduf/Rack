@@ -107,7 +107,7 @@ Implemented:
 1. **Static component sprites** — `Canvas.imageName` enables callbacks to look
    up their component (`p.component(c.imageName)`); examples cache standard
    knob bases and blit + dynamic pointer overlay. Image limit raised 16 → 64
-   (still 4 Mpx/image, 6 Mpx/panel, 8 Mpx physical/image, DPR ≤ 2×).
+   (still 4 Mpx/image, 6 Mpx/panel, 8 Mpx physical/image, DPR ≤ 3×).
 2. **Path batching** — precomputed unit `Path`s for knurl ridges/grain,
    dynamic pointer triangles/wedges via transformed `Path`, waveform batches
    (`addPolyline`/`addLines`), single `strokePath`/`fillPath`/`drawPath`.
@@ -127,3 +127,28 @@ Implemented:
 Remaining ideas: cache button/fader/switch bases too (examples currently cache
 standard knobs; knobs dominate), migrate per-component images into a shared
 atlas via `drawImageRegion`, and add an optional tiled 4K backdrop helper.
+
+
+## Post-review optimization wave benchmarks (v2.1)
+
+The performance review fixes (panel/step caches, direct script API facade, audio worker
+gating/precomputed windows, editor incremental caches, designer transaction/caches,
+MCP/streaming/browser preview work, VST3 real-time/editor work) were validated with:
+
+- `make test` (code editor model tests) and `make bench-editor`: 25,001-line /
+  200,000-token model benchmark improved LineCache.build 16.30 → 10.15 ms
+  (−38 %), collectSymbols 29.05 → 19.88 ms (−32 %), format 15.88 → 12.88 ms
+  (−19 %); find/replace stayed ~2 ms.
+- MCP smoke test: 104 tools / 634 API entries / 23 categories, direct TCP and
+  stdio bridge OK.
+- Example patches load and render with cached sprites (`built:true`,
+  `active:true`, `error:null`, backdrop `renderCount=1`).
+- Audio analysis live test: waveform/levels/loudness/spectrum/spectrogram
+  snapshots valid at 48 kHz, integrated reset works, release frees the slot.
+- Designer create/add/update/undo and editor buffer open/apply/diagnostics
+  smoke-tested live; VST3 `smoke_host` and `editor_smoke` pass.
+
+`Panel.drawMs` remaining cost on the OB-X presentation in this environment is
+dominated by per-frame button/switch cells (~1.5 ms of ~1.9 ms at 1728×998),
+not by binding resolution, image cache lookups or script callback dispatch
+(now cached/zero-copy).

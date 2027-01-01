@@ -44,7 +44,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void clearDraft();
 	void jumpToLocation(int line, int col);
 	void jumpToDiagnostic(int index);
-	void snapshotActiveBuffer();
+	void snapshotActiveBuffer(bool copyHistory = true);
 	void restoreActiveBuffer();
 	void switchBuffer(int index);
 	void closeBuffer(int index);
@@ -77,6 +77,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void saveEditor(const std::string& name = "");
 	void refreshLibrary();
 	void refreshApi();
+	void reloadApi();
 	bool handleListKey(const SelectKeyEvent& e);
 	void insertApiSelection();
 	bool copyConsoleOutput(bool all, bool fallbackToAll);
@@ -97,6 +98,8 @@ PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);
 /** Returns a new JSON reference with the active editor buffer, tabs and diagnostics, or NULL. */
 PRIVATE bool scriptPanelConfirmQuit();
 PRIVATE json_t* scriptPanelEditorStateJson();
+/** Returns diagnostics/status/cursor without the full editor text. */
+PRIVATE json_t* scriptPanelEditorDiagnosticsJson();
 /** Returns the active buffer source and logical filename. */
 PRIVATE bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* panel);
 /** Replaces the active buffer text (undoable). */

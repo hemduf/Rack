@@ -66,6 +66,8 @@ namespace doc {
 
 static const char* kMcpProtocolVersion = "2025-06-18";
 static const char* kMcpServerName = "Rack MCP";
+static const size_t kMcpMaxRequestBytes = 32u * 1024u * 1024u;
+static const double kMcpUiJobTimeoutSeconds = 30.0;
 
 
 ////////////////////
@@ -119,7 +121,7 @@ static json_t* parseJsonText(const char* text) {
 }
 
 
-static std::string dumpJson(json_t* value, int flags = JSON_INDENT(2) | JSON_REAL_PRECISION(9)) {
+static std::string dumpJson(json_t* value, int flags = JSON_COMPACT | JSON_REAL_PRECISION(9)) {
 	if (!value)
 		return "null";
 	char* s = json_dumps(value, flags | JSON_ENCODE_ANY);
@@ -609,6 +611,7 @@ static json_t* panelDesignOpCall(Document* doc, json_t* args, const char* op, js
 static json_t* buildPanelValuesForSubpatch(Document* doc, int64_t subpatchId) {
 	json_t* args = json_object();
 	json_object_set_new(args, "id", json_integer(subpatchId));
+	json_object_set_new(args, "includeSource", json_boolean(false));
 	std::string err;
 	json_t* panel = callDocument(doc, "subpatches.getPanel", args, &err);
 	json_decref(args);
@@ -630,6 +633,24 @@ static json_t* buildPanelValuesForSubpatch(Document* doc, int64_t subpatchId) {
 static json_t* audioSourcesListJson(AudioAnalysis* audio);
 
 
+static json_t* attachedScriptsSummaryJson(Document* doc) {
+	json_t* arr = json_array();
+	if (!doc)
+		return arr;
+	for (const ScriptAttachment& s : doc->attachedScripts()) {
+		json_t* obj = json_object();
+		json_object_set_new(obj, "name", json_string(s.name.c_str()));
+		json_object_set_new(obj, "enabled", json_boolean(s.enabled));
+		json_object_set_new(obj, "autorun", json_boolean(s.autorun));
+		json_object_set_new(obj, "builtin", json_boolean(s.builtin));
+		json_object_set_new(obj, "sourceBytes", json_integer((json_int_t) s.source.size()));
+		json_object_set_new(obj, "sourceIncluded", json_boolean(false));
+		json_array_append_new(arr, obj);
+	}
+	return arr;
+}
+
+
 static json_t* buildDocumentSnapshot(Document* doc) {
 	json_t* snapshot = json_object();
 	if (!doc)
@@ -647,6 +668,10 @@ static json_t* buildDocumentSnapshot(Document* doc) {
 	};
 	for (const Part& part : parts) {
 		json_t* args = json_object();
+		if (std::strcmp(part.method, "presentation.get") == 0) {
+			json_object_set_new(args, "includeSource", json_boolean(false));
+			json_object_set_new(args, "includeDesign", json_boolean(false));
+		}
 		json_t* res = callDocument(doc, part.method, args, &err);
 		json_decref(args);
 		if (res)
@@ -657,7 +682,7 @@ static json_t* buildDocumentSnapshot(Document* doc) {
 			json_object_set_new(snapshot, part.key, e);
 		}
 	}
-	json_object_set_new(snapshot, "attachedScripts", doc->attachedScriptsJson());
+	json_object_set_new(snapshot, "attachedScripts", attachedScriptsSummaryJson(doc));
 	if (AudioAnalysis* audio = doc->audioAnalysis())
 		json_object_set_new(snapshot, "audioSources", audioSourcesListJson(audio));
 	// Enrich subpatches with persisted panel values/errors (without huge sources).
@@ -971,24 +996,18 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_list_models") {
 		json_t* a = json_object();
 		copyArg(a, args, "query");
-		std::string err;
-		json_t* res = callDocument(doc, "models.list", a, &err);
-		json_decref(a);
-		if (!res)
-			return toolError(err);
 		int64_t limit = jsonInt(args, "limit", 100);
 		if (limit < 1)
 			limit = 1;
 		if (limit > 500)
 			limit = 500;
-		json_t* out = json_array();
-		if (json_is_array(res)) {
-			size_t n = json_array_size(res);
-			for (size_t i = 0; i < n && (int64_t) i < limit; i++)
-				json_array_append_new(out, json_incref(json_array_get(res, i)));
-		}
-		json_decref(res);
-		return toolPayload(out);
+		json_object_set_new(a, "limit", json_integer(limit));
+		std::string err;
+		json_t* res = callDocument(doc, "models.list", a, &err);
+		json_decref(a);
+		if (!res)
+			return toolError(err);
+		return toolPayload(res);
 	}
 	if (name == "rack_resolve_model") {
 		json_t* a = json_object();
@@ -1593,15 +1612,9 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		return toolPayload(state);
 	}
 	if (name == "rack_editor_diagnostics") {
-		json_t* state = scriptPanelEditorStateJson();
-		if (!state)
+		json_t* payload = scriptPanelEditorDiagnosticsJson();
+		if (!payload)
 			return toolError("Script panel editor unavailable");
-		json_t* payload = json_object();
-		json_object_set_new(payload, "name", json_incref(json_object_get(state, "fileName")));
-		json_object_set_new(payload, "status", json_incref(json_object_get(state, "status")));
-		json_object_set_new(payload, "statusError", json_incref(json_object_get(state, "statusError")));
-		json_object_set_new(payload, "diagnostics", json_incref(json_object_get(state, "diagnostics")));
-		json_decref(state);
 		return toolPayload(payload);
 	}
 	if (name == "rack_editor_check") {
@@ -2170,14 +2183,37 @@ static json_t* buildPromptsList() {
 ////////////////////
 
 
+static bool toolIsReadOnly(const std::string& name) {
+	for (const ToolSpec& spec : kTools) {
+		if (name == spec.name)
+			return spec.readOnly;
+	}
+	return false;
+}
+
+
 static bool mcpJobAllowedDuringTransaction(json_t* request) {
-	if (!json_is_object(request) || std::strcmp(jsonStr(request, "method", ""), "tools/call") != 0)
+	if (!json_is_object(request))
 		return false;
-	json_t* params = json_object_get(request, "params");
-	if (!params || !json_is_object(params))
-		return false;
-	std::string tool = jsonStr(params, "name", "");
-	return tool == "rack_editor_debug" || tool == "rack_editor_state" || tool == "rack_editor_diagnostics";
+	std::string method = jsonStr(request, "method", "");
+	if (method == "tools/call") {
+		json_t* params = json_object_get(request, "params");
+		if (!params || !json_is_object(params))
+			return false;
+		std::string tool = jsonStr(params, "name", "");
+		if (tool == "rack_editor_debug" || tool == "rack_editor_state" || tool == "rack_editor_diagnostics")
+			return true;
+		return toolIsReadOnly(tool);
+	}
+	// Read-only protocol and resource methods can proceed during a transaction.
+	if (method == "initialize" || method == "ping" || method == "tools/list" ||
+	    method == "resources/list" || method == "resources/templates/list" ||
+	    method == "resources/read" || method == "prompts/list" || method == "prompts/get" ||
+	    method == "logging/setLevel")
+		return true;
+	if (method.compare(0, 14, "notifications/") == 0)
+		return true;
+	return false;
 }
 
 
@@ -2186,9 +2222,19 @@ struct UiJob {
 	std::condition_variable cv;
 	bool done = false;
 	bool hasResponse = true;
+	bool cancelled = false;
+	double deadline = 0.0;
 	std::string response;
 	json_t* request = NULL;
+	json_t* requestId = NULL;
 	std::string rawLine;
+
+	~UiJob() {
+		if (request)
+			json_decref(request);
+		if (requestId)
+			json_decref(requestId);
+	}
 };
 
 
@@ -2259,22 +2305,32 @@ struct McpServer::Internal {
 		token = buf;
 	}
 
-	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag, double deadline = 0.0) {
+	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag,
+	                                      size_t* scanFrom, double deadline = 0.0) {
+		if (!scanFrom)
+			return "";
 		while (!stopFlag->load()) {
-			size_t nl = buffer->find('\n');
+			if (*scanFrom > buffer->size())
+				*scanFrom = 0;
+			size_t nl = buffer->find('\n', *scanFrom);
 			if (nl != std::string::npos) {
+				if (nl > kMcpMaxRequestBytes)
+					return "";
 				std::string line = buffer->substr(0, nl);
 				buffer->erase(0, nl + 1);
 				if (!line.empty() && line.back() == '\r')
 					line.pop_back();
+				*scanFrom = 0;
 				return line;
 			}
+			size_t scanned = buffer->size();
 			char tmp[4096];
 			int n = (int) recv(s, tmp, sizeof(tmp), 0);
 			if (n > 0) {
 				buffer->append(tmp, n);
-				if (buffer->size() > 32u * 1024u * 1024u)
+				if (buffer->size() > kMcpMaxRequestBytes)
 					return "";
+				*scanFrom = scanned;
 				continue;
 			}
 			if (n == 0)
@@ -2286,6 +2342,8 @@ struct McpServer::Internal {
 					return "";
 				continue;
 			}
+			if (err == WSAEINTR)
+				continue;
 #else
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				if (deadline > 0.0 && system::getTime() >= deadline)
@@ -2302,6 +2360,7 @@ struct McpServer::Internal {
 
 	static bool sendAll(McpSocket s, const std::string& data) {
 		size_t offset = 0;
+		double deadline = system::getTime() + 10.0;
 		while (offset < data.size()) {
 #if defined ARCH_LIN
 			int flags = MSG_NOSIGNAL;
@@ -2309,15 +2368,24 @@ struct McpServer::Internal {
 			int flags = 0;
 #endif
 			int n = (int) send(s, data.data() + offset, (int) std::min<size_t>(data.size() - offset, 1 << 20), flags);
-			if (n <= 0) {
-#if defined ARCH_WIN
-				if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) continue;
-#else
-				if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
-#endif
-				return false;
+			if (n > 0) {
+				offset += (size_t) n;
+				continue;
 			}
-			offset += (size_t) n;
+			bool retry = false;
+			if (n < 0) {
+#if defined ARCH_WIN
+				int err = WSAGetLastError();
+				retry = (err == WSAEWOULDBLOCK || err == WSAEINTR || err == WSAETIMEDOUT);
+#else
+				retry = (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+#endif
+			}
+			if (!retry)
+				return false;
+			if (system::getTime() >= deadline)
+				return false;
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 		return true;
 	}
@@ -2330,22 +2398,49 @@ struct McpServer::Internal {
 #if defined ARCH_WIN
 		DWORD timeout = 200;
 		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*) &timeout, sizeof(timeout));
+		DWORD sendTimeout = 1000;
+		setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*) &sendTimeout, sizeof(sendTimeout));
 #else
 		struct timeval tv;
 		tv.tv_sec = 0;
 		tv.tv_usec = 200000;
 		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		struct timeval stv;
+		stv.tv_sec = 1;
+		stv.tv_usec = 0;
+		setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
 #endif
+	}
+
+	void reapFinishedConnectionThreads() {
+		std::vector<ConnectionThread> finished;
+		{
+			std::lock_guard<std::mutex> lock(connectionMutex);
+			for (auto it = connectionThreads.begin(); it != connectionThreads.end();) {
+				if (it->done && it->done->load()) {
+					finished.push_back(std::move(*it));
+					it = connectionThreads.erase(it);
+				}
+				else {
+					++it;
+				}
+			}
+		}
+		for (auto& ct : finished) {
+			if (ct.thread.joinable())
+				ct.thread.join();
+		}
 	}
 
 	void connectionLoop(McpSocket sock, std::shared_ptr<std::atomic<bool>> done) {
 		connectionCount.fetch_add(1);
 		setupClientSocket(sock);
 		std::string buffer;
+		size_t scanFrom = 0;
 		bool authed = false;
 		double authDeadline = system::getTime() + 5.0;
 		while (!stop.load()) {
-			std::string line = readLineFromSocket(sock, &buffer, &stop, authed ? 0.0 : authDeadline);
+			std::string line = readLineFromSocket(sock, &buffer, &stop, &scanFrom, authed ? 0.0 : authDeadline);
 			if (line.empty())
 				break;
 			if (!authed) {
@@ -2376,13 +2471,34 @@ struct McpServer::Internal {
 			}
 			std::shared_ptr<UiJob> job(new UiJob());
 			job->request = req;
+			if (json_t* idJ = json_object_get(req, "id"))
+				job->requestId = json_incref(idJ);
 			job->hasResponse = true;
+			job->deadline = system::getTime() + kMcpUiJobTimeoutSeconds;
 			{
 				std::lock_guard<std::mutex> lock(queueMutex);
 				jobs.push_back(job);
 			}
-			std::unique_lock<std::mutex> jl(job->mutex);
-			job->cv.wait(jl, [&]() { return job->done || stop.load(); });
+			bool timedOut = false;
+			{
+				std::unique_lock<std::mutex> jl(job->mutex);
+				while (!job->done && !stop.load()) {
+					double remaining = job->deadline - system::getTime();
+					if (remaining <= 0.0) {
+						job->cancelled = true;
+						timedOut = true;
+						break;
+					}
+					int waitMs = (int) std::min(200.0, std::max(1.0, remaining * 1000.0));
+					job->cv.wait_for(jl, std::chrono::milliseconds(waitMs), [&]() { return job->done || stop.load(); });
+				}
+			}
+			if (timedOut) {
+				std::string err = dumpErrorCompact(job->requestId, -32000, "Request timed out") + "\n";
+				if (!sendAll(sock, err))
+					break;
+				continue;
+			}
 			if (!job->done)
 				break;
 			if (!job->hasResponse)
@@ -2411,6 +2527,7 @@ struct McpServer::Internal {
 
 	void listenerLoop() {
 		while (!stop.load()) {
+			reapFinishedConnectionThreads();
 #if defined ARCH_WIN
 			fd_set rfds;
 			FD_ZERO(&rfds);
@@ -2437,19 +2554,9 @@ struct McpServer::Internal {
 			McpSocket client = accept(listenSocket, (struct sockaddr*) &clientAddr, &clientLen);
 			if (client == kInvalidMcpSocket)
 				continue;
-			std::vector<ConnectionThread> finished;
 			bool accepted = false;
 			{
 				std::lock_guard<std::mutex> lock(connectionMutex);
-				for (auto it = connectionThreads.begin(); it != connectionThreads.end();) {
-					if (it->done && it->done->load()) {
-						finished.push_back(std::move(*it));
-						it = connectionThreads.erase(it);
-					}
-					else {
-						++it;
-					}
-				}
 				if (connectionCount.load() < 64 && connectionThreads.size() < 64) {
 					activeSockets.push_back(client);
 					std::shared_ptr<std::atomic<bool>> done(new std::atomic<bool>(false));
@@ -2459,10 +2566,6 @@ struct McpServer::Internal {
 					connectionThreads.push_back(std::move(ct));
 					accepted = true;
 				}
-			}
-			for (auto& ct : finished) {
-				if (ct.thread.joinable())
-					ct.thread.join();
 			}
 			if (!accepted)
 				mcpCloseSocket(client);
@@ -2546,7 +2649,7 @@ struct McpServer::Internal {
 					continue;
 				std::lock_guard<std::mutex> jl(job->mutex);
 				job->hasResponse = true;
-				job->response = dumpErrorCompact(job->request ? json_object_get(job->request, "id") : NULL, -32000, "Server stopping");
+				job->response = dumpErrorCompact(job->requestId, -32000, "Server stopping");
 				job->done = true;
 				job->cv.notify_all();
 			}
@@ -3115,46 +3218,59 @@ void McpServer::step() {
 	}
 
 	// Never execute document mutations while Rack owns a history transaction
-	// (e.g. user dragging a cable/knob); queue jobs for the next UI frame.
-	// A paused debug session intentionally holds a transaction, so debugger
-	// control and editor state tools must still be dispatched.
-	std::vector<std::shared_ptr<UiJob>> pending;
+	// (e.g. user dragging a cable/knob); read-only tools and debugger/editor
+	// control may still run. Process at most one job per UI frame so heavy or
+	// queued requests cannot stall the frame indefinitely.
+	bool txActive = APP && APP->history && APP->history->isTransactionActive();
+	std::shared_ptr<UiJob> job;
 	{
 		std::lock_guard<std::mutex> lock(in.queueMutex);
-		if (APP && APP->history && APP->history->isTransactionActive()) {
-			std::vector<std::shared_ptr<UiJob>> deferred;
-			for (auto& job : in.jobs) {
-				if (job && mcpJobAllowedDuringTransaction(job->request))
-					pending.push_back(job);
-				else
-					deferred.push_back(job);
+		for (auto it = in.jobs.begin(); it != in.jobs.end();) {
+			std::shared_ptr<UiJob> candidate = *it;
+			if (!candidate) {
+				it = in.jobs.erase(it);
+				continue;
 			}
-			in.jobs.swap(deferred);
-		}
-		else {
-			pending.swap(in.jobs);
+			bool cancelled = false;
+			{
+				std::lock_guard<std::mutex> jl(candidate->mutex);
+				cancelled = candidate->cancelled;
+			}
+			if (cancelled) {
+				it = in.jobs.erase(it);
+				continue;
+			}
+			if (txActive && !mcpJobAllowedDuringTransaction(candidate->request)) {
+				++it;
+				continue;
+			}
+			job = candidate;
+			in.jobs.erase(it);
+			break;
 		}
 	}
-	if (pending.empty())
+	if (!job)
 		return;
-	for (auto& job : pending) {
-		if (!job)
-			continue;
-		std::string response;
-		// processRequestLine builds responses for requests/errors and skips notifications.
-		bool produced = in.processRequestLine(job->request, &response);
-		bool hasResponse = produced;
-		if (job->request)
-			json_decref(job->request);
-		job->request = NULL;
-		{
-			std::lock_guard<std::mutex> jl(job->mutex);
-			job->hasResponse = hasResponse;
-			job->response = response;
-			job->done = true;
-		}
-		job->cv.notify_all();
+	{
+		std::lock_guard<std::mutex> jl(job->mutex);
+		if (job->cancelled)
+			return;
 	}
+	std::string response;
+	json_t* req = job->request;
+	// processRequestLine builds responses for requests/errors and skips notifications.
+	bool hasResponse = in.processRequestLine(req, &response);
+	{
+		std::lock_guard<std::mutex> jl(job->mutex);
+		if (job->request) {
+			json_decref(job->request);
+			job->request = NULL;
+		}
+		job->hasResponse = hasResponse;
+		job->response = response;
+		job->done = true;
+	}
+	job->cv.notify_all();
 }
 
 

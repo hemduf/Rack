@@ -84,12 +84,14 @@ constexpr uint32_t kPreviewCacheMagic = 0x31504B52; // "RKP1"
 constexpr uint32_t kPreviewCacheFormatVersion = 2;
 constexpr size_t kPreviewCacheMaxPixels = 2048ull * 2048ull;
 constexpr size_t kPreviewCacheMaxCompressed = 64ull * 1024ull * 1024ull;
+constexpr size_t kPreviewCacheMaxQueuedSaveBytes = 96ull * 1024ull * 1024ull;
+constexpr size_t kPreviewCacheMaxQueuedSaves = 512;
 
 struct PreviewCacheResult {
 	bool hit = false;
 	int width = 0;
 	int height = 0;
-	std::vector<uint8_t> pixels;
+	std::shared_ptr<std::vector<uint8_t>> pixels;
 };
 
 struct PreviewCacheScanResult {
@@ -103,13 +105,14 @@ class PreviewCache {
 		enum Type {
 			SAVE,
 			SCAN,
+			LOAD,
 		};
 		Type type = SAVE;
 		uint64_t id = 0;
 		std::string path;
 		int width = 0;
 		int height = 0;
-		std::vector<uint8_t> pixels;
+		std::shared_ptr<std::vector<uint8_t>> pixels;
 		std::vector<std::string> paths;
 	};
 
@@ -119,13 +122,44 @@ public:
 		return cache;
 	}
 
+	struct ThreadDctx {
+		ZSTD_DCtx* ctx = NULL;
+		ThreadDctx() { ctx = ZSTD_createDCtx(); }
+		~ThreadDctx() {
+			if (ctx)
+				ZSTD_freeDCtx(ctx);
+		}
+	};
+
 	/** Loads a cached preview synchronously on the calling thread. */
 	std::shared_ptr<PreviewCacheResult> loadSync(const std::string& path) {
-		ZSTD_DCtx* dctx = ZSTD_createDCtx();
-		std::shared_ptr<PreviewCacheResult> result = loadFile(path, dctx);
-		if (dctx)
-			ZSTD_freeDCtx(dctx);
-		return result;
+		static thread_local ThreadDctx threadCtx;
+		return loadFile(path, threadCtx.ctx);
+	}
+
+	uint64_t requestLoad(const std::string& path) {
+		uint64_t id = nextId_.fetch_add(1, std::memory_order_relaxed);
+		PreviewCacheJob job;
+		job.type = PreviewCacheJob::LOAD;
+		job.id = id;
+		job.path = path;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			loads_.push_back(std::move(job));
+		}
+		cv_.notify_one();
+		return id;
+	}
+
+	bool pollLoad(uint64_t id, std::shared_ptr<PreviewCacheResult>* out) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		auto it = loadResults_.find(id);
+		if (it == loadResults_.end())
+			return false;
+		if (out)
+			*out = std::move(it->second);
+		loadResults_.erase(it);
+		return true;
 	}
 
 	uint64_t requestScan(const std::vector<std::string>& paths) {
@@ -153,7 +187,7 @@ public:
 		return true;
 	}
 
-	void enqueueSave(const std::string& path, int width, int height, std::vector<uint8_t>&& pixels) {
+	void enqueueSave(const std::string& path, int width, int height, std::shared_ptr<std::vector<uint8_t>>&& pixels) {
 		PreviewCacheJob job;
 		job.type = PreviewCacheJob::SAVE;
 		job.id = nextId_.fetch_add(1, std::memory_order_relaxed);
@@ -161,10 +195,12 @@ public:
 		job.width = width;
 		job.height = height;
 		job.pixels = std::move(pixels);
+		size_t bytes = job.pixels ? job.pixels->size() : 0;
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
-			if (saves_.size() >= 256)
+			if (saves_.size() >= kPreviewCacheMaxQueuedSaves || queuedSaveBytes_ + bytes > kPreviewCacheMaxQueuedSaveBytes)
 				return;
+			queuedSaveBytes_ += bytes;
 			saves_.push_back(std::move(job));
 		}
 		cv_.notify_one();
@@ -175,6 +211,11 @@ public:
 		auto scanIt = scanResults_.find(id);
 		if (scanIt != scanResults_.end()) {
 			scanResults_.erase(scanIt);
+			return;
+		}
+		auto loadIt = loadResults_.find(id);
+		if (loadIt != loadResults_.end()) {
+			loadResults_.erase(loadIt);
 			return;
 		}
 		cancelled_.insert(id);
@@ -235,11 +276,13 @@ private:
 		if (!in.read(reinterpret_cast<char*>(compressed.data()), static_cast<std::streamsize>(compressedSize)))
 			return NULL;
 
+		if (!dctx)
+			return NULL;
 		std::shared_ptr<PreviewCacheResult> result = std::make_shared<PreviewCacheResult>();
 		result->width = width;
 		result->height = height;
-		result->pixels.resize(pixelBytes);
-		size_t decompressedSize = ZSTD_decompressDCtx(dctx, result->pixels.data(), pixelBytes, compressed.data(), compressedSize);
+		result->pixels = std::make_shared<std::vector<uint8_t>>(pixelBytes);
+		size_t decompressedSize = ZSTD_decompressDCtx(dctx, result->pixels->data(), pixelBytes, compressed.data(), compressedSize);
 		if (ZSTD_isError(decompressedSize) || decompressedSize != pixelBytes)
 			return NULL;
 		result->hit = true;
@@ -247,14 +290,14 @@ private:
 	}
 
 	static void saveFile(const PreviewCacheJob& job, ZSTD_CCtx* cctx) {
-		if (job.width <= 0 || job.height <= 0)
+		if (job.width <= 0 || job.height <= 0 || !job.pixels)
 			return;
 		size_t pixelBytes = static_cast<size_t>(job.width) * static_cast<size_t>(job.height) * 4;
-		if (job.pixels.size() != pixelBytes || pixelBytes == 0)
+		if (job.pixels->size() != pixelBytes || pixelBytes == 0)
 			return;
 		size_t bound = ZSTD_compressBound(pixelBytes);
 		std::vector<uint8_t> compressed(bound);
-		size_t compressedSize = ZSTD_compressCCtx(cctx, compressed.data(), compressed.size(), job.pixels.data(), pixelBytes, 1);
+		size_t compressedSize = ZSTD_compressCCtx(cctx, compressed.data(), compressed.size(), job.pixels->data(), pixelBytes, 1);
 		if (ZSTD_isError(compressedSize))
 			return;
 
@@ -289,28 +332,41 @@ private:
 		}
 	}
 
+	void popSaveLocked(PreviewCacheJob* out) {
+		*out = std::move(saves_.front());
+		saves_.pop_front();
+		size_t bytes = out->pixels ? out->pixels->size() : 0;
+		if (queuedSaveBytes_ >= bytes)
+			queuedSaveBytes_ -= bytes;
+		else
+			queuedSaveBytes_ = 0;
+	}
+
 	void run() {
 		system::setThreadName("Rack preview cache");
 		ZSTD_CCtx* cctx = ZSTD_createCCtx();
+		ZSTD_DCtx* dctx = ZSTD_createDCtx();
 		while (true) {
 			PreviewCacheJob job;
 			{
 				std::unique_lock<std::mutex> lock(mutex_);
-				cv_.wait(lock, [&]() { return stop_ || !scans_.empty() || !saves_.empty(); });
+				cv_.wait(lock, [&]() { return stop_ || !scans_.empty() || !loads_.empty() || !saves_.empty(); });
 				if (stop_) {
-					// Flush pending cache saves on shutdown, drop scans.
+					// Flush pending cache saves on shutdown, drop scans/loads.
 					if (saves_.empty())
 						break;
-					job = std::move(saves_.front());
-					saves_.pop_front();
+					popSaveLocked(&job);
 				}
 				else if (!scans_.empty()) {
 					job = std::move(scans_.front());
 					scans_.pop_front();
 				}
+				else if (!loads_.empty()) {
+					job = std::move(loads_.front());
+					loads_.pop_front();
+				}
 				else {
-					job = std::move(saves_.front());
-					saves_.pop_front();
+					popSaveLocked(&job);
 				}
 			}
 			if (job.type == PreviewCacheJob::SCAN) {
@@ -359,6 +415,20 @@ private:
 					scanResults_[job.id] = std::move(result);
 				}
 			}
+			else if (job.type == PreviewCacheJob::LOAD) {
+				{
+					std::lock_guard<std::mutex> lock(mutex_);
+					if (cancelled_.erase(job.id))
+						continue;
+				}
+				std::shared_ptr<PreviewCacheResult> result = loadFile(job.path, dctx);
+				{
+					std::lock_guard<std::mutex> lock(mutex_);
+					if (cancelled_.erase(job.id))
+						continue;
+					loadResults_[job.id] = std::move(result);
+				}
+			}
 			else {
 				saves.fetch_add(1, std::memory_order_relaxed);
 				saveFile(job, cctx);
@@ -366,13 +436,18 @@ private:
 		}
 		if (cctx)
 			ZSTD_freeCCtx(cctx);
+		if (dctx)
+			ZSTD_freeDCtx(dctx);
 	}
 
 	std::mutex mutex_;
 	std::condition_variable cv_;
 	std::deque<PreviewCacheJob> scans_;
+	std::deque<PreviewCacheJob> loads_;
 	std::deque<PreviewCacheJob> saves_;
+	size_t queuedSaveBytes_ = 0;
 	std::unordered_map<uint64_t, std::shared_ptr<PreviewCacheScanResult>> scanResults_;
+	std::unordered_map<uint64_t, std::shared_ptr<PreviewCacheResult>> loadResults_;
 	std::unordered_set<uint64_t> cancelled_;
 	bool stop_ = false;
 	std::atomic<uint64_t> nextId_{1};
@@ -518,7 +593,7 @@ struct ModuleWidgetContainer : widget::Widget {
 struct RenderedPreview {
 	int width = 0;
 	int height = 0;
-	std::vector<uint8_t> pixels;
+	std::shared_ptr<std::vector<uint8_t>> pixels;
 };
 
 /** Renders one module preview to an offscreen framebuffer on the UI thread. */
@@ -556,17 +631,17 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 		delete fb;
 		return false;
 	}
-	std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+	std::shared_ptr<std::vector<uint8_t>> pixels = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 	nvgluBindFramebuffer(framebuffer);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels->data());
 	nvgluBindFramebuffer(NULL);
 
 	// Flip rows to top-down order (same convention as NanoVG images).
 	std::vector<uint8_t> row(static_cast<size_t>(width) * 4);
 	for (int y = 0; y < height / 2; y++) {
-		uint8_t* top = pixels.data() + static_cast<size_t>(y) * width * 4;
-		uint8_t* bottom = pixels.data() + static_cast<size_t>(height - 1 - y) * width * 4;
+		uint8_t* top = pixels->data() + static_cast<size_t>(y) * width * 4;
+		uint8_t* bottom = pixels->data() + static_cast<size_t>(height - 1 - y) * width * 4;
 		std::memcpy(row.data(), top, row.size());
 		std::memcpy(top, bottom, row.size());
 		std::memcpy(bottom, row.data(), row.size());
@@ -591,21 +666,20 @@ bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::
 	std::string path = previewCachePathForModel(model);
 
 	std::shared_ptr<PreviewCacheResult> cached = PreviewCache::get().loadSync(path);
-	if (cached && cached->hit && std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
+	if (cached && cached->hit && cached->pixels && std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
 		*width = cached->width;
 		*height = cached->height;
-		*pixels = std::move(cached->pixels);
+		*pixels = std::move(*cached->pixels);
 		return true;
 	}
 
 	RenderedPreview rendered;
-	if (!renderPreviewPixels(model, &rendered))
+	if (!renderPreviewPixels(model, &rendered) || !rendered.pixels)
 		return false;
 	*width = rendered.width;
 	*height = rendered.height;
-	std::vector<uint8_t> savePixels = rendered.pixels;
-	*pixels = std::move(rendered.pixels);
-	PreviewCache::get().enqueueSave(path, *width, *height, std::move(savePixels));
+	*pixels = *rendered.pixels;
+	PreviewCache::get().enqueueSave(path, *width, *height, std::move(rendered.pixels));
 	return true;
 }
 
@@ -622,6 +696,14 @@ struct ModelBox : widget::OpaqueWidget {
 	/** Cached settings::getModuleInfo() pointer, updated by Browser::refresh(). */
 	const settings::ModuleInfo* moduleInfo = NULL;
 
+	// Precomputed sort keys (avoid tuple/string copies in sort comparators).
+	std::string sortBrand;
+	std::string sortPluginName;
+	std::string sortModelName;
+	double sortModified = 0.0;
+	int sortAdded = 0;
+	double sortLastUsed = -INFINITY;
+
 	ui::Tooltip* tooltip = NULL;
 
 	// Preview texture (loaded from disk cache or rendered on demand)
@@ -632,6 +714,8 @@ struct ModelBox : widget::OpaqueWidget {
 	bool previewSaved = false;
 	bool cacheCounted = false;
 	bool previewFailed = false;
+	uint64_t previewLoadId = 0;
+	bool cacheLoadChecked = false;
 
 	ModelBox() {
 		updateZoom();
@@ -640,10 +724,23 @@ struct ModelBox : widget::OpaqueWidget {
 
 	std::string previewCachePath() const;
 	void addActivePreview();
+	void cancelPreviewLoad();
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override;
 
 	void setModel(plugin::Model* model) {
 		this->model = model;
+		if (model) {
+			sortBrand = model->plugin ? model->plugin->brand : "";
+			sortPluginName = model->plugin ? model->plugin->name : "";
+			sortModelName = model->name;
+			sortModified = (model->plugin && std::isfinite(model->plugin->modifiedTimestamp)) ? model->plugin->modifiedTimestamp : -INFINITY;
+		}
+		else {
+			sortBrand.clear();
+			sortPluginName.clear();
+			sortModelName.clear();
+			sortModified = -INFINITY;
+		}
 	}
 
 	void updateZoom() {
@@ -659,7 +756,7 @@ struct ModelBox : widget::OpaqueWidget {
 		box.size = box.size.ceil();
 	}
 
-	void preparePreview();
+	bool preparePreview(bool allowRender);
 	void releasePreview();
 	void draw(const DrawArgs& args) override;
 
@@ -1034,17 +1131,27 @@ struct Browser : widget::OpaqueWidget {
 	ui::ProgressBar* cacheProgressBar = NULL;
 
 	// Persistent preview cache scan state (coverage + real module widths).
-	std::string cacheWarmContext;
 	uint64_t cacheScanId = 0;
 	std::vector<ModelBox*> cacheWarmBoxes;
 	int cacheWarmTotal = 0;
 	int cacheWarmReady = 0;
+	bool cacheWarmKeyValid = false;
+	bool cacheWarmKeyDark = false;
+	float cacheWarmKeyZoom = 0.f;
+	float cacheWarmKeyDpr = 0.f;
+	int cacheWarmKeyGeneration = -1;
+	int cacheWarmKeyPluginsRevision = -1;
+	bool cacheProgressIconInit = false;
+	bool cacheProgressIconReady = false;
 
 	ui::ScrollWidget* modelScroll;
 	widget::Widget* modelMargin;
 	ModelContainer* modelContainer;
 
 	std::string search;
+	std::string pendingSearch;
+	bool searchDebounceActive = false;
+	double searchDebounceDeadline = 0.0;
 	std::string brand;
 	std::set<int> tagIds = {};
 	bool favorite = false;
@@ -1157,19 +1264,6 @@ struct Browser : widget::OpaqueWidget {
 		delete cacheProgressQuantity;
 	}
 
-	std::string cacheWarmContextKey() const {
-		float dpr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
-		return string::f("%u|%s|%d|%.4f|%.4f|%s|%d|%d",
-			kPreviewCacheFormatVersion,
-			APP_VERSION,
-			settings::preferDarkPanels ? 1 : 0,
-			settings::browserZoom,
-			dpr,
-			"en",
-			modelDbGeneration_,
-			plugin::getPluginsRevision());
-	}
-
 	void resetCacheWarmup() {
 		if (cacheScanId != 0) {
 			PreviewCache::get().cancel(cacheScanId);
@@ -1253,11 +1347,28 @@ struct Browser : widget::OpaqueWidget {
 	void updateCacheWarmup() {
 		if (cacheProgressBar) {
 			bool ready = cacheWarmTotal > 0 && cacheWarmReady >= cacheWarmTotal;
-			ui::setIcon(cacheProgressBar, ready ? "circle-check" : "database");
+			if (!cacheProgressIconInit || cacheProgressIconReady != ready) {
+				ui::setIcon(cacheProgressBar, ready ? "circle-check" : "database");
+				cacheProgressIconInit = true;
+				cacheProgressIconReady = ready;
+			}
 		}
-		std::string context = cacheWarmContextKey();
-		if (context != cacheWarmContext) {
-			cacheWarmContext = context;
+		float dpr = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
+		int gen = modelDbGeneration_;
+		int rev = plugin::getPluginsRevision();
+		bool keyChanged = !cacheWarmKeyValid ||
+		                  cacheWarmKeyDark != settings::preferDarkPanels ||
+		                  cacheWarmKeyZoom != settings::browserZoom ||
+		                  std::fabs(cacheWarmKeyDpr - dpr) > 1e-4f ||
+		                  cacheWarmKeyGeneration != gen ||
+		                  cacheWarmKeyPluginsRevision != rev;
+		if (keyChanged) {
+			cacheWarmKeyValid = true;
+			cacheWarmKeyDark = settings::preferDarkPanels;
+			cacheWarmKeyZoom = settings::browserZoom;
+			cacheWarmKeyDpr = dpr;
+			cacheWarmKeyGeneration = gen;
+			cacheWarmKeyPluginsRevision = rev;
 			resetCacheWarmup();
 		}
 		if (cacheScanId != 0) {
@@ -1311,6 +1422,7 @@ struct Browser : widget::OpaqueWidget {
 		for (Widget* w : modelContainer->children) {
 			ModelBox* mb = reinterpret_cast<ModelBox*>(w);
 			assert(mb);
+			mb->cancelPreviewLoad();
 			mb->updateZoom();
 		}
 		modelContainer->markDirty();
@@ -1328,6 +1440,8 @@ struct Browser : widget::OpaqueWidget {
 		float viewBottom = viewTop + modelScroll->box.size.y;
 		float keepTop = viewTop - modelScroll->box.size.y * 0.5f;
 		float keepBottom = viewBottom + modelScroll->box.size.y * 0.5f;
+		int renderedThisFrame = 0;
+		const int maxRendersPerFrame = 1;
 
 		for (int iter = 0; iter < 8; iter++) {
 			bool layoutChanged = false;
@@ -1349,7 +1463,8 @@ struct Browser : widget::OpaqueWidget {
 				if (mb->box.getBottom() < viewTop)
 					continue;
 				float oldWidth = mb->box.size.x;
-				mb->preparePreview();
+				if (mb->preparePreview(renderedThisFrame < maxRendersPerFrame))
+					renderedThisFrame++;
 				if (mb->box.size.x != oldWidth)
 					layoutChanged = true;
 			}
@@ -1385,6 +1500,8 @@ struct Browser : widget::OpaqueWidget {
 			resetModelBoxes();
 			refresh();
 		}
+		if (searchDebounceActive && system::getTime() >= searchDebounceDeadline)
+			flushPendingSearch();
 
 		box = parent->box.zeroPos().grow(math::Vec(-40, -40));
 
@@ -1464,7 +1581,28 @@ struct Browser : widget::OpaqueWidget {
 		return true;
 	};
 
+	void scheduleSearch(const std::string& value) {
+		pendingSearch = value;
+		searchDebounceActive = true;
+		searchDebounceDeadline = system::getTime() + 0.12;
+	}
+
+	void flushPendingSearch() {
+		if (!searchDebounceActive)
+			return;
+		searchDebounceActive = false;
+		if (pendingSearch != search) {
+			search = pendingSearch;
+			refresh();
+		}
+	}
+
 	void refresh() {
+		// Apply any pending debounced query so filter actions use current text.
+		if (searchDebounceActive) {
+			search = pendingSearch;
+			searchDebounceActive = false;
+		}
 		// Reset scroll position
 		modelScroll->offset = math::Vec();
 
@@ -1492,6 +1630,8 @@ struct Browser : widget::OpaqueWidget {
 			plugin::Model* model = m->model;
 			const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
 			m->moduleInfo = mi;
+			m->sortAdded = mi ? mi->added : 0;
+			m->sortLastUsed = (mi && std::isfinite(mi->lastAdded)) ? mi->lastAdded : -INFINITY;
 			bool baseVisible = !model->hidden && (!mi || mi->enabled) &&
 			                   settings::isModuleWhitelisted(model->plugin->slug, model->slug);
 			float score = 0.f;
@@ -1542,48 +1682,69 @@ struct Browser : widget::OpaqueWidget {
 			switch (settings::browserSort) {
 				case settings::BROWSER_SORT_UPDATED:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-						plugin::Plugin* pa = a->model->plugin;
-						plugin::Plugin* pb = b->model->plugin;
-						return std::make_tuple(-pa->modifiedTimestamp, pa->brand, pa->name, a->modelIndex) <
-						       std::make_tuple(-pb->modifiedTimestamp, pb->brand, pb->name, b->modelIndex);
+						if (a->sortModified != b->sortModified)
+							return a->sortModified > b->sortModified;
+						int c = a->sortBrand.compare(b->sortBrand);
+						if (c != 0)
+							return c < 0;
+						c = a->sortPluginName.compare(b->sortPluginName);
+						if (c != 0)
+							return c < 0;
+						return a->modelIndex < b->modelIndex;
 					});
 					break;
 				case settings::BROWSER_SORT_LAST_USED:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-						plugin::Plugin* pa = a->model->plugin;
-						plugin::Plugin* pb = b->model->plugin;
-						double lastA = a->moduleInfo ? a->moduleInfo->lastAdded : -INFINITY;
-						double lastB = b->moduleInfo ? b->moduleInfo->lastAdded : -INFINITY;
-						return std::make_tuple(-lastA, -pa->modifiedTimestamp, pa->brand, pa->name, a->modelIndex) <
-						       std::make_tuple(-lastB, -pb->modifiedTimestamp, pb->brand, pb->name, b->modelIndex);
+						if (a->sortLastUsed != b->sortLastUsed)
+							return a->sortLastUsed > b->sortLastUsed;
+						if (a->sortModified != b->sortModified)
+							return a->sortModified > b->sortModified;
+						int c = a->sortBrand.compare(b->sortBrand);
+						if (c != 0)
+							return c < 0;
+						c = a->sortPluginName.compare(b->sortPluginName);
+						if (c != 0)
+							return c < 0;
+						return a->modelIndex < b->modelIndex;
 					});
 					break;
 				case settings::BROWSER_SORT_MOST_USED:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-						plugin::Plugin* pa = a->model->plugin;
-						plugin::Plugin* pb = b->model->plugin;
-						int addedA = a->moduleInfo ? a->moduleInfo->added : 0;
-						int addedB = b->moduleInfo ? b->moduleInfo->added : 0;
-						double lastA = a->moduleInfo ? a->moduleInfo->lastAdded : -INFINITY;
-						double lastB = b->moduleInfo ? b->moduleInfo->lastAdded : -INFINITY;
-						return std::make_tuple(-addedA, -lastA, -pa->modifiedTimestamp, pa->brand, pa->name, a->modelIndex) <
-						       std::make_tuple(-addedB, -lastB, -pb->modifiedTimestamp, pb->brand, pb->name, b->modelIndex);
+						if (a->sortAdded != b->sortAdded)
+							return a->sortAdded > b->sortAdded;
+						if (a->sortLastUsed != b->sortLastUsed)
+							return a->sortLastUsed > b->sortLastUsed;
+						if (a->sortModified != b->sortModified)
+							return a->sortModified > b->sortModified;
+						int c = a->sortBrand.compare(b->sortBrand);
+						if (c != 0)
+							return c < 0;
+						c = a->sortPluginName.compare(b->sortPluginName);
+						if (c != 0)
+							return c < 0;
+						return a->modelIndex < b->modelIndex;
 					});
 					break;
 				case settings::BROWSER_SORT_BRAND:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-						plugin::Plugin* pa = a->model->plugin;
-						plugin::Plugin* pb = b->model->plugin;
-						return std::make_tuple(pa->brand, pa->name, a->modelIndex) <
-						       std::make_tuple(pb->brand, pb->name, b->modelIndex);
+						int c = a->sortBrand.compare(b->sortBrand);
+						if (c != 0)
+							return c < 0;
+						c = a->sortPluginName.compare(b->sortPluginName);
+						if (c != 0)
+							return c < 0;
+						return a->modelIndex < b->modelIndex;
 					});
 					break;
 				case settings::BROWSER_SORT_NAME:
 					std::sort(visibleOrder.begin(), visibleOrder.end(), [](ModelBox* a, ModelBox* b) {
-						plugin::Plugin* pa = a->model->plugin;
-						plugin::Plugin* pb = b->model->plugin;
-						return std::make_tuple(a->model->name, pa->brand, a->modelIndex) <
-						       std::make_tuple(b->model->name, pb->brand, b->modelIndex);
+						int c = a->sortModelName.compare(b->sortModelName);
+						if (c != 0)
+							return c < 0;
+						c = a->sortBrand.compare(b->sortBrand);
+						if (c != 0)
+							return c < 0;
+						return a->modelIndex < b->modelIndex;
 					});
 					break;
 				case settings::BROWSER_SORT_RANDOM:
@@ -1612,7 +1773,12 @@ struct Browser : widget::OpaqueWidget {
 
 	void clear() {
 		search = "";
+		pendingSearch.clear();
+		searchDebounceActive = false;
 		searchField->setText("");
+		search = "";
+		pendingSearch.clear();
+		searchDebounceActive = false;
 		brand = "";
 		tagIds = {};
 		favorite = false;
@@ -1657,6 +1823,7 @@ struct Browser : widget::OpaqueWidget {
 
 
 inline ModelBox::~ModelBox() {
+	cancelPreviewLoad();
 	if (imageHandle >= 0) {
 		if (APP && APP->window && APP->window->vg)
 			nvgDeleteImage(APP->window->vg, imageHandle);
@@ -1675,7 +1842,16 @@ inline void ModelBox::addActivePreview() {
 	browser->activePreviews.push_back(this);
 }
 
+inline void ModelBox::cancelPreviewLoad() {
+	if (previewLoadId != 0) {
+		PreviewCache::get().cancel(previewLoadId);
+		previewLoadId = 0;
+	}
+	cacheLoadChecked = false;
+}
+
 inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent& e) {
+	cancelPreviewLoad();
 	if (imageHandle >= 0) {
 		if (APP && APP->window && APP->window->vg)
 			nvgDeleteImage(APP->window->vg, imageHandle);
@@ -1687,46 +1863,63 @@ inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent
 	OpaqueWidget::onContextDestroy(e);
 }
 
-inline void ModelBox::preparePreview() {
+inline bool ModelBox::preparePreview(bool allowRender) {
 	if (imageHandle >= 0 || previewFailed || !model || !model->plugin)
-		return;
+		return false;
 	if (!APP || !APP->window || !APP->window->vg)
-		return;
+		return false;
 
 	float zoom = std::pow(2.f, settings::browserZoom);
 	float dpr = std::fmax(1.f, APP->window->pixelRatio);
 	float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
 	std::string path = previewCachePath();
 
+	std::shared_ptr<PreviewCacheResult> cached;
+	if (!cacheLoadChecked) {
+		if (previewLoadId == 0) {
+			previewLoadId = PreviewCache::get().requestLoad(path);
+			if (previewLoadId != 0)
+				return false;
+		}
+		if (previewLoadId != 0) {
+			if (!PreviewCache::get().pollLoad(previewLoadId, &cached))
+				return false;
+			previewLoadId = 0;
+			cacheLoadChecked = true;
+		}
+	}
+
 	int width = 0;
 	int height = 0;
-	std::vector<uint8_t> pixels;
+	std::shared_ptr<std::vector<uint8_t>> pixels;
 	bool fromCache = false;
 
-	std::shared_ptr<PreviewCacheResult> cached = PreviewCache::get().loadSync(path);
-	if (cached && cached->hit && std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
+	if (cached && cached->hit && cached->pixels &&
+	    std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
 		width = cached->width;
 		height = cached->height;
-		pixels = std::move(cached->pixels);
+		pixels = cached->pixels;
 		fromCache = true;
 	}
 
 	if (!fromCache) {
+		if (!allowRender)
+			return false;
 		INFO("Creating module widget %s", model->getFullName().c_str());
 		RenderedPreview rendered;
-		if (!renderPreviewPixels(model, &rendered)) {
+		if (!renderPreviewPixels(model, &rendered) || !rendered.pixels) {
 			previewFailed = true;
-			return;
+			return false;
 		}
 		width = rendered.width;
 		height = rendered.height;
-		pixels = std::move(rendered.pixels);
+		pixels = rendered.pixels;
 	}
 
-	int handle = nvgCreateImageRGBA(APP->window->vg, width, height, NVG_IMAGE_PREMULTIPLIED, pixels.data());
+	int handle = nvgCreateImageRGBA(APP->window->vg, width, height, NVG_IMAGE_PREMULTIPLIED, pixels->data());
 	if (handle <= 0) {
 		previewFailed = true;
-		return;
+		return false;
 	}
 
 	imageHandle = handle;
@@ -1740,10 +1933,13 @@ inline void ModelBox::preparePreview() {
 		PreviewCache::get().enqueueSave(path, width, height, std::move(pixels));
 		if (browser)
 			browser->notePreviewCached(this);
+		return true;
 	}
+	return false;
 }
 
 inline void ModelBox::releasePreview() {
+	cancelPreviewLoad();
 	if (imageHandle >= 0) {
 		if (APP && APP->window && APP->window->vg)
 			nvgDeleteImage(APP->window->vg, imageHandle);
@@ -1881,11 +2077,11 @@ inline void BrowserSearchField::onSelectKey(const SelectKeyEvent& e) {
 }
 
 inline void BrowserSearchField::onChange(const ChangeEvent& e) {
-	browser->search = string::trim(text);
-	browser->refresh();
+	browser->scheduleSearch(string::trim(text));
 }
 
 inline void BrowserSearchField::onAction(const ActionEvent& e) {
+	browser->flushPendingSearch();
 	// Get first ModelBox
 	ModelBox* mb = NULL;
 	for (Widget* w : browser->modelContainer->children) {

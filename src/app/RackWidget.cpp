@@ -1,4 +1,5 @@
 #include <map>
+#include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -45,6 +46,21 @@ struct RackWidget::Internal {
 	std::set<ModuleWidget*> selectedModules;
 	std::map<widget::Widget*, math::Vec> moduleOldPositions;
 	std::map<int64_t, math::Vec> nodalPositions;
+	/** module id -> ModuleWidget index for O(1) lookups. */
+	std::unordered_map<int64_t, ModuleWidget*> moduleIndex;
+
+	void addModuleToIndex(ModuleWidget* mw) {
+		if (mw && mw->module)
+			moduleIndex[mw->module->id] = mw;
+	}
+
+	void removeModuleFromIndex(ModuleWidget* mw) {
+		if (!mw || !mw->module)
+			return;
+		auto it = moduleIndex.find(mw->module->id);
+		if (it != moduleIndex.end() && it->second == mw)
+			moduleIndex.erase(it);
+	}
 };
 
 
@@ -274,6 +290,7 @@ void RackWidget::clear() {
 		removeModule(mw);
 		delete mw;
 	}
+	internal->moduleIndex.clear();
 }
 
 void RackWidget::mergeJson(json_t* rootJ) {
@@ -418,6 +435,7 @@ void RackWidget::fromJson(json_t* rootJ) {
 		}
 
 		internal->moduleContainer->addChild(mw);
+		internal->addModuleToIndex(mw);
 	}
 
 	updateExpanders();
@@ -545,6 +563,7 @@ static PasteJsonResult RackWidget_pasteJson(RackWidget* that, json_t* rootJ, his
 		maxPos = maxPos.max(mw->box.getBottomRight());
 
 		that->internal->moduleContainer->addChild(mw);
+		that->internal->addModuleToIndex(mw);
 		that->select(mw);
 
 		// Pasted modules go into the subpatch currently being edited
@@ -882,6 +901,7 @@ void RackWidget::addModule(ModuleWidget* m) {
 		throw Exception("Module %s height is %g px, must be %g px", m->model->getFullName().c_str(), m->box.size.y, RACK_GRID_HEIGHT);
 
 	internal->moduleContainer->addChild(m);
+	internal->addModuleToIndex(m);
 
 	// New modules created while editing a subpatch belong to that subpatch
 	if (m->module) {
@@ -950,17 +970,28 @@ void RackWidget::removeModule(ModuleWidget* m) {
 	}
 
 	// Remove module from ModuleContainer
+	internal->removeModuleFromIndex(m);
 	internal->moduleContainer->removeChild(m);
 
 	updateExpanders();
 }
 
 ModuleWidget* RackWidget::getModule(int64_t moduleId) {
+	auto it = internal->moduleIndex.find(moduleId);
+	if (it != internal->moduleIndex.end()) {
+		ModuleWidget* mw = it->second;
+		if (mw && mw->module && mw->module->id == moduleId)
+			return mw;
+		internal->moduleIndex.erase(it);
+	}
+	// Safe fallback if the index is missing a module (e.g. legacy/import path).
 	for (widget::Widget* w : internal->moduleContainer->children) {
 		ModuleWidget* mw = dynamic_cast<ModuleWidget*>(w);
 		assert(mw);
-		if (mw->module->id == moduleId)
+		if (mw->module && mw->module->id == moduleId) {
+			internal->moduleIndex[moduleId] = mw;
 			return mw;
+		}
 	}
 	return NULL;
 }
@@ -1909,7 +1940,7 @@ std::vector<CableWidget*> RackWidget::getCables() {
 
 std::vector<CableWidget*> RackWidget::getCompleteCables() {
 	std::vector<CableWidget*> cws;
-	// Assume that most cables are complete, so pre-allocate and shrink vector.
+	// Assume that most cables are complete, so pre-allocate without shrinking.
 	cws.reserve(internal->cableContainer->children.size());
 	for (widget::Widget* w : internal->cableContainer->children) {
 		CableWidget* cw = dynamic_cast<CableWidget*>(w);
@@ -1917,7 +1948,6 @@ std::vector<CableWidget*> RackWidget::getCompleteCables() {
 		if (cw->isComplete())
 			cws.push_back(cw);
 	}
-	cws.shrink_to_fit();
 	return cws;
 }
 

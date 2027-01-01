@@ -153,7 +153,7 @@ draw substantial artwork without this recipe are not finished.
    [`docs/agent/performance.md`](../../docs/agent/performance.md).
 
 Limits: max **64** images/panel, **4096 px** per side, **4 Mpx** logical/image,
-**6 Mpx** logical/panel, **8 Mpx** physical/image (auto DPR ≤ 2×), 12 ms
+**6 Mpx** logical/panel, **8 Mpx** physical/image (auto DPR ≤ 3×), 12 ms
 offscreen timeout. Guard dimensions before `createImage`; always keep a direct
 drawing fallback so large surfaces and framebuffer failures still render.
 
@@ -359,7 +359,7 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   `image.blitCount` (cache samples), `image.lastRenderMs` (last render cost);
   `image.resize(width, height)` resizes + invalidates (validated against
   limits). Guard full-surface layers: limits are 64 images, 4096 px side,
-  4 Mpx logical/image, 6 Mpx logical/panel; auto DPR scale max 2×, 8 Mpx
+  4 Mpx logical/image, 6 Mpx logical/panel; auto DPR scale max 3×, 8 Mpx
   physical/image; 12 ms timeout. Check `p.width*p.height <= 4194304` and fall
   back to direct drawing above limits (bundled synth examples do), and check
   `bg.valid` after `drawImage` before skipping the direct fallback so

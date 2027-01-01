@@ -4,10 +4,16 @@
 #include <context.hpp>
 #include <system.hpp>
 
+#include <algorithm>
 #include <map>
 #include <mutex>
+#include <thread>
 
 namespace rackvst3 {
+
+struct VstAudioDevice::PortSnapshot {
+	std::vector<rack::audio::Port*> ports;
+};
 
 namespace {
 
@@ -74,7 +80,9 @@ public:
 
 } // namespace
 
-VstAudioDevice::VstAudioDevice() = default;
+VstAudioDevice::VstAudioDevice()
+	: snapshot_(nullptr), activeProcessing_(0), reconfigPending_(false) {}
+
 VstAudioDevice::~VstAudioDevice() = default;
 
 void VstAudioDevice::setFormat(double sampleRate, int maxBlockSize) {
@@ -127,13 +135,86 @@ void VstAudioDevice::setBlockSize(int blockSize) {
 		blockSize_ = blockSize;
 }
 
-bool VstAudioDevice::hasSubscribers() {
-	std::lock_guard<std::mutex> lock(processMutex);
-	return !subscribed.empty();
+void VstAudioDevice::publishSnapshotLocked() {
+	std::unique_ptr<PortSnapshot> snapshot(new PortSnapshot);
+	snapshot->ports.reserve(subscribed.size());
+	for (rack::audio::Port* port : subscribed) {
+		if (port)
+			snapshot->ports.push_back(port);
+	}
+	const PortSnapshot* raw = snapshot.get();
+	retainedSnapshots_.push_back(std::move(snapshot));
+	snapshot_.store(raw, std::memory_order_release);
+}
+
+void VstAudioDevice::waitForProcessing() {
+	while (activeProcessing_.load(std::memory_order_seq_cst) != 0)
+		std::this_thread::yield();
+}
+
+void VstAudioDevice::subscribe(rack::audio::Port* port) {
+	if (!port)
+		return;
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	reconfigPending_.store(true, std::memory_order_seq_cst);
+	waitForProcessing();
+	// Update the base set for Rack compatibility, then publish our immutable
+	// snapshot (the audio path only reads snapshot_).
+	rack::audio::Device::subscribe(port);
+	publishSnapshotLocked();
+	reconfigPending_.store(false, std::memory_order_seq_cst);
+}
+
+void VstAudioDevice::unsubscribe(rack::audio::Port* port) {
+	if (!port)
+		return;
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	reconfigPending_.store(true, std::memory_order_seq_cst);
+	waitForProcessing();
+	rack::audio::Device::unsubscribe(port);
+	publishSnapshotLocked();
+	reconfigPending_.store(false, std::memory_order_seq_cst);
+}
+
+bool VstAudioDevice::hasSubscribers() const {
+	const PortSnapshot* snapshot = snapshot_.load(std::memory_order_acquire);
+	return snapshot && !snapshot->ports.empty();
 }
 
 void VstAudioDevice::processFromHost(const float* input, float* output, int frames) {
-	processBuffer(input, kVst3DeviceInputs, output, kVst3DeviceOutputs, frames);
+	if (!output || frames <= 0)
+		return;
+	// audio::Device::processBuffer always overwrites the full interleaved
+	// output; do it once here before iterating subscribers.
+	std::fill_n(output, static_cast<size_t>(frames) * kVst3DeviceOutputs, 0.f);
+
+	struct ActiveGuard {
+		std::atomic<int>& counter;
+		explicit ActiveGuard(std::atomic<int>& c) : counter(c) {
+			counter.fetch_add(1, std::memory_order_seq_cst);
+		}
+		~ActiveGuard() {
+			counter.fetch_sub(1, std::memory_order_seq_cst);
+		}
+	} activeGuard(activeProcessing_);
+	if (reconfigPending_.load(std::memory_order_seq_cst))
+		return;
+	const PortSnapshot* snapshot = snapshot_.load(std::memory_order_acquire);
+	if (!snapshot || snapshot->ports.empty())
+		return;
+	for (rack::audio::Port* port : snapshot->ports) {
+		rack::contextSet(port->context);
+		port->processInput(input + port->inputOffset, kVst3DeviceInputs, frames);
+	}
+	for (rack::audio::Port* port : snapshot->ports) {
+		rack::contextSet(port->context);
+		port->processBuffer(input + port->inputOffset, kVst3DeviceInputs,
+		                    output + port->outputOffset, kVst3DeviceOutputs, frames);
+	}
+	for (rack::audio::Port* port : snapshot->ports) {
+		rack::contextSet(port->context);
+		port->processOutput(output + port->outputOffset, kVst3DeviceOutputs, frames);
+	}
 }
 
 void registerVstAudioDriver() {

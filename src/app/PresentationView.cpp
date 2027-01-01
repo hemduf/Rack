@@ -10,6 +10,7 @@
 #include <asset.hpp>
 #include <string.hpp>
 #include <system.hpp>
+#include <settings.hpp>
 #include <ui/Icon.hpp>
 #include <window/Window.hpp>
 #include <color.hpp>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 
 namespace rack {
@@ -107,16 +109,45 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		return "";
 	if (measureText(vg, text, size, weight) <= maxW)
 		return text;
-	std::string s = text;
-	while (!s.empty() && measureText(vg, s + "…", size, weight) > maxW) {
-		while (!s.empty()) {
-			unsigned char c = (unsigned char) s.back();
-			s.pop_back();
+	int codepoints = 0;
+	for (unsigned char c : text) {
+		if ((c & 0xC0) != 0x80)
+			codepoints++;
+	}
+	auto byteOffsetForCodepoints = [&](int count) -> size_t {
+		if (count <= 0)
+			return 0;
+		int seen = 0;
+		size_t off = 0;
+		while (off < text.size() && seen < count) {
+			unsigned char c = (unsigned char) text[off];
+			off++;
 			if ((c & 0xC0) != 0x80)
-				break;
+				seen++;
+			while (off < text.size() && (((unsigned char) text[off]) & 0xC0) == 0x80)
+				off++;
+		}
+		return off;
+	};
+	int lo = 0, hi = codepoints;
+	int best = 0;
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2;
+		size_t off = byteOffsetForCodepoints(mid);
+		std::string candidate(text, 0, off);
+		candidate += "\xE2\x80\xA6";
+		if (measureText(vg, candidate, size, weight) <= maxW) {
+			best = mid;
+			lo = mid + 1;
+		}
+		else {
+			hi = mid - 1;
 		}
 	}
-	return s + "…";
+	size_t bestOff = byteOffsetForCodepoints(best);
+	std::string out(text, 0, bestOff);
+	out += "\xE2\x80\xA6";
+	return out;
 }
 
 
@@ -131,6 +162,74 @@ struct PresentationWidget : widget::OpaqueWidget {
 	bool openHovered = false;
 	int pressedPill = 0; // 0 none, 1 edit, 2 exit, 3 split console, 4 open on load
 
+	// Cached translated UI labels and widths (per language).
+	bool labelsValid = false;
+	std::string labelsLang;
+	std::string exitLabel, editLabel, consoleLabel, openLabel;
+	float exitLabelW = 0.f, editLabelW = 0.f, consoleLabelW = 0.f, openLabelW = 0.f;
+	float pillsBoxW = -1.f;
+
+	// Cached fallback text layout (per size/error/language).
+	bool fallbackValid = false;
+	bool fallbackHasError = false;
+	std::string fallbackErr;
+	std::string fallbackLang;
+	math::Vec fallbackSize;
+	std::string fallbackTitle;
+	std::vector<std::string> fallbackLines;
+
+	void ensureButtonLabels(NVGcontext* vg) {
+		if (labelsValid && labelsLang == settings::language)
+			return;
+		labelsLang = settings::language;
+		exitLabel = string::translate("Presentation.exit");
+		editLabel = string::translate("Designer.edit");
+		consoleLabel = string::translate("Script.tab.console");
+		openLabel = string::translate("Presentation.openOnLoad");
+		ensureFonts(vg);
+		if (fontHandle(0) < 0 && fontHandle(1) < 0 && fontHandle(2) < 0) {
+			labelsValid = false;
+			return;
+		}
+		exitLabelW = measureText(vg, exitLabel, 10.5f, 1);
+		editLabelW = measureText(vg, editLabel, 10.5f, 1);
+		consoleLabelW = measureText(vg, consoleLabel, 10.5f, 1);
+		openLabelW = measureText(vg, openLabel, 10.5f, 1);
+		pillsBoxW = -1.f;
+		labelsValid = true;
+	}
+
+	void ensureFallback(NVGcontext* vg, const std::string& err) {
+		if (fallbackValid && fallbackErr == err && fallbackLang == settings::language &&
+		    fallbackSize.x == box.size.x && fallbackSize.y == box.size.y)
+			return;
+		fallbackValid = false;
+		fallbackErr = err;
+		fallbackLang = settings::language;
+		fallbackSize = box.size;
+		fallbackHasError = !err.empty();
+		ensureFonts(vg);
+		float cy = box.size.y * 0.5f;
+		float maxW = std::max(80.f, box.size.x - 80.f);
+		std::string title = string::translate(fallbackHasError ? "Presentation.errorTitle" : "Presentation.noPanelTitle");
+		fallbackTitle = ellipsizeText(vg, title, 22.f, maxW, 2);
+		std::string body = fallbackHasError ? err : string::translate("Presentation.noPanelBody");
+		fallbackLines.clear();
+		const float lineH = 20.f;
+		size_t start = 0;
+		float y = cy + 6.f;
+		while (start <= body.size() && y < box.size.y - 40.f) {
+			size_t nl = body.find('\n', start);
+			std::string line = (nl == std::string::npos) ? body.substr(start) : body.substr(start, nl - start);
+			fallbackLines.push_back(ellipsizeText(vg, line, 13.f, maxW, 1));
+			y += lineH;
+			if (nl == std::string::npos)
+				break;
+			start = nl + 1;
+		}
+		fallbackValid = (fontHandle(0) >= 0 || fontHandle(1) >= 0 || fontHandle(2) >= 0);
+	}
+
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
 			return NULL;
@@ -142,28 +241,17 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 	void drawFallback(NVGcontext* vg, const std::string& err) {
-		ensureFonts(vg);
+		ensureFallback(vg, err);
 		const theme::Palette pal = theme::palette();
-		bool hasError = !err.empty();
-		std::string title = string::translate(hasError ? "Presentation.errorTitle" : "Presentation.noPanelTitle");
-		std::string body = hasError ? err : string::translate("Presentation.noPanelBody");
 		float cx = box.size.x * 0.5f;
 		float cy = box.size.y * 0.5f;
-		float maxW = std::max(80.f, box.size.x - 80.f);
-		drawText(vg, ellipsizeText(vg, title, 22.f, maxW, 2), cx, cy - 28.f, 22.f,
-		         hasError ? pal.danger : pal.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 2);
+		drawText(vg, fallbackTitle, cx, cy - 28.f, 22.f,
+		         fallbackHasError ? pal.danger : pal.text, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 2);
 		const float lineH = 20.f;
-		size_t start = 0;
 		float y = cy + 6.f;
-		while (start <= body.size() && y < box.size.y - 40.f) {
-			size_t nl = body.find('\n', start);
-			std::string line = (nl == std::string::npos) ? body.substr(start) : body.substr(start, nl - start);
-			drawText(vg, ellipsizeText(vg, line, 13.f, maxW, 1), cx, y, 13.f, pal.muted,
-			         NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
+		for (const std::string& line : fallbackLines) {
+			drawText(vg, line, cx, y, 13.f, pal.muted, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, 1);
 			y += lineH;
-			if (nl == std::string::npos)
-				break;
-			start = nl + 1;
 		}
 	}
 
@@ -222,20 +310,19 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 	void drawExitButton(NVGcontext* argsVg) {
-		ensureFonts(argsVg);
-		std::string exitLabel = string::translate("Presentation.exit");
-		std::string editLabel = string::translate("Designer.edit");
-		std::string consoleLabel = string::translate("Script.tab.console");
-		std::string openLabel = string::translate("Presentation.openOnLoad");
+		ensureButtonLabels(argsVg);
 		float h = 24.f;
-		float ew = measureText(argsVg, exitLabel, 10.5f, 1) + 36.f;
-		float edw = measureText(argsVg, editLabel, 10.5f, 1) + 36.f;
-		float cw = measureText(argsVg, consoleLabel, 10.5f, 1) + 36.f;
-		float ow = measureText(argsVg, openLabel, 10.5f, 1) + 39.f;
-		exitRect = math::Rect(box.size.x - ew - 12.f, 12.f, ew, h);
-		editRect = math::Rect(exitRect.pos.x - edw - 6.f, 12.f, edw, h);
-		splitRect = math::Rect(editRect.pos.x - cw - 6.f, 12.f, cw, h);
-		openRect = math::Rect(splitRect.pos.x - ow - 6.f, 12.f, ow, h);
+		if (pillsBoxW != box.size.x) {
+			float ew = exitLabelW + 36.f;
+			float edw = editLabelW + 36.f;
+			float cw = consoleLabelW + 36.f;
+			float ow = openLabelW + 39.f;
+			exitRect = math::Rect(box.size.x - ew - 12.f, 12.f, ew, h);
+			editRect = math::Rect(exitRect.pos.x - edw - 6.f, 12.f, edw, h);
+			splitRect = math::Rect(editRect.pos.x - cw - 6.f, 12.f, cw, h);
+			openRect = math::Rect(splitRect.pos.x - ow - 6.f, 12.f, ow, h);
+			pillsBoxW = box.size.x;
+		}
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 		exitHovered = exitRect.contains(mouse);
 		editHovered = editRect.contains(mouse);

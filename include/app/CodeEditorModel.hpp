@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <set>
 #include <string>
 #include <vector>
@@ -54,6 +55,8 @@ public:
 	void clear();
 	size_t undoCount() const { return undoStack.size(); }
 	size_t redoCount() const { return redoStack.size(); }
+	/** Monotonic revision bumped whenever history content changes. */
+	unsigned long long revision() const { return revisionValue; }
 
 	/** Applies `change` forward (redo) or backward (undo) to a text/cursor/selection state.
 	Returns false without modifying anything if the text no longer matches the change.
@@ -61,11 +64,16 @@ public:
 	static bool apply(std::string& text, int& cursor, int& selection, const TextChange& change, bool forward);
 
 private:
-	std::vector<TextChange> undoStack;
-	std::vector<TextChange> redoStack;
+	std::deque<TextChange> undoStack;
+	std::deque<TextChange> redoStack;
+	/** Backspace coalescing accumulates single-codepoint prepends here to avoid O(k^2) string moves. */
+	std::string pendingDeletePrepend;
+	bool pendingDeleteActive = false;
+	unsigned long long revisionValue = 0;
 
 	bool canCoalesce(const TextChange& previous, const TextChange& next) const;
 	void mergeInto(TextChange& previous, const TextChange& next);
+	void materializePendingDeletion();
 };
 
 
@@ -123,6 +131,9 @@ struct Token {
 	int start = 0;
 	int end = 0;
 	TokenKind kind = TokenKind::Plain;
+	/** 0-based display columns (codepoints) of the token within its line. */
+	int startCol = 0;
+	int endCol = 0;
 	Token() {}
 	Token(int start, int end, TokenKind kind) : start(start), end(end), kind(kind) {}
 };
@@ -143,6 +154,10 @@ public:
 	int lineAt(int bytePos) const;
 	/** Maximum display columns over all lines (cached, updated with the cache). */
 	int maxColumns() const { return maxColumnsValue; }
+	/** Monotonic revision bumped whenever source lines/tokens change. */
+	unsigned long long revision() const { return revisionValue; }
+	/** Byte offsets of punctuation brackets in the source (cached lazily per revision). */
+	const std::vector<int>& bracketPositions() const;
 
 	static const std::set<std::string>& keywords();
 	static const std::set<std::string>& types();
@@ -154,7 +169,12 @@ private:
 	std::vector<std::vector<Token>> tokens;
 	std::vector<bool> blockAtStart;
 	std::vector<bool> blockAtEnd;
+	std::vector<int> columns;
 	int maxColumnsValue = 0;
+	int maxColumnsLine = -1;
+	unsigned long long revisionValue = 0;
+	mutable std::vector<int> bracketPositionsCache;
+	mutable unsigned long long bracketCacheRevision = (unsigned long long) -1;
 };
 
 
@@ -272,8 +292,12 @@ struct SymbolInfo {
 };
 
 std::vector<SymbolInfo> collectSymbols(const std::string& text);
+/** Collects symbols from an existing line/token cache without rebuilding it. */
+std::vector<SymbolInfo> collectSymbols(const LineCache& cache);
 /** Best-effort local type inference for `name` in a declaration like `Type@ name`. */
 std::string inferVariableType(const std::string& text, const std::string& name);
+/** Same as above, reusing an existing line/token cache. */
+std::string inferVariableType(const LineCache& cache, const std::string& name);
 
 
 } // namespace editor

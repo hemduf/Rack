@@ -23,6 +23,8 @@ std::string normalizeName(const std::string& name);
 json_t* list();
 
 bool exists(const std::string& name, bool builtin = false);
+/** Returns file modification time and byte size without reading the file. */
+bool statScript(const std::string& name, bool builtin, double* modified, long long* size);
 bool read(const std::string& name, std::string* source, bool builtin = false, std::string* error = NULL);
 bool write(const std::string& name, const std::string& source, std::string* error = NULL);
 bool remove(const std::string& name, std::string* error = NULL);

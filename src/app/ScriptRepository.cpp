@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 #include <sys/stat.h>
 #include <fstream>
 #include <sstream>
@@ -23,10 +24,18 @@ static bool isValidChar(char c) {
 }
 
 
-std::string userDir() {
-	std::string dir = asset::user("scripts");
-	system::createDirectories(dir);
+static const std::string& userDirRef() {
+	static const std::string dir = []() {
+		std::string d = asset::user("scripts");
+		system::createDirectories(d);
+		return d;
+	}();
 	return dir;
+}
+
+
+std::string userDir() {
+	return userDirRef();
 }
 
 
@@ -91,10 +100,53 @@ static json_t* listDir(const std::string& dir, bool builtin) {
 }
 
 
+static double dirModified(const std::string& dir) {
+	struct stat st;
+	if (stat(dir.c_str(), &st) == 0)
+		return (double) st.st_mtime;
+	return -1.0;
+}
+
+
+struct ScriptListCache {
+	json_t* root = NULL;
+	double userMtime = -2.0;
+	double examplesMtime = -2.0;
+	bool valid = false;
+};
+
+
+static std::mutex gListMutex;
+static ScriptListCache gListCache;
+
+
+static void invalidateListCache() {
+	std::lock_guard<std::mutex> lock(gListMutex);
+	if (gListCache.root) {
+		json_decref(gListCache.root);
+		gListCache.root = NULL;
+	}
+	gListCache.valid = false;
+}
+
+
 json_t* list() {
+	std::lock_guard<std::mutex> lock(gListMutex);
+	const std::string& userPath = userDirRef();
+	std::string examplesPath = examplesDir();
+	double userMtime = dirModified(userPath);
+	double examplesMtime = dirModified(examplesPath);
+	if (gListCache.valid && gListCache.root && gListCache.userMtime == userMtime && gListCache.examplesMtime == examplesMtime)
+		return json_deep_copy(gListCache.root);
 	json_t* rootJ = json_object();
-	json_object_set_new(rootJ, "user", listDir(userDir(), false));
-	json_object_set_new(rootJ, "examples", listDir(examplesDir(), true));
+	json_object_set_new(rootJ, "user", listDir(userPath, false));
+	json_object_set_new(rootJ, "examples", listDir(examplesPath, true));
+	if (gListCache.root)
+		json_decref(gListCache.root);
+	gListCache.root = json_incref(rootJ);
+	gListCache.userMtime = userMtime;
+	gListCache.examplesMtime = examplesMtime;
+	gListCache.valid = true;
 	return rootJ;
 }
 
@@ -105,7 +157,9 @@ static std::string pathFor(const std::string& name, bool builtin, bool* ok = NUL
 		*ok = !normalized.empty();
 	if (normalized.empty())
 		return "";
-	return system::join(builtin ? examplesDir() : userDir(), normalized);
+	if (builtin)
+		return system::join(examplesDir(), normalized);
+	return system::join(userDirRef(), normalized);
 }
 
 
@@ -113,6 +167,22 @@ bool exists(const std::string& name, bool builtin) {
 	bool ok = false;
 	std::string path = pathFor(name, builtin, &ok);
 	return ok && system::isFile(path);
+}
+
+
+bool statScript(const std::string& name, bool builtin, double* modified, long long* size) {
+	bool ok = false;
+	std::string path = pathFor(name, builtin, &ok);
+	if (!ok)
+		return false;
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0)
+		return false;
+	if (modified)
+		*modified = (double) st.st_mtime;
+	if (size)
+		*size = (long long) st.st_size;
+	return true;
 }
 
 
@@ -172,6 +242,7 @@ bool write(const std::string& name, const std::string& source, std::string* erro
 			*error = string::f(string::translate("Script.error.replaceFailed").c_str(), path.c_str());
 		return false;
 	}
+	invalidateListCache();
 	return true;
 }
 
@@ -189,6 +260,7 @@ bool remove(const std::string& name, std::string* error) {
 			*error = string::f(string::translate("Script.error.deleteFailed").c_str(), name.c_str());
 		return false;
 	}
+	invalidateListCache();
 	return true;
 }
 
@@ -212,6 +284,7 @@ bool rename(const std::string& oldName, const std::string& newName, std::string*
 			*error = string::translate("Script.error.renameFailed");
 		return false;
 	}
+	invalidateListCache();
 	return true;
 }
 
@@ -220,7 +293,10 @@ bool copyExample(const std::string& name, std::string* error) {
 	std::string source;
 	if (!read(name, &source, true, error))
 		return false;
-	return write(name, source, error);
+	if (!write(name, source, error))
+		return false;
+	invalidateListCache();
+	return true;
 }
 
 

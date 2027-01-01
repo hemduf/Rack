@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <utility>
 
 
 namespace rack {
@@ -93,16 +94,12 @@ std::vector<NVGcolor> colorPalette() {
 
 
 std::string defaultName(Manager& m) {
+	std::set<std::string> used;
+	for (auto& pair : m.subpatches)
+		used.insert(pair.second.name);
 	for (int i = 1; i < 10000; i++) {
 		std::string name = string::f("Group %d", i);
-		bool used = false;
-		for (auto& pair : m.subpatches) {
-			if (pair.second.name == name) {
-				used = true;
-				break;
-			}
-		}
-		if (!used)
+		if (!used.count(name))
 			return name;
 	}
 	return "Group";
@@ -173,15 +170,16 @@ bool isSubpatchForceExpanded(Manager& m, int64_t subpatchId) {
 
 bool isModuleHiddenInRack(Manager& m, int64_t moduleId) {
 	int64_t focus = (m.focus != 0 && m.subpatches.count(m.focus)) ? m.focus : 0;
-	if (focus != 0 && moduleParent(m, moduleId) != focus)
-		return true;
-	int64_t cur = moduleParent(m, moduleId);
+	int64_t parent = moduleParent(m, moduleId);
+	if (focus != 0)
+		return parent != focus;
+	int64_t cur = parent;
 	int guard = 0;
 	while (cur != 0 && guard++ < 1000) {
 		auto it = m.subpatches.find(cur);
 		if (it == m.subpatches.end())
 			break;
-		if (it->second.collapsed && !isSubpatchForceExpanded(m, cur))
+		if (it->second.collapsed)
 			return true;
 		cur = it->second.parent;
 	}
@@ -191,21 +189,24 @@ bool isModuleHiddenInRack(Manager& m, int64_t moduleId) {
 
 std::vector<int64_t> childModules(Manager& m, int64_t parentId) {
 	std::vector<int64_t> out;
-	std::set<int64_t> seen;
-	for (auto& pair : m.moduleParent) {
-		if (pair.second == parentId) {
-			out.push_back(pair.first);
-			seen.insert(pair.first);
-		}
-	}
 	if (parentId == 0) {
-		// Modules without an explicit entry are at root. The caller may pass a
-		// list of known modules, but engine lookup handles the common case.
+		for (auto& pair : m.moduleParent) {
+			if (pair.second == 0)
+				out.push_back(pair.first);
+		}
+		// Modules without an explicit entry are at root.
 		if (APP && APP->engine) {
-			for (int64_t id : APP->engine->getModuleIds()) {
-				if (!seen.count(id) && moduleParent(m, id) == 0)
+			std::vector<int64_t> ids = APP->engine->getModuleIds();
+			for (int64_t id : ids) {
+				if (!m.moduleParent.count(id))
 					out.push_back(id);
 			}
+		}
+	}
+	else {
+		for (auto& pair : m.moduleParent) {
+			if (pair.second == parentId)
+				out.push_back(pair.first);
 		}
 	}
 	return out;
@@ -222,20 +223,61 @@ std::vector<int64_t> childSubpatches(Manager& m, int64_t parentId) {
 }
 
 
+std::map<int64_t, std::vector<int64_t>> childSubpatchIndex(Manager& m) {
+	std::map<int64_t, std::vector<int64_t>> index;
+	for (auto& pair : m.subpatches)
+		index[pair.second.parent].push_back(pair.first);
+	return index;
+}
+
+
+std::map<int64_t, int> subpatchDepthIndex(Manager& m) {
+	std::map<int64_t, int> depths;
+	for (auto& pair : m.subpatches) {
+		if (depths.count(pair.first))
+			continue;
+		std::vector<int64_t> stack;
+		int64_t cur = pair.first;
+		int guard = 0;
+		while (cur != 0 && !depths.count(cur) && guard++ < 1000) {
+			auto it = m.subpatches.find(cur);
+			if (it == m.subpatches.end()) {
+				cur = 0;
+				break;
+			}
+			stack.push_back(cur);
+			cur = it->second.parent;
+		}
+		int depth = 0;
+		auto dit = depths.find(cur);
+		if (dit != depths.end())
+			depth = dit->second;
+		for (auto rit = stack.rbegin(); rit != stack.rend(); ++rit)
+			depths[*rit] = ++depth;
+	}
+	return depths;
+}
+
+
 std::vector<int64_t> subtreeSubpatches(Manager& m, int64_t subpatchId) {
 	std::vector<int64_t> out;
 	if (subpatchId == 0) {
+		out.reserve(m.subpatches.size());
 		for (auto& pair : m.subpatches)
 			out.push_back(pair.first);
 		return out;
 	}
 	if (!m.subpatches.count(subpatchId))
 		return out;
+	auto children = childSubpatchIndex(m);
 	out.push_back(subpatchId);
 	std::set<int64_t> seen;
 	seen.insert(subpatchId);
 	for (size_t i = 0; i < out.size(); i++) {
-		for (int64_t c : childSubpatches(m, out[i])) {
+		auto it = children.find(out[i]);
+		if (it == children.end())
+			continue;
+		for (int64_t c : it->second) {
 			if (seen.insert(c).second)
 				out.push_back(c);
 		}
@@ -246,16 +288,29 @@ std::vector<int64_t> subtreeSubpatches(Manager& m, int64_t subpatchId) {
 
 std::vector<int64_t> subtreeModules(Manager& m, int64_t subpatchId) {
 	std::vector<int64_t> out;
-	for (auto& pair : m.moduleParent) {
-		if (isModuleInSubtree(m, pair.first, subpatchId))
+	if (subpatchId == 0) {
+		out.reserve(m.moduleParent.size());
+		std::set<int64_t> seen;
+		for (auto& pair : m.moduleParent) {
 			out.push_back(pair.first);
-	}
-	if (subpatchId == 0 && APP && APP->engine) {
-		std::set<int64_t> seen(out.begin(), out.end());
-		for (int64_t id : APP->engine->getModuleIds()) {
-			if (!seen.count(id))
-				out.push_back(id);
+			seen.insert(pair.first);
 		}
+		if (APP && APP->engine) {
+			std::vector<int64_t> ids = APP->engine->getModuleIds();
+			for (int64_t id : ids) {
+				if (!seen.count(id))
+					out.push_back(id);
+			}
+		}
+		return out;
+	}
+	if (!m.subpatches.count(subpatchId))
+		return out;
+	std::vector<int64_t> subs = subtreeSubpatches(m, subpatchId);
+	std::set<int64_t> subSet(subs.begin(), subs.end());
+	for (auto& pair : m.moduleParent) {
+		if (subSet.count(pair.second))
+			out.push_back(pair.first);
 	}
 	return out;
 }
@@ -299,18 +354,16 @@ int64_t deepestSubpatchForModule(Manager& m, int64_t moduleId) {
 
 std::string uniquePortName(Manager& m, int64_t subpatchId, const std::string& base) {
 	std::string clean = base.empty() ? "Port" : base;
-	auto used = [&](const std::string& name) {
-		for (auto& pair : m.virtualPorts) {
-			if (pair.second.subpatchId == subpatchId && pair.second.name == name)
-				return true;
-		}
-		return false;
-	};
-	if (!used(clean))
+	std::set<std::string> used;
+	for (auto& pair : m.virtualPorts) {
+		if (pair.second.subpatchId == subpatchId)
+			used.insert(pair.second.name);
+	}
+	if (used.insert(clean).second)
 		return clean;
 	for (int i = 2; i < 10000; i++) {
 		std::string candidate = string::f("%s %d", clean.c_str(), i);
-		if (!used(candidate))
+		if (used.insert(candidate).second)
 			return candidate;
 	}
 	return clean;
@@ -471,14 +524,12 @@ void removeVirtualPort(Manager& m, int64_t virtualPortId) {
 
 std::vector<const VirtualPort*> virtualPortsFor(Manager& m, int64_t subpatchId, bool isInput) {
 	std::vector<const VirtualPort*> out;
+	// Manager::virtualPorts is ordered by id, so iteration order is already sorted.
 	for (auto& pair : m.virtualPorts) {
 		const VirtualPort& vp = pair.second;
 		if (vp.subpatchId == subpatchId && vp.isInput == isInput)
 			out.push_back(&vp);
 	}
-	std::sort(out.begin(), out.end(), [](const VirtualPort* a, const VirtualPort* b) {
-		return a->id < b->id;
-	});
 	return out;
 }
 
@@ -670,7 +721,11 @@ void deleteSubpatchTree(Manager& m, int64_t subpatchId) {
 	int64_t parent = it->second.parent;
 	std::vector<int64_t> subs = subtreeSubpatches(m, subpatchId);
 	std::set<int64_t> subSet(subs.begin(), subs.end());
-	std::vector<int64_t> modules = subtreeModules(m, subpatchId);
+	std::vector<int64_t> modules;
+	for (auto& pair : m.moduleParent) {
+		if (subSet.count(pair.second))
+			modules.push_back(pair.first);
+	}
 	for (int64_t moduleId : modules) {
 		m.moduleParent.erase(moduleId);
 	}
@@ -844,7 +899,7 @@ void navigateUp(Manager& m) {
 ////////////////////
 
 
-static json_t* infoToJson(const Info& info, Manager& m) {
+static json_t* infoToJson(const Info& info, const std::vector<const VirtualPort*>& ports) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "id", json_integer(info.id));
 	json_object_set_new(obj, "name", json_string(info.name.c_str()));
@@ -873,10 +928,10 @@ static json_t* infoToJson(const Info& info, Manager& m) {
 	}
 
 	json_t* portsJ = json_array();
-	for (auto& pair : m.virtualPorts) {
-		const VirtualPort& vp = pair.second;
-		if (vp.subpatchId != info.id)
+	for (const VirtualPort* vpPtr : ports) {
+		if (!vpPtr)
 			continue;
+		const VirtualPort& vp = *vpPtr;
 		json_t* portJ = json_object();
 		json_object_set_new(portJ, "id", json_integer(vp.id));
 		json_object_set_new(portJ, "name", json_string(vp.name.c_str()));
@@ -904,9 +959,17 @@ json_t* toJson(Manager& m) {
 	json_t* rootJ = json_object();
 	json_object_set_new(rootJ, "nextId", json_integer(m.nextId));
 
+	// Bucket virtual ports by subpatch once instead of scanning them for every subpatch.
+	std::map<int64_t, std::vector<const VirtualPort*>> portsBySubpatch;
+	for (auto& pair : m.virtualPorts)
+		portsBySubpatch[pair.second.subpatchId].push_back(&pair.second);
+
 	json_t* subsJ = json_array();
+	const std::vector<const VirtualPort*> emptyPorts;
 	for (auto& pair : m.subpatches) {
-		json_array_append_new(subsJ, infoToJson(pair.second, m));
+		auto pit = portsBySubpatch.find(pair.second.id);
+		const std::vector<const VirtualPort*>& ports = pit == portsBySubpatch.end() ? emptyPorts : pit->second;
+		json_array_append_new(subsJ, infoToJson(pair.second, ports));
 	}
 	json_object_set_new(rootJ, "subpatches", subsJ);
 
@@ -1025,8 +1088,13 @@ void fromJson(Manager& m, json_t* rootJ) {
 						info.panelValues[key] = (double) math::clamp((float) v, 0.f, 1.f);
 				}
 			}
-			m.subpatches[info.id] = info;
-			m.nextId = std::max(m.nextId, info.id + 1);
+			int64_t infoId = info.id;
+			auto existingSub = m.subpatches.find(infoId);
+			if (existingSub != m.subpatches.end())
+				existingSub->second = std::move(info);
+			else
+				m.subpatches.emplace(infoId, std::move(info));
+			m.nextId = std::max(m.nextId, infoId + 1);
 
 			json_t* portsJ = json_object_get(subJ, "ports");
 			if (portsJ && json_is_array(portsJ)) {
@@ -1039,7 +1107,7 @@ void fromJson(Manager& m, json_t* rootJ) {
 					vp.id = json_integer_value(json_object_get(portJ, "id"));
 					if (vp.id <= 0)
 						vp.id = m.nextId++;
-					vp.subpatchId = info.id;
+					vp.subpatchId = infoId;
 					json_t* pnameJ = json_object_get(portJ, "name");
 					vp.name = pnameJ && json_is_string(pnameJ) ? json_string_value(pnameJ) : "Port";
 					vp.isInput = json_is_true(json_object_get(portJ, "isInput"));
@@ -1066,8 +1134,13 @@ void fromJson(Manager& m, json_t* rootJ) {
 					}
 					if (vp.targets.empty())
 						continue;
-					m.virtualPorts[vp.id] = vp;
-					m.nextId = std::max(m.nextId, vp.id + 1);
+					int64_t vpId = vp.id;
+					auto existingPort = m.virtualPorts.find(vpId);
+					if (existingPort != m.virtualPorts.end())
+						existingPort->second = std::move(vp);
+					else
+						m.virtualPorts.emplace(vpId, std::move(vp));
+					m.nextId = std::max(m.nextId, vpId + 1);
 				}
 			}
 		}
@@ -1158,6 +1231,12 @@ void restore(Manager& m, json_t* rootJ) {
 	fromJson(m, rootJ);
 	if (rootJ && APP && APP->scene && APP->scene->rack) {
 		RackWidget* rack = APP->scene->rack;
+		std::vector<ModuleWidget*> modules = rack->getModules();
+		std::map<int64_t, ModuleWidget*> moduleById;
+		for (ModuleWidget* mw : modules) {
+			if (mw && mw->module)
+				moduleById[mw->module->id] = mw;
+		}
 		std::set<int64_t> restoredIds;
 		json_t* nodalJ = json_object_get(rootJ, "nodalPositions");
 		bool hasNodalSnapshot = nodalJ && json_is_array(nodalJ);
@@ -1168,21 +1247,19 @@ void restore(Manager& m, json_t* rootJ) {
 				if (!json_is_object(entry))
 					continue;
 				int64_t moduleId = json_integer_value(json_object_get(entry, "module"));
-				ModuleWidget* mw = rack->getModule(moduleId);
-				if (!mw)
+				auto mit = moduleById.find(moduleId);
+				if (mit == moduleById.end() || !mit->second)
 					continue;
 				json_t* posJ = json_object_get(entry, "pos");
 				double x = 0.0, y = 0.0;
 				if (posJ && json_unpack(posJ, "[F, F]", &x, &y) == 0) {
-					rack->setNodalPos(mw, math::Vec(x, y));
+					rack->setNodalPos(mit->second, math::Vec(x, y));
 					restoredIds.insert(moduleId);
 				}
 			}
-		}
-		// Modules that had no custom nodal position in the snapshot must not
-		// keep a stale position from the current state.
-		if (hasNodalSnapshot) {
-			for (ModuleWidget* mw : rack->getModules()) {
+			// Modules that had no custom nodal position in the snapshot must not
+			// keep a stale position from the current state.
+			for (ModuleWidget* mw : modules) {
 				if (mw && mw->module && !restoredIds.count(mw->module->id))
 					rack->eraseNodalPos(mw->module->id);
 			}
@@ -1214,12 +1291,10 @@ struct SnapshotAction : history::Action {
 
 
 history::Action* makeSnapshotAction(const std::string& name, json_t* beforeJ) {
+	if (!beforeJ)
+		return NULL;
 	Manager& m = get();
 	json_t* afterJ = snapshot(m);
-	if (!beforeJ) {
-		json_decref(afterJ);
-		return NULL;
-	}
 	if (json_equal(beforeJ, afterJ)) {
 		json_decref(beforeJ);
 		json_decref(afterJ);

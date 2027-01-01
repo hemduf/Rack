@@ -27,12 +27,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rackvst3 {
@@ -55,84 +58,110 @@ ParamID makeMidiParam(int channel, int controller) {
 	return kMidiParamBase + static_cast<ParamID>(channel * kMidiParamControllers + controller);
 }
 
-void midiParamMessage(ParamID tag, double normalized, rack::midi::Message* message) {
-	if (!message || !isMidiParam(tag))
-		return;
+/** Writes the MIDI bytes for an IMidiMapping controller value without allocating.
+ * Returns the number of bytes written (0, 2, or 3).
+ */
+size_t midiParamMessageBytes(ParamID tag, double normalized, uint8_t* out) {
+	if (!out || !isMidiParam(tag))
+		return 0;
 	int index = static_cast<int>(tag - kMidiParamBase);
 	int channel = index / kMidiParamControllers;
 	int controller = index % kMidiParamControllers;
 	float value = static_cast<float>(std::clamp(normalized, 0.0, 1.0));
-	message->bytes.clear();
 	if (controller < 128) {
-		message->bytes.resize(3);
-		message->bytes[0] = static_cast<uint8_t>(0xB0 | (channel & 0x0f));
-		message->bytes[1] = static_cast<uint8_t>(controller);
-		message->bytes[2] = static_cast<uint8_t>(std::lround(value * 127.f));
+		out[0] = static_cast<uint8_t>(0xB0 | (channel & 0x0f));
+		out[1] = static_cast<uint8_t>(controller);
+		out[2] = static_cast<uint8_t>(std::lround(value * 127.f));
+		return 3;
 	}
-	else if (controller == 128) { // channel aftertouch
-		message->bytes.resize(2);
-		message->bytes[0] = static_cast<uint8_t>(0xD0 | (channel & 0x0f));
-		message->bytes[1] = static_cast<uint8_t>(std::lround(value * 127.f));
+	if (controller == 128) { // channel aftertouch
+		out[0] = static_cast<uint8_t>(0xD0 | (channel & 0x0f));
+		out[1] = static_cast<uint8_t>(std::lround(value * 127.f));
+		return 2;
 	}
-	else if (controller == 129) { // pitch bend
+	if (controller == 129) { // pitch bend
 		int bend = static_cast<int>(std::lround(value * 16383.f));
 		bend = std::clamp(bend, 0, 16383);
-		message->bytes.resize(3);
-		message->bytes[0] = static_cast<uint8_t>(0xE0 | (channel & 0x0f));
-		message->bytes[1] = static_cast<uint8_t>(bend & 0x7f);
-		message->bytes[2] = static_cast<uint8_t>((bend >> 7) & 0x7f);
+		out[0] = static_cast<uint8_t>(0xE0 | (channel & 0x0f));
+		out[1] = static_cast<uint8_t>(bend & 0x7f);
+		out[2] = static_cast<uint8_t>((bend >> 7) & 0x7f);
+		return 3;
 	}
+	return 0;
 }
 
-bool eventToMidi(const Event& event, rack::midi::Message* message) {
-	if (!message)
-		return false;
-	auto setBytes = [&](std::initializer_list<uint8_t> bytes) {
-		message->bytes.assign(bytes.begin(), bytes.end());
-		return true;
-	};
+/** Converts a VST3 event into fixed-size MIDI bytes (no heap allocation). */
+size_t eventToMidiBytes(const Event& event, uint8_t* out, size_t capacity) {
+	if (!out || capacity < 3)
+		return 0;
 	switch (event.type) {
 		case Event::kNoteOnEvent: {
 			int channel = event.noteOn.channel & 0x0f;
 			int pitch = std::clamp<int>(event.noteOn.pitch, 0, 127);
 			int velocity = std::clamp<int>(static_cast<int>(std::lround(event.noteOn.velocity * 127.f)), 0, 127);
-			if (velocity == 0)
-				return setBytes({static_cast<uint8_t>(0x80 | channel), static_cast<uint8_t>(pitch), 0});
-			return setBytes({static_cast<uint8_t>(0x90 | channel), static_cast<uint8_t>(pitch), static_cast<uint8_t>(velocity)});
+			if (velocity == 0) {
+				out[0] = static_cast<uint8_t>(0x80 | channel);
+				out[1] = static_cast<uint8_t>(pitch);
+				out[2] = 0;
+			}
+			else {
+				out[0] = static_cast<uint8_t>(0x90 | channel);
+				out[1] = static_cast<uint8_t>(pitch);
+				out[2] = static_cast<uint8_t>(velocity);
+			}
+			return 3;
 		}
 		case Event::kNoteOffEvent: {
 			int channel = event.noteOff.channel & 0x0f;
 			int pitch = std::clamp<int>(event.noteOff.pitch, 0, 127);
 			int velocity = std::clamp<int>(static_cast<int>(std::lround(event.noteOff.velocity * 127.f)), 0, 127);
-			return setBytes({static_cast<uint8_t>(0x80 | channel), static_cast<uint8_t>(pitch), static_cast<uint8_t>(velocity)});
+			out[0] = static_cast<uint8_t>(0x80 | channel);
+			out[1] = static_cast<uint8_t>(pitch);
+			out[2] = static_cast<uint8_t>(velocity);
+			return 3;
 		}
 		case Event::kPolyPressureEvent: {
 			int channel = event.polyPressure.channel & 0x0f;
 			int pitch = std::clamp<int>(event.polyPressure.pitch, 0, 127);
 			int pressure = std::clamp<int>(static_cast<int>(std::lround(event.polyPressure.pressure * 127.f)), 0, 127);
-			return setBytes({static_cast<uint8_t>(0xA0 | channel), static_cast<uint8_t>(pitch), static_cast<uint8_t>(pressure)});
+			out[0] = static_cast<uint8_t>(0xA0 | channel);
+			out[1] = static_cast<uint8_t>(pitch);
+			out[2] = static_cast<uint8_t>(pressure);
+			return 3;
 		}
 		case Event::kDataEvent: {
 			if (event.data.type != DataEvent::kMidiSysEx || !event.data.bytes || event.data.size == 0)
-				return false;
-			message->bytes.assign(event.data.bytes, event.data.bytes + event.data.size);
-			return true;
+				return 0;
+			size_t size = std::min<size_t>(event.data.size, capacity);
+			std::memcpy(out, event.data.bytes, size);
+			return size;
 		}
 		case Event::kLegacyMIDICCOutEvent: {
 			int channel = event.midiCCOut.channel & 0x0f;
 			int ctrl = event.midiCCOut.controlNumber;
 			int value = event.midiCCOut.value & 0x7f;
 			int value2 = event.midiCCOut.value2 & 0x7f;
-			if (ctrl < 128)
-				return setBytes({static_cast<uint8_t>(0xB0 | channel), static_cast<uint8_t>(ctrl), static_cast<uint8_t>(value)});
-			if (ctrl == kAfterTouch)
-				return setBytes({static_cast<uint8_t>(0xD0 | channel), static_cast<uint8_t>(value)});
-			if (ctrl == kPitchBend)
-				return setBytes({static_cast<uint8_t>(0xE0 | channel), static_cast<uint8_t>(value), static_cast<uint8_t>(value2)});
-			return false;
+			if (ctrl < 128) {
+				out[0] = static_cast<uint8_t>(0xB0 | channel);
+				out[1] = static_cast<uint8_t>(ctrl);
+				out[2] = static_cast<uint8_t>(value);
+				return 3;
+			}
+			if (ctrl == kAfterTouch) {
+				out[0] = static_cast<uint8_t>(0xD0 | channel);
+				out[1] = static_cast<uint8_t>(value);
+				return 2;
+			}
+			if (ctrl == kPitchBend) {
+				out[0] = static_cast<uint8_t>(0xE0 | channel);
+				out[1] = static_cast<uint8_t>(value);
+				out[2] = static_cast<uint8_t>(value2);
+				return 3;
+			}
+			return 0;
 		}
 		default:
-			return false;
+			return 0;
 	}
 }
 
@@ -327,7 +356,6 @@ static void silenceProcessOutputs(ProcessData& data) {
 	}
 }
 
-
 class RackVst3Processor : public SingleComponentEffect,
                           public IMidiMapping,
                           public EditorHost {
@@ -397,6 +425,7 @@ public:
 		}
 
 		{
+			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			instance_ = std::make_unique<RackInstance>(Runtime::get().allocateInstanceId());
 			if (!instance_->initialize()) {
@@ -404,11 +433,11 @@ public:
 				return kResultFalse;
 			}
 		}
-		syncParametersFromRack(false);
+		stateLoaded_ = false;
+		syncParametersFromRack(false, true);
+		notifyParameterMetadataChanged(false);
 		Runtime::get().retainInstance();
 		Runtime::get().startBackgroundPluginLoading();
-
-		stateLoaded_ = false;
 		return kResultOk;
 	}
 
@@ -421,14 +450,22 @@ public:
 		}
 		for (IPlugView* view : views)
 			detachEditorView(view);
+		// Destroy persistent editor resources on the main thread while the
+		// Rack context is still alive. Do this without holding control/global
+		// locks so dispatch_sync(main) cannot deadlock a main-thread host call.
+		if (instance_)
+			destroyEditorResources(instance_.get());
 		bool hadInstance = false;
 		{
-			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-			std::unique_lock<std::shared_mutex> lock(processLock_);
+			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 			if (instance_) {
-				hadInstance = true;
-				instance_->shutdown();
-				instance_.reset();
+				ExclusiveAudioGuard gate(this);
+				{
+					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+					hadInstance = true;
+					instance_->shutdown();
+					instance_.reset();
+				}
 			}
 		}
 		if (hadInstance)
@@ -437,9 +474,12 @@ public:
 	}
 
 	tresult PLUGIN_API setActive(TBool state) override {
-		std::unique_lock<std::shared_mutex> lock(processLock_);
-		if (instance_)
-			instance_->setActive(state != 0);
+		{
+			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
+			ExclusiveAudioGuard gate(this);
+			if (instance_)
+				instance_->setActive(state != 0);
+		}
 		return SingleComponentEffect::setActive(state);
 	}
 
@@ -452,7 +492,8 @@ public:
 		tresult result = SingleComponentEffect::setupProcessing(setup);
 		if (result != kResultOk)
 			return result;
-		std::unique_lock<std::shared_mutex> lock(processLock_);
+		std::unique_lock<std::shared_mutex> controlLock(controlLock_);
+		ExclusiveAudioGuard gate(this);
 		sampleRate_ = setup.sampleRate;
 		maxBlockSize_ = setup.maxSamplesPerBlock;
 		if (instance_)
@@ -478,6 +519,8 @@ public:
 			if (aux < 0 || aux > kSidechainMaxChannels)
 				return kResultFalse;
 		}
+		std::unique_lock<std::shared_mutex> controlLock(controlLock_);
+		ExclusiveAudioGuard gate(this);
 		tresult result = SingleComponentEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
 		if (result != kResultOk)
 			return result;
@@ -496,30 +539,46 @@ public:
 	}
 
 	tresult PLUGIN_API process(ProcessData& data) override {
-		std::shared_lock<std::shared_mutex> lock(processLock_);
-		if (!instance_ || !instance_->context() || !processing_.load(std::memory_order_acquire) || !instance_->isActive()) {
+		// Audio-thread gate: no blocking lock. Exclusive control operations set
+		// exclusivePending_, pause audio for the duration of the mutation, and
+		// wait for activeAudio_ to reach zero. Seq_cst ordering guarantees that
+		// a process block either runs before the mutation or sees the pending flag.
+		if (exclusivePending_.load(std::memory_order_seq_cst)) {
 			silenceProcessOutputs(data);
 			return kResultOk;
 		}
-		ContextGuard guard(instance_->context());
+		activeAudio_.fetch_add(1, std::memory_order_seq_cst);
+		struct AudioExitGuard {
+			std::atomic<int>& count;
+			~AudioExitGuard() { count.fetch_sub(1, std::memory_order_seq_cst); }
+		} audioExit{activeAudio_};
+
+		if (exclusivePending_.load(std::memory_order_seq_cst) || !instance_ || !instance_->context() ||
+		    !processing_.load(std::memory_order_acquire) || !instance_->isActive()) {
+			silenceProcessOutputs(data);
+			return kResultOk;
+		}
+		Runtime::enforcePluginSettings();
+
+		RackInstance* instance = instance_.get();
+		ContextGuard guard(instance->context());
 		uint32_t fpuFlags = rack::system::getFpuFlags();
-		int frames = data.numSamples;
-		if (frames <= 0) {
+		int hostFrames = data.numSamples;
+		if (hostFrames <= 0) {
 			rack::system::setFpuFlags(fpuFlags);
 			return kResultOk;
 		}
-		instance_->prepareBlock(frames);
+		int frames = std::min(hostFrames, instance->bufferCapacity());
+		if (frames <= 0) {
+			silenceProcessOutputs(data);
+			rack::system::setFpuFlags(fpuFlags);
+			return kResultOk;
+		}
+		instance->prepareBlock(frames);
 
-		// Collect sample-accurate automation, MIDI-controller and MIDI events.
-		struct ScheduledEvent {
-			int offset = 0;
-			int kind = 0; // 0 = automation slot, 1 = MIDI message
-			ParamID tag = 0;
-			double value = 0.0;
-			rack::midi::Message message;
-		};
-		std::vector<ScheduledEvent> events;
 		int maxOffset = std::max(0, frames - 1);
+		// Collect sample-accurate automation, MIDI-controller and MIDI events
+		// into fixed POD block buffers (no heap allocation, no Message vectors).
 		if (IParameterChanges* changes = data.inputParameterChanges) {
 			int32 count = changes->getParameterCount();
 			for (int32 i = 0; i < count; i++) {
@@ -536,12 +595,8 @@ public:
 						ParamValue value = 0.0;
 						if (queue->getPoint(p, offset, value) != kResultTrue)
 							continue;
-						ScheduledEvent ev;
-						ev.offset = std::clamp(offset, 0, maxOffset);
-						ev.kind = 0;
-						ev.tag = tag;
-						ev.value = value;
-						events.push_back(std::move(ev));
+						instance->addAutomationEvent(std::clamp(offset, 0, maxOffset),
+						                             static_cast<uint32_t>(tag), value);
 					}
 				}
 				else if (isMidiParam(tag)) {
@@ -550,14 +605,11 @@ public:
 						ParamValue value = 0.0;
 						if (queue->getPoint(p, offset, value) != kResultTrue)
 							continue;
-						ScheduledEvent ev;
-						ev.offset = std::clamp(offset, 0, maxOffset);
-						ev.kind = 1;
-						ev.tag = tag;
-						ev.value = value;
-						midiParamMessage(tag, value, &ev.message);
-						if (!ev.message.bytes.empty())
-							events.push_back(std::move(ev));
+						uint8_t bytes[3];
+						size_t size = midiParamMessageBytes(tag, value, bytes);
+						if (size > 0) {
+							instance->addMidiEvent(std::clamp(offset, 0, maxOffset), bytes, size);
+						}
 					}
 				}
 			}
@@ -570,76 +622,84 @@ public:
 				Event event{};
 				if (eventsList->getEvent(i, event) != kResultOk || event.busIndex != 0)
 					continue;
-				rack::midi::Message message;
-				if (!eventToMidi(event, &message))
-					continue;
-				ScheduledEvent ev;
-				ev.offset = std::clamp(static_cast<int>(event.sampleOffset), 0, maxOffset);
-				ev.kind = 1;
-				ev.message = std::move(message);
-				events.push_back(std::move(ev));
+				uint8_t bytes[BlockMidiEvent::kMaxBytes];
+				size_t size = eventToMidiBytes(event, bytes, sizeof(bytes));
+				if (size > 0) {
+					int offset = std::clamp(static_cast<int>(event.sampleOffset), 0, maxOffset);
+					instance->addMidiEvent(offset, bytes, size);
+				}
 			}
 		}
 
-		// Audio buses.
-		instance_->clearInputs();
-		if (data.numInputs > 0) {
+		// Audio buses: copy planar host channels into the interleaved Rack input.
+		instance->clearInputs();
+		if (data.numInputs > 0 && data.inputs) {
 			AudioBusBuffers& bus = data.inputs[0];
-			int channels = std::min({static_cast<int>(bus.numChannels), mainInputChannels_, kRackMaxChannels});
-			if (bus.channelBuffers32) {
+			int channels = std::clamp(std::min(static_cast<int>(bus.numChannels), mainInputChannels_),
+			                          0, kRackMaxChannels);
+			if (bus.channelBuffers32 && channels > 0) {
+				float* ptrs[kRackMaxChannels];
 				for (int c = 0; c < channels; c++)
-					instance_->setInputChannel(c, bus.channelBuffers32[c], frames);
+					ptrs[c] = bus.channelBuffers32[c];
+				instance->setInputChannels(0, ptrs, channels, frames);
 			}
 		}
-		if (data.numInputs > 1) {
+		if (data.numInputs > 1 && data.inputs) {
 			AudioBusBuffers& bus = data.inputs[1];
-			int channels = std::min({static_cast<int>(bus.numChannels), auxInputChannels_, kSidechainMaxChannels});
-			if (bus.channelBuffers32) {
+			int channels = std::clamp(std::min(static_cast<int>(bus.numChannels), auxInputChannels_),
+			                          0, kSidechainMaxChannels);
+			if (bus.channelBuffers32 && channels > 0) {
+				float* ptrs[kSidechainMaxChannels];
 				for (int c = 0; c < channels; c++)
-					instance_->setInputChannel(kSidechainChannelOffset + c, bus.channelBuffers32[c], frames);
+					ptrs[c] = bus.channelBuffers32[c];
+				instance->setInputChannels(kSidechainChannelOffset, ptrs, channels, frames);
 			}
 		}
 
-		// Render the block in sub-ranges so automation and MIDI land on their exact sample offset.
-		std::stable_sort(events.begin(), events.end(), [](const ScheduledEvent& a, const ScheduledEvent& b) {
-			return a.offset < b.offset;
-		});
-		auto applyEvent = [&](const ScheduledEvent& ev) {
-			if (ev.kind == 0) {
-				if (Parameter* parameter = getParameterObject(ev.tag))
-					parameter->setNormalized(ev.value);
-				instance_->surface().setNormalized(static_cast<int>(ev.tag), ev.value);
-			}
-			else if (!ev.message.bytes.empty()) {
-				instance_->injectMidi(ev.message, ev.offset);
-			}
-		};
+		// Sort events and inject MIDI once per host block with timestamps.
+		// MIDI modules (InputQueue) honor the frame timestamp during engine
+		// stepping, so MIDI events no longer split the audio block.
+		instance->sortBlockEvents();
+		instance->injectBlockMidi();
+
+		// Render, splitting only at automation sample offsets (bounded).
 		int cursor = 0;
-		size_t ei = 0;
-		while (ei < events.size()) {
-			int offset = events[ei].offset;
+		int automationCount = instance->automationEventCount();
+		for (int i = 0; i < automationCount; i++) {
+			const BlockAutomationEvent& event = instance->sortedAutomationEvent(i);
+			int offset = std::clamp(static_cast<int>(event.sampleOffset), 0, maxOffset);
 			if (offset > cursor) {
-				instance_->runAudioRange(cursor, offset - cursor);
+				instance->runAudioRange(cursor, offset - cursor);
 				cursor = offset;
 			}
-			while (ei < events.size() && events[ei].offset == offset) {
-				applyEvent(events[ei]);
-				ei++;
-			}
+			if (Parameter* parameter = getParameterObject(static_cast<ParamID>(event.tag)))
+				parameter->setNormalized(event.value);
+			instance->surface().setNormalized(static_cast<int>(event.tag), event.value);
 		}
 		if (cursor < frames)
-			instance_->runAudioRange(cursor, frames - cursor);
+			instance->runAudioRange(cursor, frames - cursor);
 
+		// Audio outputs: copy planar Rack outputs; zero unprocessed/clamped tails.
 		if (data.numOutputs > 0 && data.outputs) {
 			AudioBusBuffers& bus = data.outputs[0];
 			int busChannels = std::max(0, static_cast<int>(bus.numChannels));
-			int channels = std::min({busChannels, mainOutputChannels_, kRackMaxChannels});
+			int channels = std::clamp(std::min(busChannels, mainOutputChannels_), 0, kRackMaxChannels);
 			if (bus.channelBuffers32) {
+				float* ptrs[kRackMaxChannels];
 				for (int c = 0; c < channels; c++)
-					instance_->getOutputChannel(c, bus.channelBuffers32[c], frames);
+					ptrs[c] = bus.channelBuffers32[c];
+				if (channels > 0)
+					instance->getOutputChannels(0, ptrs, channels, frames);
+				if (frames < hostFrames) {
+					for (int c = 0; c < channels; c++) {
+						if (bus.channelBuffers32[c])
+							std::memset(bus.channelBuffers32[c] + frames, 0,
+							            sizeof(float) * static_cast<size_t>(hostFrames - frames));
+					}
+				}
 				for (int c = channels; c < busChannels; c++) {
 					if (bus.channelBuffers32[c])
-						std::memset(bus.channelBuffers32[c], 0, sizeof(float) * static_cast<size_t>(frames));
+						std::memset(bus.channelBuffers32[c], 0, sizeof(float) * static_cast<size_t>(hostFrames));
 				}
 			}
 			bus.silenceFlags = 0;
@@ -648,20 +708,17 @@ public:
 				if (extra.channelBuffers32) {
 					for (int c = 0; c < extra.numChannels; c++) {
 						if (extra.channelBuffers32[c])
-							std::memset(extra.channelBuffers32[c], 0, sizeof(float) * static_cast<size_t>(frames));
+							std::memset(extra.channelBuffers32[c], 0, sizeof(float) * static_cast<size_t>(hostFrames));
 					}
 				}
 				extra.silenceFlags = 0;
 			}
 		}
 
-		// MIDI output events.
+		// MIDI output events: drain the lock-free ring.
 		if (data.outputEvents) {
-			int count = instance_->midiOutputCount();
-			for (int i = 0; i < count; i++) {
-				MidiOutputEvent output{};
-				if (!instance_->getMidiOutput(i, &output))
-					continue;
+			MidiOutputEvent output;
+			while (instance->popMidiOutput(&output)) {
 				Event event{};
 				if (!midiToEvent(output, &event))
 					continue;
@@ -682,20 +739,62 @@ public:
 		std::vector<uint8_t> data = readStream(state);
 		if (data.empty())
 			return kResultOk;
+
 		{
-			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-			std::unique_lock<std::shared_mutex> lock(processLock_);
-			if (!instance_ || !instance_->loadState(data))
-				return kResultFalse;
-			stateLoaded_ = true;
-			syncParametersFromRack(false);
+			std::lock_guard<std::mutex> stateLock(stateMutex_);
+			StagedRackState staged;
+			{
+				// Stage disk extraction, JSON parse and plugin loading while
+				// holding only a shared control lock: audio keeps processing.
+				std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+				if (!instance_)
+					return kResultFalse;
+				if (!instance_->stageState(data, &staged))
+					return kResultFalse;
+			}
+			{
+				std::unique_lock<std::shared_mutex> controlLock(controlLock_);
+				if (!instance_)
+					return kResultFalse;
+				RackInstance* instance = instance_.get();
+				std::lock_guard<std::recursive_mutex> syncLock(syncMutex_);
+				{
+					ExclusiveAudioGuard gate(this);
+					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+					if (!instance->commitStagedState(&staged))
+						return kResultFalse;
+					stateLoaded_ = true;
+				}
+				// Parameter object sync outside audio/global locks, but under
+				// the per-instance UI lock so editor edits cannot race it.
+				{
+					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+					syncParametersFromRack(false, true);
+				}
+			}
 		}
-		notifyParameterMetadataChanged();
-		if (instance_ && instance_->hasEditorSize()) {
-			int width = instance_->editorWidth();
-			int height = instance_->editorHeight();
-			std::lock_guard<std::mutex> lock(editorViewsMutex_);
-			for (IPlugView* view : activeEditorViews_)
+		// Host callbacks outside all locks (including stateMutex_).
+		flushPendingHostActions();
+		notifyParameterMetadataChanged(true);
+		bool hasSize = false;
+		int width = 0;
+		int height = 0;
+		{
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (instance_ && instance_->hasEditorSize()) {
+				hasSize = true;
+				width = instance_->editorWidth();
+				height = instance_->editorHeight();
+			}
+		}
+		if (hasSize) {
+			std::vector<IPlugView*> views;
+			{
+				std::lock_guard<std::mutex> lock(editorViewsMutex_);
+				views.assign(activeEditorViews_.begin(), activeEditorViews_.end());
+			}
+			for (IPlugView* view : views)
 				requestEditorViewSize(view, width, height);
 		}
 		return kResultOk;
@@ -706,9 +805,21 @@ public:
 			return kResultFalse;
 		std::vector<uint8_t> data;
 		{
-			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-			std::unique_lock<std::shared_mutex> lock(processLock_);
-			if (!instance_ || !instance_->saveState(&data))
+			std::lock_guard<std::mutex> stateLock(stateMutex_);
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (!instance_)
+				return kResultFalse;
+			RackInstance* instance = instance_.get();
+			StateSaveCapture capture;
+			{
+				// Per-instance UI lock only: other instances' editors/renders
+				// are not blocked while this patch serializes its JSON/files.
+				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+				if (!instance->captureStateForSave(&capture))
+					return kResultFalse;
+			}
+			// Archive compression runs without UI/global/audio-exclusive locks.
+			if (!instance->finishStateSave(capture, &data))
 				return kResultFalse;
 		}
 		return writeStream(state, data) ? kResultOk : kResultFalse;
@@ -738,9 +849,17 @@ public:
 			return result;
 		if (info.id >= static_cast<ParamID>(kAutomationSlotCount))
 			return result;
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-		ParameterSlotInfo slot = instance_ ? instance_->surface().info(static_cast<int>(info.id)) : ParameterSlotInfo{};
-		if (!slot.active) {
+		std::shared_ptr<const ParameterSnapshot> snap;
+		{
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (instance_)
+				snap = instance_->surface().snapshot();
+		}
+		const ParameterSlotInfo* slot =
+		    (snap && info.id < static_cast<ParamID>(ParameterSurface::kSlotCount))
+		        ? &snap->slots[static_cast<int>(info.id)]
+		        : nullptr;
+		if (!slot || !slot->active) {
 			StringConvert::convert("Unused", info.title);
 			StringConvert::convert("Unused", info.shortTitle);
 			StringConvert::convert("", info.units);
@@ -750,16 +869,16 @@ public:
 			info.unitId = kRootUnitId;
 			return result;
 		}
-		StringConvert::convert(slot.title, info.title);
-		StringConvert::convert(slot.title, info.shortTitle);
-		StringConvert::convert(slot.unit, info.units);
-		float range = slot.maxValue - slot.minValue;
-		if (slot.snap && range >= 1.f)
+		StringConvert::convert(slot->title, info.title);
+		StringConvert::convert(slot->title, info.shortTitle);
+		StringConvert::convert(slot->unit, info.units);
+		float range = slot->maxValue - slot->minValue;
+		if (slot->snap && range >= 1.f)
 			info.stepCount = std::max(1, static_cast<int>(std::lround(range)));
 		else
 			info.stepCount = kStepCountContinuous;
 		if (range > 0.f)
-			info.defaultNormalizedValue = std::clamp(static_cast<double>(slot.defaultValue - slot.minValue) / range, 0.0, 1.0);
+			info.defaultNormalizedValue = std::clamp(static_cast<double>(slot->defaultValue - slot->minValue) / range, 0.0, 1.0);
 		else
 			info.defaultNormalizedValue = 0.0;
 		info.flags = ParameterInfo::kCanAutomate;
@@ -768,24 +887,34 @@ public:
 	}
 
 	tresult PLUGIN_API getParamStringByValue(ParamID tag, ParamValue valueNormalized, String128 string) override {
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-		if (tag < static_cast<ParamID>(kAutomationSlotCount) && instance_) {
-			ParameterSlotInfo slot = instance_->surface().info(static_cast<int>(tag));
-			if (!slot.active) {
-				StringConvert::convert("Unused", string);
-				return kResultOk;
-			}
-			ContextGuard guard(instance_->context());
-			rack::engine::Module* module = instance_->engine() ? instance_->engine()->getModule(slot.moduleId) : nullptr;
-			if (module && slot.paramId >= 0 && slot.paramId < static_cast<int>(module->paramQuantities.size())) {
-				rack::engine::ParamQuantity* pq = module->paramQuantities[slot.paramId];
-				if (pq) {
-					float plain = slot.minValue + static_cast<float>(valueNormalized) * (slot.maxValue - slot.minValue);
-					if (pq->snapEnabled)
-						plain = std::round(plain);
-					std::string text = formatParamValue(pq, plain);
-					StringConvert::convert(text, string);
-					return kResultOk;
+		if (tag < static_cast<ParamID>(kAutomationSlotCount)) {
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			RackInstance* instance = instance_.get();
+			if (instance) {
+				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+				std::shared_ptr<const ParameterSnapshot> snap = instance->surface().snapshot();
+				if (snap) {
+					const ParameterSlotInfo& slot = snap->slots[static_cast<int>(tag)];
+					if (!slot.active) {
+						StringConvert::convert("Unused", string);
+						return kResultOk;
+					}
+					if (instance->context()) {
+						ContextGuard guard(instance->context());
+						rack::engine::Module* module =
+						    instance->engine() ? instance->engine()->getModule(slot.moduleId) : nullptr;
+						if (module && slot.paramId >= 0 && slot.paramId < static_cast<int>(module->paramQuantities.size())) {
+							rack::engine::ParamQuantity* pq = module->paramQuantities[slot.paramId];
+							if (pq) {
+								float plain = slot.minValue + static_cast<float>(valueNormalized) * (slot.maxValue - slot.minValue);
+								if (pq->snapEnabled)
+									plain = std::round(plain);
+								std::string text = formatParamValue(pq, plain);
+								StringConvert::convert(text, string);
+								return kResultOk;
+							}
+						}
+					}
 				}
 			}
 		}
@@ -793,54 +922,76 @@ public:
 	}
 
 	tresult PLUGIN_API getParamValueByString(ParamID tag, TChar* string, ParamValue& valueNormalized) override {
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-		if (tag < static_cast<ParamID>(kAutomationSlotCount) && instance_) {
-			ParameterSlotInfo slot = instance_->surface().info(static_cast<int>(tag));
-			if (slot.active) {
-				std::string text = StringConvert::convert(string);
-				float plain = 0.f;
-				bool parsed = false;
-				if (instance_->context()) {
-					ContextGuard guard(instance_->context());
-					rack::engine::Module* module = instance_->engine() ? instance_->engine()->getModule(slot.moduleId) : nullptr;
-					if (module && slot.paramId >= 0 && slot.paramId < static_cast<int>(module->paramQuantities.size())) {
-						rack::engine::ParamQuantity* pq = module->paramQuantities[slot.paramId];
-						parsed = parseParamDisplayValue(pq, text, &plain);
+		if (tag < static_cast<ParamID>(kAutomationSlotCount)) {
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			RackInstance* instance = instance_.get();
+			if (instance) {
+				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+				std::shared_ptr<const ParameterSnapshot> snap = instance->surface().snapshot();
+				if (!snap)
+					return kResultFalse;
+				const ParameterSlotInfo& slot = snap->slots[static_cast<int>(tag)];
+				if (slot.active) {
+					std::string text = StringConvert::convert(string);
+					float plain = 0.f;
+					bool parsed = false;
+					if (instance->context()) {
+						ContextGuard guard(instance->context());
+						rack::engine::Module* module =
+						    instance->engine() ? instance->engine()->getModule(slot.moduleId) : nullptr;
+						if (module && slot.paramId >= 0 && slot.paramId < static_cast<int>(module->paramQuantities.size())) {
+							rack::engine::ParamQuantity* pq = module->paramQuantities[slot.paramId];
+							parsed = parseParamDisplayValue(pq, text, &plain);
+						}
 					}
+					if (!parsed) {
+						char* end = nullptr;
+						double numeric = std::strtod(text.c_str(), &end);
+						if (end == text.c_str())
+							return kResultFalse;
+						plain = static_cast<float>(numeric);
+					}
+					double range = static_cast<double>(slot.maxValue) - slot.minValue;
+					valueNormalized = range > 0.0
+					                      ? std::clamp((static_cast<double>(plain) - slot.minValue) / range, 0.0, 1.0)
+					                      : 0.0;
+					return kResultOk;
 				}
-				if (!parsed) {
-					char* end = nullptr;
-					double numeric = std::strtod(text.c_str(), &end);
-					if (end == text.c_str())
-						return kResultFalse;
-					plain = static_cast<float>(numeric);
-				}
-				double range = static_cast<double>(slot.maxValue) - slot.minValue;
-				valueNormalized = range > 0.0 ? std::clamp((static_cast<double>(plain) - slot.minValue) / range, 0.0, 1.0) : 0.0;
-				return kResultOk;
+				return kResultFalse;
 			}
-			return kResultFalse;
 		}
 		return SingleComponentEffect::getParamValueByString(tag, string, valueNormalized);
 	}
 
 	ParamValue PLUGIN_API normalizedParamToPlain(ParamID tag, ParamValue valueNormalized) override {
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-		if (tag < static_cast<ParamID>(kAutomationSlotCount) && instance_) {
-			ParameterSlotInfo slot = instance_->surface().info(static_cast<int>(tag));
-			if (slot.active)
-				return slot.minValue + valueNormalized * (slot.maxValue - slot.minValue);
+		if (tag < static_cast<ParamID>(kAutomationSlotCount)) {
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (instance_) {
+				std::shared_ptr<const ParameterSnapshot> snap = instance_->surface().snapshot();
+				if (snap) {
+					const ParameterSlotInfo& slot = snap->slots[static_cast<int>(tag)];
+					if (slot.active)
+						return slot.minValue + valueNormalized * (slot.maxValue - slot.minValue);
+				}
+			}
 		}
 		return SingleComponentEffect::normalizedParamToPlain(tag, valueNormalized);
 	}
 
 	ParamValue PLUGIN_API plainParamToNormalized(ParamID tag, ParamValue plainValue) override {
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-		if (tag < static_cast<ParamID>(kAutomationSlotCount) && instance_) {
-			ParameterSlotInfo slot = instance_->surface().info(static_cast<int>(tag));
-			if (slot.active) {
-				double range = static_cast<double>(slot.maxValue) - slot.minValue;
-				return range > 0.0 ? std::clamp((plainValue - slot.minValue) / range, 0.0, 1.0) : 0.0;
+		if (tag < static_cast<ParamID>(kAutomationSlotCount)) {
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (instance_) {
+				std::shared_ptr<const ParameterSnapshot> snap = instance_->surface().snapshot();
+				if (snap) {
+					const ParameterSlotInfo& slot = snap->slots[static_cast<int>(tag)];
+					if (slot.active) {
+						double range = static_cast<double>(slot.maxValue) - slot.minValue;
+						return range > 0.0
+						           ? std::clamp((plainValue - slot.minValue) / range, 0.0, 1.0)
+						           : 0.0;
+					}
+				}
 			}
 		}
 		return SingleComponentEffect::plainParamToNormalized(tag, plainValue);
@@ -855,8 +1006,8 @@ public:
 		}
 		tresult result = SingleComponentEffect::setParamNormalized(tag, value);
 		if (result == kResultOk && tag < static_cast<ParamID>(kAutomationSlotCount)) {
-			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-			if (instance_) {
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (instance_ && instance_->context()) {
 				ContextGuard guard(instance_->context());
 				instance_->surface().setNormalized(static_cast<int>(tag), value);
 			}
@@ -891,7 +1042,7 @@ public:
 	IPlugView* PLUGIN_API createView(FIDString name) override {
 		if (!name || std::strcmp(name, ViewType::kEditor) != 0)
 			return nullptr;
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+		std::shared_lock<std::shared_mutex> controlLock(controlLock_);
 		if (!instance_)
 			return nullptr;
 		return createEditorView(this);
@@ -902,7 +1053,9 @@ public:
 	}
 
 	void editorRefreshParameters() override {
-		syncParametersFromRack(true);
+		flushPendingHostActions();
+		syncParametersFromRack(true, false);
+		notifyParameterMetadataChanged(false);
 	}
 
 	void editorAddRef() override {
@@ -932,26 +1085,113 @@ public:
 	REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
-	void notifyParameterMetadataChanged() {
-		if (IComponentHandler* handler = getComponentHandler()) {
+	struct HostAction {
+		enum Type { kBeginEdit, kPerformEdit, kEndEdit };
+		Type type = kBeginEdit;
+		int slot = 0;
+		double value = 0.0;
+	};
+
+	void beginExclusiveAudio() {
+		exclusivePending_.store(true, std::memory_order_seq_cst);
+		while (activeAudio_.load(std::memory_order_seq_cst) != 0)
+			std::this_thread::yield();
+	}
+
+	void endExclusiveAudio() {
+		exclusivePending_.store(false, std::memory_order_seq_cst);
+	}
+
+	struct ExclusiveAudioGuard {
+		RackVst3Processor* owner;
+		explicit ExclusiveAudioGuard(RackVst3Processor* processor) : owner(processor) {
+			owner->beginExclusiveAudio();
+		}
+		~ExclusiveAudioGuard() {
+			owner->endExclusiveAudio();
+		}
+	};
+
+	void notifyParameterMetadataChanged(bool force) {
+		IComponentHandler* handler = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(notifyMutex_);
+			if (!force && !metadataNotifyPending_.load(std::memory_order_acquire))
+				return;
+			double now = rack::system::getTime();
+			if (!force && now - lastNotifyTime_ < 0.1)
+				return;
+			metadataNotifyPending_.store(false, std::memory_order_release);
+			lastNotifyTime_ = now;
+			handler = getComponentHandler();
+		}
+		if (handler)
 			handler->restartComponent(kParamValuesChanged | kParamTitlesChanged); // kParamTitlesChanged also covers ParameterFlags in VST3 3.8.1
+	}
+
+	void removeEditingSlot(int slot) {
+		for (size_t i = 0; i < editingSlotList_.size(); i++) {
+			if (editingSlotList_[i] == slot) {
+				editingSlotList_[i] = editingSlotList_.back();
+				editingSlotList_.pop_back();
+				return;
+			}
 		}
 	}
 
-	void endEditingSlot(int slot) {
+	void scheduleEndEditing(int slot, std::vector<HostAction>* actions) {
 		if (slot < 0 || slot >= kAutomationSlotCount)
 			return;
 		if (!editingSlots_[slot])
 			return;
 		editingSlots_[slot] = false;
-		endEdit(static_cast<ParamID>(slot));
+		removeEditingSlot(slot);
+		HostAction action;
+		action.type = HostAction::kEndEdit;
+		action.slot = slot;
+		actions->push_back(action);
 	}
 
-	void syncParametersFromRack(bool notifyHost) {
+	void applyHostActions(const std::vector<HostAction>& actions) {
+		std::lock_guard<std::mutex> hostLock(hostCallbackMutex_);
+		for (const HostAction& action : actions) {
+			switch (action.type) {
+				case HostAction::kBeginEdit:
+					beginEdit(static_cast<ParamID>(action.slot));
+					break;
+				case HostAction::kPerformEdit:
+					performEdit(static_cast<ParamID>(action.slot), action.value);
+					break;
+				case HostAction::kEndEdit:
+					endEdit(static_cast<ParamID>(action.slot));
+					break;
+			}
+		}
+	}
+
+	void deferHostActions(const std::vector<HostAction>& actions) {
+		if (actions.empty())
+			return;
+		std::lock_guard<std::mutex> lock(pendingActionsMutex_);
+		pendingHostActions_.insert(pendingHostActions_.end(), actions.begin(), actions.end());
+	}
+
+	void flushPendingHostActions() {
+		std::vector<HostAction> actions;
+		{
+			std::lock_guard<std::mutex> lock(pendingActionsMutex_);
+			if (pendingHostActions_.empty())
+				return;
+			actions.swap(pendingHostActions_);
+		}
+		applyHostActions(actions);
+	}
+
+	void syncParametersFromRack(bool notifyHost, bool forceMetadata) {
 		if (!instance_ || !instance_->context())
 			return;
-		// Commit background-loaded plugins and defer rebuilding the browser
-		// model database to the editor/UI thread (notifyHost == true).
+		// Plugin registry/browser refresh runs without the per-instance sync
+		// mutex. browserInit still uses the global UI mutex briefly.
 		if (rack::plugin::commitStagedPlugins() > 0)
 			browserDirty_.store(true, std::memory_order_release);
 		int revision = rack::plugin::getPluginsRevision();
@@ -959,75 +1199,145 @@ private:
 			pluginsRevision_.store(revision, std::memory_order_release);
 			browserDirty_.store(true, std::memory_order_release);
 		}
-		if (notifyHost && browserDirty_.exchange(false, std::memory_order_acq_rel))
+		if (notifyHost && browserDirty_.exchange(false, std::memory_order_acq_rel)) {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			rack::app::browserInit();
-		ContextGuard guard(instance_->context());
-		double now = rack::system::getTime();
+		}
 
-		bool changed = instance_->surface().refresh(instance_->engine());
-		if (changed) {
-			for (int slot = 0; slot < kAutomationSlotCount; slot++) {
+		std::vector<HostAction> actions;
+		{
+			std::lock_guard<std::recursive_mutex> syncLock(syncMutex_);
+			RackInstance* instance = instance_.get();
+			if (!instance || !instance->context() || !instance->engine())
+				return;
+			ContextGuard guard(instance->context());
+			double now = rack::system::getTime();
+
+			// Metadata refresh only on explicit requests, module-count changes,
+			// or a throttled dirty check (not every editor frame).
+			bool doRefresh = forceMetadata || now >= nextMetadataRefreshTime_ ||
+			                 instance->engine()->getNumModules() != lastModuleCount_;
+			bool metadataChanged = false;
+			if (doRefresh) {
+				metadataChanged = instance->surface().refresh(instance->engine());
+				lastModuleCount_ = instance->engine()->getNumModules();
+				nextMetadataRefreshTime_ = now + 1.0;
+			}
+
+			std::shared_ptr<const ParameterSnapshot> snap = instance->surface().snapshot();
+			if (!snap)
+				snap = std::make_shared<ParameterSnapshot>();
+
+			if (metadataChanged) {
+				metadataNotifyPending_.store(true, std::memory_order_release);
+				// Only on metadata changes: reset freed slots and refresh values.
+				for (int slot = 0; slot < kAutomationSlotCount; slot++) {
+					Parameter* parameter = getParameterObject(static_cast<ParamID>(slot));
+					if (!parameter)
+						continue;
+					const ParameterSlotInfo& info = snap->slots[slot];
+					if (!info.active) {
+						if (parameter->getNormalized() != 0.0)
+							parameter->setNormalized(0.0);
+						scheduleEndEditing(slot, &actions);
+					}
+					else {
+						double normalized = 0.0;
+						if (instance->surface().getNormalized(slot, &normalized))
+							parameter->setNormalized(normalized);
+					}
+				}
+			}
+
+			// Value sync iterates only active slots (no full 1024 scan).
+			const double nowEdits = now;
+			for (uint16_t slotValue : snap->activeSlots) {
+				int slot = slotValue;
+				double normalized = 0.0;
+				if (!instance->surface().getNormalized(slot, &normalized))
+					continue;
 				Parameter* parameter = getParameterObject(static_cast<ParamID>(slot));
 				if (!parameter)
 					continue;
-				ParameterSlotInfo info = instance_->surface().info(slot);
-				if (info.active) {
-					double normalized = 0.0;
-					if (instance_->surface().getNormalized(slot, &normalized))
-						parameter->setNormalized(normalized);
-				}
-				else {
-					parameter->setNormalized(0.0);
-					endEditingSlot(slot);
-				}
-			}
-			notifyParameterMetadataChanged();
-		}
-
-		for (int slot = 0; slot < kAutomationSlotCount; slot++) {
-			ParameterSlotInfo info = instance_->surface().info(slot);
-			Parameter* parameter = getParameterObject(static_cast<ParamID>(slot));
-			if (!info.active) {
-				if (parameter && parameter->getNormalized() != 0.0)
-					parameter->setNormalized(0.0);
-				continue;
-			}
-			double normalized = 0.0;
-			if (!instance_->surface().getNormalized(slot, &normalized))
-				continue;
-			if (!parameter)
-				continue;
-			double current = parameter->getNormalized();
-			if (std::fabs(current - normalized) > 1e-4) {
-				parameter->setNormalized(normalized);
-				if (notifyHost) {
-					if (!editingSlots_[slot]) {
-						beginEdit(static_cast<ParamID>(slot));
-						editingSlots_[slot] = true;
+				double current = parameter->getNormalized();
+				if (std::fabs(current - normalized) > 1e-4) {
+					parameter->setNormalized(normalized);
+					if (notifyHost) {
+						if (!editingSlots_[slot]) {
+							editingSlots_[slot] = true;
+							editingSlotList_.push_back(slot);
+							HostAction begin;
+							begin.type = HostAction::kBeginEdit;
+							begin.slot = slot;
+							begin.value = normalized;
+							actions.push_back(begin);
+						}
+						HostAction perform;
+						perform.type = HostAction::kPerformEdit;
+						perform.slot = slot;
+						perform.value = normalized;
+						actions.push_back(perform);
+						lastEditTime_[slot] = nowEdits;
 					}
-					performEdit(static_cast<ParamID>(slot), normalized);
-					lastEditTime_[slot] = now;
+				}
+			}
+
+			if (notifyHost) {
+				for (size_t i = 0; i < editingSlotList_.size();) {
+					int slot = editingSlotList_[i];
+					if (!editingSlots_[slot]) {
+						editingSlotList_[i] = editingSlotList_.back();
+						editingSlotList_.pop_back();
+						continue;
+					}
+					if (nowEdits - lastEditTime_[slot] > 0.25) {
+						editingSlots_[slot] = false;
+						HostAction end;
+						end.type = HostAction::kEndEdit;
+						end.slot = slot;
+						actions.push_back(end);
+						editingSlotList_[i] = editingSlotList_.back();
+						editingSlotList_.pop_back();
+						continue;
+					}
+					i++;
 				}
 			}
 		}
-
-		if (notifyHost) {
-			for (int slot = 0; slot < kAutomationSlotCount; slot++) {
-				if (editingSlots_[slot] && now - lastEditTime_[slot] > 0.25)
-					endEditingSlot(slot);
-			}
+		// Host callbacks execute outside all state locks. State-load sync
+		// (notifyHost == false) cannot invoke host callbacks while the caller
+		// holds the exclusive control lock, so defer them.
+		if (!actions.empty()) {
+			if (notifyHost)
+				applyHostActions(actions);
+			else
+				deferHostActions(actions);
 		}
 	}
 
 	bool instrument_ = false;
 	std::unique_ptr<RackInstance> instance_;
-	mutable std::shared_mutex processLock_;
+	// Control-plane lifecycle lock (never taken on the audio thread).
+	mutable std::shared_mutex controlLock_;
+	std::mutex stateMutex_;
+	std::recursive_mutex syncMutex_;
+	std::mutex notifyMutex_;
+	std::mutex hostCallbackMutex_;
+	std::mutex pendingActionsMutex_;
+	std::vector<HostAction> pendingHostActions_;
+	std::atomic<int> activeAudio_{0};
+	std::atomic<bool> exclusivePending_{false};
 	std::mutex editorViewsMutex_;
 	std::set<IPlugView*> activeEditorViews_;
 	std::atomic<bool> processing_{false};
 	std::atomic<bool> stateLoaded_{false};
 	std::atomic<int> pluginsRevision_{0};
 	std::atomic<bool> browserDirty_{false};
+	std::atomic<bool> metadataNotifyPending_{false};
+	double lastNotifyTime_ = 0.0;
+	double nextMetadataRefreshTime_ = 0.0;
+	size_t lastModuleCount_ = 0;
+	std::vector<int> editingSlotList_;
 	std::atomic<double> midiParamValues_[kMidiParamCount] = {};
 	bool editingSlots_[kAutomationSlotCount] = {};
 	double lastEditTime_[kAutomationSlotCount] = {};

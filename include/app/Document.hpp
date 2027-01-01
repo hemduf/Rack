@@ -27,6 +27,9 @@ struct ScriptAttachment {
 	bool enabled = false;
 	bool autorun = false;
 	bool builtin = false;
+	/** Cached source metadata so the per-tick loop does not rescan source. */
+	bool hasOnTick = false;
+	int tickErrorCount = 0;
 };
 
 

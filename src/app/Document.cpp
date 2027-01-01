@@ -81,6 +81,92 @@ static bool getBool(json_t* obj, const char* key, bool fallback = false) {
 }
 
 
+static bool sourceHasOnTick(const std::string& source) {
+	return source.find("onTick") != std::string::npos;
+}
+
+
+/** Shallow top-level object copy (values are referenced, not deep-copied). */
+static json_t* shallowCopyObject(json_t* obj) {
+	if (!obj || !json_is_object(obj))
+		return NULL;
+	json_t* copy = json_object();
+	if (!copy)
+		return NULL;
+	const char* key;
+	json_t* value;
+	json_object_foreach(obj, key, value) {
+		if (json_object_set_new(copy, key, json_incref(value)) != 0) {
+			json_decref(copy);
+			return NULL;
+		}
+	}
+	return copy;
+}
+
+
+
+/** Precomputed lowercase search metadata for an installed model. */
+struct ModelSearchEntry {
+	plugin::Model* model = NULL;
+	std::string rawPluginSlug;
+	std::string rawSlug;
+	std::string pluginSlug;
+	std::string pluginBrand;
+	std::string slug;
+	std::string name;
+	std::string fullName;
+	std::string description;
+	std::string tags;
+};
+
+/** Lazily rebuilt cache of normalized model search metadata.
+ * Invalidated whenever the global plugin/model registry revision changes.
+ */
+struct ModelSearchIndex {
+	int revision = -1;
+	std::vector<ModelSearchEntry> entries;
+
+	void ensure() {
+		int rev = plugin::getPluginsRevision();
+		if (revision == rev)
+			return;
+		std::vector<ModelSearchEntry> built;
+		int builtRevision = rev;
+		{
+			plugin::PluginLock pluginLock;
+			for (plugin::Plugin* plugin : plugin::plugins) {
+				if (!plugin)
+					continue;
+				std::string pluginSlug = string::lowercase(plugin->slug);
+				std::string pluginBrand = string::lowercase(plugin->getBrand());
+				for (plugin::Model* model : plugin->models) {
+					if (!model || model->hidden)
+						continue;
+					ModelSearchEntry e;
+					e.model = model;
+					e.rawPluginSlug = plugin->slug;
+					e.rawSlug = model->slug;
+					e.pluginSlug = pluginSlug;
+					e.pluginBrand = pluginBrand;
+					e.slug = string::lowercase(model->slug);
+					e.name = string::lowercase(model->name);
+					e.fullName = string::lowercase(model->getFullName());
+					e.description = string::lowercase(model->description);
+					for (int tagId : model->tagIds) {
+						e.tags += string::lowercase(tag::getTag(tagId));
+						e.tags += " ";
+					}
+					built.push_back(std::move(e));
+				}
+			}
+			builtRevision = plugin::getPluginsRevision();
+		}
+		entries.swap(built);
+		revision = builtRevision;
+	}
+};
+
 
 struct Document::Internal {
 	ScriptRuntime* runtime = NULL;
@@ -95,7 +181,8 @@ struct Document::Internal {
 	bool inScriptRun = false;
 	bool debugTransactionActive = false;
 	int frameCounter = 0;
-	std::map<std::string, int> eventErrors;
+	size_t nextTickIndex = 0;
+	ModelSearchIndex modelIndex;
 };
 
 
@@ -151,26 +238,54 @@ void Document::step() {
 	// panel drag or cable move) owns the active history transaction.
 	if (APP->history && APP->history->isTransactionActive())
 		return;
-	// Run onTick handlers for enabled+autorun attached scripts
-	for (ScriptAttachment& s : internal->attached) {
-		if (!s.enabled || !s.autorun)
+	// Run onTick handlers for enabled+autorun attached scripts with a bounded
+	// per-tick wall-clock budget. The cursor rotates so scripts starved by the
+	// budget run first on the next tick.
+	size_t count = internal->attached.size();
+	if (count == 0) {
+		internal->nextTickIndex = 0;
+		return;
+	}
+	const double budgetSeconds = 0.008;
+	double deadline = system::getTime() + budgetSeconds;
+	size_t start = internal->nextTickIndex % count;
+	for (size_t n = 0; n < count; n++) {
+		if (internal->attached.size() != count) {
+			internal->nextTickIndex = internal->attached.empty() ? 0 : internal->nextTickIndex % internal->attached.size();
+			return;
+		}
+		size_t i = (start + n) % count;
+		if (system::getTime() >= deadline) {
+			internal->nextTickIndex = i;
+			return;
+		}
+		ScriptAttachment& s = internal->attached[i];
+		if (!s.enabled || !s.autorun || !s.hasOnTick || s.tickErrorCount >= 3) {
+			internal->nextTickIndex = (start + n + 1) % count;
 			continue;
-		if (s.source.find("onTick") == std::string::npos)
-			continue;
-		if (internal->eventErrors[s.name] >= 3)
-			continue;
+		}
+		std::string scriptName = s.name;
 		std::string out, err;
-		bool ok = runScript(s.source, s.name, "event", false, &out, &err, 80);
+		bool ok = runScript(s.source, scriptName, "event", false, &out, &err, 80);
 		if (!out.empty())
 			internal->eventMessages.push_back(out);
+		if (internal->attached.size() != count) {
+			internal->nextTickIndex = internal->attached.empty() ? 0 : (i + 1) % internal->attached.size();
+			if (!ok)
+				internal->eventMessages.push_back("[" + scriptName + "] " + err + "\n");
+			return;
+		}
 		if (!ok) {
-			internal->eventErrors[s.name]++;
-			internal->eventMessages.push_back("[" + s.name + "] " + err + "\n");
-			if (internal->eventErrors[s.name] >= 3) {
-				internal->eventMessages.push_back("[" + s.name + "] disabled after repeated errors\n");
+			s.tickErrorCount++;
+			internal->eventMessages.push_back("[" + scriptName + "] " + err + "\n");
+			if (s.tickErrorCount >= 3) {
+				internal->eventMessages.push_back("[" + scriptName + "] disabled after repeated errors\n");
 				s.enabled = false;
 			}
 		}
+		internal->nextTickIndex = (start + n + 1) % count;
+		if (system::getTime() >= deadline)
+			return;
 	}
 }
 
@@ -222,7 +337,9 @@ void Document::resetRuntime() {
 		internal->panels->clear();
 	if (internal->runtime)
 		internal->runtime->reset();
-	internal->eventErrors.clear();
+	for (ScriptAttachment& s : internal->attached)
+		s.tickErrorCount = 0;
+	internal->nextTickIndex = 0;
 }
 
 
@@ -570,14 +687,18 @@ bool Document::loadPatch(const std::string& path, std::string* error) {
 
 void Document::clearAttachedScripts() {
 	internal->attached.clear();
-	internal->eventErrors.clear();
+	internal->nextTickIndex = 0;
 }
 
 
 void Document::attachScript(const std::string& name, const std::string& source, bool builtin, bool autorun) {
 	for (ScriptAttachment& s : internal->attached) {
 		if (s.name == name) {
-			s.source = source;
+			if (s.source != source) {
+				s.source = source;
+				s.hasOnTick = sourceHasOnTick(source);
+				s.tickErrorCount = 0;
+			}
 			s.builtin = builtin;
 			s.autorun = autorun;
 			return;
@@ -589,6 +710,7 @@ void Document::attachScript(const std::string& name, const std::string& source, 
 	s.builtin = builtin;
 	s.autorun = autorun;
 	s.enabled = false;
+	s.hasOnTick = sourceHasOnTick(source);
 	internal->attached.push_back(s);
 }
 
@@ -597,7 +719,8 @@ bool Document::detachScript(const std::string& name) {
 	for (auto it = internal->attached.begin(); it != internal->attached.end(); ++it) {
 		if (it->name == name) {
 			internal->attached.erase(it);
-			internal->eventErrors.erase(name);
+			if (internal->nextTickIndex >= internal->attached.size())
+				internal->nextTickIndex = 0;
 			return true;
 		}
 	}
@@ -633,13 +756,25 @@ json_t* Document::attachedScriptsJson() {
 }
 
 
-static json_t* presentationToJson(const subpatch::Info& info) {
+static json_t* presentationToJson(const subpatch::Info& info, bool includeSource = true, bool includeDesign = true) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
-	json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+	if (includeSource) {
+		json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+	}
+	else {
+		json_object_set_new(obj, "hasSource", json_boolean(!info.panelSource.empty()));
+		json_object_set_new(obj, "sourceLength", json_integer((json_int_t) info.panelSource.size()));
+	}
 	json_object_set_new(obj, "openOnLoad", json_boolean(info.openOnLoad));
-	if (!info.panelDesign.empty())
-		json_object_set_new(obj, "design", json_stringn(info.panelDesign.data(), info.panelDesign.size()));
+	if (includeDesign) {
+		if (!info.panelDesign.empty())
+			json_object_set_new(obj, "design", json_stringn(info.panelDesign.data(), info.panelDesign.size()));
+	}
+	else if (!info.panelDesign.empty()) {
+		json_object_set_new(obj, "hasDesign", json_boolean(true));
+		json_object_set_new(obj, "designLength", json_integer((json_int_t) info.panelDesign.size()));
+	}
 	json_t* valsJ = json_object();
 	for (auto& vp : info.panelValues) {
 		if (!vp.first.empty() && vp.first.size() <= 128 && std::isfinite(vp.second))
@@ -708,6 +843,88 @@ struct PresentationSnapshotAction : history::Action {
 	void undo() override { restore(before); }
 	void redo() override { restore(after); }
 };
+
+
+/** Panel-only state used by targeted undo actions (avoids full subpatch snapshots). */
+struct PanelFields {
+	std::string name;
+	std::string source;
+	std::string design;
+	int hp = 8;
+	std::map<std::string, double> values;
+};
+
+
+static PanelFields capturePanelFields(const subpatch::Info& info) {
+	PanelFields f;
+	f.name = info.panelName;
+	f.source = info.panelSource;
+	f.design = info.panelDesign;
+	f.hp = info.panelHp;
+	f.values = info.panelValues;
+	return f;
+}
+
+
+static void applyPanelFields(subpatch::Info& info, const PanelFields& f) {
+	info.panelName = f.name;
+	info.panelSource = f.source;
+	info.panelDesign = f.design;
+	info.panelHp = f.hp;
+	info.panelValues = f.values;
+}
+
+
+static bool panelFieldsEqual(const PanelFields& a, const PanelFields& b) {
+	return a.name == b.name && a.source == b.source && a.design == b.design &&
+	       a.hp == b.hp && a.values == b.values;
+}
+
+
+struct PanelFieldsAction : history::Action {
+	Document* doc = NULL;
+	bool presentation = false;
+	int64_t subpatchId = 0;
+	PanelFields before;
+	PanelFields after;
+
+	void restore(const PanelFields& f) {
+		if (!doc)
+			return;
+		if (presentation) {
+			if (subpatch::Info* info = doc->presentationInfo())
+				applyPanelFields(*info, f);
+			if (doc->panels())
+				doc->panels()->reloadPanel(0);
+			return;
+		}
+		subpatch::Manager& sm = subpatch::get();
+		auto it = sm.subpatches.find(subpatchId);
+		if (it == sm.subpatches.end())
+			return;
+		applyPanelFields(it->second, f);
+		subpatch::touch(sm);
+		if (doc->panels())
+			doc->panels()->reloadPanel(subpatchId);
+	}
+	void undo() override { restore(before); }
+	void redo() override { restore(after); }
+};
+
+
+static void pushPanelFieldsAction(Document* doc, bool presentation, int64_t subpatchId,
+                                  const PanelFields& before, const PanelFields& after, const std::string& name) {
+	if (!APP || !APP->history)
+		return;
+	PanelFieldsAction* act = new PanelFieldsAction;
+	act->doc = doc;
+	act->presentation = presentation;
+	act->subpatchId = subpatchId;
+	act->before = before;
+	act->after = after;
+	act->name = name;
+	APP->history->push(act);
+}
 
 
 bool Document::presentationOpenOnLoad() {
@@ -779,6 +996,7 @@ void Document::patchFromJson(json_t* rootJ) {
 			s.autorun = getBool(obj, "autorun", false);
 			// Patch-provided scripts are never auto-enabled without explicit user action.
 			s.enabled = false;
+			s.hasOnTick = sourceHasOnTick(s.source);
 			internal->attached.push_back(s);
 		}
 	}
@@ -902,10 +1120,13 @@ static json_t* modelJson(plugin::Model* model) {
 struct ModelMatch {
 	plugin::Model* model;
 	int score;
+	const ModelSearchEntry* entry;
 };
 
 
-static std::vector<ModelMatch> searchModels(const std::string& query) {
+static std::vector<ModelMatch> searchModels(ModelSearchIndex& index, const std::string& query) {
+	plugin::PluginLock pluginLock;
+	index.ensure();
 	std::vector<ModelMatch> matches;
 	std::vector<std::string> tokens;
 	std::string pluginFilter, tagFilter, slugFilter, nameFilter;
@@ -936,79 +1157,64 @@ static std::vector<ModelMatch> searchModels(const std::string& query) {
 		}
 	}
 	flush();
+	std::string q = query.empty() ? std::string() : lower(query);
 
-	plugin::PluginLock pluginLock;
-	for (plugin::Plugin* plugin : plugin::plugins) {
-		if (!plugin)
+	for (const ModelSearchEntry& e : index.entries) {
+		if (!e.model)
 			continue;
-		std::string pluginSlug = lower(plugin->slug);
-		std::string brand = lower(plugin->getBrand());
-		std::string pluginName = lower(plugin->name);
-		if (!pluginFilter.empty() && pluginSlug.find(pluginFilter) == std::string::npos && brand.find(pluginFilter) == std::string::npos)
+		if (!pluginFilter.empty() && e.pluginSlug.find(pluginFilter) == std::string::npos && e.pluginBrand.find(pluginFilter) == std::string::npos)
 			continue;
-		for (plugin::Model* model : plugin->models) {
-			if (!model || model->hidden)
-				continue;
-			std::string slug = lower(model->slug);
-			std::string name = lower(model->name);
-			std::string full = lower(model->getFullName());
-			std::string desc = lower(model->description);
-			std::string tags;
-			for (int tagId : model->tagIds)
-				tags += lower(tag::getTag(tagId)) + " ";
-			if (!slugFilter.empty() && slug.find(slugFilter) == std::string::npos)
-				continue;
-			if (!nameFilter.empty() && name.find(nameFilter) == std::string::npos)
-				continue;
-			if (!tagFilter.empty() && tags.find(tagFilter) == std::string::npos)
-				continue;
-			bool ok = true;
-			for (const std::string& t : tokens) {
-				if (!containsToken(slug, t) && !containsToken(name, t) && !containsToken(full, t) &&
-				    !containsToken(desc, t) && !containsToken(tags, t) && !containsToken(pluginSlug, t) &&
-				    !containsToken(brand, t)) {
-					ok = false;
-					break;
-				}
+		if (!slugFilter.empty() && e.slug.find(slugFilter) == std::string::npos)
+			continue;
+		if (!nameFilter.empty() && e.name.find(nameFilter) == std::string::npos)
+			continue;
+		if (!tagFilter.empty() && e.tags.find(tagFilter) == std::string::npos)
+			continue;
+		bool ok = true;
+		for (const std::string& t : tokens) {
+			if (!containsToken(e.slug, t) && !containsToken(e.name, t) && !containsToken(e.fullName, t) &&
+			    !containsToken(e.description, t) && !containsToken(e.tags, t) && !containsToken(e.pluginSlug, t) &&
+			    !containsToken(e.pluginBrand, t)) {
+				ok = false;
+				break;
 			}
-			if (!ok)
-				continue;
-			int score = 0;
-			if (!query.empty()) {
-				std::string q = lower(query);
-				if (slug == q || name == q || full == q)
-					score += 100;
-				if (slug.find(q) != std::string::npos)
-					score += 30;
-				if (name.find(q) != std::string::npos)
-					score += 30;
-				for (const std::string& t : tokens) {
-					if (slug.find(t) != std::string::npos)
-						score += 10;
-					if (name.find(t) != std::string::npos)
-						score += 10;
-					if (tags.find(t) != std::string::npos)
-						score += 4;
-				}
-			}
-			else {
-				score = 1;
-			}
-			matches.push_back({model, score});
 		}
+		if (!ok)
+			continue;
+		int score = 0;
+		if (!q.empty()) {
+			if (e.slug == q || e.name == q || e.fullName == q)
+				score += 100;
+			if (e.slug.find(q) != std::string::npos)
+				score += 30;
+			if (e.name.find(q) != std::string::npos)
+				score += 30;
+			for (const std::string& t : tokens) {
+				if (e.slug.find(t) != std::string::npos)
+					score += 10;
+				if (e.name.find(t) != std::string::npos)
+					score += 10;
+				if (e.tags.find(t) != std::string::npos)
+					score += 4;
+			}
+		}
+		else {
+			score = 1;
+		}
+		matches.push_back({e.model, score, &e});
 	}
 	std::sort(matches.begin(), matches.end(), [](const ModelMatch& a, const ModelMatch& b) {
 		if (a.score != b.score)
 			return a.score > b.score;
-		if (a.model->plugin->slug != b.model->plugin->slug)
-			return a.model->plugin->slug < b.model->plugin->slug;
-		return a.model->slug < b.model->slug;
+		if (a.entry->rawPluginSlug != b.entry->rawPluginSlug)
+			return a.entry->rawPluginSlug < b.entry->rawPluginSlug;
+		return a.entry->rawSlug < b.entry->rawSlug;
 	});
 	return matches;
 }
 
 
-static plugin::Model* resolveModel(const std::string& query, std::string* error) {
+static plugin::Model* resolveModel(ModelSearchIndex& modelIndex, const std::string& query, std::string* error) {
 	std::string q = query;
 	// plugin:slug or plugin/slug
 	size_t sep = q.find(':');
@@ -1025,27 +1231,31 @@ static plugin::Model* resolveModel(const std::string& query, std::string* error)
 		}
 		return m;
 	}
-	std::vector<ModelMatch> matches = searchModels(q);
+	std::vector<ModelMatch> matches = searchModels(modelIndex, q);
 	if (matches.empty()) {
 		if (error)
 			*error = "No model matches \"" + query + "\"";
 		return NULL;
 	}
 	// Exact slug/name/fullName match wins
-	std::vector<plugin::Model*> exact;
+	std::string lq = lower(query);
+	struct ExactEntry {
+		plugin::Model* model;
+		const ModelSearchEntry* entry;
+	};
+	std::vector<ExactEntry> exact;
 	for (const ModelMatch& mm : matches) {
-		std::string lq = lower(query);
-		if (lower(mm.model->slug) == lq || lower(mm.model->name) == lq || lower(mm.model->getFullName()) == lq)
-			exact.push_back(mm.model);
+		if (mm.entry->slug == lq || mm.entry->name == lq || mm.entry->fullName == lq)
+			exact.push_back({mm.model, mm.entry});
 	}
 	if (exact.size() == 1)
-		return exact[0];
+		return exact[0].model;
 	if (matches.size() == 1)
 		return matches[0].model;
 	if (exact.size() > 1) {
 		matches.clear();
-		for (plugin::Model* m : exact)
-			matches.push_back({m, 100});
+		for (const ExactEntry& ex : exact)
+			matches.push_back({ex.model, 100, ex.entry});
 	}
 	// If the top-scoring match is unique and strong, accept it
 	if (!matches.empty() && (matches.size() == 1 || matches[0].score >= 50 && (matches.size() < 2 || matches[0].score > matches[1].score))) {
@@ -1055,7 +1265,7 @@ static plugin::Model* resolveModel(const std::string& query, std::string* error)
 	for (size_t i = 0; i < matches.size() && i < 8; i++) {
 		if (i > 0)
 			candidates += ", ";
-		candidates += matches[i].model->plugin->slug + ":" + matches[i].model->slug;
+		candidates += matches[i].entry->rawPluginSlug + ":" + matches[i].entry->rawSlug;
 	}
 	if (error)
 		*error = "Ambiguous model \"" + query + "\"; candidates: " + candidates;
@@ -1079,10 +1289,11 @@ static engine::Module* findModule(int64_t id, ModuleWidget** mwOut = NULL) {
 }
 
 
-static json_t* moduleJson(engine::Module* module) {
+static json_t* moduleJson(engine::Module* module, ModuleWidget* mw = NULL) {
 	if (!module)
 		return json_null();
-	ModuleWidget* mw = APP->scene->rack->getModule(module->id);
+	if (!mw)
+		mw = APP->scene->rack->getModule(module->id);
 	json_t* obj = json_object();
 	json_object_set_new(obj, "id", json_integer(module->id));
 	std::string pluginSlug = module->model && module->model->plugin ? module->model->plugin->slug : "";
@@ -1199,7 +1410,9 @@ static json_t* cableJson(CableWidget* cw) {
 }
 
 
-static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& info) {
+static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& info,
+                            const std::map<int64_t, int>* moduleCounts = NULL,
+                            const std::map<int64_t, int>* childCounts = NULL) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "id", json_integer(info.id));
 	json_object_set_new(obj, "name", json_string(info.name.c_str()));
@@ -1207,8 +1420,26 @@ static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& i
 	json_object_set_new(obj, "color", json_string(color::toHexString(info.color).c_str()));
 	json_object_set_new(obj, "collapsed", json_boolean(info.collapsed));
 	json_object_set_new(obj, "nodalPos", vecJson(info.nodalPos));
-	json_object_set_new(obj, "moduleCount", json_integer((json_int_t) subpatch::childModules(const_cast<subpatch::Manager&>(sm), info.id).size()));
-	json_object_set_new(obj, "childCount", json_integer((json_int_t) subpatch::childSubpatches(const_cast<subpatch::Manager&>(sm), info.id).size()));
+	int moduleCount = 0;
+	if (moduleCounts) {
+		auto it = moduleCounts->find(info.id);
+		if (it != moduleCounts->end())
+			moduleCount = it->second;
+	}
+	else {
+		moduleCount = (int) subpatch::childModules(const_cast<subpatch::Manager&>(sm), info.id).size();
+	}
+	int childCount = 0;
+	if (childCounts) {
+		auto it = childCounts->find(info.id);
+		if (it != childCounts->end())
+			childCount = it->second;
+	}
+	else {
+		childCount = (int) subpatch::childSubpatches(const_cast<subpatch::Manager&>(sm), info.id).size();
+	}
+	json_object_set_new(obj, "moduleCount", json_integer((json_int_t) moduleCount));
+	json_object_set_new(obj, "childCount", json_integer((json_int_t) childCount));
 	bool hasPanel = !info.panelSource.empty();
 	json_object_set_new(obj, "hasPanel", json_boolean(hasPanel));
 	json_object_set_new(obj, "panelHp", json_integer(info.panelHp));
@@ -1398,10 +1629,19 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 	if (method == "models.list") {
 		std::string query;
 		argString(args, "query", &query, false);
-		std::vector<ModelMatch> matches = searchModels(query);
+		int64_t limit = -1;
+		if (args) {
+			json_t* limJ = json_object_get(args, "limit");
+			if (limJ && json_is_integer(limJ) && json_integer_value(limJ) >= 0)
+				limit = json_integer_value(limJ);
+		}
+		std::vector<ModelMatch> matches = searchModels(internal->modelIndex, query);
 		json_t* arr = json_array();
-		for (const ModelMatch& m : matches)
-			json_array_append_new(arr, modelJson(m.model));
+		for (size_t i = 0; i < matches.size(); i++) {
+			if (limit >= 0 && (int64_t) i >= limit)
+				break;
+			json_array_append_new(arr, modelJson(matches[i].model));
+		}
 		return succeed(arr);
 	}
 	if (method == "models.get") {
@@ -1418,7 +1658,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!argString(args, "query", &query, true))
 			return fail("models.resolve requires query");
 		std::string err;
-		plugin::Model* model = resolveModel(query, &err);
+		plugin::Model* model = resolveModel(internal->modelIndex, query, &err);
 		if (!model)
 			return fail(err);
 		return succeed(modelJson(model));
@@ -1440,7 +1680,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 					continue;
 				}
 			}
-			json_array_append_new(arr, moduleJson(mw->module));
+			json_array_append_new(arr, moduleJson(mw->module, mw));
 		}
 		return succeed(arr);
 	}
@@ -1468,7 +1708,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			}
 			std::string hay = lower(m->model ? m->model->getFullName() + " " + m->model->slug + " " + (m->model->plugin ? m->model->plugin->slug : "") : "");
 			if (hay.find(q) != std::string::npos)
-				json_array_append_new(arr, moduleJson(m));
+				json_array_append_new(arr, moduleJson(m, mw));
 		}
 		return succeed(arr);
 	}
@@ -1476,10 +1716,11 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		int64_t id = 0;
 		if (!argInt(args, "id", &id))
 			return fail("modules.get requires integer id");
-		engine::Module* m = findModule(id);
+		ModuleWidget* mw = NULL;
+		engine::Module* m = findModule(id, &mw);
 		if (!m)
 			return fail(string::f("Module %lld not found", (long long) id));
-		return succeed(moduleJson(m));
+		return succeed(moduleJson(m, mw));
 	}
 	if (method == "modules.add") {
 		if (!APP->window)
@@ -1492,9 +1733,9 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		plugin::Model* model = NULL;
 		std::string err;
 		if (hasPlugin && hasSlug)
-			model = resolveModel(pluginSlug + ":" + slug, &err);
+			model = resolveModel(internal->modelIndex, pluginSlug + ":" + slug, &err);
 		else if (hasModel)
-			model = resolveModel(query, &err);
+			model = resolveModel(internal->modelIndex, query, &err);
 		else
 			return fail("modules.add requires model or plugin+slug");
 		if (!model)
@@ -1876,9 +2117,16 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		return succeed(json_integer(count));
 	}
 	if (method == "subpatches.list") {
+		// Build parent histograms once instead of rescanning every map per subpatch.
+		std::map<int64_t, int> moduleCounts;
+		std::map<int64_t, int> childCounts;
+		for (auto& pair : sm.moduleParent)
+			moduleCounts[pair.second]++;
+		for (auto& pair : sm.subpatches)
+			childCounts[pair.second.parent]++;
 		json_t* arr = json_array();
 		for (auto& pair : sm.subpatches)
-			json_array_append_new(arr, subpatchJson(sm, pair.second));
+			json_array_append_new(arr, subpatchJson(sm, pair.second, &moduleCounts, &childCounts));
 		return succeed(arr);
 	}
 	if (method == "subpatches.get") {
@@ -2046,7 +2294,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 				return fail("Panel HP must be between 1 and 128");
 			hp = (int) hpArg;
 		}
-		json_t* beforeJ = subpatch::snapshot(sm);
+		PanelFields before = capturePanelFields(it->second);
 		if (it->second.panelSource != source) {
 			it->second.panelSource = source;
 			it->second.panelDesign.clear();
@@ -2054,11 +2302,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		}
 		it->second.panelName = name;
 		it->second.panelHp = hp;
-		subpatch::touch(sm);
-		if (internal->panels)
-			internal->panels->reloadPanel(id);
-		if (history::Action* snap = subpatch::makeSnapshotAction("set custom panel", beforeJ))
-			APP->history->push(snap);
+		PanelFields after = capturePanelFields(it->second);
+		if (!panelFieldsEqual(before, after)) {
+			subpatch::touch(sm);
+			if (internal->panels && (before.source != after.source || before.hp != after.hp))
+				internal->panels->reloadPanel(id);
+			pushPanelFieldsAction(this, false, id, before, after, "set custom panel");
+		}
 		return succeed(subpatchJson(sm, sm.subpatches[id]));
 	}
 	if (method == "subpatches.clearPanel") {
@@ -2074,15 +2324,19 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		int64_t dId = 0;
 		if (panelDesignerGetTarget(&dPres, &dId) && !dPres && dId == id)
 			panelDesignerClose();
-		json_t* beforeJ = subpatch::snapshot(sm);
+		PanelFields before = capturePanelFields(it->second);
 		it->second.panelSource.clear();
 		it->second.panelDesign.clear();
 		it->second.panelName.clear();
 		it->second.panelHp = 8;
 		it->second.panelValues.clear();
-		subpatch::touch(sm);
-		if (history::Action* snap = subpatch::makeSnapshotAction("clear custom panel", beforeJ))
-			APP->history->push(snap);
+		PanelFields after = capturePanelFields(it->second);
+		if (!panelFieldsEqual(before, after)) {
+			subpatch::touch(sm);
+			if (internal->panels && before.source != after.source)
+				internal->panels->reloadPanel(id);
+			pushPanelFieldsAction(this, false, id, before, after, "clear custom panel");
+		}
 		return succeed(subpatchJson(sm, sm.subpatches[id]));
 	}
 	if (method == "subpatches.getPanel") {
@@ -2093,9 +2347,21 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (it == sm.subpatches.end())
 			return fail(string::f("Subpatch %lld not found", (long long) id));
 		const subpatch::Info& info = it->second;
+		bool includeSource = true;
+		if (args) {
+			json_t* incJ = json_object_get(args, "includeSource");
+			if (incJ && json_is_boolean(incJ))
+				includeSource = json_is_true(incJ);
+		}
 		json_t* obj = json_object();
 		json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
-		json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+		if (includeSource) {
+			json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+		}
+		else {
+			json_object_set_new(obj, "hasSource", json_boolean(!info.panelSource.empty()));
+			json_object_set_new(obj, "sourceLength", json_integer((json_int_t) info.panelSource.size()));
+		}
 		json_object_set_new(obj, "hp", json_integer(info.panelHp));
 		json_t* valsJ = json_object();
 		for (auto& vp : info.panelValues) {
@@ -2123,11 +2389,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		auto it = sm.subpatches.find(id);
 		if (it == sm.subpatches.end())
 			return fail(string::f("Subpatch %lld not found", (long long) id));
-		json_t* beforeJ = subpatch::snapshot(sm);
+		PanelFields before = capturePanelFields(it->second);
 		it->second.panelHp = (int) hp;
-		subpatch::touch(sm);
-		if (history::Action* snap = subpatch::makeSnapshotAction("set panel HP", beforeJ))
-			APP->history->push(snap);
+		PanelFields after = capturePanelFields(it->second);
+		if (!panelFieldsEqual(before, after)) {
+			subpatch::touch(sm);
+			pushPanelFieldsAction(this, false, id, before, after, "set panel HP");
+		}
 		return succeed(subpatchJson(sm, sm.subpatches[id]));
 	}
 	if (method == "subpatches.setPanelValue") {
@@ -2447,7 +2715,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 					return fail(msg);
 				}
 				s->enabled = true;
-				internal->eventErrors.erase(s->name);
+				s->tickErrorCount = 0;
 			}
 			else if (!en) {
 				s->enabled = false;
@@ -2465,7 +2733,17 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		return succeed(obj);
 	}
 	if (method == "presentation.get") {
-		json_t* obj = presentationToJson(internal->presentation);
+		bool includeSource = true;
+		bool includeDesign = true;
+		if (args) {
+			json_t* incSourceJ = json_object_get(args, "includeSource");
+			if (incSourceJ && json_is_boolean(incSourceJ))
+				includeSource = json_is_true(incSourceJ);
+			json_t* incDesignJ = json_object_get(args, "includeDesign");
+			if (incDesignJ && json_is_boolean(incDesignJ))
+				includeDesign = json_is_true(incDesignJ);
+		}
+		json_t* obj = presentationToJson(internal->presentation, includeSource, includeDesign);
 		bool has = !internal->presentation.panelSource.empty();
 		bool built = internal->panels && internal->panels->hasPanel(0);
 		json_object_set_new(obj, "has", json_boolean(has));
@@ -2515,14 +2793,18 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			name = internal->presentation.panelName.empty() ? "presentation.as" : internal->presentation.panelName;
 		if (name.size() > 256)
 			name = name.substr(0, 256);
+		bool sourceChanged = internal->presentation.panelSource != source;
+		bool nameChanged = internal->presentation.panelName != name;
+		if (!sourceChanged && !nameChanged)
+			return succeed(json_boolean(true));
 		subpatch::Info before = internal->presentation;
-		if (internal->presentation.panelSource != source) {
+		if (sourceChanged) {
 			internal->presentation.panelSource = source;
 			internal->presentation.panelDesign.clear();
 			internal->presentation.panelValues.clear();
 		}
 		internal->presentation.panelName = name;
-		if (internal->panels)
+		if (internal->panels && sourceChanged)
 			internal->panels->reloadPanel(0);
 		if (APP && APP->history) {
 			PresentationSnapshotAction* act = new PresentationSnapshotAction;
@@ -2648,18 +2930,23 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (infoOut) *infoOut = &it->second;
 		return "";
 	};
-	auto designBuildResult = [&](bool presentation, int64_t id, subpatch::Info* info, bool includeSource = true) -> json_t* {
+	auto designBuildResult = [&](bool presentation, int64_t id, subpatch::Info* info, bool includeSource = true,
+	                             json_t* designOverride = NULL, int syncedOverride = -1) -> json_t* {
 		json_t* obj = json_object();
 		json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
 		json_object_set_new(obj, "subpatchId", json_integer(id));
 		json_object_set_new(obj, "hasDesign", json_boolean(!info->panelDesign.empty()));
-		json_t* designJ = NULL;
-		if (!info->panelDesign.empty()) {
+		json_t* designJ = designOverride;
+		bool ownsDesign = false;
+		if (!designJ && !info->panelDesign.empty()) {
 			json_error_t jerr;
 			designJ = json_loads(info->panelDesign.c_str(), 0, &jerr);
+			ownsDesign = true;
 		}
 		bool synced = false;
-		if (designJ && json_is_object(designJ)) {
+		if (syncedOverride >= 0)
+			synced = syncedOverride != 0;
+		else if (designJ && json_is_object(designJ)) {
 			std::string generated = paneldesign::generateScript(designJ, presentation);
 			synced = generated == info->panelSource;
 		}
@@ -2681,7 +2968,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (!perr.empty())
 				json_object_set_new(obj, "error", json_string(perr.c_str()));
 		}
-		if (designJ)
+		if (ownsDesign && designJ)
 			json_decref(designJ);
 		return obj;
 	};
@@ -2690,62 +2977,45 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		int hpFallback = presentation ? 12 : info->panelHp;
 		if (!paneldesign::validate(design, presentation, hpFallback, errOut))
 			return false;
+		int hp = hpFallback;
+		if (!presentation) {
+			double hpVal = getNumber(design, "hp", (double) (info->panelHp > 0 ? info->panelHp : 12));
+			hp = (int) std::lround(math::clamp((float) hpVal, 1.f, 128.f));
+			json_object_set_new(design, "hp", json_integer(hp));
+		}
 		std::string source = paneldesign::generateScript(design, presentation);
 		if (source.empty()) {
 			if (errOut) *errOut = "Could not generate panel script";
 			return false;
 		}
 		std::string designStr = paneldesign::serialize(design);
+		PanelFields before = capturePanelFields(*info);
 		if (presentation) {
-			subpatch::Info before = *info;
-			PresentationSnapshotAction* act = NULL;
 			if (name.size() > 256)
 				info->panelName = name.substr(0, 256);
 			else if (!name.empty())
 				info->panelName = name;
 			else if (info->panelName.empty())
 				info->panelName = "presentation.as";
-			info->panelSource = source;
-			info->panelDesign = designStr;
-			bool changed = before.panelName != info->panelName || before.panelSource != info->panelSource ||
-			               before.panelDesign != info->panelDesign || before.panelValues != info->panelValues ||
-			               before.panelHp != info->panelHp;
-			if (!changed)
-				return true;
-			if (APP && APP->history) {
-				act = new PresentationSnapshotAction;
-				act->doc = this;
-				act->before = before;
-				act->before.panelDesign = before.panelDesign;
-				act->name = "update presentation design";
-			}
-			if (internal->panels)
-				internal->panels->reloadPanel(0);
-			if (act) {
-				act->after = *info;
-				APP->history->push(act);
-			}
 		}
 		else {
-			double hpVal = getNumber(design, "hp", (double) (info->panelHp > 0 ? info->panelHp : 12));
-			int hp = (int) std::lround(math::clamp((float) hpVal, 1.f, 128.f));
-			json_object_set_new(design, "hp", json_integer(hp));
-			source = paneldesign::generateScript(design, false);
-			designStr = paneldesign::serialize(design);
-			json_t* beforeJ = subpatch::snapshot(sm);
 			info->panelHp = hp;
 			if (info->panelName.empty())
 				info->panelName = "panel.as";
 			if (!name.empty() && name.size() <= 256)
 				info->panelName = name;
-			info->panelSource = source;
-			info->panelDesign = designStr;
-			subpatch::touch(sm);
-			if (internal->panels)
-				internal->panels->reloadPanel(id);
-			if (history::Action* snap = subpatch::makeSnapshotAction("update panel design", beforeJ))
-				APP->history->push(snap);
 		}
+		info->panelSource = source;
+		info->panelDesign = designStr;
+		PanelFields after = capturePanelFields(*info);
+		if (panelFieldsEqual(before, after))
+			return true;
+		if (!presentation)
+			subpatch::touch(sm);
+		if (internal->panels && (before.source != after.source || before.hp != after.hp))
+			internal->panels->reloadPanel(presentation ? 0 : id);
+		pushPanelFieldsAction(this, presentation, id, before, after,
+			presentation ? "update presentation design" : "update panel design");
 		return true;
 	};
 	if (method == "design.get") {
@@ -2774,10 +3044,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		std::string name = args ? getString(args, "name", "") : "";
 		std::string aerr;
 		bool ok = designApply(presentation, id, info, design, name, &aerr);
-		json_decref(design);
-		if (!ok)
+		if (!ok) {
+			json_decref(design);
 			return fail(aerr);
-		return succeed(designBuildResult(presentation, id, info, false));
+		}
+		json_t* result = designBuildResult(presentation, id, info, false, design, 1);
+		json_decref(design);
+		return succeed(result);
 	}
 	if (method == "design.set") {
 		bool presentation = true;
@@ -2797,7 +3070,9 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 				return fail(std::string("Invalid design JSON: ") + jerr.text);
 		}
 		else if (designArg && json_is_object(designArg)) {
-			design = json_deep_copy(designArg);
+			design = shallowCopyObject(designArg);
+			if (!design)
+				return fail("Could not copy design object");
 		}
 		else {
 			return fail("design.set requires design object or JSON string");
@@ -2812,10 +3087,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		std::string name = args ? getString(args, "name", "") : "";
 		std::string aerr;
 		bool ok = designApply(presentation, id, info, design, name, &aerr);
-		json_decref(design);
-		if (!ok)
+		if (!ok) {
+			json_decref(design);
 			return fail(aerr);
-		return succeed(designBuildResult(presentation, id, info, false));
+		}
+		json_t* result = designBuildResult(presentation, id, info, false, design, 1);
+		json_decref(design);
+		return succeed(result);
 	}
 	if (method == "design.op") {
 		bool presentation = true;
@@ -2865,7 +3143,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (opRes) json_decref(opRes);
 			return fail(aerr);
 		}
-		json_t* result = designBuildResult(presentation, id, info, false);
+		json_t* result = designBuildResult(presentation, id, info, false, design, 1);
 		if (opRes)
 			json_object_set_new(result, "result", opRes);
 		json_decref(design);

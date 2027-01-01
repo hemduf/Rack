@@ -57,7 +57,18 @@ void removeIcon(const widget::Widget* widget) {
 void drawIcon(NVGcontext* vg, const std::string& name, math::Vec pos, float size, NVGcolor color) {
 	if (!vg || name.empty() || size <= 0.f)
 		return;
-	std::shared_ptr<window::Svg> svg = window::Svg::load(asset::system("res/icons/" + name + ".svg"));
+	// Icons are immutable bundled SVGs: cache the loaded handle per name instead
+	// of re-forming the asset path and looking it up in Svg::load on every draw.
+	static auto* cache = new std::unordered_map<std::string, std::shared_ptr<window::Svg>>();
+	auto it = cache->find(name);
+	std::shared_ptr<window::Svg> svg;
+	if (it != cache->end()) {
+		svg = it->second;
+	}
+	else {
+		svg = window::Svg::load(asset::system("res/icons/" + name + ".svg"));
+		(*cache)[name] = svg;
+	}
 	if (!svg)
 		return;
 	nvgSave(vg);
