@@ -54,10 +54,20 @@ Both switches are off by default and are ordinary presentation controls with
 real bindings (`spread` → `Panning 1`, `vintage` → three CVMix levels and both
 ADSR random-scaling parameters); their state is saved in the patch.
 
-The presentation layout is fully responsive: all block geometry, knob
-diameters, button cells, label strips, fonts and paddings scale from the
-window surface size, so the panel remains intact down to small windows
-(tested at 1229×694, 1000×560 and 800×480).
+The OB-X presentation layout is fully responsive and shares one vertical grid
+across all six blocks: the same top header baseline, two common label/knob
+rows (`gRow1LabelY`/`gRow1KnobY` and `gRow2LabelY`/`gRow2KnobY`), shared
+button/switch rows (`gBtnTop`, `gModRow2Top`, `gSwitchTop`) and one section
+title baseline. Labels, knob centers, switch cells and the envelope label
+bands therefore line up horizontally from block to block as the surface
+scales. The panel also includes a screen-printed background layer
+(`drawBackgroundSilkscreen`): chassis legends and waveform glyphs on the top
+band, manufacturer/model fine print and registration marks, inner block frames
+and corner ticks, plus printed signal-flow and low-pass response diagrams in
+the clear lower areas of the OSCILLATORS and FILTER blocks. All geometry,
+fonts, diagrams and paddings are derived from the surface size; the layout
+stays intact without overlaps at 1681×1125, 1229×694, 1000×560, 800×480 and
+640×480.
 
 All three example patches pre-render their static panel artwork (backdrop,
 chassis/wood grain, printed labels and logos) into an offscreen `CanvasImage`
