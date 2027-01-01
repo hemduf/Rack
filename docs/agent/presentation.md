@@ -38,7 +38,7 @@ rather than to a group, and fills the entire Rack viewport.
   `Component.view`/`viewTarget` and `rack.setPresentationView(name)`; see
   [Views and pages](#views-and-pages).
 
-Reference example: [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as)
+Reference example: [`res/tools/examples/presentation.as`](../../res/tools/examples/presentation.as)
 (responsive layout, macro, direct binding, custom Canvas scope with a cached
 offscreen static scope card and a batched Path waveform).
 Complete API reference: [`scripting-api.md`](scripting-api.md).

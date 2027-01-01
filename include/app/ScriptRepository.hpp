@@ -9,7 +9,8 @@ namespace app {
 namespace scriptrepo {
 
 
-/** Returns the user scripts directory, creating it if needed. */
+/** Returns the user tools directory (<Rack>/tools), creating it if needed.
+Legacy <Rack>/scripts files are migrated automatically. */
 std::string userDir();
 /** Returns the read-only bundled examples directory. */
 std::string examplesDir();
@@ -44,7 +45,7 @@ bool importTool(const std::string& srcPath, std::string* outName, std::string* e
 /** Writes source to a new user tool using a unique name derived from baseName. */
 bool writeNewTool(const std::string& baseName, const std::string& source, std::string* outName, std::string* error = NULL);
 
-/** Per-tool metadata stored in the user scripts folder (.script-meta.json).
+/** Per-tool metadata stored in the user tools folder (.script-meta.json).
 The returned JSON object maps script names to {description, tags, favorite}. */
 json_t* metadata();
 bool setMetadata(const std::string& name, const std::string& description, const std::string& tags, bool favorite, std::string* error = NULL);

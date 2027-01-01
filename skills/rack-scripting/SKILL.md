@@ -22,7 +22,7 @@ mutations.
   `rack_list_script_api` (`query`, `category`, `limit`), resource
   `rack://scripts` for the library/examples, and `rack_run_script`.
 - Console built-in help: `help()` or `help("query")`.
-- Examples: [`res/scripts/examples/`](../../res/scripts/examples/) —
+- Examples: [`res/tools/examples/`](../../res/tools/examples/) —
   `hello.as`, `inspect_patch.as`, `build_voice.as`, `on_tick.as`,
   `custom_panel.as`, `presentation.as`, `audio_monitor.as`.
 - Custom UI scripts: see the `rack-custom-panels` skill,
@@ -254,7 +254,7 @@ artwork from scratch each frame:
   `image.lastRenderMs` and compare `Panel.drawMs` before/after with the
   accumulator in `docs/agent/custom-panels.md`.
 
-Reference implementations: `res/scripts/examples/custom_panel.as`,
+Reference implementations: `res/tools/examples/custom_panel.as`,
 `presentation.as`, and the embedded presentations in `examples/*.vcv`
 (backdrop cache, per-knob sprites, Path batches, `textSpaced`; OB-X
 `Panel.drawMs` 4.32 → ~1.0 ms).

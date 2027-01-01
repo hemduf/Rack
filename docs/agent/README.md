@@ -19,7 +19,7 @@ Example synth patches in [`examples/`](../../examples/README.md) (embedded
 AngelScript presentations, `openOnLoad: true` so they open directly in
 presentation mode): `model-d.vcv`, `juno-106.vcv`, `oberheim-obx.vcv`.
 
-Script examples in [`res/scripts/examples/`](../../res/scripts/examples/):
+Script examples in [`res/tools/examples/`](../../res/tools/examples/):
 
 - `hello.as` — model search and printing.
 - `inspect_patch.as` — list modules/parameters.

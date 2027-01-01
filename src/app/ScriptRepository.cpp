@@ -36,10 +36,104 @@ static bool isValidChar(char c) {
 }
 
 
+static bool parseJsonFile(const std::string& path, json_t** out) {
+	*out = NULL;
+	if (!system::isFile(path) || system::getFileSize(path) > 4u * 1024u * 1024u)
+		return false;
+	try {
+		std::vector<uint8_t> data = system::readFile(path);
+		if (data.empty())
+			return false;
+		std::string text(data.begin(), data.end());
+		json_error_t jerr;
+		json_t* parsed = json_loads(text.c_str(), 0, &jerr);
+		if (parsed && json_is_object(parsed)) {
+			*out = parsed;
+			return true;
+		}
+		if (parsed)
+			json_decref(parsed);
+	}
+	catch (...) {
+	}
+	return false;
+}
+
+
+/** Moves legacy <Rack>/scripts files into the explicit <Rack>/tools folder. */
+static void migrateLegacyUserDir(const std::string& toolsDir, const std::string& legacyDir) {
+	if (legacyDir.empty() || legacyDir == toolsDir || !system::isDirectory(legacyDir))
+		return;
+	std::vector<std::string> entries = system::getEntries(legacyDir);
+	for (const std::string& src : entries) {
+		std::string filename = system::getFilename(src);
+		if (filename.empty() || filename == ".DS_Store" || !system::isFile(src))
+			continue;
+		std::string dest = system::join(toolsDir, filename);
+		if (filename == ".script-meta.json") {
+			if (!system::isFile(dest)) {
+				system::rename(src, dest);
+				continue;
+			}
+			json_t* dst = NULL;
+			json_t* legacy = NULL;
+			bool hasDst = parseJsonFile(dest, &dst);
+			bool hasLegacy = parseJsonFile(src, &legacy);
+			if (hasLegacy) {
+				if (!hasDst)
+					dst = json_object();
+				const char* key;
+				json_t* value;
+				json_object_foreach(legacy, key, value) {
+					if (!json_object_get(dst, key))
+						json_object_set_new(dst, key, json_deep_copy(value));
+				}
+				char* dumped = json_dumps(dst, JSON_INDENT(2) | JSON_PRESERVE_ORDER);
+				if (dumped) {
+					try {
+						std::string text(dumped);
+						std::vector<uint8_t> data(text.begin(), text.end());
+						system::writeFile(dest, data);
+					}
+					catch (...) {
+					}
+					free(dumped);
+				}
+			}
+			if (dst)
+				json_decref(dst);
+			if (legacy)
+				json_decref(legacy);
+			continue;
+		}
+		if (!system::exists(dest))
+			system::rename(src, dest);
+	}
+#if !defined ARCH_WIN
+	// Remove the legacy folder once it no longer contains any tools.
+	std::vector<std::string> remaining = system::getEntries(legacyDir);
+	bool onlyFinders = true;
+	for (const std::string& path : remaining) {
+		if (system::getFilename(path) != ".DS_Store") {
+			onlyFinders = false;
+			break;
+		}
+	}
+	if (onlyFinders) {
+		std::string ds = system::join(legacyDir, ".DS_Store");
+		if (system::isFile(ds))
+			std::remove(ds.c_str());
+		::rmdir(legacyDir.c_str());
+	}
+#endif
+}
+
+
 static const std::string& userDirRef() {
 	static const std::string dir = []() {
-		std::string d = asset::user("scripts");
+		std::string d = asset::user("tools");
 		system::createDirectories(d);
+		migrateLegacyUserDir(d, asset::user("scripts"));
 		return d;
 	}();
 	return dir;
@@ -52,7 +146,13 @@ std::string userDir() {
 
 
 std::string examplesDir() {
-	return asset::system("res/scripts/examples");
+	static const std::string dir = []() {
+		std::string d = asset::system("res/tools/examples");
+		if (system::isDirectory(d))
+			return d;
+		return asset::system("res/scripts/examples");
+	}();
+	return dir;
 }
 
 

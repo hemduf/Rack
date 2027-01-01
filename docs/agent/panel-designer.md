@@ -30,7 +30,7 @@ and picker-based ergonomics.
   edited source to the panel and reports build errors; `Reload` restores the
   stored source). The panel is never overwritten silently.
 
-Reference example: [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as).
+Reference example: [`res/tools/examples/presentation.as`](../../res/tools/examples/presentation.as).
 API reference: [`scripting-api.md`](scripting-api.md) (`Rack.*PanelDesign*`,
 `Rack.openPanelDesigner`, `Panel.addView`, `Component.view`/`viewTarget`).
 

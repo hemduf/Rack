@@ -7,7 +7,7 @@ macros and parameter bindings in `buildPanel(Panel@ p)`, optionally draw with
 the low-level NanoVG `Canvas` API, and receive mouse/keyboard/text events.
 Panel source is stored in the patch, so panels travel with a `.vcv`/Rack patch.
 
-Reference example: [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as).
+Reference example: [`res/tools/examples/custom_panel.as`](../../res/tools/examples/custom_panel.as).
 Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
 `Macro`, `CanvasImage`, `Path`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
 WYSIWYG editing (layout JSON, macros/bindings/views, live preview, generated
@@ -553,7 +553,7 @@ have `renderCount == 1` and `blitCount` increasing every frame. Compare
 not FPS. If `renderCount` keeps rising, check invalidation/theme colors in
 cached callbacks; if `drawMs` is high, check for per-segment loops,
 per-character text, per-frame allocations or uncached artwork. Reference
-optimized implementations: `res/scripts/examples/custom_panel.as`,
+optimized implementations: `res/tools/examples/custom_panel.as`,
 `presentation.as` and the three `examples/*.vcv` synth presentations.
 
 ## Performance instrumentation and benchmarking

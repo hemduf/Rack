@@ -21,10 +21,10 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `MouseEvent`, `KeyEvent`, `TextEvent`, plus global helpers `rgba`,
   `themeColor`, `keyCode`, `hasShift`/`hasCtrl`/`hasAlt`.
 - Reference examples:
-  [`res/scripts/examples/custom_panel.as`](../../res/scripts/examples/custom_panel.as)
+  [`res/tools/examples/custom_panel.as`](../../res/tools/examples/custom_panel.as)
   (12 HP group panel: macros, bindings, custom Canvas component,
   mouse/wheel/key/text) and
-  [`res/scripts/examples/presentation.as`](../../res/scripts/examples/presentation.as)
+  [`res/tools/examples/presentation.as`](../../res/tools/examples/presentation.as)
   (full-surface root patch presentation interface).
 - Root presentation mode: [`docs/agent/presentation.md`](../../docs/agent/presentation.md)
   — same `buildPanel(Panel@ p)` with `p.isPresentation == true`, live
@@ -425,8 +425,8 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   unknown parameter/module (silently unresolved or error depending on call —
   verify with `rack_get_panel`/console).
 
-Start from `res/scripts/examples/custom_panel.as` for group panels or
-`res/scripts/examples/presentation.as` for the root presentation interface
+Start from `res/tools/examples/custom_panel.as` for group panels or
+`res/tools/examples/presentation.as` for the root presentation interface
 rather than inventing a new layout; copy it via `rack_copy_example_script` or
 paste its source into `rack_set_panel({subpatchId, source})` /
 `rack_set_presentation({source})`, or in the console use `:presentation use`,

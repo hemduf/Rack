@@ -2433,7 +2433,7 @@ static json_t* buildResourcesList() {
 	};
 	add("rack://patch", "Current patch", "Complete document snapshot as JSON", "application/json");
 	add("rack://api", "AngelScript API", "Scripting API manifest as JSON", "application/json");
-	add("rack://scripts", "Scripts", "User scripts, examples and attached scripts", "application/json");
+	add("rack://scripts", "Scripts", "User tools, examples and attached scripts", "application/json");
 	add("rack://guide", "Rack MCP guide", "Workflow and safety guide for agents", "text/markdown");
 	add("rack://status", "MCP status", "Server endpoint and discovery information", "application/json");
 	return arr;

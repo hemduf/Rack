@@ -1481,7 +1481,7 @@ struct SubpatchOverlay : widget::Widget {
 					}));
 				}
 			};
-			addScripts("user", "User scripts");
+			addScripts("user", "My Tools");
 			addScripts("examples", "Examples");
 			if (listJ)
 				json_decref(listJ);
