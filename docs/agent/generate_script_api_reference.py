@@ -372,7 +372,8 @@ SUPPLEMENT = {
         "addMeter": "Add a level meter (value 0..1).",
         "addDisplay": "Add a parameter/text value display.",
         "addCustom": "Add a script-drawn component with callbacks onDraw/onMouse/onKey/onText/onWheel.",
-        "createImage": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel.",
+        "createImage": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 64 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel.",
+        "get_drawMs": "Duration in milliseconds of the last completed panel draw (including callbacks/nested image renders).",
         "image": "Get an offscreen CanvasImage by name (NULL if absent).",
         "imageAt": "Get an offscreen CanvasImage by index.",
         "get_imageCount": "Number of offscreen CanvasImages defined by the panel.",
@@ -474,7 +475,10 @@ SUPPLEMENT = {
         "set_dirty": "Mark the image dirty (true invalidates; false cancels the pending redraw).",
         "get_valid": "True when a rendered framebuffer/texture is available.",
         "get_renderCount": "Number of successful framebuffer renders (including an empty callback clear).",
+        "get_blitCount": "Number of times the cached texture has been blitted.",
+        "get_lastRenderMs": "Duration in milliseconds of the last offscreen framebuffer render.",
         "invalidate": "Mark the cached image dirty so its callback redraws on the next draw.",
+        "resize": "Resize logical dimensions (validated against limits), invalidate and recreate the framebuffer on next draw.",
     },
     "Path": {
         "Path": "Reusable NanoVG path geometry built by script and submitted in one fill/stroke call; no GL resources.",
@@ -498,7 +502,11 @@ SUPPLEMENT = {
         "Canvas": "Low-level NanoVG drawing context passed to draw callbacks.",
         "get_width": "Canvas width in local coordinates.",
         "get_height": "Canvas height in local coordinates.",
+        "get_imageName": "Name of the CanvasImage whose draw callback is currently running (empty outside image callbacks).",
         "drawImage": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty.",
+        "drawImageRegion": "Draw a source sub-rectangle of a cached CanvasImage into a target rectangle (alpha 0..1); enables sprite atlases/tiled caches.",
+        "textSpaced": "Draw text with letter spacing in one NanoVG text call (align 0/1/2 overrides horizontal and centers vertically).",
+        "textWidthSpaced": "Measure text width including letter spacing (cached).",
         "fillPath": "Replay a Path once into NanoVG and fill it (optional color overrides current fill paint).",
         "strokePath": "Replay a Path once into NanoVG and stroke it (optional color/width override current stroke paint).",
         "drawPath": "Replay a Path into NanoVG for fill and again for stroke in one script call (optional colors/width override current paints).",
@@ -670,7 +678,7 @@ def main():
     lines.append("- `Subpatch.setPanel(\"name.as\")` resolves user scripts first, then bundled examples. `Subpatch.setPanelSource(name, source)` embeds source in the patch.")
     lines.append("- Panel scripts execute unprivileged on the UI thread; `p.hp` is mandatory and validated at build for group panels.")
     lines.append("- Root patch presentation panels use the same `buildPanel(Panel@ p)` with `p.isPresentation == true`; `p.width`/`p.height` are the live full-surface dimensions, `p.hp` is ignored, and the panel rebuilds on resize. See `presentation.md`.")
-    lines.append("- Offscreen panel caches use `p.createImage(name, w, h, callback)` and `c.drawImage(image, x, y, w, h, alpha, fit)` (see `custom-panels.md`): max 16 images per panel, 4096 px per side, 4 Mpx logical per image and 6 Mpx logical per panel; device scale is auto (max 2×) with physical size capped at 8 Mpx per image. Image callbacks run lazily only when dirty (12 ms timeout), cannot start nested dirty renders, and framebuffers are released on panel reload/destroy and window context destruction. Timeouts/3 errors disable all panel callbacks until reload.")
+    lines.append("- Offscreen panel caches use `p.createImage(name, w, h, callback)` and `c.drawImage(image, x, y, w, h, alpha, fit)` (see `custom-panels.md`): max 64 images per panel, 4096 px per side, 4 Mpx logical per image and 6 Mpx logical per panel; device scale is auto (max 2×) with physical size capped at 8 Mpx per image. Image callbacks run lazily only when dirty (12 ms timeout), cannot start nested dirty renders, and framebuffers are released on panel reload/destroy and window context destruction. Timeouts/3 errors disable all panel callbacks until reload.")
     lines.append("- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M reserved command slots total; callbacks/draw shape limits apply.")
     lines.append("- `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.")
     lines.append("- Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.")

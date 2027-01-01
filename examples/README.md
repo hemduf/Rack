@@ -70,13 +70,21 @@ the new size by the presentation resize rebuild. Larger surfaces (e.g. 4K
 logical canvases above the cache limit) fall back to direct `drawPanelBackdrop`
 drawing instead of failing `buildPanel`. All three patch presentations also
 precompute unit `Path` objects in `buildPanel` and reuse them each frame for
-the expensive per-knob knurling ridges and brushed-metal grain chords
-(translated/scaled per knob via Canvas transform and submitted in one
-`strokePath` call per alpha group), avoiding dozens of individual `line()`
-backend calls per knob. The bundled `custom_panel.as` and `presentation.as`
-examples use the same cache for their theme-independent static scope
-background/grid, and submit their dynamic waveform as one batched `Path` via
-`strokePath` (flat `array<double>` + `addPolyline`).
+the expensive per-knob knurling ridges, brushed-metal grain chords and live
+pointer overlays (translated/scaled/rotated via Canvas transform and submitted
+in one `strokePath`/`fillPath` call), avoiding dozens of individual `line()`
+backend calls per knob. Every standard knob additionally caches its static
+base (barrel, cap, grain, ticks and label) in a per-component `CanvasImage`
+sprite whose callback resolves `p.component(c.imageName)`; each frame blits
+that cached texture and redraws only the pointer/hover overlay. Tracked
+labels use `Canvas.textSpaced`/`textWidthSpaced` (one call with cached widths
+instead of per-character loops). The bundled `custom_panel.as` and
+`presentation.as` examples use the same backdrop cache for their
+theme-independent static scope background/grid, and submit their dynamic
+waveform as one batched `Path` via `strokePath` (flat `array<double>` +
+`addPolyline`). See `docs/agent/performance.md` for measured before/after
+`Panel.drawMs` results (OB-X 4.32 → 0.94 ms, Model-D 3.93 → 1.61 ms,
+Juno-106 1.76 → 1.24 ms).
 
 The `.vcv` files are standard Rack `tar.zstd` archives containing
 `patch.json` and an empty `modules/` directory; the presentation source is

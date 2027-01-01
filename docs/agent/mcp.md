@@ -377,7 +377,7 @@ same named sources.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (626 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (634 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -477,7 +477,7 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
 - Direct TCP: auth, `initialize`, `tools/list` (104), `resources/read`
-  `rack://api` (626), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+  `rack://api` (634), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
   macro/binding/view/switch/open/close.
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,

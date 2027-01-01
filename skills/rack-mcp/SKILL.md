@@ -21,7 +21,7 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` (626 entries, 23 categories), panel guide
+`docs/agent/scripting-api.md` (634 entries, 23 categories), panel guide
 `docs/agent/custom-panels.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
 `docs/agent/panel-designer.md`. The server exposes 104 tools.

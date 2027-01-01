@@ -2706,7 +2706,7 @@
     "category": "Panel",
     "name": "createImage",
     "signature": "CanvasImage@ Panel::createImage(const string&in name, double width, double height, const string&in drawCallback = \"\")",
-    "description": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 16 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel."
+    "description": "Create an offscreen CanvasImage cache (name, width, height, draw callback) during buildPanel. Max 64 images, 4096 px dimension, 4 Mpx per image and 6 Mpx per panel."
   },
   {
     "kind": "method",
@@ -2728,6 +2728,13 @@
     "name": "get_imageCount",
     "signature": "int Panel::get_imageCount() const",
     "description": "Number of offscreen CanvasImages defined by the panel."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "get_drawMs",
+    "signature": "double Panel::get_drawMs() const",
+    "description": "Duration in milliseconds of the last completed panel draw (including nested image renders/callbacks); useful for benchmarking."
   },
   {
     "kind": "method",
@@ -3677,9 +3684,30 @@
   {
     "kind": "method",
     "category": "CanvasImage",
+    "name": "get_blitCount",
+    "signature": "int CanvasImage::get_blitCount() const",
+    "description": "Number of times the cached texture has been blitted via drawImage/drawImageRegion."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "get_lastRenderMs",
+    "signature": "double CanvasImage::get_lastRenderMs() const",
+    "description": "Duration in milliseconds of the last offscreen framebuffer render."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
     "name": "invalidate",
     "signature": "void CanvasImage::invalidate()",
     "description": "Mark the cached image dirty so its callback redraws on the next draw."
+  },
+  {
+    "kind": "method",
+    "category": "CanvasImage",
+    "name": "resize",
+    "signature": "void CanvasImage::resize(double width, double height)",
+    "description": "Resize the logical dimensions (validated against image/panel limits), invalidate and recreate the framebuffer on next draw."
   },
   {
     "kind": "type",
@@ -3817,6 +3845,13 @@
   {
     "kind": "method",
     "category": "Canvas",
+    "name": "get_imageName",
+    "signature": "string Canvas::get_imageName() const",
+    "description": "Name of the CanvasImage whose draw callback is currently running (empty outside image callbacks)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
     "name": "drawImage",
     "signature": "void Canvas::drawImage(CanvasImage@ image, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = \"stretch\")",
     "description": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."
@@ -3827,6 +3862,13 @@
     "name": "drawImage",
     "signature": "void Canvas::drawImage(const string&in name, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string&in fit = \"stretch\")",
     "description": "Draw a cached CanvasImage (handle or name) at x,y with optional size, alpha and fit (stretch/contain/cover); renders its callback first when dirty."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "drawImageRegion",
+    "signature": "void Canvas::drawImageRegion(CanvasImage@ image, double sx, double sy, double sw, double sh, double x, double y, double w, double h, double alpha = 1.0)",
+    "description": "Draw a source sub-rectangle of a cached CanvasImage into a target rectangle (alpha 0..1); enables sprite atlases/tiled caches."
   },
   {
     "kind": "method",
@@ -4097,9 +4139,23 @@
   {
     "kind": "method",
     "category": "Canvas",
+    "name": "textSpaced",
+    "signature": "void Canvas::textSpaced(const string&in text, double x, double y, double size, double spacing, const string&in color = \"\", int align = -1)",
+    "description": "Draw text with letter spacing in one NanoVG text call (align 0/1/2 overrides horizontal and centers vertically)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
     "name": "textWidth",
     "signature": "double Canvas::textWidth(const string&in text, double size = 10.0)",
     "description": "Draw text. align: 0 left, 1 center, 2 right (default uses setTextAlign)."
+  },
+  {
+    "kind": "method",
+    "category": "Canvas",
+    "name": "textWidthSpaced",
+    "signature": "double Canvas::textWidthSpaced(const string&in text, double size, double spacing)",
+    "description": "Measure text width including letter spacing (cached)."
   },
   {
     "kind": "method",

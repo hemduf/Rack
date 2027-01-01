@@ -615,7 +615,7 @@ MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
   `Rack.openPanelDesigner`, `Rack.closePanelDesigner`, `Rack.designerActive`,
   `Rack.setPresentationView`, `Rack.setPanelView`; document dispatch methods
   `design.*`/`designer.*`.
-- MCP smoke test expects **104 tools** and **626 API entries**; after edits
+- MCP smoke test expects **104 tools** and **634 API entries**; after edits
   verify with `rack_get_panel_design` (`built:true`, `synced:true`) and a
   preview (`rack_set_presentation_active` or clicking the group proxy).
   For audio monitors, check the Source picker or `audioSources[]` when a

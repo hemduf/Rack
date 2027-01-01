@@ -290,7 +290,7 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test expects **104 tools** and **626 API entries**; use
+- MCP smoke test expects **104 tools** and **634 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →

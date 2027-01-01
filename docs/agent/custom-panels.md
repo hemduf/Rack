@@ -200,7 +200,9 @@ the component's top-left and available size is `c.width`/`c.height`).
   and `drawImage(name, ...)` draw a cached `CanvasImage` (see below). `w`/`h`
   ≤ 0 use the image's natural size (one omitted dimension preserves aspect);
   `fit` is `stretch`, `contain` or `cover`; output is clipped to the target
-  rect.
+  rect. `drawImageRegion(image, sx, sy, sw, sh, x, y, w, h, alpha = 1.0)`
+  draws a source sub-rectangle into a target rectangle, enabling sprite
+  atlases and scripted tiled caches.
 - Paths: `beginPath`, `moveTo`, `lineTo`, `quadTo`, `cubicTo`, `arc`,
   `closePath`, `fill`, `stroke`; or replay a reusable `Path` object in one
   call with `fillPath(path, color = "")`, `strokePath(path, color = "",
@@ -208,7 +210,10 @@ the component's top-left and available size is `c.width`/`c.height`).
   0.0)` (see below).
 - Text: `setTextAlign(h, v)` (`0/1/2` = left/center/right, top/middle/bottom),
   `setFontWeight(weight)` (>= 600 semibold), `text(text, x, y, size, color, align = -1)`,
-  `textWidth`, `textHeight`.
+  `textWidth`, `textHeight`; `textSpaced(text, x, y, size, spacing, color =
+  "", align = -1)` and `textWidthSpaced(text, size, spacing)` draw/measure
+  tracked text in a single NanoVG call with cached widths (preferred over
+  per-character `text()`/`textWidth()` loops).
 - Icons: `icon(name, x, y, size, color)` draws a bundled Lucide icon (e.g.
   `"scan"`, `"settings"`, `"play"`), tinted with the color.
 - Colors: `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names or `"transparent"`;
@@ -283,7 +288,7 @@ void drawScope(Panel@ p, Canvas@ c, Component@ w) {
 - **Create** during `buildPanel`: `CanvasImage@ p.createImage(name, width,
   height, drawCallback = "")` (also `p.image(name)`, `p.imageAt(i)`,
   `p.imageCount`). Names are unique 1..64 chars and sizes are logical pixels.
-  Limits: **16** images per panel, max **4096** px per side, **4 Mpx** logical
+  Limits: **64** images per panel, max **4096** px per side, **4 Mpx** logical
   per image and **6 Mpx** logical combined per panel. The framebuffer is
   allocated lazily on the first draw; its resolution follows
   `Window::pixelRatio` (auto, scales 1–2×) and is capped at **8 Mpx** physical
@@ -309,10 +314,22 @@ void drawScope(Panel@ p, Canvas@ c, Component@ w) {
   cached drawing change (data, theme, etc.). The next draw re-renders into the
   same framebuffer; only one render happens per dirty change. Setting
   `image.dirty = false` cancels a pending refresh.
+- **Component sprites**: `c.imageName` exposes the name of the image whose
+  callback is running. A component callback can lazy-create/use a base image
+  named after the component (`p.createImage(w.name, w.width, w.height,
+  "drawKnobBase")`) whose callback looks up `p.component(c.imageName)` to draw
+  the static label/body/ticks once, then blit it and draw only the live
+  pointer/hover/value overlay each frame. The three example synth patches use
+  this for every standard knob (knurled barrel, brushed cap, ticks, label) and
+  fall back to direct drawing if `base.valid` is false. Call
+  `image.invalidate()` if a cached component's static label/size changes.
 - **Inspect**: `image.width`, `image.height`, `image.name`, `image.valid`
-  (texture rendered), `image.dirty`, and `image.renderCount` (number of
-  successful framebuffer renders, including an empty-callback clear, useful to
-  verify that static layers are cached across frames).
+  (texture rendered), `image.dirty`, `image.renderCount` (successful
+  framebuffer renders, including an empty-callback clear), `image.blitCount`
+  (cache samples), and `image.lastRenderMs` (duration of the last offscreen
+  render). `image.resize(width, height)` changes logical dimensions
+  (validated against image/panel limits), invalidates and recreates the
+  framebuffer on the next draw.
 - **Display**: `c.drawImage(image, x, y, w = -1, h = -1, alpha = 1.0, fit =
   "stretch")` or `c.drawImage("name", ...)`. The callback is rendered
   on-demand before sampling when dirty. `alpha` is clamped to 0..1 and `fit`
@@ -385,10 +402,45 @@ void drawExample(Panel@ p, Canvas@ c) {
   a `Path` and fill a flat `array<double>` each frame, then submit the whole
   waveform with one `strokePath` call instead of 50+ `moveTo/lineTo` Canvas
   calls. The three example synth patches (`examples/*.vcv`) precompute unit
-  `Path` objects in `buildPanel` for knob knurling ridges and brushed-metal
-  grain chords, then transform (translate/scale) and submit them per knob in
-  one `strokePath` call per alpha group, alongside their full-panel cached
-  `CanvasImage` backdrop.
+  `Path` objects in `buildPanel` for knob knurling ridges, brushed-metal grain
+  chords and dynamic pointer overlays, cache each standard knob's static base
+  in a `CanvasImage` sprite, use `textSpaced` for tracked labels, and keep
+  only pointers/hover/value changes live; their full-panel backdrops are
+  cached in `CanvasImage` with a 4 Mpx / 4096 px guard and direct-draw
+  fallback.
+
+## Performance instrumentation and benchmarking
+
+The runtime exposes durable per-frame metrics so scripts and MCP benchmarks
+can measure rendering without temporary instrumentation:
+
+- `Panel.drawMs`: duration in milliseconds of the last completed panel draw
+  (all callbacks/components plus nested image renders; excludes buffer swap).
+- `CanvasImage.lastRenderMs`, `image.renderCount`, `image.blitCount`: offscreen
+  render cost and cache-hit counts.
+
+Example benchmark accumulator inside a presentation script:
+
+```angelscript
+int gWarm = 0; int gFrames = 0; double gSum = 0.0;
+void onPanelDraw(Panel@ p, Canvas@ c) {
+    if (gWarm < 30) { gWarm++; return; }
+    gSum += p.drawMs; // previous completed frame
+    gFrames++;
+    state["benchMs"] = gSum / double(gFrames);
+    state["benchFrames"] = gFrames;
+}
+```
+
+Benchmark results on the bundled OB-X presentation (1537×1024, 40 modules,
+`Panel.drawMs` accumulated over 4 s after 30-frame warmup, two runs):
+`old 68007d46` 4.32 ms → cache+Path `748921c6` 2.66 ms → current (cache +
+component sprites + Path pointers + `textSpaced`) **1.00 ms** per panel draw
+(about **−77 %**); Model-D 3.93 → 1.61 ms and Juno-106 1.76 → 1.24 ms. The
+synthetic 4 000-line Path test went from 1.56 ms (`Canvas.line` loop) to
+0.53 ms (`Path.addLines` + one `strokePath`, **−66 %**). See
+[`performance.md`](performance.md) for methodology, caveats and remaining
+optimization ideas (tiled 4K caches, atlas migration, button/fader sprites).
 
 ## Callbacks and events
 

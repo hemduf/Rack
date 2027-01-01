@@ -29,7 +29,7 @@ static const int kMaxHp = 128;
 static const int kMaxComponents = 256;
 static const int kMaxMacros = 64;
 static const int kMaxBindings = 32;
-static const int kMaxImages = 16;
+static const int kMaxImages = 64;
 static const double kMaxImageDimension = 4096.0;
 /** Maximum logical pixel area per offscreen CanvasImage (4 Mpx). */
 static const double kMaxImagePixels = 4.0 * 1024.0 * 1024.0;
@@ -103,6 +103,8 @@ struct CanvasImage : public std::enable_shared_from_this<CanvasImage> {
 	bool failed = false;
 	bool rendering = false;
 	int renderCount = 0;
+	int blitCount = 0;
+	double lastRenderMs = 0.0;
 	// Runtime GL/NanoVG state, released when the panel instance is destroyed.
 	NVGLUframebuffer* fb = nullptr;
 	NVGcontext* fbCtx = nullptr;
@@ -263,6 +265,7 @@ struct Panel : public std::enable_shared_from_this<Panel> {
 	std::vector<std::shared_ptr<Macro>> macros;
 	std::vector<std::shared_ptr<CanvasImage>> images;
 	int nextComponentId = 1;
+	double lastDrawMs = 0.0;
 	bool building = false;
 	bool callbacksDisabled = false;
 	int callbackErrors = 0;
@@ -288,6 +291,7 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 	NVGcontext* vg = NULL;
 	Panel* panel = nullptr;
 	Manager* manager = nullptr;
+	std::string imageName;
 	float width = 0.f;
 	float height = 0.f;
 	NVGpaint fillPaint;
@@ -377,6 +381,10 @@ public:
 	/** Renders a CanvasImage to its offscreen framebuffer if dirty, then draws it onto target. */
 	bool drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, double x, double y,
 	                     double w, double h, double alpha, const std::string& fit);
+	/** Draws a source sub-rectangle of a cached CanvasImage into a target rectangle. */
+	bool drawCanvasImageRegion(Panel* panel, Canvas* target, CanvasImage* image,
+	                           double sx, double sy, double sw, double sh,
+	                           double x, double y, double w, double h, double alpha);
 
 	/** Built panel HP, or 0 when the panel is absent or failed to build. */
 	int panelHp(int64_t subpatchId) const;

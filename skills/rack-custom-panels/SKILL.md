@@ -76,7 +76,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `_move_component`/`_duplicate_component`/`_duplicate_view`/`_move_view`,
   `rack_design_add_audio_source`/`_update_audio_source`/`_remove_audio_source`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (104 tools total; API manifest 626 entries);
+  `rack_close_panel_designer` (104 tools total; API manifest 634 entries);
   resources `rack://api` and guide `rack://guide`. `rack_get_panel`,
   `rack_get_presentation` and `rack_get_panel_design` report `activeView`.
 
@@ -246,10 +246,17 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   `cubicTo`, `arc`, `closePath`, `fill`, `stroke`; batched `fillPath(path,
   color)` / `strokePath(path, color, width)` / `drawPath(path, fillColor,
   strokeColor, width)` replay a reusable `Path` in one backend call; text
-  `setTextAlign`, `setFontWeight`, `text`, `textWidth`, `textHeight`;
-  `icon(name, x, y, size, color)` for bundled Lucide icons (e.g. `"scan"`);
-  images `drawImage(imageOrName, x, y, w = -1, h = -1, alpha = 1, fit =
-  "stretch"|"contain"|"cover")` draws a cached offscreen `CanvasImage`.
+  `setTextAlign`, `setFontWeight`, `text`, `textWidth`, `textHeight`,
+  `textSpaced(text, x, y, size, spacing, color, align)` /
+  `textWidthSpaced(text, size, spacing)` (single-call tracked text with cached
+  widths); `icon(name, x, y, size, color)` for bundled Lucide icons (e.g.
+  `"scan"`); images `drawImage(imageOrName, x, y, w = -1, h = -1, alpha = 1,
+  fit = "stretch"|"contain"|"cover")` draws a cached offscreen `CanvasImage`;
+  `drawImageRegion(image, sx, sy, sw, sh, x, y, w, h, alpha = 1)` blits a
+  source sub-rectangle (sprite atlases / tiled caches). `c.imageName` is the
+  name of the `CanvasImage` whose callback is running (empty outside image
+  callbacks) — use it to look up `p.component(c.imageName)` in a shared base
+  callback.
 - `Path` objects (batch path geometry; no GL resources): create via
   `Path@ path = Path();` (reassign with `@path = Path()`), build with
   `moveTo`, `lineTo`, `quadTo`, `cubicTo`, `arc`, `closePath`, `line`, `rect`,
@@ -268,20 +275,28 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   once into a hardware framebuffer, lazily on first draw and again only after
   `image.invalidate()` / `image.dirty = true` / `image.onDraw = ...` (or panel
   rebuild/resize/pixel-ratio/context change). Read `image.valid`,
-  `image.dirty`, `image.renderCount` (successful framebuffer renders). Guard
-  full-surface layers: limits are 16 images, 4096 px side, 4 Mpx
-  logical/image, 6 Mpx logical/panel; auto DPR scale max 2×, 8 Mpx
+  `image.dirty`, `image.renderCount` (successful framebuffer renders),
+  `image.blitCount` (cache samples), `image.lastRenderMs` (last render cost);
+  `image.resize(width, height)` resizes + invalidates (validated against
+  limits). Guard full-surface layers: limits are 64 images, 4096 px side,
+  4 Mpx logical/image, 6 Mpx logical/panel; auto DPR scale max 2×, 8 Mpx
   physical/image; 12 ms timeout. Check `p.width*p.height <= 4194304` and fall
-  back to direct drawing above limits (bundled synth examples do). Do not
-  trigger a nested dirty image render from inside an image callback (sample
-  only already cached images); self/dirty nested draws are skipped. Keep
-  `themeColor()`-dependent chrome dynamic or invalidate on theme change.
-  Framebuffers are released on reload/destroy/context destruction by a
-  generation token; errors latch that image, while any timeout or 3 errors
-  disable all panel callbacks until reload (invalidate alone cannot recover a
-  disabled panel). Static panel artwork ideally goes in a full-panel
-  `p.createImage(...)` drawn first from `onPanelDraw`; only dynamic values
-  remain in component callbacks.
+  back to direct drawing above limits (bundled synth examples do), and check
+  `bg.valid` after `drawImage` before skipping the direct fallback so
+  framebuffer failures still draw. Do not trigger a nested dirty image render
+  from inside an image callback (sample only already cached images); self/dirty
+  nested draws are skipped. Keep `themeColor()`-dependent chrome dynamic or
+  invalidate on theme change. Framebuffers are released on reload/destroy/
+  context destruction by a generation token; errors latch that image, while
+  any timeout or 3 errors disable all panel callbacks until reload (invalidate
+  alone cannot recover a disabled panel). Static panel artwork ideally goes in
+  a full-panel `p.createImage(...)` drawn first from `onPanelDraw`; cache
+  per-component static bases (labels/ticks/knob body/gradients) in images
+  named after the component (callback resolves `p.component(c.imageName)`),
+  then blit and draw only the dynamic pointer/value/hover overlay each frame —
+  bundled synth examples do this for all standard knobs. `Panel.drawMs`
+  reports the last completed panel draw duration; `CanvasImage.lastRenderMs`
+  reports offscreen render cost for benchmarking.
 - Colors: `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, `"transparent"`;
   `rgba(255,255,255,18)`, `themeColor("accent"|"muted"|"border"|"text"|
   "panel"|"background"... )` per API reference.
@@ -289,9 +304,10 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   12 ms, input callbacks 30 ms. Timeout disables panel callbacks; 3 errors also
   disable callbacks for that instance (reload to recover). Avoid costly loops/
   allocations in draw; draw state resets between callbacks. Cache static layers
-  in a `CanvasImage` and batch multi-segment vector geometry into `Path`
-  objects instead of redrawing gradients/grain/text/per-segment Canvas calls
-  every frame.
+  and per-component bases in `CanvasImage` sprites, batch multi-segment vector
+  geometry into `Path` objects (including transformed pointer overlays), and
+  use `textSpaced` instead of per-character text loops; see
+  `docs/agent/performance.md` for measured results and remaining ideas.
 
 ## Transactions, persistence and errors
 

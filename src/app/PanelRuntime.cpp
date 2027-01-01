@@ -230,6 +230,42 @@ static float panelMeasureText(NVGcontext* vg, const std::string& text, float siz
 }
 
 
+static float panelMeasureTextSpaced(NVGcontext* vg, const std::string& text, float size, bool bold, float spacing) {
+	if (text.empty() || !vg)
+		return 0.f;
+	ensurePanelFonts(vg);
+	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	if (font < 0)
+		return 0.f;
+	nvgSave(vg);
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextLetterSpacing(vg, spacing);
+	float w = nvgTextBounds(vg, 0.f, 0.f, text.c_str(), NULL, NULL);
+	nvgRestore(vg);
+	return w;
+}
+
+
+static void panelSpacedText(NVGcontext* vg, const std::string& text, float x, float y, float size, bool bold,
+                            NVGcolor color, int align, float spacing) {
+	if (text.empty() || !vg)
+		return;
+	ensurePanelFonts(vg);
+	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	if (font < 0)
+		return;
+	nvgSave(vg);
+	nvgFontFaceId(vg, font);
+	nvgFontSize(vg, size);
+	nvgTextAlign(vg, align);
+	nvgFillColor(vg, color);
+	nvgTextLetterSpacing(vg, spacing);
+	nvgText(vg, x, y, text.c_str(), NULL);
+	nvgRestore(vg);
+}
+
+
 static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, bool bold, float maxWidth) {
 	if (text.empty() || maxWidth <= 0.f)
 		return "";
@@ -1319,7 +1355,7 @@ static CanvasImage* Panel_createImage(Panel* self, const std::string& name, doub
 		return NULL;
 	}
 	if (self->images.size() >= (size_t) kMaxImages) {
-		scriptError("Panel image limit reached (16)");
+		scriptError("Panel image limit reached (64)");
 		return NULL;
 	}
 	double area = width * height;
@@ -1382,6 +1418,44 @@ static void CanvasImage_invalidate(CanvasImage* self) {
 }
 static bool CanvasImage_getValid(const CanvasImage* self) { return self->valid && self->fb != NULL; }
 static int CanvasImage_getRenderCount(const CanvasImage* self) { return self->renderCount; }
+static int CanvasImage_getBlitCount(const CanvasImage* self) { return self->blitCount; }
+static double CanvasImage_getLastRenderMs(const CanvasImage* self) { return self->lastRenderMs; }
+static void CanvasImage_resize(CanvasImage* self, double width, double height) {
+	if (!self)
+		return;
+	if (!checkFinite(width, "width") || !checkFinite(height, "height"))
+		return;
+	if (width <= 0.0 || height <= 0.0 || width > kMaxImageDimension || height > kMaxImageDimension) {
+		scriptError("Image size must be positive and at most 4096");
+		return;
+	}
+	double area = width * height;
+	if (area > kMaxImagePixels) {
+		scriptError("Image pixel area limit exceeded (4 Mpx)");
+		return;
+	}
+	if (self->owner) {
+		double total = area;
+		for (auto& im : self->owner->images) {
+			if (im && im.get() != self)
+				total += im->width * im->height;
+		}
+		if (total > kMaxPanelImagePixels) {
+			scriptError("Combined panel image area limit exceeded (6 Mpx)");
+			return;
+		}
+	}
+	if (self->rendering) {
+		scriptError("Cannot resize a CanvasImage while its draw callback is rendering");
+		return;
+	}
+	self->width = width;
+	self->height = height;
+	self->valid = false;
+	self->dirty = true;
+	self->failed = false;
+}
+static double Panel_getDrawMs(const Panel* self) { return self ? self->lastDrawMs : 0.0; }
 static Component* Panel_getComponent(Panel* self, const std::string& name) { return retainScriptHandle(self->findComponent(name)); }
 static Component* Panel_componentAt(Panel* self, int index) {
 	if (index < 0 || index >= (int) self->components.size())
@@ -1677,6 +1751,7 @@ static int Macro_getBindingCount(const Macro* self) { return (int) self->binding
 
 static double Canvas_getWidth(const Canvas* self) { return self->width; }
 static double Canvas_getHeight(const Canvas* self) { return self->height; }
+static std::string Canvas_getImageName(const Canvas* self) { return self->imageName; }
 
 static void Canvas_drawImageHandle(Canvas* self, CanvasImage* img, double x, double y, double w, double h,
                                    double alpha, const std::string& fit) {
@@ -1726,6 +1801,27 @@ static void Canvas_drawImageName(Canvas* self, const std::string& name, double x
 		return;
 	}
 	Canvas_drawImageHandle(self, img, x, y, w, h, alpha, fit);
+}
+static void Canvas_drawImageRegion(Canvas* self, CanvasImage* img, double sx, double sy, double sw, double sh,
+                                   double x, double y, double w, double h, double alpha) {
+	if (!self->valid())
+		return;
+	if (!img) {
+		scriptError("drawImageRegion() requires a CanvasImage");
+		return;
+	}
+	if (!self->panel || !self->manager)
+		return;
+	if (!checkFinite(sx, "sx") || !checkFinite(sy, "sy") || !checkFinite(sw, "sw") || !checkFinite(sh, "sh") ||
+	    !checkFinite(x, "x") || !checkFinite(y, "y") || !checkFinite(w, "width") || !checkFinite(h, "height") ||
+	    !checkFinite(alpha, "alpha"))
+		return;
+	if (sw <= 0.0 || sh <= 0.0 || w <= 0.0 || h <= 0.0 || sx < 0.0 || sy < 0.0 ||
+	    sx + sw > img->width + 1e-6 || sy + sh > img->height + 1e-6) {
+		scriptError("drawImageRegion() source/target rectangle is invalid or outside the image");
+		return;
+	}
+	self->manager->drawCanvasImageRegion(self->panel, self, img, sx, sy, sw, sh, x, y, w, h, clamp01(alpha));
 }
 static void Canvas_save(Canvas* self) {
 	if (!self->valid())
@@ -2096,12 +2192,29 @@ static void Canvas_text(Canvas* self, const std::string& text, double x, double 
 	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
 	panelText(self->vg, text, (float) x, (float) y, fs, self->fontWeight != 0, c, alignFlags);
 }
+static void Canvas_textSpaced(Canvas* self, const std::string& text, double x, double y, double size,
+                              double spacing, const std::string& color, int align) {
+	if (!self->valid())
+		return;
+	float fs = (float) (size > 0.0 ? size : self->fontSize);
+	int hAlign = align >= 0 ? (int) math::clamp((float) align, 0.f, 2.f) : self->textAlignH;
+	int vAlign = align >= 0 ? 1 : self->textAlignV;
+	int alignFlags = NVG_ALIGN_LEFT;
+	if (hAlign == 1) alignFlags = NVG_ALIGN_CENTER;
+	else if (hAlign == 2) alignFlags = NVG_ALIGN_RIGHT;
+	if (vAlign == 0) alignFlags |= NVG_ALIGN_TOP;
+	else if (vAlign == 2) alignFlags |= NVG_ALIGN_BOTTOM;
+	else alignFlags |= NVG_ALIGN_MIDDLE;
+	NVGcolor c = color.empty() ? self->fillColor : parseColor(color, self->fillColor);
+	panelSpacedText(self->vg, text, (float) x, (float) y, fs, self->fontWeight != 0, c, alignFlags, (float) spacing);
+}
 // POD thread-local cache: no non-trivial TLS destructor in the shared library,
 // which keeps VST3 host plugin unload/thread-exit safe.
 struct TextWidthCacheEntry {
 	char text[64];
 	uint8_t length;
 	float size;
+	float spacing;
 	bool bold;
 	int fontRegular;
 	int fontSemi;
@@ -2109,10 +2222,11 @@ struct TextWidthCacheEntry {
 };
 static thread_local TextWidthCacheEntry gTextWidthCache[64];
 
-static double Canvas_textWidth(Canvas* self, const std::string& text, double size) {
+static double canvasTextWidthInternal(Canvas* self, const std::string& text, double size, double spacing) {
 	if (!self->valid())
 		return 0.0;
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
+	float sp = (float) spacing;
 	bool bold = self->fontWeight != 0;
 	bool cacheable = text.size() < 64u;
 	// Small direct-mapped cache: static labels are measured every frame otherwise.
@@ -2124,24 +2238,35 @@ static double Canvas_textWidth(Canvas* self, const std::string& text, double siz
 	uint32_t szbits = 0;
 	std::memcpy(&szbits, &fs, sizeof(szbits));
 	h ^= szbits; h *= 16777619u;
+	uint32_t spbits = 0;
+	std::memcpy(&spbits, &sp, sizeof(spbits));
+	h ^= spbits; h *= 16777619u;
 	h ^= bold ? 0x9e3779b9u : 0u;
 	TextWidthCacheEntry& e = gTextWidthCache[h & 63u];
 	if (cacheable && e.length == text.size() && e.fontRegular == gPanelFontRegular &&
-	    e.fontSemi == gPanelFontSemi && e.size == fs && e.bold == bold &&
+	    e.fontSemi == gPanelFontSemi && e.size == fs && e.spacing == sp && e.bold == bold &&
 	    std::memcmp(e.text, text.data(), text.size()) == 0) {
 		return (double) e.width;
 	}
-	float w = panelMeasureText(self->vg, text, fs, bold);
+	float w = sp != 0.f ? panelMeasureTextSpaced(self->vg, text, fs, bold, sp)
+	                    : panelMeasureText(self->vg, text, fs, bold);
 	if (cacheable) {
 		std::memcpy(e.text, text.data(), text.size());
 		e.length = (uint8_t) text.size();
 		e.size = fs;
+		e.spacing = sp;
 		e.bold = bold;
 		e.fontRegular = gPanelFontRegular;
 		e.fontSemi = gPanelFontSemi;
 		e.width = w;
 	}
 	return (double) w;
+}
+static double Canvas_textWidth(Canvas* self, const std::string& text, double size) {
+	return canvasTextWidthInternal(self, text, size, 0.0);
+}
+static double Canvas_textWidthSpaced(Canvas* self, const std::string& text, double size, double spacing) {
+	return canvasTextWidthInternal(self, text, size, spacing);
 }
 static double Canvas_textHeight(Canvas* self, double size) {
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
@@ -2362,6 +2487,7 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Panel", "CanvasImage@ image(const string &in name) const", Panel_getImage);
 	PREG("Panel", "CanvasImage@ imageAt(int index) const", Panel_imageAt);
 	PREG("Panel", "int get_imageCount() const", Panel_getImageCount);
+	PREG("Panel", "double get_drawMs() const", Panel_getDrawMs);
 	PREG("Panel", "Component@ addFilmstrip(const string &in name, const string &in label, double x, double y, double w, double h, const string &in asset, int frames = 1, int columns = 1, int rows = 1, const string &in behavior = \"static\")", Panel_addFilmstrip);
 	PREG("Panel", "Component@ addAudioView(const string &in kind, const string &in name, double x, double y, double w, double h, const string &in source)", Panel_addAudioView);
 	PREG("Panel", "Component@ component(const string &in name) const", Panel_getComponent);
@@ -2500,7 +2626,10 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("CanvasImage", "void set_dirty(bool dirty)", CanvasImage_setDirty);
 	PREG("CanvasImage", "bool get_valid() const", CanvasImage_getValid);
 	PREG("CanvasImage", "int get_renderCount() const", CanvasImage_getRenderCount);
+	PREG("CanvasImage", "int get_blitCount() const", CanvasImage_getBlitCount);
+	PREG("CanvasImage", "double get_lastRenderMs() const", CanvasImage_getLastRenderMs);
 	PREG("CanvasImage", "void invalidate()", CanvasImage_invalidate);
+	PREG("CanvasImage", "void resize(double width, double height)", CanvasImage_resize);
 
 	// Path
 	PREG("Path", "void reset()", Path_reset);
@@ -2522,8 +2651,10 @@ void registerScriptApi(asIScriptEngine* engine) {
 	// Canvas
 	PREG("Canvas", "double get_width() const", Canvas_getWidth);
 	PREG("Canvas", "double get_height() const", Canvas_getHeight);
+	PREG("Canvas", "string get_imageName() const", Canvas_getImageName);
 	PREG("Canvas", "void drawImage(CanvasImage@ image, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string &in fit = \"stretch\")", Canvas_drawImage);
 	PREG("Canvas", "void drawImage(const string &in name, double x, double y, double w = -1.0, double h = -1.0, double alpha = 1.0, const string &in fit = \"stretch\")", Canvas_drawImageName);
+	PREG("Canvas", "void drawImageRegion(CanvasImage@ image, double sx, double sy, double sw, double sh, double x, double y, double w, double h, double alpha = 1.0)", Canvas_drawImageRegion);
 	PREG("Canvas", "void fillPath(Path@ path, const string &in color = \"\")", Canvas_fillPath);
 	PREG("Canvas", "void strokePath(Path@ path, const string &in color = \"\", double width = 0.0)", Canvas_strokePath);
 	PREG("Canvas", "void drawPath(Path@ path, const string &in fillColor = \"\", const string &in strokeColor = \"\", double width = 0.0)", Canvas_drawPath);
@@ -2562,7 +2693,9 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Canvas", "void setTextAlign(int horizontal, int vertical)", Canvas_setTextAlign);
 	PREG("Canvas", "void setFontWeight(int weight)", Canvas_setFontWeight);
 	PREG("Canvas", "void text(const string &in text, double x, double y, double size = 10.0, const string &in color = \"\", int align = -1)", Canvas_text);
+	PREG("Canvas", "void textSpaced(const string &in text, double x, double y, double size, double spacing, const string &in color = \"\", int align = -1)", Canvas_textSpaced);
 	PREG("Canvas", "double textWidth(const string &in text, double size = 10.0)", Canvas_textWidth);
+	PREG("Canvas", "double textWidthSpaced(const string &in text, double size, double spacing)", Canvas_textWidthSpaced);
 	PREG("Canvas", "double textHeight(double size = 10.0)", Canvas_textHeight);
 	PREG("Canvas", "void icon(const string &in name, double x, double y, double size, const string &in color = \"\")", Canvas_icon);
 	PREG("Canvas", "void reset()", Canvas_reset);
@@ -4285,7 +4418,8 @@ struct Manager::Impl {
 	}
 
 	bool drawCanvasImage(Instance& inst, Canvas* target, CanvasImage* img, double x, double y,
-	                     double w, double h, double alpha, const std::string& fit) {
+	                     double w, double h, double alpha, const std::string& fit,
+	                     double sx = 0.0, double sy = 0.0, double sw = 0.0, double sh = 0.0) {
 		Panel* p = inst.panel.get();
 		if (!p || !inst.built || !target || !target->valid() || !img)
 			return false;
@@ -4336,6 +4470,7 @@ struct Manager::Impl {
 					img->dirty = true;
 				}
 				bool okRender = true;
+				double renderStart = system::getTime();
 				img->dirty = false;
 				img->failed = false;
 				imageRenderDepth++;
@@ -4353,6 +4488,7 @@ struct Manager::Impl {
 				lc.vg = fbVg;
 				lc.panel = p;
 				lc.manager = manager;
+				lc.imageName = img->name;
 				lc.width = (float) img->width;
 				lc.height = (float) img->height;
 				lc.resetPaint();
@@ -4397,9 +4533,11 @@ struct Manager::Impl {
 				if (prevViewport[2] > 0 && prevViewport[3] > 0)
 					glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 				glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+				img->lastRenderMs = (system::getTime() - renderStart) * 1000.0;
 				lc.vg = nullptr;
 				lc.panel = nullptr;
 				lc.manager = nullptr;
+				lc.imageName.clear();
 				lc.resetPaint();
 				if (okRender) {
 					img->valid = true;
@@ -4424,6 +4562,25 @@ struct Manager::Impl {
 		double ih = img->height;
 		if (!vg || iw <= 0.0 || ih <= 0.0 || w <= 0.0 || h <= 0.0)
 			return false;
+		if (sw > 0.0 && sh > 0.0) {
+			double scaleX = w / sw;
+			double scaleY = h / sh;
+			double ox = x - sx * scaleX;
+			double oy = y - sy * scaleY;
+			double pw2 = iw * scaleX;
+			double ph2 = ih * scaleY;
+			nvgSave(vg);
+			nvgIntersectScissor(vg, (float) x, (float) y, (float) w, (float) h);
+			nvgBeginPath(vg);
+			nvgRect(vg, (float) x, (float) y, (float) w, (float) h);
+			NVGpaint paint = nvgImagePattern(vg, (float) ox, (float) oy, (float) pw2, (float) ph2, 0.f,
+			                                 img->fb->image, (float) alpha);
+			nvgFillPaint(vg, paint);
+			nvgFill(vg);
+			nvgRestore(vg);
+			img->blitCount++;
+			return true;
+		}
 		double dx = x;
 		double dy = y;
 		double dw = w;
@@ -4455,6 +4612,7 @@ struct Manager::Impl {
 		nvgFillPaint(vg, paint);
 		nvgFill(vg);
 		nvgRestore(vg);
+		img->blitCount++;
 		return true;
 	}
 
@@ -4462,6 +4620,7 @@ struct Manager::Impl {
 		Panel* p = inst.panel.get();
 		if (!p || !vg)
 			return;
+		double drawStart = system::getTime();
 		const theme::Palette pal = theme::palette();
 		Canvas& canvas = *inst.canvas;
 		canvas.vg = vg;
@@ -4547,7 +4706,9 @@ struct Manager::Impl {
 			inst.componentCanvas->panel = nullptr;
 			inst.componentCanvas->manager = nullptr;
 			inst.componentCanvas->active = false;
+			inst.componentCanvas->imageName.clear();
 		}
+		p->lastDrawMs = (system::getTime() - drawStart) * 1000.0;
 	}
 
 };
@@ -4711,6 +4872,18 @@ bool Manager::drawCanvasImage(Panel* panel, Canvas* target, CanvasImage* image, 
 	if (!inst || inst->panel.get() != panel)
 		return false;
 	return internal->drawCanvasImage(*inst, target, image, x, y, w, h, alpha, fit);
+}
+
+
+bool Manager::drawCanvasImageRegion(Panel* panel, Canvas* target, CanvasImage* image,
+                                    double sx, double sy, double sw, double sh,
+                                    double x, double y, double w, double h, double alpha) {
+	if (!internal || !panel || !target || !image || !panel->manager || panel->manager != this)
+		return false;
+	Impl::Instance* inst = internal->findBuilt(panel->subpatchId);
+	if (!inst || inst->panel.get() != panel)
+		return false;
+	return internal->drawCanvasImage(*inst, target, image, x, y, w, h, alpha, "stretch", sx, sy, sw, sh);
 }
 
 
