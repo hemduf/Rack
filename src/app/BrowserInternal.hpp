@@ -95,7 +95,7 @@ bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::
 
 // Background preview cache indexing service and per-plugin invalidation.
 void pluginsChanged();
-void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels);
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels, bool interactive);
 void previewWarmServiceTick();
 void previewWarmServiceUnregister(uint64_t clientId);
 void previewWarmServiceShutdown();

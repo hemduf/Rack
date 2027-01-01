@@ -896,7 +896,8 @@ struct Browser : widget::OpaqueWidget {
 		if (it == previewTextureIndex.end())
 			return NULL;
 		if (it->second->texture->contextGeneration != window::getRenderContextGeneration()) {
-			previewTextureBytes -= it->second->texture->bytes;
+			size_t bytes = it->second->texture->bytes;
+			previewTextureBytes = previewTextureBytes >= bytes ? previewTextureBytes - bytes : 0;
 			previewTextureLru.erase(it->second);
 			previewTextureIndex.erase(it);
 			return NULL;
@@ -910,7 +911,8 @@ struct Browser : widget::OpaqueWidget {
 			return;
 		auto it = previewTextureIndex.find(path);
 		if (it != previewTextureIndex.end()) {
-			previewTextureBytes -= it->second->texture->bytes;
+			size_t bytes = it->second->texture->bytes;
+			previewTextureBytes = previewTextureBytes >= bytes ? previewTextureBytes - bytes : 0;
 			previewTextureLru.erase(it->second);
 			previewTextureIndex.erase(it);
 		}
@@ -922,7 +924,8 @@ struct Browser : widget::OpaqueWidget {
 		previewTextureBytes += texture->bytes;
 		while (previewTextureBytes > kPreviewTextureBudgetBytes && !previewTextureLru.empty()) {
 			auto last = std::prev(previewTextureLru.end());
-			previewTextureBytes -= last->texture->bytes;
+			size_t bytes = last->texture->bytes;
+			previewTextureBytes = previewTextureBytes >= bytes ? previewTextureBytes - bytes : 0;
 			previewTextureIndex.erase(last->path);
 			previewTextureLru.erase(last);
 		}
@@ -1806,10 +1809,10 @@ struct Browser : widget::OpaqueWidget {
 						warmPriorityModels.push_back(mb->model);
 				}
 			}
-			previewWarmServiceUpdate(warmClientId, true, warmPriorityModels);
+			previewWarmServiceUpdate(warmClientId, true, warmPriorityModels, scrollActive || typingSuspended);
 		}
 		else {
-			previewWarmServiceUpdate(warmClientId, false, warmPriorityModels);
+			previewWarmServiceUpdate(warmClientId, false, warmPriorityModels, false);
 		}
 		prevScrollMoved = offsetMoved;
 		OpaqueWidget::step();
@@ -2240,6 +2243,9 @@ inline void BrowserOverlay::onHide(const HideEvent& e) {
 			browser->clearTooltips();
 			browser->wasVisible = false;
 			browser->searchFocusRequested = true;
+			// Keep the background cache client alive but drop any interactive
+			// pause/yield state that would otherwise persist while hidden.
+			previewWarmServiceUpdate(browser->warmClientId, false, browser->warmPriorityModels, false);
 		}
 	}
 	previewSetRenderPaused(false);

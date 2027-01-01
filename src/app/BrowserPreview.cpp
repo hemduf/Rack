@@ -1044,6 +1044,8 @@ struct PreviewFileLock {
 		fd = open(path.c_str(), O_CREAT | O_RDWR, 0666);
 		if (fd < 0)
 			return false;
+		// Never leak short-lived sync locks into spawned workers.
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
 		int flags = LOCK_EX | (blocking ? 0 : LOCK_NB);
 		if (flock(fd, flags) != 0) {
 			close(fd);
@@ -1096,7 +1098,8 @@ static bool previewWarmSupported() {
 	static int supported = -1;
 	if (supported >= 0)
 		return supported == 1;
-	if (previewWorkerProcess() || settings::safeMode || asset::bundlePath.find(".vst3") != std::string::npos) {
+	if (previewWorkerProcess() || settings::safeMode || settings::isPlugin ||
+	    asset::bundlePath.find(".vst3") != std::string::npos) {
 		supported = 0;
 		return false;
 	}
@@ -1170,19 +1173,22 @@ void pluginsChanged() {
 	// notifications (which would trigger a restart loop).
 	if (previewWorkerProcess())
 		return;
+	static std::atomic<int> lastSyncedRevision{-1};
+	int revision = plugin::getPluginsRevision();
+	if (revision == lastSyncedRevision.load(std::memory_order_acquire))
+		return;
 	std::string lockPath = system::join(asset::user("browser-cache"), "v1", ".plugin-sync.lock");
 	PreviewFileLock lock;
-	lock.acquire(lockPath, true);
+	if (!lock.acquire(lockPath, true))
+		return;
 	bool changed = syncPluginPreviewCacheLocked();
+	lastSyncedRevision.store(revision, std::memory_order_release);
 	if (changed) {
 		std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
 		system::createDirectories(previewWarmDir());
 		writeTextFileAtomic(notifyPath, string::f("%.6f\n", system::getUnixTime()));
 	}
 }
-
-
-void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels);
 
 
 struct PreviewWarmService {
@@ -1192,6 +1198,7 @@ struct PreviewWarmService {
 		uint64_t priorityHash = 0;
 		bool bodyDirty = false;
 		bool active = false;
+		bool interactive = false;
 		double lastWrite = 0.0;
 	};
 	std::map<uint64_t, Client> clients;
@@ -1219,12 +1226,13 @@ static std::string warmClientPath(uint64_t clientId) {
 }
 
 
-static std::string warmClientBody(bool withPriority, const std::vector<plugin::Model*>* priorityModels) {
+static std::string warmClientBody(bool withPriority, const std::vector<plugin::Model*>* priorityModels, bool interactive) {
 	std::ostringstream out;
 	out << "Z " << string::f("%.6f", settings::browserZoom) << "\n";
 	out << "D " << (settings::preferDarkPanels ? 1 : 0) << "\n";
 	float pixelRatio = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
 	out << "P " << string::f("%.6f", pixelRatio) << "\n";
+	out << "I " << (interactive ? 1 : 0) << "\n";
 	if (withPriority && priorityModels) {
 		for (plugin::Model* model : *priorityModels) {
 			if (!model || !model->plugin || model->slug.empty())
@@ -1299,6 +1307,9 @@ static void warmSpawnWorker(PreviewWarmService& service) {
 		int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0666);
 		if (fd < 0)
 			return;
+		// The spawned worker inherits this lock fd so the owner lock stays held
+		// even if this parent process dies before the worker exits.
+		fcntl(fd, F_SETFD, 0);
 		if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
 			// Another Rack instance already owns the shared worker.
 			close(fd);
@@ -1359,7 +1370,7 @@ static void warmSpawnWorker(PreviewWarmService& service) {
 }
 
 
-void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels) {
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels, bool interactive) {
 	if (previewWorkerProcess() || !previewWarmSupported())
 		return;
 	PreviewWarmService& service = warmService();
@@ -1378,14 +1389,20 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	if (active) {
 		hash = warmPriorityHash(priorityModels);
 		hash ^= warmConfigHash();
+		if (interactive)
+			hash ^= 0x9e3779b97f4a7c15ull;
 	}
+	double now = system::getTime();
+	bool nextInteractive = active && interactive;
 	if (client.body.empty() || hash != client.priorityHash || active != client.active) {
 		client.priorityHash = hash;
 		client.active = active;
-		client.body = warmClientBody(active, &priorityModels);
+		client.body = warmClientBody(active, &priorityModels, nextInteractive);
 		client.bodyDirty = true;
+		if (nextInteractive && !client.interactive)
+			client.lastWrite = now - 0.10;
 	}
-	double now = system::getTime();
+	client.interactive = nextInteractive;
 	warmWriteClient(client, now);
 	service.initialized = true;
 }
@@ -1504,10 +1521,11 @@ void previewWarmServiceShutdown() {
 
 #if defined ARCH_WIN
 void pluginsChanged() {}
-void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels) {
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels, bool interactive) {
 	(void) clientId;
 	(void) active;
 	(void) priorityModels;
+	(void) interactive;
 }
 void previewWarmServiceTick() {}
 void previewWarmServiceUnregister(uint64_t clientId) {
@@ -1518,9 +1536,29 @@ bool previewWorkerRun() {
 	return false;
 }
 #else
+static bool previewWorkerPluginMarkerCurrent(plugin::Plugin* plugin) {
+	if (!plugin || plugin->slug.empty())
+		return true;
+	std::string markerPath = system::join(pluginCacheMarkersDir(), plugin->slug + ".marker");
+	std::ifstream in(markerPath);
+	if (!in)
+		return true;
+	std::string existing;
+	if (!std::getline(in, existing) || existing.empty())
+		return true;
+	std::string current = string::f("%s|%s|%.6f", plugin->slug.c_str(), plugin->version.c_str(), plugin->modifiedTimestamp);
+	return existing == current;
+}
+
+
 static bool previewWorkerRenderModel(plugin::Model* model) {
 	if (!model || !model->plugin)
 		return false;
+	if (!previewWorkerPluginMarkerCurrent(model->plugin)) {
+		// The plugin was updated/removed by another instance; do not resurrect
+		// stale cache files after the per-plugin invalidation.
+		return false;
+	}
 	std::string path = previewCachePathForModel(model);
 	if (path.empty())
 		return false;
@@ -1601,6 +1639,7 @@ bool previewWorkerRun() {
 			break;
 		struct ActiveClient {
 			WorkerConfig config;
+			bool interactive = false;
 			std::vector<std::string> priorityKeys;
 		};
 		std::vector<ActiveClient> activeClients;
@@ -1635,6 +1674,9 @@ bool previewWorkerRun() {
 				else if (line[0] == 'P' && line[1] == ' ') {
 					cfg.dpr = static_cast<float>(std::atof(line.c_str() + 2));
 				}
+				else if (line[0] == 'I' && line[1] == ' ') {
+					client.interactive = std::atoi(line.c_str() + 2) != 0;
+				}
 				else {
 					size_t tab = line.find('\t');
 					if (tab != std::string::npos)
@@ -1652,6 +1694,18 @@ bool previewWorkerRun() {
 			configsByKey = fileConfigsByKey;
 		if (activeClients.empty() && configsByKey.empty()) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			continue;
+		}
+		// Yield to the UI while any instance is actively scrolling or searching.
+		bool anyInteractive = false;
+		for (const ActiveClient& client : activeClients) {
+			if (client.interactive) {
+				anyInteractive = true;
+				break;
+			}
+		}
+		if (anyInteractive) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(30));
 			continue;
 		}
 
