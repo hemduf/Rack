@@ -79,12 +79,18 @@ requirement to code locations and verification steps.
 - **MUST** keep state capture/restore, autosave staging and temporary files
   per instance. State formats must stay backward compatible (`RKV3` v1/v2/v3;
   existing slot bindings/module IDs/parameter IDs). A corrupt state must not
-  destroy the live patch before staging validates it.
+  destroy the live patch before staging validates it. `getState()` capture
+  currently runs without the exclusive audio gate while calling module
+  `onSave()`/JSON serialization; it must be safe against concurrent
+  `process()` mutations (snapshot/engine lock or documented module contract).
 - **MUST** refcount process services so destroying one instance does not stop
   a shared loader, close a shared driver, write shared settings, or free
   resources still used by another instance. Only the last instance may stop
   process-wide background services, and any service it stops must be joined
-  before `libRack`/plugins can be unloaded.
+  before `libRack`/plugins can be unloaded. Count an instance as active before
+  initialization starts (or hold a reservation) so a new instance initializing
+  concurrently cannot race a last-instance `releaseInstance()` teardown; do
+  not hold the instance mutex across loader joins/settings saves.
 - **MUST NOT** leave detached threads (library, plugin loader, network, MCP,
   preview, script, audio/MIDI worker) running after their owning context or
   instance is destroyed. Detached threads that execute code in `libRack` after
@@ -130,7 +136,10 @@ requirement to code locations and verification steps.
   MCP discovery) or give each helper/instance a private file. No fixed
   `settings.json.tmp` path may be shared by concurrent writers. Do not call
   `settings::save()` from helper teardown or as an automatic side effect in
-  plugin instances.
+  plugin instances. Note: `Runtime::releaseInstance()` currently saves the
+  plugin-overridden globals (`sampleRate=0`, `threadCount=1`,
+  `autosaveInterval=0`, etc.) back into the user's standalone
+  `settings.json`.
 - **MUST** own and stop any library/login/update threads before their context
   or process goes away. In-process library state and credentials must not leak
   between instances; link/network operations must be instance-safe or disabled
@@ -230,6 +239,10 @@ requirement to code locations and verification steps.
   aggregate multiple per-instance discovery files.
 - **MUST** keep per-Document UI job queues, authentication and stop/join
   behavior clean; no MCP job may mutate another instance's `Document`.
+  `McpServer::step()` is driven from `Scene::step()`/`Document::step()`; when
+  an editor is closed and no UI step runs, the listener thread currently keeps
+  the port open while jobs cannot complete. Stop/suspend the listener when no
+  UI pump is attached or drive it from an owned loop.
 - **Acceptance:** 4 instances start/stop in one process; each has distinct
   discovery/port; stopping A never removes B's discovery; no listener/thread
   survives terminate; `rack-mcp` can target the intended instance.
@@ -456,7 +469,8 @@ editors/instances exercise it.
 | Driver registries/audio/MIDI core | `src/audio.cpp` `drivers`, `src/midi.cpp` `drivers` (global registries); adapter `audio_driver.cpp`/`midi_driver.cpp` `gDevices` maps keyed `Context*` + `gDriverMutex`; `retainedSnapshots_` vectors grow on every subscribe/unsubscribe | Per-context device lookup is isolated by key, but registries are process-wide; retained snapshot vectors never prune (memory growth over patch edits); core `midi::InputQueue` etc. need context discipline | P2 |
 | Logger/random/translations | `src/logger.cpp` `outputFile`/`logPath`/`truncated`/mutex; `init()` checks `outputFile` before locking; `logVa()` reads `outputFile`/`ftell()` outside the mutex; `wasTruncated()` unlocked; `src/random.cpp` single `rng` (used by `Engine` IDs/param randomization); `src/string.cpp` translation map loaded once (read-only after init; language is global settings); `src/Quantity.cpp` lazy global tinyexpr tables (`teVariables`/`teVars`) without lock | One log file/truncate flag shared with unsynchronized access; logger initialization once; random stream shared across instances (non-thread-safe if called concurrently); language/translation global; lazy formula table initialization can race | P2 |
 | Shared user files | `settings.json` + fixed `.tmp`; `script-editor-draft.json` (+ fixed `.tmp`, written from `~ScriptPanel`) and `script-editor-prefs.json`; `tools-prefs.json` read-modify-write on demand; `.script-meta.json` read-modify-write in `ScriptRepository`; `patch::Manager` default autosave path (VST3 overrides per instance); `browser-cache` (atomic/locked disk cache) | Concurrent processes/instances can lose updates, race on fixed temp names, share editor drafts/prefs or metadata/caches; closing instance A can overwrite B's editor draft; instance A can change tool metadata/recent list for B | P2/P1 |
-| VST3 tests | `adapters/vst3/tests/smoke_host.cpp` (second instance + state round-trip sequentially), `editor_smoke.mm` (second instance editor size); no concurrent multi-instance/interleaved audio/editor/MCP/settings test | No regression barrier for cross-talk, deadlocks, lifetime or ABI; current smoke passes do not prove multi-instance safety | P1 |
+| VST3 adapter processor/editor | `adapters/vst3/src/plugin.cpp`: `setState()` holds `stateStageMutex_` across synchronous main-thread `runGlobalUiTask` (off-main caller + concurrent main-thread `setState` deadlock; host blocking main thread can hang); SDK `Parameter` normalized values plain double shared by audio/editor/control threads; `getState()` capture lacks exclusive audio gate; `releaseInstance()` active-count increment happens only after initialize/sync (new instance not counted during init); `editor_mac.mm` callbacks lack consistent main-thread checks (`onKeyDown`/`onKeyUp`), `tick()` refreshes params before `instanceUi`/`ContextGuard`, off-main `requestEditorViewSize` silently drops resizes; `instance.cpp` shutdown deletes Context before unregistering devices; `audio_driver.cpp`/`midi_driver.cpp` return raw device pointers after unlocking `gDriverMutex`, snapshots retained forever | Deadlock on concurrent `setState`, data races on VST3 Parameter values/settings, stale device pointers during teardown, host main-thread stalls, memory growth; state save may race audio/module `onSave()` | P0/P1 |
+| VST3 tests | `adapters/vst3/tests/smoke_host.cpp` (second instance + state round-trip sequentially), `editor_smoke.mm` (second instance editor size; `view2` never attached); no concurrent multi-instance/interleaved audio/editor/MCP/settings test | No regression barrier for cross-talk, deadlocks, lifetime or ABI; current smoke passes do not prove multi-instance safety | P1 |
 
 ### 3.3 Root-cause summary
 
@@ -494,7 +508,8 @@ editors/instances exercise it.
 | P1 | Presentation/Panel Designer active state and clipboard leak between instances (`gPresentationView`, `gDesignerView`, clipboard globals). |
 | P1 | Keyboard/mouse MIDI cross-talk between instances through the global `keyboard::driver`. |
 | P1 | MCP discovery overwritten by every instance; PID-only removal deletes another instance's file; listeners/ports auto-start by default in plugin mode. |
-| P1 | Shared settings/library writes and detached library threads race or outlive an instance; audio-thread writes of plugin-owned settings race UI edits. |
+| P1 | Shared settings/library writes and detached library threads race or outlive an instance; audio-thread writes of plugin-owned settings race UI edits; last-instance `settings::save()` persists plugin overrides into standalone settings. |
+| P1 | Concurrent `setState()` can deadlock when an off-main call dispatches synchronously to the main thread while the main thread holds/waits on the same state-stage lock; `getState()` capture can race audio `onSave()`/state mutations. |
 | P1 | Single global Blendish font/theme and font handle caches can render with the wrong context/font or race with off-main updates when two editors draw. |
 | P2 | Global `modelDb`/preview service/worker pool shared across instances; one instance's browser interaction pauses another's previews; cache pointers/lifetime risks. |
 | P2 | Global UI/script/panel caches and limits cause cross-instance behavior/leaks; subpatch manager map is unsynchronized/uncleaned; global logger/random/user files. |
@@ -707,7 +722,8 @@ without ABI impact. Check boxes only when the verification exists and passes.
   removal verifies full identity; disable auto-start in plugin mode by default
   or require explicit `RACK_MCP`/owner selection; bound port retry/cleanup;
   expose instance selection/aggregation in `rack-mcp`; stop/join all threads
-  on Document teardown. **Verify:** 4 in-process instances have distinct
+  on Document teardown; stop or suspend the listener when the editor is closed
+  and `Scene::step()` no longer drives queued jobs (or own the pump). **Verify:** 4 in-process instances have distinct
   discovery/ports; stop A leaves B's file and server; no listener/thread after
   terminate; `rack-mcp` selects instance deterministically; bad token
   rejected. **ABI:** internal only; keep MCP protocol/tool names backward
@@ -749,31 +765,48 @@ without ABI impact. Check boxes only when the verification exists and passes.
   manager (and a new Engine at the same address sees a clean manager) and
   canvas images. **ABI:** internal only; keep `Subpatch` API
   signatures usable by internal callers; no public struct changes.
-- [ ] **MI-09 — Harden the VST3 processor against races, leaks and host
-  callbacks.**
+- [ ] **MI-09 — Harden the VST3 processor against deadlocks, races, leaks and
+  host callbacks.**
   `adapters/vst3/src/plugin.cpp` (`enforcePluginSettings` calls in process/
   audio, `setState/getState`, `syncParametersFromRack`, `runGlobalUiTask`,
-   `ExclusiveAudioGuard`, `pendingHostActions_`), `instance.cpp` (teardown
-  order/unregister after context delete), `audio_driver.cpp`/`midi_driver.cpp`
-  (`retainedSnapshots_` unbounded growth; device map cleanup while audio/UI
-  in flight), `editor_mac.mm` (main-thread dispatch/attach/detach/timer
-  shutdown; cursor lock cleanup), `parameter_surface.cpp` (seqlock writer
-  single-thread invariant). Remove audio-thread global setting writes; prune
-  snapshots after safe quiescence; verify lock-order matrix (globalUiMutex vs
-  controlLock/state/sync/editor; avoid dispatch_sync deadlocks); make all
-  failure paths return errors and release resources. **Verify:** stress
-  interleaved setState/getState/editor/audio/MIDI with 4 instances in
-  `RackVST3MultiSmoke`; run TSAN/ASAN where feasible; long edit stress no
-  snapshot growth; host callback order tests. **ABI:** adapter is independent
-  of plugin ABI; keep VST3 IDs/state/params unchanged.
+  `ExclusiveAudioGuard`, `pendingHostActions_`), `instance.cpp` (teardown
+  order/unregister after context delete; `getState` capture vs audio),
+  `audio_driver.cpp`/`midi_driver.cpp` (`retainedSnapshots_` unbounded growth;
+  `findDevice` returns raw pointers after releasing `gDriverMutex`; device
+  map cleanup while audio/UI in flight), `editor_mac.mm` (main-thread
+  dispatch/attach/detach/timer shutdown; cursor lock cleanup; `onKeyDown/Up`
+  main-thread guard; `tick()` lock/context order; off-main
+  `requestEditorViewSize`), `parameter_surface.cpp` (seqlock writer
+  single-thread invariant), VST3 SDK `Parameter::setNormalized/getNormalized`
+  cross-thread access (audio automation vs editor sync vs host control).
+  Fix `setState()` deadlock: do not hold `stateStageMutex_` while doing
+  synchronous main-thread dispatch (or make staging/commit reentrant/queued
+  without nested cross-thread waits); avoid any host-blocking synchronous main
+  queue wait; remove audio-thread global setting writes (`enforcePluginSettings`
+  must not write from `process()`/`runAudioRange()`); keep plugin-owned
+  settings immutable in plugin mode so transient `threadCount > 1` cannot
+  relaunch Engine workers from an audio callback; protect VST3 SDK Parameter
+  values or move reads/writes to one thread; prune snapshots after safe
+  quiescence; register/unregister devices safely around Context teardown;
+  verify lock-order matrix (globalUiMutex vs controlLock/state/sync/editor;
+  avoid dispatch_sync deadlocks); make all failure paths return errors and
+  release resources. **Verify:** stress interleaved setState/getState/editor/
+  audio/MIDI with 4 instances in `RackVST3MultiSmoke` (including off-main +
+  main `setState` concurrency and host blocking main thread); run TSAN/ASAN
+  where feasible; long edit stress no snapshot growth; host callback order
+  tests; module `onSave()` race test. **ABI:** adapter is independent of
+  plugin ABI; keep VST3 IDs/state/params unchanged.
 - [ ] **MI-10 — Add the missing multi-instance, concurrency and ABI test
   barriers.**
   Extend `adapters/vst3/tests/` with `RackVST3MultiSmoke`: 2–4 components in
   one host process, distinct patches/state/editor size/zoom, simultaneous
   audio/MIDI/automation, interleaved `process`/`setState`/`getState`, open
   multiple editors (macOS), navigate Presentation/Designer/Script/Settings/
-  Browser in each, start/stop MCP in temporary `RACK_USER_DIR`, check no
-  cross-talk/crash/leak; add `RackVST3EditorMultiSmoke` if separate. Add ABI
+  Browser in each, start/stop MCP in temporary `RACK_USER_DIR` (including
+  editor close leaving the listener/jobs behavior), concurrent off-main/
+  main `setState`/`getState` and streaming/editor callbacks, check no
+  cross-talk/crash/leak; add `RackVST3EditorMultiSmoke` if separate (attach
+  two views concurrently, not just create `view2`). Add ABI
   fixture (compile a tiny plugin against baseline `rack.hpp`, load against new
   `libRack`; assert layout/vtable/symbols; compare `sizeof`/`offsetof` and
   VST3 state round-trip). Add UI latency benchmark (host UI call < 16 ms with
