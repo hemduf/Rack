@@ -1,0 +1,64 @@
+# Example synth patches
+
+Ready-to-play Rack patches modeled on classic polysynths/monosynths. Each
+patch embeds an AngelScript **root presentation** (`buildPanel`) and has
+`openOnLoad: true` in its `presentation` JSON, so loading it opens directly in
+presentation mode (toggle with **F5** / `Exit (F5)`; the
+`Open in presentation mode` checkbox in the top-right toolbar controls the
+saved flag).
+
+| Patch | Model | Modules / cables | Presentation | Required plugins |
+| --- | --- | --- | --- | --- |
+| `model-d.vcv` | Minimoog Model D | 22 / 38 | `minimoog_panel.as` | Core, Fundamental, MockbaModular |
+| `juno-106.vcv` | Roland Juno-106 | 29 / 39 | `juno106_panel.as` | Core, Fundamental, Atomic, Bogaudio, MUS-X, Venom, VultModulesFree |
+| `oberheim-obx.vcv` | Oberheim OB-X | 40 / 53 | `obx_panel.as` | Core, Fundamental, Atomic, Bogaudio, MUS-X, Venom, VultModulesFree |
+
+## Opening
+
+- **Rack UI**: File → Open (`Cmd/Ctrl+O`) and pick a `.vcv` file.
+- **MCP**: `rack_load_patch({"path": "/absolute/path/to/examples/oberheim-obx.vcv"})`
+  (a running instance with the required plugins installed is needed; loading a
+  different patch resets history).
+- To edit the underlying module graph, press **F5** to leave presentation
+  mode. The floating toolbar offers `Console` (split view with the Script
+  panel), `Edit` (Panel Designer when the presentation has a design model, or
+  the Script editor for script-authored panels such as these), and `Exit`.
+- To save the auto-open behavior per patch, check `Open in presentation mode`
+  before saving (or use `rack_set_presentation_open_on_load` over MCP); the
+  flag is stored as `presentation.openOnLoad` in the patch file.
+
+## Oberheim OB-X controls: SPREAD and VINTAGE
+
+The OB-X example panel adds two toggle switches in the CONTROL block (the
+patch modules sit in the expansion row at `y = 39140`):
+
+- **SPREAD** — alternates each note/voice left/right in stereo, like vintage
+  stereo polysynths. A polyphonic `Bogaudio POLYCON16` supplies alternating
+  `-5 V / +5 V` pan CV per voice to a polyphonic `Bogaudio PAN` after the VCA.
+  The left/right panned sums feed both channels of Audio 2 with equal-power
+  compensation (`0.25 * sqrt(2)`); when off, Panning is centered (dual mono
+  as before), when on voices alternate hard left/right (MIDI poly allocation
+  uses Rotate by default).
+- **VINTAGE** — applies voice-component modeling inspired by
+  [voicecomponentmodeling.com/vcm.aspx](https://www.voicecomponentmodeling.com/vcm.aspx):
+  stable per-voice lookup tables (8 voices, stored in the patch) for OSC 1
+  fine tuning (`-5.0..+7.2` cents, most voices near 0, one or two pulled
+  sharper/flatter), OSC 2 fine tuning (`-6.4..+4.8` cents), and VCF cutoff
+  (`-0.050..+0.072 V`, 1 V/oct cutoff CV), plus per-voice ADSR time/sustain
+  variance via the MUS-X ADSR polyphonic random scaling (15% when enabled).
+  The lookup tables are gated into the existing pitch/cutoff CV sums through
+  `CVMix` levels, so toggling VINTAGE off restores the unmodified OB-X
+  signal path.
+
+Both switches are off by default and are ordinary presentation controls with
+real bindings (`spread` → `Panning 1`, `vintage` → three CVMix levels and both
+ADSR random-scaling parameters); their state is saved in the patch.
+
+The presentation layout is fully responsive: all block geometry, knob
+diameters, button cells, label strips, fonts and paddings scale from the
+window surface size, so the panel remains intact down to small windows
+(tested at 1229×694, 1000×560 and 800×480).
+
+The `.vcv` files are standard Rack `tar.zstd` archives containing
+`patch.json` and an empty `modules/` directory; the presentation source is
+embedded in `patch.json` so no external script files are required.
