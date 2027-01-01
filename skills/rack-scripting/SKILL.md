@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (645 entries, 23 categories)**:
+- **Complete API reference (683 entries, 23 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -24,7 +24,8 @@ mutations.
 - Console built-in help: `help()` or `help("query")`.
 - Examples: [`res/tools/examples/`](../../res/tools/examples/) —
   `hello.as`, `inspect_patch.as`, `build_voice.as`, `on_tick.as`,
-  `custom_panel.as`, `presentation.as`, `audio_monitor.as`.
+  `custom_panel.as`, `presentation.as`, `views_demo.as`, `tools_catalog.as`,
+  `audio_monitor.as`.
 - Custom UI scripts: see the `rack-custom-panels` skill,
   [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md),
   [`docs/agent/performance.md`](../../docs/agent/performance.md) (rendering
@@ -36,7 +37,8 @@ mutations.
   (WYSIWYG design JSON, macros/bindings/views, generated panels:
   `rack.getPanelDesign`, `rack.setPanelDesign`, `rack.openPanelDesigner`,
   `rack.closePanelDesigner`, `rack.designerActive`,
-  `rack.setPresentationView`, `rack.setPanelView`).
+  `rack.setPresentationView`, `rack.setPanelView`, views getters and
+  `Rack.createPanelDesign` / `Rack.designOp`).
 - Real-time audio analysis: `rack.audio.source(...)` → `AudioSource.snapshot()`
   returns immutable waveform, levels, LUFS (momentary/short-term/integrated),
   FFT spectrum, spectrogram and stereo snapshots; see
@@ -99,17 +101,24 @@ presentation view, settings page, designer subpatch/designerTarget),
 privileged runs; navigation and screenshots are refused inside panel
 callbacks; `designer` on a script-authored panel falls back to the Script
 editor).
-Presentation/design: `hasPresentation`, `presentationName`,
-`presentationActive`, `presentationError`, `setPresentation(name)`,
+View state: `focusSubpatchId` property (`get_focusSubpatchId()`),
+`reloadPanels()`, `reloadPresentation()`. Presentation/design:
+`hasPresentation`, `presentationName`, `presentationActive`,
+`presentationError`, `getPresentationOpenOnLoad()`,
+`setPresentationOpenOnLoad(bool)`, `setPresentation(name)`,
 `setPresentationSource(name, source)`, `clearPresentation()`,
 `setPresentationValue(name, value)`, `getPresentationValue(name)`,
-`setPresentationView(name)`, `setPanelView(subpatchId, name)`,
-`getPanelDesign(presentation=true, subpatchId=0)` (returns design JSON string),
-`setPanelDesign(presentation, subpatchId, designJson)` (validates/regenerates
-unprivileged panel source; no `rack.savePatch`), `openPanelDesigner`,
-`closePanelDesigner`, `get_designerActive`. Panel scripts add `Panel.addView`/
-`setView`/`view`/`viewCount`/`viewAt`/`hasView` and `Component.view`/
-`viewTarget`.
+`setPresentationView(name)`, `getPresentationView()`, `presentationViews()`,
+`setPanelView(subpatchId, name)`, `getPanelView(subpatchId)`,
+`panelViews(subpatchId)`, `getPanelDesign(presentation=true, subpatchId=0)`
+(returns design JSON string), `setPanelDesign(presentation, subpatchId,
+designJson)` (validates/regenerates unprivileged panel source; no
+`rack.savePatch`), `createPanelDesign(presentation=true, subpatchId=0,
+name="")`, `designOp(presentation, subpatchId, op, argsJson="")` (return result
+JSON strings), `openPanelDesigner`, `closePanelDesigner`,
+`get_designerActive`. Panel scripts add `Panel.addView`/`setView`/
+`renameView`/`removeView`/`moveView`/`duplicateView`/`view`/`viewCount`/
+`viewAt`/`hasView` and `Component.view`/`viewTarget`.
 
 **Module**: ids/names (`id`, `plugin`, `brand`, `slug`, `name`, `fullName`,
 `subpatchId`, `subpatchName`, `bypassed`, `x`, `y`, `hasNodalPos`, `nodalX`,
@@ -128,18 +137,27 @@ unprivileged panel source; no `rack.savePatch`), `openPanelDesigner`,
 `remove()`.
 
 **Subpatch**: `id`, `name`, `parent`, `color`, `collapsed`, `moduleCount`,
-`childCount`, `hasPanel`, `panelHp`, `panelName`, `panelError`, `setPanel`,
-`setPanelSource`, `clearPanel`, `setPanelHp`, `setMacro`, `getMacro`,
-`rename`, `setColor`, `setCollapsed`, `focus`, `ungroup`, `modules()`,
-`children()`, `virtualPorts()`, `moveModule(m)`.
+`childCount`, `hasPanel`, `panelHp`, `panelName`, `panelError`, `get_panelView`,
+`panelViews()`, `setPanelView(name)`, `setPanel`, `setPanelSource`,
+`clearPanel`, `setPanelHp`, `setMacro`, `getMacro`, `rename`, `setColor`,
+`setCollapsed`, `focus`, `ungroup`, `modules()`, `children()`,
+`virtualPorts()`, `moveModule(m)`.
 
 **VirtualPort**: `id`, `subpatchId`, `name`, `isInput`, `targetCount`,
 `rename`, `remove`, `addTarget(port)`, `removeTarget(port)`.
 
-**Scripts** (`scripts.`): `list()`, `examples()`, `read(name)`,
-`readExample(name)`, `write`/`remove`/`rename`/`copyExample` (privileged),
-`attached()`, `attach(name, autorun=false)` (privileged), `detach(name)`.
-`ScriptInfo`: `name`, `builtin`, `autorun`, `enabled`, `modified`.
+**Scripts** (`scripts.`): `list()`, `examples()`, `favorites()`, `recent()`,
+`read(name)`, `readExample(name)`, `write`/`remove`/`rename`/`copyExample`/
+`duplicate`/`writeNew`/`importTool`/`setMetadata`/`setFavorite`/`attach`/
+`detach`/`syncAttached` (privileged where they write files/attach),
+`metadataJson()`, `saveAttachedAsTool(name, newName="")`. `ScriptInfo`:
+`name`, `description`, `tags`, `builtin`, `autorun`, `enabled`, `favorite`,
+`inPatch`, `patchEnabled`, `patchAutorun`, `sourceDiffers`, `hasOnTick`,
+`tickErrorCount`, `lastError`, `modified`. Tools live in `<Rack>/tools`
+(examples in `res/tools/examples`); see the `rack-tools` skill. Running/using
+a Tool from a script transaction is not supported (nested run); use the Tools
+manager, View → Command Palette (`Ctrl/Cmd+Shift+P`), `:run`, or MCP
+`rack_run_tool`/`rack_use_tool`.
 
 **ModelInfo**: `plugin`, `brand`, `slug`, `name`, `fullName`, `description`,
 `tags`, `hidden`, `create()`, `createAt(x,y)`.
@@ -219,7 +237,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (645 entries, including
+the manifest has a signature and a description (683 entries, including
 operators).
 
 ## Panel rendering defaults (performance by default)
@@ -261,13 +279,19 @@ Reference implementations: `res/tools/examples/custom_panel.as`,
 
 ## Running and debugging
 
-- **Console (Script panel)**: type snippets or `:run <script>`; `:limits`
-  shows limits; `:mcp` controls the MCP server; `:patch info|save|load`; use
-  the Library tab for user/example scripts and attached-script toggles.
+- **Console (Scripting panel)**: type snippets or `:run <script>`; `:limits`
+  shows limits; `:mcp` controls the MCP server; `:patch info|save|load`. Tools
+  (My Tools/Examples/In This Patch, metadata, favorites, attached-script
+  toggles, sync) live in the Tools manager (`Ctrl/Cmd+Shift+T` / `:tools`) and
+  the Command Palette (**View → Command Palette…**, `Ctrl/Cmd+Shift+P`); see
+  the `rack-tools` skill.
 - **MCP**: `rack_run_script({source, filename?, mode:"console"|"script",
-  privileged?, timeoutMs?})` returns `{ok, output, error, timedOut}`;
-  `rack_list_script_api` searches the manifest; `rack_write_script` /
-  `rack_read_script` manage library scripts; `rack_editor_state` /
+  privileged?, timeoutMs?})` returns `{ok, output, error}`;
+  `rack_list_script_api` searches the manifest; `rack_list_tools` /
+  `rack_run_tool` / `rack_use_tool` / `rack_write_script` / `rack_read_script` /
+  `rack_write_new_tool` / `rack_duplicate_tool` / `rack_import_tool` /
+  `rack_set_tool_metadata` / `rack_sync_attached_script` /
+  `rack_save_attached_as_tool` manage tools; `rack_editor_state` /
   `rack_editor_apply_edit` / `rack_editor_save` read, edit and save/apply the
   active editor buffer; `rack_editor_debug` drives the interactive debugger
   (`start` with breakpoints, `continue`, `stepOver`, `stepInto`, `stepOut`,

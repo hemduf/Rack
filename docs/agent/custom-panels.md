@@ -7,7 +7,8 @@ macros and parameter bindings in `buildPanel(Panel@ p)`, optionally draw with
 the low-level NanoVG `Canvas` API, and receive mouse/keyboard/text events.
 Panel source is stored in the patch, so panels travel with a `.vcv`/Rack patch.
 
-Reference example: [`res/tools/examples/custom_panel.as`](../../res/tools/examples/custom_panel.as).
+Reference examples: [`res/tools/examples/custom_panel.as`](../../res/tools/examples/custom_panel.as)
+and [`res/tools/examples/views_demo.as`](../../res/tools/examples/views_demo.as) (multi-view panel).
 Full API manifest: [`scripting-api.md`](scripting-api.md) (`Panel`, `Component`,
 `Macro`, `CanvasImage`, `Path`, `Canvas`, `MouseEvent`, `KeyEvent`, `TextEvent`).
 WYSIWYG editing (layout JSON, macros/bindings/views, live preview, generated
@@ -69,13 +70,20 @@ void buildPanel(Panel@ p) {
   error). It may only add components/macros/views and configure the panel.
 - Named views/pages: call `p.addView(name)` (max 16, unique 1..64 chars), then
   `p.setView(name)` before adding components for that view; `Component.view`
-  reflects/sets the active build view. At runtime only the active view is
-  drawn/hit-tested/focused; `Component.viewTarget = "ViewName"` switches after
-  a built-in click (after `onClick`). Runtime switch:
-  `p.setView(name)` / `Subpatch`-scoped `rack.setPanelView(subpatchId, name)` /
-  MCP `rack_set_panel_view({target:"panel", subpatchId, name})`. Inspect with
-  `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`. Panels without
-  views (and components with empty `view`) behave as before.
+  reflects/sets the active build view. Manage the view list during
+  `buildPanel` with `p.renameView(old, new)`, `p.removeView(name)` (last view
+  cannot be removed), `p.moveView(name, index)` and `p.duplicateView(name,
+  newName)` (clones components with unique names and returns the new name).
+  At runtime only the active view is drawn/hit-tested/focused;
+  `Component.viewTarget = "ViewName"` switches after a built-in click (after
+  `onClick`). Runtime switch: `p.setView(name)` / `Subpatch.setPanelView(name)`
+  / `rack.setPanelView(subpatchId, name)` / MCP
+  `rack_set_panel_view({target:"panel", subpatchId, name})`. Inspect with
+  `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`,
+  `Subpatch.get_panelView()` / `Subpatch.panelViews()`,
+  `rack.getPanelView(id)` / `rack.panelViews(id)`, or MCP `rack_get_panel`
+  (`activeView`, `views`, `viewCount`). Panels without views (and components
+  with empty `view`) behave as before. See `res/tools/examples/views_demo.as`.
 - Limits: 256 components, 64 macros, 64 offscreen images, 32 bindings per
   component/macro, 256 KB panel source (`kMaxPanelSource`), names 1..64 chars,
   labels up to 256 chars. Adding components or offscreen images outside

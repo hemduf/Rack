@@ -21,13 +21,13 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` (645 entries, 23 categories), panel guide
+`docs/agent/scripting-api.md` (683 entries, 23 categories), panel guide
 `docs/agent/custom-panels.md`, rendering performance recipe/results
 `docs/agent/performance.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
-`docs/agent/panel-designer.md`. The server exposes 109 tools.
-Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
-`rack://status`.
+`docs/agent/panel-designer.md` and the `rack-tools` skill. The server exposes
+118 tools. Live resources: `rack://guide`, `rack://patch`, `rack://api`,
+`rack://scripts`, `rack://tools`, `rack://status`.
 
 ## Connection workflow
 
@@ -94,8 +94,10 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    with `rack_set_presentation_active` (or F5 in Rack); `rack_reload_panels`
    rebuilds presentation too. `rack_set_presentation_open_on_load` persists
    the toolbar checkbox (`openOnLoad`) so the patch opens directly in
-   presentation mode; `rack_get_presentation` reports `activeView`, `width`,
-   `height`, `openOnLoad`, `built`/`error`; see `docs/agent/presentation.md`.
+   presentation mode; `rack_get_presentation` reports `activeView`, `views`,
+   `viewCount`, `width`, `height`, `openOnLoad`, `built`/`error`; group panels
+   report `activeView`/`views`/`viewCount` in `rack_get_panel`; see
+   `docs/agent/presentation.md`.
    The same default rendering recipe applies to presentation scripts.
 8. **WYSIWYG panel designer**: `rack_get_panel_design` /
    `rack_create_panel_design` / `rack_set_panel_design` (full JSON object or
@@ -115,15 +117,23 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `docs/agent/panel-designer.md`.
 9. **Persistence/history**: `rack_save_patch` (current or given path),
    `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
-10. **Script library**: `rack_list_scripts`, `rack_read_script` (with
-   `builtin:true` for examples), `rack_write_script`, `rack_copy_example_script`,
-   `rack_rename_script`, `rack_delete_script`, `rack_attach_script` (`autorun`),
-   `rack_detach_script`, `rack_update_attached_script` (enable/disable/autorun,
-   validates on enable). Editor buffers: `rack_editor_state`/`_diagnostics`/
-   `_check`/`_open`/`_apply_edit`/`_save`; debugger: `rack_editor_debug`
-   (`start` with breakpoints, `continue`, `stepOver`, `stepInto`, `stepOut`,
-   `stop`, `state`) — `rack_editor_state` reports `debugActive`, `debugLine`
-   and `breakpoints`.
+10. **Tools & scripts**: Tools live in `<Rack>/tools` (examples in
+    `res/tools/examples`), managed by the Tools menu/manager
+    (`Ctrl/Cmd+Shift+T`) and **View → Command Palette…** (`Ctrl/Cmd+Shift+P`).
+    Catalog: `rack_list_tools` (tools/examples/metadata/recent/attached),
+    `rack_list_scripts`, `rack_read_script` (`builtin:true` for examples).
+    Create/manage: `rack_write_script`, `rack_write_new_tool`,
+    `rack_copy_example_script`, `rack_duplicate_tool`, `rack_import_tool`,
+    `rack_set_tool_metadata`, `rack_rename_script`, `rack_delete_script`.
+    Run/use: `rack_run_tool` (unprivileged default), `rack_use_tool`.
+    Patch: `rack_attach_script` (`autorun`), `rack_detach_script`,
+    `rack_update_attached_script` (enable/disable/autorun, validates on enable),
+    `rack_sync_attached_script`, `rack_save_attached_as_tool`. See the
+    `rack-tools` skill and resource `rack://tools`. Editor buffers:
+    `rack_editor_state`/`_diagnostics`/`_check`/`_open`/`_apply_edit`/`_save`;
+    debugger: `rack_editor_debug` (`start` with breakpoints, `continue`,
+    `stepOver`, `stepInto`, `stepOut`, `stop`, `state`) — `rack_editor_state`
+    reports `debugActive`, `debugLine` and `breakpoints`.
 11. **Audio analysis**: `rack_list_audio_sources`, `rack_audio_source`
    (`create`/`configure`/`release`/`reset` for waveform, levels, loudness,
    spectrum, spectrogram, stereo) and `rack_audio_snapshot` (summaries plus
@@ -149,7 +159,8 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    inspect the live UI; `rack_navigate` switches to `rack`, `nodal`, `split`,
    `presentation`, `presentation-split`, `designer`, `browser`, `script`,
    `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
-   (Script console/editor/library/api), `view` (presentation page), `page`
+   (Scripting console/editor; tools/patch/this-patch open the Tools manager),
+   `view` (presentation page), `page`
    (Settings: appearance/interface/engine/modules/library) and
    `subpatchId`/`designerTarget` (Panel Designer);
    `interface`, `name` and `target` are interface keys. `designer` on a

@@ -132,7 +132,7 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 109, f"tools/list returns 109 tools (got {len(tools)})")
+        check(len(tools) == 118, f"tools/list returns 118 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
@@ -143,11 +143,14 @@ def test_direct(discovery, wait):
                "rack_editor_debug", "rack_editor_save", "rack_list_audio_sources", "rack_audio_source", "rack_audio_snapshot",
                "rack_design_add_audio_source", "rack_design_update_audio_source",
                "rack_design_remove_audio_source",
-               "rack_get_interface", "rack_list_interfaces", "rack_navigate", "rack_screenshot"} <= names,
-              "expected core, audio, debug, panel designer and interface tools are present")
+               "rack_get_interface", "rack_list_interfaces", "rack_navigate", "rack_screenshot",
+               "rack_list_tools", "rack_set_tool_metadata", "rack_duplicate_tool", "rack_write_new_tool",
+               "rack_import_tool", "rack_use_tool", "rack_sync_attached_script", "rack_save_attached_as_tool",
+               "rack_run_tool"} <= names,
+              "expected core, audio, debug, panel designer, tools and interface tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
-        check({"rack://patch", "rack://api", "rack://scripts", "rack://guide", "rack://status"} <= resources, "resources/list exposes expected URIs")
+        check({"rack://patch", "rack://api", "rack://scripts", "rack://tools", "rack://guide", "rack://status"} <= resources, "resources/list exposes expected URIs")
         templates = client.rpc("resources/templates/list")["resourceTemplates"]
         check(any(t["uriTemplate"] == "rack://script/{name}" for t in templates), "script resource template is registered")
 
@@ -159,7 +162,7 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 645, f"rack://api manifest has 645 entries (got {len(api)})")
+        check(len(api) == 683, f"rack://api manifest has 683 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
         api_names = {(e["category"], e["name"]) for e in api}
         check({("Panel", "createImage"), ("CanvasImage", "invalidate"), ("Canvas", "drawImage"),
@@ -170,6 +173,17 @@ def test_direct(discovery, wait):
                ("Rack", "navigate"), ("Rack", "setInterface"), ("Rack", "nextInterface"),
                ("Rack", "prevInterface"), ("Rack", "screenshot")} <= api_names,
               "manifest exposes interface navigation and app-window screenshot APIs")
+        check({("Rack", "getPresentationView"), ("Rack", "presentationViews"), ("Rack", "getPanelView"),
+               ("Rack", "panelViews"), ("Rack", "getPresentationOpenOnLoad"), ("Rack", "setPresentationOpenOnLoad"),
+               ("Rack", "reloadPanels"), ("Rack", "reloadPresentation"), ("Rack", "get_focusSubpatchId"),
+               ("Rack", "createPanelDesign"), ("Rack", "designOp"),
+               ("Subpatch", "get_panelView"), ("Subpatch", "panelViews"), ("Subpatch", "setPanelView"),
+               ("Panel", "renameView"), ("Panel", "removeView"), ("Panel", "moveView"), ("Panel", "duplicateView"),
+               ("Scripts", "duplicate"), ("Scripts", "writeNew"), ("Scripts", "importTool"),
+               ("Scripts", "metadataJson"), ("Scripts", "setMetadata"), ("Scripts", "setFavorite"),
+               ("Scripts", "recent"), ("Scripts", "favorites"), ("Scripts", "syncAttached"),
+               ("Scripts", "saveAttachedAsTool"), ("ScriptInfo", "get_description"), ("ScriptInfo", "get_favorite")} <= api_names,
+              "manifest exposes views, presentation lifecycle and Tools/Scripts APIs")
 
         result, text = client.call("rack_get_patch")
         patch = json.loads(text)
@@ -191,7 +205,29 @@ def test_direct(discovery, wait):
         check(isinstance(models, list) and len(models) <= 3, "rack_list_models filters and limits results")
         _, text = client.call("rack_get_presentation")
         presentation = json.loads(text)
-        check(isinstance(presentation, dict) and "has" in presentation and "built" in presentation, "rack_get_presentation returns presentation state")
+        check(isinstance(presentation, dict) and
+              all(k in presentation for k in ("has", "built", "activeView", "views", "viewCount", "openOnLoad")),
+              "rack_get_presentation returns presentation state and views")
+        _, text = client.call("rack_list_tools")
+        tool_catalog = json.loads(text)
+        check(isinstance(tool_catalog, dict) and
+              all(k in tool_catalog for k in ("tools", "examples", "metadata", "recent", "attached")) and
+              len(tool_catalog.get("examples", [])) >= 9 and
+              any(e.get("name") == "tools_catalog.as" for e in tool_catalog.get("examples", [])) and
+              all("source" not in a for a in tool_catalog.get("attached", [])),
+              "rack_list_tools returns tools, examples, metadata, recent and attached state")
+        _, text = client.call("rack_run_tool", {"name": "tools_catalog.as", "builtin": True})
+        tool_run = json.loads(text)
+        check(tool_run.get("ok") is True and "My Tools:" in tool_run.get("output", "") and
+              "Examples:" in tool_run.get("output", "") and tool_run.get("builtin") is True,
+              "rack_run_tool executes a bundled tool and returns its output")
+        _, text = client.call("rack_run_script", {
+            "source": 'void main() { println(rack.presentationViews().length()); println(rack.get_focusSubpatchId()); println(scripts.favorites().length()); println(scripts.metadataJson().length() > 1); }',
+        })
+        tool_script = json.loads(text)
+        tool_lines = tool_script.get("output", "").strip().splitlines()
+        check(tool_script.get("ok") is True and len(tool_lines) == 4 and tool_lines[1] == "0" and tool_lines[3] == "true",
+              "script API exposes views, focus, favorites and metadata")
         _, text = client.call("rack_get_panel_design", {"target": "presentation"})
         design = json.loads(text)
         check(isinstance(design, dict) and all(k in design for k in ("hasDesign", "design", "synced", "built", "designerActive")),
@@ -365,7 +401,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 109, "bridge tools/list returns 109 tools")
+        check(len(tools) == 118, "bridge tools/list returns 118 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

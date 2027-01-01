@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **645 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **683 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -158,6 +158,17 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `getPresentationValue` | `double Rack::getPresentationValue(const string&in name) const` | Get a presentation panel macro/component value by name. |
 | method | `setPresentationView` | `bool Rack::setPresentationView(const string&in name) const` | Switch the active presentation view/page by name. |
 | method | `setPanelView` | `bool Rack::setPanelView(int64 subpatchId, const string&in name) const` | Switch the active view/page of a group panel by name. |
+| method | `get_focusSubpatchId` | `int64 Rack::get_focusSubpatchId() const` | Id of the subpatch currently focused in the view (0 = root). |
+| method | `reloadPanels` | `bool Rack::reloadPanels() const` | Rebuild all custom panels and the root presentation panel. |
+| method | `reloadPresentation` | `bool Rack::reloadPresentation() const` | Rebuild the root presentation panel only. |
+| method | `getPresentationOpenOnLoad` | `bool Rack::getPresentationOpenOnLoad() const` | True when this patch opens presentation mode automatically on load. |
+| method | `setPresentationOpenOnLoad` | `bool Rack::setPresentationOpenOnLoad(bool openOnLoad) const` | Enable/disable automatic presentation mode on patch load (undoable, saved in patch). |
+| method | `getPresentationView` | `string Rack::getPresentationView() const` | Current active presentation view/page name. |
+| method | `presentationViews` | `string[]@ Rack::presentationViews() const` | List presentation view/page names. |
+| method | `getPanelView` | `string Rack::getPanelView(int64 subpatchId) const` | Current active view/page name of a group panel. |
+| method | `panelViews` | `string[]@ Rack::panelViews(int64 subpatchId) const` | List view/page names of a group panel. |
+| method | `createPanelDesign` | `string Rack::createPanelDesign(bool presentation = true, int64 subpatchId = 0, const string&in name = "") const` | Create an empty WYSIWYG design for the presentation or group panel and return its JSON result. |
+| method | `designOp` | `string Rack::designOp(bool presentation, int64 subpatchId, const string&in op, const string&in argsJson = "") const` | Apply one WYSIWYG design operation (views, components, macros, bindings, assets, audio sources) with JSON arguments; returns result JSON. |
 | method | `getPanelDesign` | `string Rack::getPanelDesign(bool presentation = true, int64 subpatchId = 0) const` | Get the WYSIWYG design model JSON for the presentation (default) or a group panel. |
 | method | `setPanelDesign` | `void Rack::setPanelDesign(bool presentation, int64 subpatchId, const string&in designJson) const` | Replace the WYSIWYG design model JSON (generates and persists the panel script). |
 | method | `openPanelDesigner` | `void Rack::openPanelDesigner(bool presentation = true, int64 subpatchId = 0) const` | Open the Panel Designer overlay for the presentation (default) or a group panel. |
@@ -306,6 +317,9 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `setPanelSource` | `void Subpatch::setPanelSource(const string&in name, const string&in source) const` | Attach a custom panel from inline AngelScript source. |
 | method | `clearPanel` | `void Subpatch::clearPanel() const` | Remove the custom panel from this group. |
 | method | `setPanelHp` | `void Subpatch::setPanelHp(int hp) const` | Set the panel width in HP (the panel script also sets p.hp). |
+| method | `get_panelView` | `string Subpatch::get_panelView() const` | Current active view/page of this group panel. |
+| method | `panelViews` | `string[]@ Subpatch::panelViews() const` | List view/page names of this group panel. |
+| method | `setPanelView` | `bool Subpatch::setPanelView(const string&in name) const` | Switch the active view/page of this group panel by name. |
 | method | `setMacro` | `void Subpatch::setMacro(const string&in name, double value) const` | Set a panel macro/component value by name (0..1). |
 | method | `getMacro` | `double Subpatch::getMacro(const string&in name) const` | Get a panel macro/component value by name. |
 | method | `rename` | `void Subpatch::rename(const string&in name) const` | Rename this subpatch. |
@@ -340,28 +354,48 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | --- | --- | --- | --- |
 | type | `ScriptInfo` | `class ScriptInfo` | Value handle describing a script entry. |
 | method | `opAssign` | `ScriptInfo& ScriptInfo::opAssign(const ScriptInfo&in)` | Value assignment operator generated for this handle type. |
-| method | `get_name` | `string ScriptInfo::get_name() const` | Script file name. |
-| method | `get_builtin` | `bool ScriptInfo::get_builtin() const` | True for a bundled example script. |
-| method | `get_autorun` | `bool ScriptInfo::get_autorun() const` | True if the attached script runs onTick automatically when enabled. |
-| method | `get_enabled` | `bool ScriptInfo::get_enabled() const` | True if attached script is enabled. |
-| method | `get_modified` | `double ScriptInfo::get_modified() const` | Modification timestamp (Unix seconds). |
+| method | `get_name` | `string ScriptInfo::get_name() const` | Tool script filename. |
+| method | `get_description` | `string ScriptInfo::get_description() const` | Tool description from metadata or first line comment. |
+| method | `get_tags` | `string ScriptInfo::get_tags() const` | Tool tags metadata. |
+| method | `get_builtin` | `bool ScriptInfo::get_builtin() const` | True for bundled example tools. |
+| method | `get_autorun` | `bool ScriptInfo::get_autorun() const` | True when the attached script is ticked every frame. |
+| method | `get_enabled` | `bool ScriptInfo::get_enabled() const` | True when the attached script is enabled (or the tool is listed). |
+| method | `get_favorite` | `bool ScriptInfo::get_favorite() const` | True when the user tool is marked as favorite. |
+| method | `get_inPatch` | `bool ScriptInfo::get_inPatch() const` | True when a script with this name is attached to the current patch. |
+| method | `get_patchEnabled` | `bool ScriptInfo::get_patchEnabled() const` | True when the attached copy is enabled. |
+| method | `get_patchAutorun` | `bool ScriptInfo::get_patchAutorun() const` | True when the attached copy has autorun enabled. |
+| method | `get_sourceDiffers` | `bool ScriptInfo::get_sourceDiffers() const` | True when the attached patch copy differs from the tool file on disk. |
+| method | `get_hasOnTick` | `bool ScriptInfo::get_hasOnTick() const` | True when the source defines onTick. |
+| method | `get_tickErrorCount` | `int ScriptInfo::get_tickErrorCount() const` | Consecutive tick errors for the attached copy. |
+| method | `get_lastError` | `string ScriptInfo::get_lastError() const` | Last runtime error of the attached copy, if any. |
+| method | `get_modified` | `double ScriptInfo::get_modified() const` | File modification time. |
 
 ### Scripts
 
 | Kind | Name | Signature | Description |
 | --- | --- | --- | --- |
 | type | `Scripts` | `class Scripts` | Script repository handle exposed as global `scripts`. |
-| method | `list` | `ScriptInfo[]@ Scripts::list() const` | List user scripts. |
-| method | `examples` | `ScriptInfo[]@ Scripts::examples() const` | List bundled example scripts. |
-| method | `read` | `string Scripts::read(const string&in name) const` | Read a user script source. |
-| method | `readExample` | `string Scripts::readExample(const string&in name) const` | Read a user script source. |
-| method | `write` | `void Scripts::write(const string&in name, const string&in source) const` | Write a user script (privileged runs only). |
-| method | `remove` | `void Scripts::remove(const string&in name) const` | Delete a user script. |
-| method | `rename` | `void Scripts::rename(const string&in oldName, const string&in newName) const` | Rename a user script. |
-| method | `copyExample` | `void Scripts::copyExample(const string&in name) const` | Copy an example into the user library. |
-| method | `attached` | `ScriptInfo[]@ Scripts::attached() const` | Attach a script to the current patch. |
-| method | `attach` | `void Scripts::attach(const string&in name, bool autorun = false) const` | Attach a script to the current patch. |
-| method | `detach` | `void Scripts::detach(const string&in name) const` | Detach a script from the current patch. |
+| method | `list` | `ScriptInfo[]@ Scripts::list() const` | List user tools with metadata, patch status and capabilities. |
+| method | `examples` | `ScriptInfo[]@ Scripts::examples() const` | List bundled example tools with metadata and capabilities. |
+| method | `read` | `string Scripts::read(const string&in name) const` | Read a user tool source. |
+| method | `readExample` | `string Scripts::readExample(const string&in name) const` | Read a bundled example tool source. |
+| method | `write` | `void Scripts::write(const string&in name, const string&in source) const` | Write (overwrite) a user tool source (privileged runs only). |
+| method | `remove` | `void Scripts::remove(const string&in name) const` | Delete a user tool (privileged runs only). |
+| method | `rename` | `void Scripts::rename(const string&in oldName, const string&in newName) const` | Rename a user tool (privileged runs only). |
+| method | `copyExample` | `void Scripts::copyExample(const string&in name) const` | Copy a bundled example into a unique user tool name (privileged runs only). |
+| method | `duplicate` | `string Scripts::duplicate(const string&in name, bool builtin = false) const` | Duplicate a user tool or example under a unique user tool name; returns the created name. |
+| method | `writeNew` | `string Scripts::writeNew(const string&in name, const string&in source) const` | Write source to a new unique user tool derived from name; returns the created name. |
+| method | `importTool` | `string Scripts::importTool(const string&in path) const` | Import an external .as file as a new unique user tool; returns the created name (privileged). |
+| method | `metadataJson` | `string Scripts::metadataJson() const` | Return the user tools metadata map (.script-meta.json) as JSON. |
+| method | `setMetadata` | `void Scripts::setMetadata(const string&in name, const string&in description, const string&in tags, bool favorite) const` | Set description, tags and favorite metadata for a tool (privileged runs only). |
+| method | `setFavorite` | `void Scripts::setFavorite(const string&in name, bool favorite) const` | Toggle the favorite flag of a tool while preserving its other metadata (privileged). |
+| method | `recent` | `string[]@ Scripts::recent() const` | Return recently run/used tool names, newest first. |
+| method | `favorites` | `ScriptInfo[]@ Scripts::favorites() const` | Return favorite user tools as ScriptInfo handles. |
+| method | `attached` | `ScriptInfo[]@ Scripts::attached() const` | List tools attached to the current patch with runtime state. |
+| method | `attach` | `void Scripts::attach(const string&in name, bool autorun = false, bool builtin = false) const` | Attach a tool or example to the current patch (privileged). |
+| method | `syncAttached` | `bool Scripts::syncAttached(const string&in name) const` | Refresh an attached patch script source from its user tool file (privileged). |
+| method | `saveAttachedAsTool` | `string Scripts::saveAttachedAsTool(const string&in name, const string&in newName = "") const` | Save an attached patch script as a new unique user tool and rename the attachment; returns the created name. |
+| method | `detach` | `void Scripts::detach(const string&in name) const` | Detach a tool from the current patch (privileged). |
 
 ### AudioAPI
 
@@ -474,6 +508,10 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_viewCount` | `int Panel::get_viewCount() const` | Number of views defined on the panel. |
 | method | `viewAt` | `string Panel::viewAt(int index) const` | Name of the view at an index. |
 | method | `hasView` | `bool Panel::hasView(const string&in name) const` | True when the panel defines a view with this name. |
+| method | `renameView` | `bool Panel::renameView(const string&in oldName, const string&in newName)` | Rename a view during buildPanel and update component view/viewTarget references. |
+| method | `removeView` | `bool Panel::removeView(const string&in name)` | Remove a view and its components during buildPanel (at least one view must remain). |
+| method | `moveView` | `bool Panel::moveView(const string&in name, int index)` | Reorder a view during buildPanel. |
+| method | `duplicateView` | `string Panel::duplicateView(const string&in name, const string&in newName = "")` | Duplicate a view and its components during buildPanel; returns the new view name. |
 | method | `get_isPresentation` | `bool Panel::get_isPresentation() const` | True when buildPanel is building the root patch full-surface presentation panel. |
 | method | `get_subpatchId` | `int64 Panel::get_subpatchId() const` | Owning group id. |
 | method | `get_width` | `double Panel::get_width() const` | Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels). |
@@ -803,4 +841,6 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
 - UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|"next"|"prev"[, tab, view, page, subpatchId, designerTarget])`, `rack.setInterface(target)`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run. Navigating to `designer` on a script-authored panel falls back to the Script editor.
+- Views and presentation lifecycle: `rack.getPresentationView()` / `presentationViews()`, `rack.getPanelView(id)` / `panelViews(id)`, `rack.setPresentationView(name)` / `setPanelView(id, name)`, `rack.getPresentationOpenOnLoad()` / `setPresentationOpenOnLoad(bool)`, `rack.reloadPanels()` / `reloadPresentation()`, `rack.get_focusSubpatchId()`; group panels also expose `Subpatch.get_panelView()` / `panelViews()` / `setPanelView(name)`. Panel `buildPanel` can call `p.renameView(old, new)`, `p.removeView(name)`, `p.moveView(name, index)` and `p.duplicateView(name, newName)`; WYSIWYG operations are available through `rack.createPanelDesign(...)` and `rack.designOp(presentation, subpatchId, op, argsJson)`.
+- Tools and scripting repository: user Tools live in `<Rack user dir>/tools` (legacy `scripts` migrated automatically), bundled examples in `res/tools/examples`, metadata in `.script-meta.json`. `scripts.list()`/`examples()` return `ScriptInfo` handles with description/tags/favorite/patch/sync fields; `scripts.duplicate`, `writeNew`, `importTool`, `metadataJson`, `setMetadata`, `setFavorite`, `recent`, `favorites`, `syncAttached` and `saveAttachedAsTool` manage them (writes require privileged runs). Running/activating tools from outside a script transaction uses the Tools manager, the View → Command Palette command launcher (`Ctrl/Cmd+Shift+P`), `:run <name>`, or MCP `rack_run_tool`/`rack_use_tool`.
 

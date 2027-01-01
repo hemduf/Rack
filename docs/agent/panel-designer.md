@@ -422,15 +422,28 @@ Views are named pages within one panel:
   - `Panel.view` (get/set), `Panel.viewCount`, `Panel.viewAt(i)`,
     `Panel.hasView(name)`, `Panel.setView(name)` — `setView` switches the
     runtime view via `Manager::setView` after build, returns false for unknown
-    views or panels without views.
-  - `Rack.setPresentationView(name)` and `Rack.setPanelView(subpatchId, name)`
+    views or panels without views. During `buildPanel` manage the list with
+    `Panel.renameView(old, new)`, `Panel.removeView(name)`, `Panel.moveView(name,
+    index)` and `Panel.duplicateView(name, newName)` (clones components with
+    unique names, returns the new name; at least one view remains).
+  - `Rack.setPresentationView(name)` / `Rack.setPanelView(subpatchId, name)`
     return true on success and false for an unknown view or subpatch (no
-    exception; document dispatch/MCP returns an error).
+    exception; document dispatch/MCP returns an error). Read state with
+    `Rack.getPresentationView()`, `Rack.presentationViews()`,
+    `Rack.getPanelView(id)`, `Rack.panelViews(id)` and
+    `Subpatch.get_panelView()` / `Subpatch.panelViews()` /
+    `Subpatch.setPanelView(name)`.
+  - WYSIWYG operations from AngelScript: `Rack.createPanelDesign(presentation=
+    true, subpatchId=0, name="")` and `Rack.designOp(presentation, subpatchId,
+    op, argsJson="")` return the operation result JSON string (same ops as
+    `rack_design_*`).
   - MCP `rack_set_panel_view({target?, subpatchId?, name})` (default target
     `presentation`; for `target:"panel"` pass the group `subpatchId`) returns
-    `true` or an MCP error for an unknown view.
-  - Console/status doesn't expose active view name; use a follow-up call's
-    return value or observe the UI.
+    `true` or an MCP error for an unknown view. `rack_get_panel` and
+    `rack_get_presentation` return `activeView`, `views` and `viewCount`;
+    `rack_get_subpatch` includes `panelActiveView`/`panelViews`.
+  - Document dispatch `panels.views({target?, subpatchId?})` returns
+    `{target, subpatchId, built, activeView, views, viewCount, hasViews}`.
 - Views are design/runtime features of the same panel; view names are stored
   in the design `views[]` array and in generated `p.addView(...)` calls.
 
@@ -480,17 +493,25 @@ rack.openPanelDesigner(false, id);
 rack.closePanelDesigner();
 bool active = rack.designerActive;
 
-// Switch view (returns true on success, false for an unknown view)
+// Switch/inspect views (setView* return true; getters read active/list)
 rack.setPresentationView("Page 2");
 rack.setPanelView(id, "Alt");
+string current = rack.getPresentationView();
+auto views = rack.presentationViews();
+auto groupViews = rack.panelViews(id);
+
+// Create a design and apply one operation from script
+string created = rack.createPanelDesign(true, 0, "panel.as");
+string result = rack.designOp(true, 0, "addView", "{\"name\":\"Third\"}");
 ```
 
 `Rack.getPanelDesign` returns only the design JSON object string; for the full
 wrapper (`{target, subpatchId, hasDesign, design, source, name, hp, synced,
 built, designerActive, activeView, error?}`) use MCP `rack_get_panel_design` or document
 dispatch `design.get`. Inside panel scripts: `Panel.addView`, `Panel.setView`,
-`Panel.view`, `Panel.viewCount`, `Panel.viewAt`, `Panel.hasView`,
-`Component.view`, `Component.viewTarget`. Events, macros, bindings and Canvas
+`Panel.renameView`, `Panel.removeView`, `Panel.moveView`,
+`Panel.duplicateView`, `Panel.view`, `Panel.viewCount`, `Panel.viewAt`,
+`Panel.hasView`, `Component.view`, `Component.viewTarget`. Events, macros, bindings and Canvas
 are unchanged — see [`custom-panels.md`](custom-panels.md) and
 [`presentation.md`](presentation.md). Granular operations are available
 through document dispatch methods `design.get`, `design.create`, `design.set`,
@@ -615,7 +636,7 @@ MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
   `Rack.openPanelDesigner`, `Rack.closePanelDesigner`, `Rack.designerActive`,
   `Rack.setPresentationView`, `Rack.setPanelView`; document dispatch methods
   `design.*`/`designer.*`.
-- MCP smoke test expects **109 tools** and **645 API entries**; after edits
+- MCP smoke test expects **118 tools** and **683 API entries**; after edits
   verify with `rack_get_panel_design` (`built:true`, `synced:true`) and a
   preview (`rack_set_presentation_active` or clicking the group proxy).
   For audio monitors, check the Source picker or `audioSources[]` when a

@@ -56,6 +56,7 @@ namespace doc {
 
 
 static void adjustWrappedDiagnostics(std::string& text);
+static bool quietDocCall(const std::string& method, json_t* args);
 
 
 ////////////////////
@@ -426,9 +427,19 @@ struct ScriptVirtualPort {
 
 struct ScriptInfo {
 	std::string name;
+	std::string description;
+	std::string tags;
 	bool builtin = false;
 	bool autorun = false;
 	bool enabled = false;
+	bool favorite = false;
+	bool inPatch = false;
+	bool patchEnabled = false;
+	bool patchAutorun = false;
+	bool sourceDiffers = false;
+	bool hasOnTick = false;
+	int tickErrorCount = 0;
+	std::string lastError;
 	double modified = 0.0;
 };
 
@@ -511,6 +522,26 @@ static void arraySetValue(CScriptArray* arr, asUINT idx, const T& value) {
 		return;
 	T copy = value;
 	arr->SetValue(idx, (void*) &copy);
+}
+
+
+static std::string rootStringValue(json_t* v) {
+	if (!v || !json_is_string(v))
+		return "";
+	return std::string(json_string_value(v), json_string_length(v));
+}
+
+
+static CScriptArray* stringArrayFromJson(json_t* arrJ) {
+	asUINT count = (arrJ && json_is_array(arrJ)) ? (asUINT) json_array_size(arrJ) : 0;
+	CScriptArray* arr = newArrayOfCount("string", count);
+	if (!arr)
+		return NULL;
+	for (asUINT i = 0; i < count; i++) {
+		json_t* v = json_array_get(arrJ, i);
+		arraySetString(arr, i, rootStringValue(v));
+	}
+	return arr;
 }
 
 
@@ -929,9 +960,19 @@ static ScriptInfo infoFromJson(json_t* obj) {
 	if (!obj || !json_is_object(obj))
 		return s;
 	s.name = getString(obj, "name", "");
+	s.description = getString(obj, "description", "");
+	s.tags = getString(obj, "tags", "");
 	s.builtin = getBool(obj, "builtin", false);
 	s.autorun = getBool(obj, "autorun", false);
 	s.enabled = getBool(obj, "enabled", false);
+	s.favorite = getBool(obj, "favorite", false);
+	s.inPatch = getBool(obj, "inPatch", false);
+	s.patchEnabled = getBool(obj, "patchEnabled", s.enabled);
+	s.patchAutorun = getBool(obj, "patchAutorun", s.autorun);
+	s.sourceDiffers = getBool(obj, "sourceDiffers", false);
+	s.hasOnTick = getBool(obj, "hasOnTick", false);
+	s.tickErrorCount = (int) getInt(obj, "tickErrorCount", 0);
+	s.lastError = getString(obj, "lastError", "");
 	s.modified = getNumber(obj, "modified", 0.0);
 	return s;
 }
@@ -1644,6 +1685,36 @@ static void ScriptSubpatch_setPanelHp(const ScriptSubpatch* self, int hp) {
 	json_decref(args);
 	if (res) json_decref(res);
 }
+static std::string ScriptSubpatch_panelView(const ScriptSubpatch* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	std::string view = getString(res, "activeView", "");
+	if (res) json_decref(res);
+	return view;
+}
+static CScriptArray* ScriptSubpatch_panelViews(const ScriptSubpatch* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	json_t* viewsJ = (res && json_is_object(res)) ? json_object_get(res, "views") : NULL;
+	CScriptArray* arr = stringArrayFromJson(viewsJ);
+	if (res) json_decref(res);
+	return arr;
+}
+static bool ScriptSubpatch_setPanelView(const ScriptSubpatch* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(self->id));
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	bool ok = quietDocCall("panels.setView", args);
+	json_decref(args);
+	return ok;
+}
 static void ScriptSubpatch_setMacro(const ScriptSubpatch* self, const std::string& name, double value) {
 	json_t* args = makeArgs();
 	json_object_set_new(args, "id", json_integer(self->id));
@@ -1890,9 +1961,19 @@ static ScriptModule ScriptModel_createAt(const ScriptModel* self, double x, doub
 }
 
 static std::string ScriptInfo_name(const ScriptInfo* self) { return self->name; }
+static std::string ScriptInfo_description(const ScriptInfo* self) { return self->description; }
+static std::string ScriptInfo_tags(const ScriptInfo* self) { return self->tags; }
 static bool ScriptInfo_builtin(const ScriptInfo* self) { return self->builtin; }
 static bool ScriptInfo_autorun(const ScriptInfo* self) { return self->autorun; }
 static bool ScriptInfo_enabled(const ScriptInfo* self) { return self->enabled; }
+static bool ScriptInfo_favorite(const ScriptInfo* self) { return self->favorite; }
+static bool ScriptInfo_inPatch(const ScriptInfo* self) { return self->inPatch; }
+static bool ScriptInfo_patchEnabled(const ScriptInfo* self) { return self->patchEnabled; }
+static bool ScriptInfo_patchAutorun(const ScriptInfo* self) { return self->patchAutorun; }
+static bool ScriptInfo_sourceDiffers(const ScriptInfo* self) { return self->sourceDiffers; }
+static bool ScriptInfo_hasOnTick(const ScriptInfo* self) { return self->hasOnTick; }
+static int ScriptInfo_tickErrorCount(const ScriptInfo* self) { return self->tickErrorCount; }
+static std::string ScriptInfo_lastError(const ScriptInfo* self) { return self->lastError; }
 static double ScriptInfo_modified(const ScriptInfo* self) { return self->modified; }
 
 
@@ -2442,6 +2523,122 @@ static bool Rack_setPanelView(const ScriptRack* self, int64_t subpatchId, const 
 	json_decref(args);
 	return ok;
 }
+static int64_t Rack_focusSubpatchId(const ScriptRack* self) {
+	json_t* res = rpcCall("view.get", makeArgs());
+	int64_t focus = getInt(res, "focus", 0);
+	if (res) json_decref(res);
+	return focus;
+}
+static bool Rack_reloadPanels(const ScriptRack* self) {
+	return quietDocCall("subpatches.reloadPanels", makeArgs());
+}
+static bool Rack_reloadPresentation(const ScriptRack* self) {
+	return quietDocCall("presentation.reload", makeArgs());
+}
+static bool Rack_presentationOpenOnLoad(const ScriptRack* self) {
+	json_t* res = presentationGet();
+	bool v = getBool(res, "openOnLoad", false);
+	if (res) json_decref(res);
+	return v;
+}
+static bool Rack_setPresentationOpenOnLoad(const ScriptRack* self, bool openOnLoad) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "openOnLoad", json_boolean(openOnLoad));
+	bool ok = quietDocCall("presentation.setOpenOnLoad", args);
+	json_decref(args);
+	return ok;
+}
+static std::string Rack_presentationView(const ScriptRack* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("presentation"));
+	json_object_set_new(args, "subpatchId", json_integer(0));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	std::string view = getString(res, "activeView", "");
+	if (res) json_decref(res);
+	return view;
+}
+static CScriptArray* Rack_presentationViews(const ScriptRack* self) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("presentation"));
+	json_object_set_new(args, "subpatchId", json_integer(0));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	json_t* viewsJ = (res && json_is_object(res)) ? json_object_get(res, "views") : NULL;
+	CScriptArray* arr = stringArrayFromJson(viewsJ);
+	if (res) json_decref(res);
+	return arr;
+}
+static std::string Rack_panelView(const ScriptRack* self, int64_t subpatchId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(subpatchId));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	std::string view = getString(res, "activeView", "");
+	if (res) json_decref(res);
+	return view;
+}
+static CScriptArray* Rack_panelViews(const ScriptRack* self, int64_t subpatchId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string("panel"));
+	json_object_set_new(args, "subpatchId", json_integer(subpatchId));
+	json_t* res = rpcCall("panels.views", args);
+	json_decref(args);
+	json_t* viewsJ = (res && json_is_object(res)) ? json_object_get(res, "views") : NULL;
+	CScriptArray* arr = stringArrayFromJson(viewsJ);
+	if (res) json_decref(res);
+	return arr;
+}
+static std::string dumpResultJson(json_t* res) {
+	if (!res)
+		return "";
+	char* s = json_dumps(res, JSON_COMPACT | JSON_ENCODE_ANY | JSON_REAL_PRECISION(9));
+	if (!s)
+		return "";
+	std::string out(s);
+	std::free(s);
+	return out;
+}
+static std::string Rack_createPanelDesign(const ScriptRack* self, bool presentation, int64_t subpatchId, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string(presentation ? "presentation" : "panel"));
+	json_object_set_new(args, "subpatchId", json_integer(presentation ? 0 : subpatchId));
+	if (!name.empty())
+		json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_t* res = rpcCall("design.create", args);
+	json_decref(args);
+	std::string out = dumpResultJson(res);
+	if (res) json_decref(res);
+	return out;
+}
+static std::string Rack_designOp(const ScriptRack* self, bool presentation, int64_t subpatchId,
+                                 const std::string& op, const std::string& argsJson) {
+	json_t* opArgs = NULL;
+	if (!argsJson.empty()) {
+		json_error_t jerr;
+		opArgs = json_loads(argsJson.c_str(), 0, &jerr);
+		if (!opArgs || !json_is_object(opArgs)) {
+			if (opArgs)
+				json_decref(opArgs);
+			raiseScriptError("designOp argsJson must be a JSON object");
+			return "";
+		}
+	}
+	else {
+		opArgs = json_object();
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "target", json_string(presentation ? "presentation" : "panel"));
+	json_object_set_new(args, "subpatchId", json_integer(presentation ? 0 : subpatchId));
+	json_object_set_new(args, "op", json_stringn(op.data(), op.size()));
+	json_object_set_new(args, "args", opArgs);
+	json_t* res = rpcCall("design.op", args);
+	json_decref(args);
+	std::string out = dumpResultJson(res);
+	if (res) json_decref(res);
+	return out;
+}
 static ScriptCable Rack_connect(const ScriptRack* self, const ScriptPort& out, const ScriptPort& in) {
 	ScriptCable c;
 	if (out.isInput || !in.isInput) {
@@ -2529,6 +2726,109 @@ static void Scripts_copyExample(const Scripts* self, const std::string& name) {
 	json_decref(args);
 	if (res) json_decref(res);
 }
+static std::string Scripts_duplicate(const Scripts* self, const std::string& name, bool builtin) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_object_set_new(args, "builtin", json_boolean(builtin));
+	json_t* res = rpcCall("scripts.duplicate", args);
+	json_decref(args);
+	std::string out = rootStringValue(res);
+	if (res) json_decref(res);
+	return out;
+}
+static std::string Scripts_writeNew(const Scripts* self, const std::string& name, const std::string& source) {
+	json_t* args = makeArgs();
+	if (!name.empty())
+		json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_object_set_new(args, "source", json_stringn(source.data(), source.size()));
+	json_t* res = rpcCall("scripts.writeNew", args);
+	json_decref(args);
+	std::string out = rootStringValue(res);
+	if (res) json_decref(res);
+	return out;
+}
+static std::string Scripts_import(const Scripts* self, const std::string& path) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "path", json_stringn(path.data(), path.size()));
+	json_t* res = rpcCall("scripts.import", args);
+	json_decref(args);
+	std::string out = rootStringValue(res);
+	if (res) json_decref(res);
+	return out;
+}
+static std::string Scripts_metadataJson(const Scripts* self) {
+	json_t* res = rpcCall("scripts.metadata", makeArgs());
+	std::string out = dumpResultJson(res);
+	if (res) json_decref(res);
+	return out;
+}
+static void Scripts_setMetadata(const Scripts* self, const std::string& name, const std::string& description,
+                                const std::string& tags, bool favorite) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_object_set_new(args, "description", json_stringn(description.data(), description.size()));
+	json_object_set_new(args, "tags", json_stringn(tags.data(), tags.size()));
+	json_object_set_new(args, "favorite", json_boolean(favorite));
+	json_t* res = rpcCall("scripts.setMetadata", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static void Scripts_setFavorite(const Scripts* self, const std::string& name, bool favorite) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_object_set_new(args, "favorite", json_boolean(favorite));
+	json_t* res = rpcCall("scripts.setMetadata", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static CScriptArray* Scripts_recent(const Scripts* self) {
+	json_t* res = rpcCall("scripts.recent", makeArgs());
+	CScriptArray* arr = stringArrayFromJson(res);
+	if (res) json_decref(res);
+	return arr;
+}
+static CScriptArray* Scripts_favorites(const Scripts* self) {
+	json_t* res = rpcCall("scripts.list", makeArgs());
+	json_t* listJ = (res && json_is_object(res)) ? json_object_get(res, "user") : NULL;
+	std::vector<ScriptInfo> items;
+	if (listJ && json_is_array(listJ)) {
+		size_t n = json_array_size(listJ);
+		for (size_t i = 0; i < n; i++) {
+			ScriptInfo info = infoFromJson(json_array_get(listJ, i));
+			if (info.favorite)
+				items.push_back(info);
+		}
+	}
+	CScriptArray* arr = newArrayOfCount("ScriptInfo", (asUINT) items.size());
+	if (!arr) {
+		if (res) json_decref(res);
+		return NULL;
+	}
+	for (size_t i = 0; i < items.size(); i++)
+		arraySetValue(arr, (asUINT) i, items[i]);
+	if (res) json_decref(res);
+	return arr;
+}
+static bool Scripts_syncAttached(const Scripts* self, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_t* res = rpcCall("scripts.syncAttached", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static std::string Scripts_saveAttachedAsTool(const Scripts* self, const std::string& name, const std::string& newName) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	if (!newName.empty())
+		json_object_set_new(args, "newName", json_stringn(newName.data(), newName.size()));
+	json_t* res = rpcCall("scripts.saveAttachedAsTool", args);
+	json_decref(args);
+	std::string created = getString(res, "created", "");
+	if (res) json_decref(res);
+	return created;
+}
 static CScriptArray* Scripts_attached(const Scripts* self) {
 	json_t* res = rpcCall("scripts.listAttached", makeArgs());
 	asUINT count = (res && json_is_array(res)) ? (asUINT) json_array_size(res) : 0;
@@ -2544,10 +2844,11 @@ static CScriptArray* Scripts_attached(const Scripts* self) {
 	if (res) json_decref(res);
 	return arr;
 }
-static void Scripts_attach(const Scripts* self, const std::string& name, bool autorun) {
+static void Scripts_attach(const Scripts* self, const std::string& name, bool autorun, bool builtin) {
 	json_t* args = makeArgs();
-	json_object_set_new(args, "name", json_string(name.c_str()));
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
 	json_object_set_new(args, "autorun", json_boolean(autorun));
+	json_object_set_new(args, "builtin", json_boolean(builtin));
 	json_t* res = rpcCall("scripts.attach", args);
 	json_decref(args);
 	if (res) json_decref(res);
@@ -3259,6 +3560,9 @@ static void registerScriptApi() {
 	REG_METHOD("Subpatch", "void setPanelSource(const string &in name, const string &in source) const", ScriptSubpatch_setPanelSource);
 	REG_METHOD("Subpatch", "void clearPanel() const", ScriptSubpatch_clearPanel);
 	REG_METHOD("Subpatch", "void setPanelHp(int hp) const", ScriptSubpatch_setPanelHp);
+	REG_METHOD("Subpatch", "string get_panelView() const", ScriptSubpatch_panelView);
+	REG_METHOD("Subpatch", "array<string>@ panelViews() const", ScriptSubpatch_panelViews);
+	REG_METHOD("Subpatch", "bool setPanelView(const string &in name) const", ScriptSubpatch_setPanelView);
 	REG_METHOD("Subpatch", "void setMacro(const string &in name, double value) const", ScriptSubpatch_setMacro);
 	REG_METHOD("Subpatch", "double getMacro(const string &in name) const", ScriptSubpatch_getMacro);
 	REG_METHOD("Subpatch", "void rename(const string &in name) const", ScriptSubpatch_rename);
@@ -3284,9 +3588,19 @@ static void registerScriptApi() {
 
 	// ScriptInfo
 	REG_METHOD("ScriptInfo", "string get_name() const", ScriptInfo_name);
+	REG_METHOD("ScriptInfo", "string get_description() const", ScriptInfo_description);
+	REG_METHOD("ScriptInfo", "string get_tags() const", ScriptInfo_tags);
 	REG_METHOD("ScriptInfo", "bool get_builtin() const", ScriptInfo_builtin);
 	REG_METHOD("ScriptInfo", "bool get_autorun() const", ScriptInfo_autorun);
 	REG_METHOD("ScriptInfo", "bool get_enabled() const", ScriptInfo_enabled);
+	REG_METHOD("ScriptInfo", "bool get_favorite() const", ScriptInfo_favorite);
+	REG_METHOD("ScriptInfo", "bool get_inPatch() const", ScriptInfo_inPatch);
+	REG_METHOD("ScriptInfo", "bool get_patchEnabled() const", ScriptInfo_patchEnabled);
+	REG_METHOD("ScriptInfo", "bool get_patchAutorun() const", ScriptInfo_patchAutorun);
+	REG_METHOD("ScriptInfo", "bool get_sourceDiffers() const", ScriptInfo_sourceDiffers);
+	REG_METHOD("ScriptInfo", "bool get_hasOnTick() const", ScriptInfo_hasOnTick);
+	REG_METHOD("ScriptInfo", "int get_tickErrorCount() const", ScriptInfo_tickErrorCount);
+	REG_METHOD("ScriptInfo", "string get_lastError() const", ScriptInfo_lastError);
 	REG_METHOD("ScriptInfo", "double get_modified() const", ScriptInfo_modified);
 
 	// Audio API (rack.audio)
@@ -3428,6 +3742,17 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "double getPresentationValue(const string &in name) const", Rack_getPresentationValue);
 	REG_METHOD("Rack", "bool setPresentationView(const string &in name) const", Rack_setPresentationView);
 	REG_METHOD("Rack", "bool setPanelView(int64 subpatchId, const string &in name) const", Rack_setPanelView);
+	REG_METHOD("Rack", "int64 get_focusSubpatchId() const", Rack_focusSubpatchId);
+	REG_METHOD("Rack", "bool reloadPanels() const", Rack_reloadPanels);
+	REG_METHOD("Rack", "bool reloadPresentation() const", Rack_reloadPresentation);
+	REG_METHOD("Rack", "bool getPresentationOpenOnLoad() const", Rack_presentationOpenOnLoad);
+	REG_METHOD("Rack", "bool setPresentationOpenOnLoad(bool openOnLoad) const", Rack_setPresentationOpenOnLoad);
+	REG_METHOD("Rack", "string getPresentationView() const", Rack_presentationView);
+	REG_METHOD("Rack", "array<string>@ presentationViews() const", Rack_presentationViews);
+	REG_METHOD("Rack", "string getPanelView(int64 subpatchId) const", Rack_panelView);
+	REG_METHOD("Rack", "array<string>@ panelViews(int64 subpatchId) const", Rack_panelViews);
+	REG_METHOD("Rack", "string createPanelDesign(bool presentation = true, int64 subpatchId = 0, const string &in name = \"\") const", Rack_createPanelDesign);
+	REG_METHOD("Rack", "string designOp(bool presentation, int64 subpatchId, const string &in op, const string &in argsJson = \"\") const", Rack_designOp);
 	REG_METHOD("Rack", "string getPanelDesign(bool presentation = true, int64 subpatchId = 0) const", Rack_getPanelDesign);
 	REG_METHOD("Rack", "void setPanelDesign(bool presentation, int64 subpatchId, const string &in designJson) const", Rack_setPanelDesign);
 	REG_METHOD("Rack", "void openPanelDesigner(bool presentation = true, int64 subpatchId = 0) const", Rack_openPanelDesigner);
@@ -3445,8 +3770,18 @@ static void registerScriptApi() {
 	REG_METHOD("Scripts", "void remove(const string &in name) const", Scripts_remove);
 	REG_METHOD("Scripts", "void rename(const string &in oldName, const string &in newName) const", Scripts_rename);
 	REG_METHOD("Scripts", "void copyExample(const string &in name) const", Scripts_copyExample);
+	REG_METHOD("Scripts", "string duplicate(const string &in name, bool builtin = false) const", Scripts_duplicate);
+	REG_METHOD("Scripts", "string writeNew(const string &in name, const string &in source) const", Scripts_writeNew);
+	REG_METHOD("Scripts", "string importTool(const string &in path) const", Scripts_import);
+	REG_METHOD("Scripts", "string metadataJson() const", Scripts_metadataJson);
+	REG_METHOD("Scripts", "void setMetadata(const string &in name, const string &in description, const string &in tags, bool favorite) const", Scripts_setMetadata);
+	REG_METHOD("Scripts", "void setFavorite(const string &in name, bool favorite) const", Scripts_setFavorite);
+	REG_METHOD("Scripts", "array<string>@ recent() const", Scripts_recent);
+	REG_METHOD("Scripts", "array<ScriptInfo>@ favorites() const", Scripts_favorites);
 	REG_METHOD("Scripts", "array<ScriptInfo>@ attached() const", Scripts_attached);
-	REG_METHOD("Scripts", "void attach(const string &in name, bool autorun = false) const", Scripts_attach);
+	REG_METHOD("Scripts", "void attach(const string &in name, bool autorun = false, bool builtin = false) const", Scripts_attach);
+	REG_METHOD("Scripts", "bool syncAttached(const string &in name) const", Scripts_syncAttached);
+	REG_METHOD("Scripts", "string saveAttachedAsTool(const string &in name, const string &in newName = \"\") const", Scripts_saveAttachedAsTool);
 	REG_METHOD("Scripts", "void detach(const string &in name) const", Scripts_detach);
 
 	// Global properties: rack, scripts, state
@@ -3555,6 +3890,17 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.getPresentationValue", "Get a presentation panel macro/component value by name."},
 		{"rack.setPresentationView", "Switch the active presentation view/page by name."},
 		{"rack.setPanelView", "Switch the active view/page of a group panel by name."},
+		{"rack.getPresentationView", "Current active presentation view/page name."},
+		{"rack.presentationViews", "List presentation view/page names."},
+		{"rack.getPanelView", "Current active view/page name of a group panel."},
+		{"rack.panelViews", "List view/page names of a group panel."},
+		{"rack.getPresentationOpenOnLoad", "True when this patch opens presentation mode automatically on load."},
+		{"rack.setPresentationOpenOnLoad", "Enable/disable automatic presentation mode on patch load (undoable, saved in patch)."},
+		{"rack.reloadPanels", "Rebuild all custom panels and the root presentation panel."},
+		{"rack.reloadPresentation", "Rebuild the root presentation panel only."},
+		{"rack.get_focusSubpatchId", "Id of the subpatch currently focused in the view (0 = root)."},
+		{"rack.createPanelDesign", "Create an empty WYSIWYG design for the presentation or group panel and return its JSON result."},
+		{"rack.designOp", "Apply one WYSIWYG design operation (views, components, macros, bindings, assets, audio sources) with JSON arguments; returns result JSON."},
 		{"rack.getPanelDesign", "Get the WYSIWYG design model JSON for the presentation (default) or a group panel."},
 		{"rack.setPanelDesign", "Replace the WYSIWYG design model JSON (generates and persists the panel script)."},
 		{"rack.openPanelDesigner", "Open the Panel Designer overlay for the presentation (default) or a group panel."},
@@ -3598,6 +3944,9 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Subpatch.panelHp", "Width of the custom panel in HP."},
 		{"Subpatch.panelName", "Display name of the custom panel script."},
 		{"Subpatch.panelError", "Last panel build/runtime error, if any."},
+		{"Subpatch.get_panelView", "Current active view/page of this group panel."},
+		{"Subpatch.panelViews", "List view/page names of this group panel."},
+		{"Subpatch.setPanelView", "Switch the active view/page of this group panel by name."},
 		{"Subpatch.addTarget", "Add a target port to this virtual port."},
 		{"Panel.hp", "Panel width in HP (required in buildPanel for group panels; ignored for presentation panels)."},
 		{"Panel.addView", "Add a named view/page during buildPanel (max 16 views)."},
@@ -3606,6 +3955,10 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Panel.viewCount", "Number of views defined on the panel."},
 		{"Panel.viewAt", "Name of the view at an index."},
 		{"Panel.hasView", "True when the panel defines a view with this name."},
+		{"Panel.renameView", "Rename a view during buildPanel and update component view/viewTarget references."},
+		{"Panel.removeView", "Remove a view and its components during buildPanel (at least one view must remain)."},
+		{"Panel.moveView", "Reorder a view during buildPanel."},
+		{"Panel.duplicateView", "Duplicate a view and its components during buildPanel; returns the new view name."},
 		{"Panel.isPresentation", "True when buildPanel is building the root patch full-surface presentation panel."},
 		{"Panel.width", "Panel width in pixels (hp * 15 for group panels, full surface width for presentation panels)."},
 		{"Panel.height", "Panel height in pixels (340 for group panels, full surface height for presentation panels)."},
@@ -3709,12 +4062,42 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"Global.themeColor", "Return the current theme color as a hex string (text, muted, accent, panel, border, ...)."},
 		{"Global.keyCode", "Map a key name (\"a\", \"space\", \"enter\", \"left\", \"f1\", ...) to a GLFW key code."},
 		{"ModelInfo.create", "Create an instance of this model."},
-		{"Scripts.list", "List user scripts."},
-		{"Scripts.examples", "List bundled example scripts."},
-		{"Scripts.read", "Read a user script source."},
-		{"Scripts.write", "Write a user script (privileged runs only)."},
-		{"Scripts.attach", "Attach a script to the current patch."},
-		{"Scripts.detach", "Detach a script from the current patch."},
+		{"Scripts.list", "List user tools with metadata, patch status and capabilities."},
+		{"Scripts.examples", "List bundled example tools with metadata and capabilities."},
+		{"Scripts.read", "Read a user tool source."},
+		{"Scripts.readExample", "Read a bundled example tool source."},
+		{"Scripts.write", "Write (overwrite) a user tool source (privileged runs only)."},
+		{"Scripts.remove", "Delete a user tool (privileged runs only)."},
+		{"Scripts.rename", "Rename a user tool (privileged runs only)."},
+		{"Scripts.copyExample", "Copy a bundled example into a unique user tool name (privileged runs only)."},
+		{"Scripts.duplicate", "Duplicate a user tool or example under a unique user tool name; returns the created name."},
+		{"Scripts.writeNew", "Write source to a new unique user tool derived from name; returns the created name."},
+		{"Scripts.importTool", "Import an external .as file as a new unique user tool; returns the created name (privileged)."},
+		{"Scripts.metadataJson", "Return the user tools metadata map (.script-meta.json) as JSON."},
+		{"Scripts.setMetadata", "Set description, tags and favorite metadata for a tool (privileged runs only)."},
+		{"Scripts.setFavorite", "Toggle the favorite flag of a tool while preserving its other metadata (privileged)."},
+		{"Scripts.recent", "Return recently run/used tool names, newest first."},
+		{"Scripts.favorites", "Return favorite user tools as ScriptInfo handles."},
+		{"Scripts.attached", "List tools attached to the current patch with runtime state."},
+		{"Scripts.attach", "Attach a tool or example to the current patch (privileged)."},
+		{"Scripts.detach", "Detach a tool from the current patch (privileged)."},
+		{"Scripts.syncAttached", "Refresh an attached patch script source from its user tool file (privileged)."},
+		{"Scripts.saveAttachedAsTool", "Save an attached patch script as a new unique user tool and rename the attachment; returns the created name."},
+		{"ScriptInfo.name", "Tool script filename."},
+		{"ScriptInfo.description", "Tool description from metadata or first line comment."},
+		{"ScriptInfo.tags", "Tool tags metadata."},
+		{"ScriptInfo.builtin", "True for bundled example tools."},
+		{"ScriptInfo.autorun", "True when the attached script is ticked every frame."},
+		{"ScriptInfo.enabled", "True when the attached script is enabled (or the tool is listed)."},
+		{"ScriptInfo.favorite", "True when the user tool is marked as favorite."},
+		{"ScriptInfo.inPatch", "True when a script with this name is attached to the current patch."},
+		{"ScriptInfo.patchEnabled", "True when the attached copy is enabled."},
+		{"ScriptInfo.patchAutorun", "True when the attached copy has autorun enabled."},
+		{"ScriptInfo.sourceDiffers", "True when the attached patch copy differs from the tool file on disk."},
+		{"ScriptInfo.hasOnTick", "True when the source defines onTick."},
+		{"ScriptInfo.tickErrorCount", "Consecutive tick errors for the attached copy."},
+		{"ScriptInfo.lastError", "Last runtime error of the attached copy, if any."},
+		{"ScriptInfo.modified", "File modification time."},
 	};
 	std::string key = category == "Rack" ? ("rack." + name) : (category + "." + name);
 	if (category == "Global")

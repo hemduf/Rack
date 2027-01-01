@@ -17,6 +17,7 @@
 #include <app/SubpatchUI.hpp>
 #include <app/Theme.hpp>
 #include <app/UiNavigation.hpp>
+#include <app/ToolsUI.hpp>
 #include <asset.hpp>
 #include <color.hpp>
 #include <context.hpp>
@@ -84,6 +85,34 @@ static bool getBool(json_t* obj, const char* key, bool fallback = false) {
 
 static bool sourceHasOnTick(const std::string& source) {
 	return source.find("onTick") != std::string::npos;
+}
+
+
+static bool sourceHasBuildPanel(const std::string& source) {
+	return source.find("buildPanel") != std::string::npos;
+}
+
+
+static std::string sourceFirstComment(const std::string& source) {
+	size_t start = 0;
+	int lines = 0;
+	while (start < source.size() && lines < 12) {
+		size_t end = source.find('\n', start);
+		if (end == std::string::npos)
+			end = source.size();
+		std::string line = string::trim(source.substr(start, end - start));
+		if (line.size() >= 2 && line[0] == '/' && line[1] == '/') {
+			std::string text = string::trim(line.substr(2));
+			if (!text.empty())
+				return text;
+		}
+		else if (!line.empty()) {
+			break;
+		}
+		start = end + 1;
+		lines++;
+	}
+	return "";
 }
 
 
@@ -750,15 +779,78 @@ std::vector<ScriptAttachment>& Document::attachedScripts() {
 }
 
 
+static json_t* attachmentSummaryJson(const ScriptAttachment& s, bool includeSource = false) {
+	json_t* obj = json_object();
+	json_object_set_new(obj, "name", json_string(s.name.c_str()));
+	json_object_set_new(obj, "builtin", json_boolean(s.builtin));
+	json_object_set_new(obj, "autorun", json_boolean(s.autorun));
+	json_object_set_new(obj, "enabled", json_boolean(s.enabled));
+	json_object_set_new(obj, "inPatch", json_boolean(true));
+	json_object_set_new(obj, "patchEnabled", json_boolean(s.enabled));
+	json_object_set_new(obj, "patchAutorun", json_boolean(s.autorun));
+	json_object_set_new(obj, "hasOnTick", json_boolean(s.hasOnTick));
+	json_object_set_new(obj, "tickErrorCount", json_integer(s.tickErrorCount));
+	if (!s.lastError.empty())
+		json_object_set_new(obj, "lastError", json_string(s.lastError.c_str()));
+	bool userExists = scriptrepo::exists(s.name, false);
+	json_object_set_new(obj, "userExists", json_boolean(userExists));
+	if (userExists)
+		json_object_set_new(obj, "userPath", json_string(scriptrepo::userPathFor(s.name).c_str()));
+	bool sourceDiffers = false;
+	if (userExists) {
+		std::string source, err;
+		if (scriptrepo::read(s.name, &source, false, &err))
+			sourceDiffers = source != s.source;
+	}
+	json_object_set_new(obj, "sourceDiffers", json_boolean(sourceDiffers));
+	if (includeSource)
+		json_object_set_new(obj, "source", json_stringn(s.source.data(), s.source.size()));
+	return obj;
+}
+
+
 json_t* Document::attachedScriptsJson() {
 	json_t* arr = json_array();
-	for (const ScriptAttachment& s : internal->attached) {
-		json_t* obj = json_object();
-		json_object_set_new(obj, "name", json_string(s.name.c_str()));
-		json_object_set_new(obj, "source", json_stringn(s.source.data(), s.source.size()));
-		json_object_set_new(obj, "autorun", json_boolean(s.autorun));
-		json_object_set_new(obj, "enabled", json_boolean(s.enabled));
-		json_array_append_new(arr, obj);
+	for (const ScriptAttachment& s : internal->attached)
+		json_array_append_new(arr, attachmentSummaryJson(s, true));
+	return arr;
+}
+
+
+static json_t* panelViewsJson(panel::Manager* pm, int64_t id, const subpatch::Info* info, std::string* activeOut = NULL) {
+	json_t* arr = json_array();
+	if (activeOut)
+		activeOut->clear();
+	if (pm) {
+		if (panel::Panel* p = pm->panel(id)) {
+			if (activeOut)
+				*activeOut = p->activeView;
+			for (const std::string& v : p->views)
+				json_array_append_new(arr, json_string(v.c_str()));
+			return arr;
+		}
+	}
+	if (info && !info->panelDesign.empty()) {
+		json_error_t jerr;
+		json_t* design = json_loads(info->panelDesign.c_str(), 0, &jerr);
+		if (design && json_is_object(design)) {
+			json_t* views = json_object_get(design, "views");
+			if (views && json_is_array(views)) {
+				size_t i;
+				json_t* v;
+				json_array_foreach(views, i, v) {
+					if (!v || !json_is_object(v))
+						continue;
+					std::string name = getString(v, "name", "");
+					if (!name.empty())
+						json_array_append_new(arr, json_string(name.c_str()));
+				}
+			}
+			if (activeOut && json_array_size(arr) > 0)
+				*activeOut = json_string_value(json_array_get(arr, 0));
+		}
+		if (design)
+			json_decref(design);
 	}
 	return arr;
 }
@@ -1461,6 +1553,12 @@ static json_t* subpatchJson(const subpatch::Manager& sm, const subpatch::Info& i
 			json_object_set_new(obj, "panelError", json_string(perr.c_str()));
 		if (hasPanel)
 			json_object_set_new(obj, "panelBuilt", json_boolean(pm->hasPanel(info.id)));
+	}
+	if (hasPanel) {
+		std::string active;
+		json_t* viewsJ = panelViewsJson(pm, info.id, &info, &active);
+		json_object_set_new(obj, "panelActiveView", json_string(active.c_str()));
+		json_object_set_new(obj, "panelViews", viewsJ);
 	}
 	return obj;
 }
@@ -2445,9 +2543,12 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (!perr.empty())
 				json_object_set_new(obj, "error", json_string(perr.c_str()));
 			json_object_set_new(obj, "built", json_boolean(internal->panels->hasPanel(id)));
-			if (panel::Panel* p = internal->panels->panel(id))
-				json_object_set_new(obj, "activeView", json_string(p->activeView.c_str()));
 		}
+		std::string activeView;
+		json_t* viewsJ = panelViewsJson(internal->panels, id, &info, &activeView);
+		json_object_set_new(obj, "activeView", json_string(activeView.c_str()));
+		json_object_set_new(obj, "views", viewsJ);
+		json_object_set_new(obj, "viewCount", json_integer(json_array_size(viewsJ)));
 		return succeed(obj);
 	}
 	if (method == "subpatches.setPanelHp") {
@@ -2714,7 +2815,272 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		return succeed(json_string(path.empty() ? APP->patch->path.c_str() : path.c_str()));
 	}
 	if (method == "scripts.list") {
-		return succeed(scriptrepo::list());
+		json_t* listJ = scriptrepo::list();
+		json_t* metaJ = scriptrepo::metadata();
+		for (const char* key : {"user", "examples"}) {
+			json_t* arr = json_object_get(listJ, key);
+			if (!arr || !json_is_array(arr))
+				continue;
+			bool builtin = std::strcmp(key, "examples") == 0;
+			size_t n = std::min<size_t>(json_array_size(arr), 512u);
+			for (size_t i = 0; i < n; i++) {
+				json_t* entry = json_array_get(arr, i);
+				if (!entry || !json_is_object(entry))
+					continue;
+				std::string name = getString(entry, "name", "");
+				std::string description, tags;
+				bool favorite = false;
+				if (json_t* meta = json_object_get(metaJ, name.c_str())) {
+					if (json_is_object(meta)) {
+						description = getString(meta, "description", "");
+						tags = getString(meta, "tags", "");
+						if (!builtin)
+							favorite = getBool(meta, "favorite", false);
+					}
+				}
+				std::string source;
+				bool hasOnTick = false;
+				bool hasBuildPanel = false;
+				if (!name.empty() && scriptrepo::read(name, &source, builtin, NULL)) {
+					if (description.empty())
+						description = sourceFirstComment(source);
+					hasOnTick = sourceHasOnTick(source);
+					hasBuildPanel = sourceHasBuildPanel(source);
+				}
+				ScriptAttachment* att = NULL;
+				for (ScriptAttachment& as : internal->attached) {
+					if (as.name == name) {
+						att = &as;
+						break;
+					}
+				}
+				json_object_set_new(entry, "description", json_string(description.c_str()));
+				json_object_set_new(entry, "tags", json_string(tags.c_str()));
+				json_object_set_new(entry, "favorite", json_boolean(favorite));
+				json_object_set_new(entry, "inPatch", json_boolean(att != NULL));
+				json_object_set_new(entry, "patchEnabled", json_boolean(att && att->enabled));
+				json_object_set_new(entry, "patchAutorun", json_boolean(att && att->autorun));
+				json_object_set_new(entry, "sourceDiffers", json_boolean(att && !source.empty() && att->source != source));
+				json_object_set_new(entry, "hasOnTick", json_boolean(hasOnTick));
+				json_object_set_new(entry, "hasBuildPanel", json_boolean(hasBuildPanel));
+			}
+		}
+		json_decref(metaJ);
+		return succeed(listJ);
+	}
+	if (method == "scripts.metadata") {
+		return succeed(scriptrepo::metadata());
+	}
+	if (method == "scripts.setMetadata") {
+		if (!privileged)
+			return fail("This script is not allowed to update tool metadata");
+		std::string name;
+		if (!argString(args, "name", &name, true))
+			return fail("scripts.setMetadata requires name");
+		std::string norm = scriptrepo::normalizeName(name);
+		if (norm.empty())
+			return fail("Invalid tool name");
+		if (!scriptrepo::exists(norm, false) && !scriptrepo::exists(norm, true))
+			return fail("Tool not found: " + norm);
+		json_t* metaAll = scriptrepo::metadata();
+		std::string description, tags;
+		bool favorite = false;
+		if (json_t* ex = json_object_get(metaAll, norm.c_str())) {
+			if (json_is_object(ex)) {
+				description = getString(ex, "description", "");
+				tags = getString(ex, "tags", "");
+				favorite = getBool(ex, "favorite", false);
+			}
+		}
+		json_decref(metaAll);
+		if (args && json_object_get(args, "description")) {
+			if (!argString(args, "description", &description, true))
+				return fail("scripts.setMetadata description must be a string");
+			description = string::trim(description);
+			if (description.size() > 1024)
+				description.resize(1024);
+		}
+		if (args && json_object_get(args, "tags")) {
+			if (!argString(args, "tags", &tags, true))
+				return fail("scripts.setMetadata tags must be a string");
+			tags = string::trim(tags);
+			if (tags.size() > 512)
+				tags.resize(512);
+		}
+		if (args && json_object_get(args, "favorite")) {
+			if (!argBool(args, "favorite", &favorite, true))
+				return fail("scripts.setMetadata favorite must be a boolean");
+		}
+		std::string err;
+		if (!scriptrepo::setMetadata(norm, description, tags, favorite, &err))
+			return fail(err);
+		json_t* obj = json_object();
+		json_object_set_new(obj, "name", json_string(norm.c_str()));
+		json_object_set_new(obj, "description", json_string(description.c_str()));
+		json_object_set_new(obj, "tags", json_string(tags.c_str()));
+		json_object_set_new(obj, "favorite", json_boolean(favorite));
+		return succeed(obj);
+	}
+	if (method == "scripts.duplicate") {
+		if (!privileged)
+			return fail("This script is not allowed to duplicate tools");
+		std::string name;
+		if (!argString(args, "name", &name, true))
+			return fail("scripts.duplicate requires name");
+		bool builtin = getBool(args, "builtin", false);
+		std::string created, err;
+		if (!scriptrepo::duplicate(name, builtin, &created, &err))
+			return fail(err);
+		return succeed(json_string(created.c_str()));
+	}
+	if (method == "scripts.writeNew") {
+		if (!privileged)
+			return fail("This script is not allowed to write tool files");
+		std::string source;
+		if (!argString(args, "source", &source, true))
+			return fail("scripts.writeNew requires source");
+		std::string baseName;
+		argString(args, "name", &baseName, false);
+		if (baseName.empty())
+			baseName = "tool.as";
+		std::string created, err;
+		if (!scriptrepo::writeNewTool(baseName, source, &created, &err))
+			return fail(err);
+		return succeed(json_string(created.c_str()));
+	}
+	if (method == "scripts.import") {
+		if (!privileged)
+			return fail("This script is not allowed to import tools");
+		std::string path;
+		if (!argString(args, "path", &path, true) || path.empty())
+			return fail("scripts.import requires path");
+		if (path.size() > 4096)
+			return fail("Tool path is too long");
+		std::string created, err;
+		if (!scriptrepo::importTool(path, &created, &err))
+			return fail(err);
+		return succeed(json_string(created.c_str()));
+	}
+	if (method == "scripts.recent") {
+		json_t* arr = json_array();
+		for (const std::string& name : toolsui::recentTools())
+			json_array_append_new(arr, json_string(name.c_str()));
+		return succeed(arr);
+	}
+	if (method == "scripts.use") {
+		if (!privileged)
+			return fail("This script is not allowed to activate tools");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty())
+			return fail("scripts.use requires name");
+		bool builtin = getBool(args, "builtin", false);
+		bool hasAutorun = false;
+		bool autorun = false;
+		if (args && json_object_get(args, "autorun")) {
+			if (!argBool(args, "autorun", &autorun, true))
+				return fail("scripts.use autorun must be a boolean");
+			hasAutorun = true;
+		}
+		std::string norm = scriptrepo::normalizeName(name);
+		if (norm.empty())
+			return fail("Invalid tool name");
+		std::string created;
+		if (builtin) {
+			std::string err;
+			if (!scriptrepo::duplicate(norm, true, &created, &err))
+				return fail(err);
+			norm = created;
+		}
+		ScriptAttachment* existing = findAttachedScript(norm);
+		bool createdAttachment = false;
+		if (!existing) {
+			std::string source, err;
+			if (!scriptrepo::read(norm, &source, false, &err))
+				return fail(err);
+			attachScript(norm, source, false, autorun);
+			existing = findAttachedScript(norm);
+			if (!existing)
+				return fail("Could not attach tool: " + norm);
+			createdAttachment = true;
+		}
+		else if (hasAutorun) {
+			existing->autorun = autorun;
+		}
+		std::string runOut;
+		bool ok = true;
+		if (!existing->enabled) {
+			std::string runErr;
+			ok = runScript(existing->source, existing->name, "script", false, &runOut, &runErr, 1500);
+			if (!ok) {
+				if (ScriptAttachment* s2 = findAttachedScript(norm))
+					s2->lastError = runErr.empty() ? "Tool failed to run" : runErr;
+				if (createdAttachment)
+					detachScript(norm);
+				std::string msg = runErr.empty() ? "Tool failed to run" : runErr;
+				if (!runOut.empty())
+					msg += "\n" + runOut;
+				return fail(msg);
+			}
+			if (ScriptAttachment* s2 = findAttachedScript(norm)) {
+				s2->enabled = true;
+				s2->tickErrorCount = 0;
+				s2->lastError.clear();
+			}
+		}
+		toolsui::recordRecentTool(norm);
+		ScriptAttachment* finalAtt = findAttachedScript(norm);
+		json_t* obj = finalAtt ? attachmentSummaryJson(*finalAtt) : json_object();
+		if (!created.empty())
+			json_object_set_new(obj, "created", json_string(created.c_str()));
+		json_object_set_new(obj, "output", json_stringn(runOut.data(), runOut.size()));
+		return succeed(obj);
+	}
+	if (method == "scripts.syncAttached") {
+		if (!privileged)
+			return fail("This script is not allowed to update attached scripts");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty())
+			return fail("scripts.syncAttached requires name");
+		ScriptAttachment* s = findAttachedScript(name);
+		if (!s)
+			s = findAttachedScript(scriptrepo::normalizeName(name));
+		if (!s)
+			return fail("Attached script not found: " + name);
+		std::string toolName = s->name;
+		std::string source, err;
+		if (!scriptrepo::read(toolName, &source, false, &err))
+			return fail(err);
+		s->source = source;
+		s->builtin = false;
+		s->hasOnTick = sourceHasOnTick(source);
+		s->tickErrorCount = 0;
+		s->lastError.clear();
+		return succeed(attachmentSummaryJson(*s));
+	}
+	if (method == "scripts.saveAttachedAsTool") {
+		if (!privileged)
+			return fail("This script is not allowed to save patch scripts as tools");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty())
+			return fail("scripts.saveAttachedAsTool requires name");
+		ScriptAttachment* s = findAttachedScript(name);
+		if (!s)
+			s = findAttachedScript(scriptrepo::normalizeName(name));
+		if (!s)
+			return fail("Attached script not found: " + name);
+		std::string baseName;
+		argString(args, "newName", &baseName, false);
+		if (baseName.empty())
+			baseName = s->name;
+		std::string created, err;
+		if (!scriptrepo::writeNewTool(baseName, s->source, &created, &err))
+			return fail(err);
+		s->name = created;
+		s->builtin = false;
+		s->lastError.clear();
+		json_t* obj = attachmentSummaryJson(*s);
+		json_object_set_new(obj, "created", json_string(created.c_str()));
+		return succeed(obj);
 	}
 	if (method == "scripts.read") {
 		std::string name;
@@ -2839,11 +3205,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		json_t* auJ = args ? json_object_get(args, "autorun") : NULL;
 		if (auJ && json_is_boolean(auJ))
 			s->autorun = json_is_true(auJ);
-		json_t* obj = json_object();
-		json_object_set_new(obj, "name", json_string(s->name.c_str()));
-		json_object_set_new(obj, "enabled", json_boolean(s->enabled));
-		json_object_set_new(obj, "autorun", json_boolean(s->autorun));
-		json_object_set_new(obj, "builtin", json_boolean(s->builtin));
+		json_t* obj = attachmentSummaryJson(*s);
 		json_object_set_new(obj, "output", json_stringn(runOut.data(), runOut.size()));
 		return succeed(obj);
 	}
@@ -2870,9 +3232,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (panel::Panel* p = internal->panels->panel(0)) {
 				json_object_set_new(obj, "width", json_real(p->presentationWidth));
 				json_object_set_new(obj, "height", json_real(p->presentationHeight));
-				json_object_set_new(obj, "activeView", json_string(p->activeView.c_str()));
 			}
 		}
+		std::string activeView;
+		json_t* viewsJ = panelViewsJson(internal->panels, 0, &internal->presentation, &activeView);
+		json_object_set_new(obj, "activeView", json_string(activeView.c_str()));
+		json_object_set_new(obj, "views", viewsJ);
+		json_object_set_new(obj, "viewCount", json_integer(json_array_size(viewsJ)));
 		json_object_set_new(obj, "active", json_boolean(presentationIsActive()));
 		return succeed(obj);
 	}
@@ -3009,6 +3375,34 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!internal->panels || !internal->panels->setView(0, viewName))
 			return fail("Presentation view not found: " + viewName);
 		return succeed(json_boolean(true));
+	}
+	if (method == "panels.views") {
+		bool presentation = true;
+		if (args && json_object_get(args, "target")) {
+			std::string target = getString(args, "target", "presentation");
+			presentation = target != "panel";
+		}
+		int64_t id = getInt(args, "subpatchId", getInt(args, "id", 0));
+		if (presentation)
+			id = 0;
+		subpatch::Info* info = &internal->presentation;
+		if (!presentation) {
+			auto it = sm.subpatches.find(id);
+			if (id <= 0 || it == sm.subpatches.end())
+				return fail(string::f("Subpatch %lld not found", (long long) id));
+			info = &it->second;
+		}
+		std::string activeView;
+		json_t* viewsJ = panelViewsJson(internal->panels, presentation ? 0 : id, info, &activeView);
+		json_t* obj = json_object();
+		json_object_set_new(obj, "target", json_string(presentation ? "presentation" : "panel"));
+		json_object_set_new(obj, "subpatchId", json_integer(presentation ? 0 : id));
+		json_object_set_new(obj, "built", json_boolean(internal->panels && internal->panels->hasPanel(presentation ? 0 : id)));
+		json_object_set_new(obj, "activeView", json_string(activeView.c_str()));
+		json_object_set_new(obj, "views", viewsJ);
+		json_object_set_new(obj, "viewCount", json_integer(json_array_size(viewsJ)));
+		json_object_set_new(obj, "hasViews", json_boolean(json_array_size(viewsJ) > 0));
+		return succeed(obj);
 	}
 
 	// WYSIWYG panel/presentation design model API

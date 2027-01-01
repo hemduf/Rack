@@ -5024,7 +5024,7 @@ bool ScriptPanel::applyPanelScript() {
 	if (ok && doc->panels())
 		perr = doc->panels()->panelError(internal->panelEditKind == 1 ? 0 : internal->panelEditSubpatchId);
 	if (!ok) {
-		std::string message = err.empty() ? "Could not apply panel script" : err;
+		std::string message = err.empty() ? string::translate("Script.panelApplyFailed") : err;
 		setErrorDiagnostics(internal, message);
 		pushLogWithLocations(internal, message, theme::palette().danger);
 		snapshotActiveBuffer();

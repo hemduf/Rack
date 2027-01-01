@@ -34,9 +34,11 @@ rather than to a group, and fills the entire Rack viewport.
   `Open in presentation mode` checkbox in the top-right toolbar is saved per
   patch (`openOnLoad`); when checked, loading that patch enters presentation
   mode directly.
-- Named views/pages are supported through `p.addView`/`p.setView`,
-  `Component.view`/`viewTarget` and `rack.setPresentationView(name)`; see
-  [Views and pages](#views-and-pages).
+- Named views/pages are supported through `p.addView`/`setView`/
+  `renameView`/`removeView`/`moveView`/`duplicateView`, `Component.view`/
+  `viewTarget`, `rack.setPresentationView(name)` / `getPresentationView()` /
+  `presentationViews()` and `rack.setPanelView(id, name)` / `getPanelView(id)`
+  / `panelViews(id)`; see [Views and pages](#views-and-pages).
 
 Reference example: [`res/tools/examples/presentation.as`](../../res/tools/examples/presentation.as)
 (responsive layout, macro, direct binding, custom Canvas scope with a cached
@@ -58,18 +60,19 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
 - **Edit pill**: next to the exit button (`Edit`), leaves presentation mode
   and opens the WYSIWYG Panel Designer (`panelDesignerOpen(true, 0)`).
 - **Console pill**: next to the Edit pill (`Console`), toggles a **split view**
-  with the full Script panel (Console / Editor / Library / API tabs, output,
-  command input and its own resize splitter) docked at the bottom above the
-  Rack footer. The presentation surface shrinks to the remaining top area and
-  responsive panels are rebuilt with that reduced `p.width`/`p.height`, so
-  custom AngelScript views reflow instead of being covered or clipped.
-  Clicking the pill again (or the Script panel close button) returns to the
-  full-surface presentation; split view is off by default when entering
-  presentation mode. An untouched Editor tab binds automatically to the
-  loaded presentation (or first attached) script as a panel script, and stays
-  synchronized with external edits (MCP `rack_set_presentation` / panel
-  calls, design updates, undo/redo, `rack_write_script` on the open script);
-  **New** detaches the editor to a blank untitled script.
+  with the Scripting panel (Console and Editor tabs, output, command input and
+  its own resize splitter) docked at the bottom above the Rack footer. The
+  presentation surface shrinks to the remaining top area and responsive panels
+  are rebuilt with that reduced `p.width`/`p.height`, so custom AngelScript
+  views reflow instead of being covered or clipped. Clicking the pill again
+  (or the Scripting panel close button) returns to the full-surface
+  presentation; split view is off by default when entering presentation mode.
+  The editor never auto-binds a buffer silently: open the presentation source
+  explicitly (Edit in Panel Designer switches to the script editor for
+  script-authored panels; `rack_editor_open`, `:edit <name>`, or the Tools
+  manager), and saved edits can be applied to the presentation. Tools are
+  managed separately from Scripting (Tools menu / `Ctrl/Cmd+Shift+T` manager;
+  `View → Command Palette…` / `Ctrl/Cmd+Shift+P` launcher).
 - **Console**: `:presentation on`, `:presentation off`.
 - **AngelScript**: `rack.presentationActive = true/false`.
 - **MCP**: `rack_set_presentation_active({active: true|false})` and
@@ -137,13 +140,20 @@ with the Panel Designer:
   string json = rack.getPanelDesign(true, 0);     // includes source/build state
   rack.openPanelDesigner(true, 0);
   rack.setPresentationView("Page 2");
+  string view = rack.getPresentationView();
+  auto views = rack.presentationViews();
+  bool autoOpen = rack.getPresentationOpenOnLoad();
+  rack.setPresentationOpenOnLoad(true);
+  rack.reloadPresentation();                         // or rack.reloadPanels()
   ```
 
   MCP: `rack_create_panel_design({target:"presentation"})` →
   `rack_design_add_component` / `rack_design_add_macro` /
   `rack_design_add_binding` / `rack_design_add_view` →
   `rack_get_panel_design` (`built:true`, `synced:true`) →
-  `rack_set_presentation_active({active:true})`.
+  `rack_set_presentation_active({active:true})`. Script equivalents:
+  `rack.createPanelDesign(true, 0, name)` and
+  `rack.designOp(true, 0, op, argsJson)` return the result JSON string.
 - Presentation designs use `canvasWidth`/`canvasHeight` as a reference canvas;
   the generated `buildPanel` scales the layout uniformly to fit the live
   `p.width`/`p.height` and centers it (letterboxed if aspect ratios differ).
@@ -219,13 +229,20 @@ void buildPanel(Panel@ p) {
   `getPresentationValue` / `get_presentation`. `Subpatch.setMacro` is only for
   group panels.
 - **Views/pages**: declare with `p.addView(name)` (max 16, unique 1..64
-  chars), assign components with `Component.view` (the active build view) and
-  set `Component.viewTarget = "Other"` on buttons/toggles to switch after
-  click. Switch programmatically with `p.setView(name)` at runtime,
-  `rack.setPresentationView(name)` (AngelScript) or
-  `rack_set_panel_view({target:"presentation", name})` (MCP). `p.view`,
-  `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)` inspect views. Only the
-  active view is drawn/hit-tested/focused; switching resets focus/hover/drag.
+  chars), manage during `buildPanel` with `p.renameView(old, new)`,
+  `p.removeView(name)` (at least one view remains), `p.moveView(name, index)`
+  and `p.duplicateView(name, newName)` (returns the new name; components are
+  cloned with unique names). Assign components with `Component.view` (the
+  active build view) and set `Component.viewTarget = "Other"` on buttons/
+  toggles to switch after click. Switch programmatically with `p.setView(name)`
+  at runtime, `rack.setPresentationView(name)` (AngelScript) or
+  `rack_set_panel_view({target:"presentation", name})` (MCP). Inspect with
+  `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`,
+  `rack.getPresentationView()`, `rack.presentationViews()`,
+  `rack.getPanelView(id)`, `rack.panelViews(id)`, or MCP
+  `rack_get_presentation`/`rack_get_panel` (`activeView`, `views`,
+  `viewCount`). Only the active view is drawn/hit-tested/focused; switching
+  resets focus/hover/drag. See `res/tools/examples/views_demo.as`.
 
 ## Group panels vs presentation panels
 
@@ -277,15 +294,20 @@ void buildPanel(Panel@ p) {
 - `rack.presentationError`, `rack.hasPresentation`, `rack.presentationName`,
   `rack.presentationActive`; MCP `rack_get_presentation` returns `has`,
   `built`, `active`, `name`, `source`, `values`, `design?`, `openOnLoad`,
-  `width`, `height`, `activeView`, `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
+  `width`, `height`, `activeView`, `views`, `viewCount`, `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
   returns `hasDesign`, `design`, `source`, `synced`, `built`,
   `designerActive`, `error`; `rack.setPanelDesign` / `getPanelDesign`,
   `rack.openPanelDesigner` / `closePanelDesigner` (`rack.designerActive`).
 - Views: `rack_set_panel_view` / `rack.setPresentationView` return false (MCP
-  error) for unknown view names; check console `[presentation]` errors if a
-  generated design fails to build.
-- `rack_reload_panels` / `:presentation reload` rebuilds presentation and all
-  group panels after editing source.
+  error) for unknown view names; inspect `rack.getPresentationView()`,
+  `rack.presentationViews()`, `rack.getPanelView(id)`, `rack.panelViews(id)`,
+  `Subpatch.get_panelView()`/`panelViews()` or MCP `rack_get_presentation`/
+  `rack_get_panel` (`activeView`, `views`, `viewCount`). Check console
+  `[presentation]` errors if a generated design fails to build.
+- `rack_reload_panels` / `:presentation reload` / `rack.reloadPanels()` rebuilds
+  presentation and all group panels after editing source;
+  `rack.reloadPresentation()` rebuilds only the presentation. Focused subpatch
+  id is `rack.get_focusSubpatchId()` (property `focusSubpatchId`).
 - Common errors:
   - `buildPanel` compile/runtime errors — check AngelScript syntax; macros
     require `onChange` callback names to exist; `bindParam` is available on
@@ -295,7 +317,7 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test expects **109 tools** and **645 API entries**; use
+- MCP smoke test expects **118 tools** and **683 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →

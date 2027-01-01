@@ -1398,6 +1398,206 @@ static std::string Panel_viewAt(const Panel* self, int index) {
 	return self->views[index];
 }
 static bool Panel_hasView(const Panel* self, const std::string& name) { return self->hasView(name); }
+static int Panel_viewIndex(const Panel* self, const std::string& name) {
+	for (int i = 0; i < (int) self->views.size(); i++)
+		if (self->views[i] == name)
+			return i;
+	return -1;
+}
+static bool Panel_renameView(Panel* self, const std::string& oldName, const std::string& newName) {
+	if (!checkBuilding(self, "renameView()"))
+		return false;
+	int idx = Panel_viewIndex(self, oldName);
+	if (idx < 0) {
+		scriptError("Unknown panel view: " + oldName);
+		return false;
+	}
+	if (newName.empty() || newName.size() > 64) {
+		scriptError("View name must be 1..64 characters");
+		return false;
+	}
+	if (newName != oldName && self->hasView(newName)) {
+		scriptError("Duplicate view name: " + newName);
+		return false;
+	}
+	self->views[idx] = newName;
+	for (auto& cp : self->components) {
+		Component* c = cp.get();
+		if (!c)
+			continue;
+		if (c->view == oldName)
+			c->view = newName;
+		if (c->viewTarget == oldName)
+			c->viewTarget = newName;
+	}
+	if (self->activeView == oldName)
+		self->activeView = newName;
+	return true;
+}
+static bool Panel_removeView(Panel* self, const std::string& name) {
+	if (!checkBuilding(self, "removeView()"))
+		return false;
+	int idx = Panel_viewIndex(self, name);
+	if (idx < 0) {
+		scriptError("Unknown panel view: " + name);
+		return false;
+	}
+	if (self->views.size() <= 1) {
+		scriptError("Cannot remove the last view");
+		return false;
+	}
+	std::vector<std::string> toRemove;
+	for (auto& cp : self->components) {
+		Component* c = cp.get();
+		if (!c || c->removed)
+			continue;
+		if (c->view == name)
+			toRemove.push_back(c->name);
+		if (c->viewTarget == name)
+			c->viewTarget.clear();
+	}
+	for (const std::string& componentName : toRemove)
+		self->removeComponent(componentName);
+	self->views.erase(self->views.begin() + idx);
+	if (self->activeView == name)
+		self->activeView = self->views.empty() ? "" : self->views.front();
+	return true;
+}
+static bool Panel_moveView(Panel* self, const std::string& name, int index) {
+	if (!checkBuilding(self, "moveView()"))
+		return false;
+	int idx = Panel_viewIndex(self, name);
+	if (idx < 0) {
+		scriptError("Unknown panel view: " + name);
+		return false;
+	}
+	if (index < 0 || index >= (int) self->views.size()) {
+		scriptError("View index out of range");
+		return false;
+	}
+	if (idx == index)
+		return true;
+	std::string viewName = self->views[idx];
+	self->views.erase(self->views.begin() + idx);
+	self->views.insert(self->views.begin() + index, viewName);
+	return true;
+}
+static void copyComponentConfig(const Component* src, Component* dst) {
+	if (!src || !dst)
+		return;
+	dst->radius = src->radius;
+	dst->fontSize = src->fontSize;
+	dst->horizontal = src->horizontal;
+	dst->visible = src->visible;
+	dst->enabled = src->enabled;
+	dst->assetId = src->assetId;
+	dst->frames = src->frames;
+	dst->columns = src->columns;
+	dst->rows = src->rows;
+	dst->behavior = src->behavior;
+	dst->fit = src->fit;
+	dst->opacity = src->opacity;
+	dst->invert = src->invert;
+	dst->value = src->value;
+	dst->lastValue = src->value;
+	dst->color = src->color;
+	dst->background = src->background;
+	dst->view = src->view;
+	dst->viewTarget = src->viewTarget;
+	dst->onDraw = src->onDraw;
+	dst->onMouse = src->onMouse;
+	dst->onKey = src->onKey;
+	dst->onText = src->onText;
+	dst->onWheel = src->onWheel;
+	dst->onClick = src->onClick;
+	dst->onChange = src->onChange;
+	dst->macroName = src->macroName;
+	dst->bindings = src->bindings;
+	dst->audioSource = src->audioSource;
+	dst->fftSize = src->fftSize;
+	dst->scale = src->scale;
+	dst->smoothing = src->smoothing;
+	dst->displayMode = src->displayMode;
+	dst->trigger = src->trigger;
+	dst->cycles = src->cycles;
+	dst->colorMode = src->colorMode;
+	dst->orientation = src->orientation;
+	dst->tilt = src->tilt;
+	dst->historyColumns = src->historyColumns;
+	dst->calDb = src->calDb;
+	dst->overlay = src->overlay;
+	dst->peakHistory = src->peakHistory;
+	dst->waveformLoop = src->waveformLoop;
+	dst->waveformSpeed = src->waveformSpeed;
+	dst->audioConfigured = false;
+	dst->cachedMacro = NULL;
+}
+static std::string uniqueViewCopyName(const Panel* panel, const std::string& base) {
+	for (int i = 2; i < 10000; i++) {
+		std::string suffix = " " + std::to_string(i);
+		std::string stem = base;
+		if (stem.size() + suffix.size() > 64)
+			stem.resize(64 - suffix.size());
+		std::string candidate = stem + suffix;
+		if (!panel->hasView(candidate))
+			return candidate;
+	}
+	return "";
+}
+static std::string uniqueComponentCopyName(Panel* panel, const std::string& base) {
+	for (int i = 2; i < 10000; i++) {
+		std::string suffix = "_" + std::to_string(i);
+		std::string stem = base;
+		if (stem.size() + suffix.size() > 64)
+			stem.resize(64 - suffix.size());
+		std::string candidate = stem + suffix;
+		if (!panel->findComponent(candidate))
+			return candidate;
+	}
+	return "";
+}
+static std::string Panel_duplicateView(Panel* self, const std::string& name, const std::string& newName) {
+	if (!checkBuilding(self, "duplicateView()"))
+		return "";
+	int idx = Panel_viewIndex(self, name);
+	if (idx < 0) {
+		scriptError("Unknown panel view: " + name);
+		return "";
+	}
+	if (self->views.size() >= 16) {
+		scriptError("Panel view limit reached (16)");
+		return "";
+	}
+	std::string targetName = newName;
+	if (targetName.empty())
+		targetName = uniqueViewCopyName(self, name);
+	if (targetName.empty() || targetName.size() > 64) {
+		scriptError("View name must be 1..64 characters");
+		return "";
+	}
+	if (self->hasView(targetName)) {
+		scriptError("Duplicate view name: " + targetName);
+		return "";
+	}
+	size_t existingCount = self->components.size();
+	self->views.insert(self->views.begin() + idx + 1, targetName);
+	for (size_t i = 0; i < existingCount; i++) {
+		Component* src = self->components[i].get();
+		if (!src || src->removed || src->view != name)
+			continue;
+		std::string copyName = uniqueComponentCopyName(self, src->name);
+		if (copyName.empty()) {
+			scriptError("Could not generate a unique component name");
+			return "";
+		}
+		Component* dst = self->addComponent(src->kind, copyName, src->label, src->x, src->y, src->w, src->h);
+		if (!dst)
+			return "";
+		copyComponentConfig(src, dst);
+		dst->view = targetName;
+	}
+	return targetName;
+}
 static int Panel_getHp(const Panel* self) { return self->hp; }
 static void Panel_setHp(Panel* self, int hp) {
 	if (!checkBuilding(self, "Panel.hp"))
@@ -2625,6 +2825,10 @@ void registerScriptApi(asIScriptEngine* engine) {
 	PREG("Panel", "int get_viewCount() const", Panel_getViewCount);
 	PREG("Panel", "string viewAt(int index) const", Panel_viewAt);
 	PREG("Panel", "bool hasView(const string &in name) const", Panel_hasView);
+	PREG("Panel", "bool renameView(const string &in oldName, const string &in newName)", Panel_renameView);
+	PREG("Panel", "bool removeView(const string &in name)", Panel_removeView);
+	PREG("Panel", "bool moveView(const string &in name, int index)", Panel_moveView);
+	PREG("Panel", "string duplicateView(const string &in name, const string &in newName = \"\")", Panel_duplicateView);
 	PREG("Panel", "bool get_isPresentation() const", Panel_isPresentation);
 	PREG("Panel", "int64 get_subpatchId() const", Panel_getSubpatchId);
 	PREG("Panel", "double get_width() const", Panel_getWidth);

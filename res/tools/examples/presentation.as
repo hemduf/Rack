@@ -32,7 +32,7 @@ void buildPanel(Panel@ p) {
 
     // Header
     p.addLabel("RACK PRESENTATION", 24, 24, 18, themeColor("text"));
-    p.addLabel("F5 / Cmd+Shift+P toggles presentation mode", 24, 46, 9, themeColor("muted"));
+    p.addLabel("F5 toggles presentation mode", 24, 46, 9, themeColor("muted"));
 
     // Master macro that drives the first module exposing a Level parameter.
     Macro@ master = p.addMacro("Master", 0.5);

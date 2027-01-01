@@ -49,7 +49,7 @@ static const InterfaceDef kInterfaces[] = {
 	{"browser", "Module Browser", "modules,module-browser,add-module", "Module browser overlay."},
 	{"script", "Scripting", "console,editor,script-console,script-editor", "Scripting panel (Console / Editor tabs)."},
 	{"tools", "Tools manager", "extensions,tools-manager,manage-tools", "Tools manager overlay (My Tools / Examples / In This Patch)."},
-	{"launcher", "Tool launcher", "tool-launcher,command-palette,run-tool", "Global tool and command launcher."},
+	{"launcher", "Command Palette", "tool-launcher,command-palette,run-tool", "Global tool and command palette."},
 	{"settings", "Settings", "preferences,options", "Settings overlay."},
 	{"tips", "Welcome tips", "welcome,tip", "Welcome tips overlay."},
 };

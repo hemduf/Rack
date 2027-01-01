@@ -557,6 +557,11 @@ struct ViewButton : MenuButton {
 			}
 		), "pencil"));
 
+		std::string commandPaletteShortcut = widget::getKeyCommandName(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		menu->addChild(withIcon(createMenuItem(string::translate("MenuBar.view.commandPalette"), commandPaletteShortcut, []() {
+			toolLauncherOpen();
+		}), "search"));
+
 		menu->addChild(new ui::MenuSeparator);
 
 		ZoomSlider* zoomSlider = new ZoomSlider;
@@ -583,11 +588,6 @@ struct ToolsButton : MenuButton {
 		ui::Menu* menu = createBarMenu(this);
 		menu->cornerFlags = BND_CORNER_TOP;
 		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
-
-		std::string launcherShortcut = widget::getKeyCommandName(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
-		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.launcher"), launcherShortcut, []() {
-			toolLauncherOpen();
-		}), "search"));
 
 		std::string manageShortcut = widget::getKeyCommandName(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
 		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.manage"), manageShortcut, []() {

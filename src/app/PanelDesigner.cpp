@@ -1558,7 +1558,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (res)
 			json_decref(res);
 		if (!ok) {
-			lastError = err.empty() ? "Invalid design" : err;
+			lastError = err.empty() ? tr("Designer.error.invalidDesign") : err;
 			lastErrorSource = "design.set";
 			// Roll back to last valid stored design
 			loadFromStored();
@@ -1594,7 +1594,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (!args && reqArgs)
 			json_decref(reqArgs);
 		if (!ok) {
-			lastError = err.empty() ? "Invalid design operation" : err;
+			lastError = err.empty() ? tr("Designer.error.invalidOperation") : err;
 			lastErrorSource = "design.op";
 			if (res)
 				json_decref(res);
@@ -2184,7 +2184,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 				json_decref(op.second);
 		}
 		if (!ok) {
-			lastError = err.empty() ? "Invalid design operation" : err;
+			lastError = err.empty() ? tr("Designer.error.invalidOperation") : err;
 			lastErrorSource = "design.op";
 			pendingRebuild = true;
 			return false;
@@ -3140,7 +3140,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		}
 		if (newNames.empty()) {
 			discardOps();
-			lastError = "Nothing to paste (missing assets)";
+			lastError = tr("Designer.error.nothingToPaste");
 			pendingRebuild = true;
 			return false;
 		}
@@ -3161,14 +3161,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 		syncDesignClipboardWithSystem();
 		if (!design || gDesignClipboard.empty()) {
 			if (design) {
-				lastError = "Clipboard is empty";
+				lastError = tr("Designer.error.clipboardEmpty");
 				pendingRebuild = true;
 			}
 			return false;
 		}
 		json_t* root = parseDesignClipboardRoot(gDesignClipboard);
 		if (!root) {
-			lastError = "Clipboard is empty";
+			lastError = tr("Designer.error.clipboardEmpty");
 			pendingRebuild = true;
 			return false;
 		}
@@ -3191,7 +3191,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	bool cutSelection() {
 		if (editableSelectionCount() == 0) {
-			lastError = "Selection is locked";
+			lastError = tr("Designer.error.selectionLocked");
 			pendingRebuild = true;
 			return false;
 		}
@@ -3383,9 +3383,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 		std::string kind = getStr(comp, "kind");
 		std::string channelMode = kind == "stereometer" ? "stereo" : "mono";
 		ui::Menu* menu = createMenu();
-		menu->addChild(createMenuLabel("Audio source"));
+		menu->addChild(createMenuLabel(tr("Designer.audio.audioSource")));
 		if (!APP || !APP->scene || !APP->scene->rack) {
-			menu->addChild(createMenuItem("No modules", "", []() {}, true));
+			menu->addChild(createMenuItem(tr("Designer.audio.noModules"), "", []() {}, true));
 			return;
 		}
 		bool any = false;
@@ -3414,12 +3414,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 					}));
 				}
 				if (m->outputs.empty())
-					sub->addChild(createMenuItem("No outputs", "", []() {}, true));
+					sub->addChild(createMenuItem(tr("Designer.audio.noOutputs"), "", []() {}, true));
 			}));
 			any = true;
 		}
 		if (!any)
-			menu->addChild(createMenuItem("No modules in patch", "", []() {}, true));
+			menu->addChild(createMenuItem(tr("Designer.audio.noModulesPatch"), "", []() {}, true));
 	}
 
 	void openMacroPicker(const std::string& compName) {
@@ -3509,12 +3509,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void openColorPicker(bool panelMeta, const std::string& key, const std::string& compName) {
 		ui::Menu* menu = createMenu();
 		menu->addChild(createMenuLabel(tr("Designer.color")));
-		struct Swatch { const char* name; const char* hex; };
+		struct Swatch { const char* key; const char* hex; };
 		static const Swatch swatches[] = {
-			{"Accent", "#4f8cff"}, {"Blue", "#3b82f6"}, {"Cyan", "#22d3ee"}, {"Green", "#22c55e"},
-			{"Yellow", "#eab308"}, {"Orange", "#f97316"}, {"Red", "#ef4444"}, {"Pink", "#ec4899"},
-			{"Purple", "#a855f7"}, {"White", "#ffffff"}, {"Gray", "#9ca3af"}, {"Dark", "#1b1e26"},
-			{"Black", "#000000"},
+			{"Designer.color.accent", "#4f8cff"}, {"Designer.color.blue", "#3b82f6"}, {"Designer.color.cyan", "#22d3ee"}, {"Designer.color.green", "#22c55e"},
+			{"Designer.color.yellow", "#eab308"}, {"Designer.color.orange", "#f97316"}, {"Designer.color.red", "#ef4444"}, {"Designer.color.pink", "#ec4899"},
+			{"Designer.color.purple", "#a855f7"}, {"Designer.color.white", "#ffffff"}, {"Designer.color.gray", "#9ca3af"}, {"Designer.color.dark", "#1b1e26"},
+			{"Designer.color.black", "#000000"},
 		};
 		menu->addChild(createMenuItem(tr("Designer.default"), "", [this, panelMeta, key, compName]() {
 			json_t* args = json_object();
@@ -3531,7 +3531,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			pendingRebuild = true;
 		}));
 		for (const Swatch& sw : swatches) {
-			std::string label = std::string(sw.name) + "  " + sw.hex;
+			std::string label = tr(sw.key) + "  " + sw.hex;
 			std::string hex = sw.hex;
 			menu->addChild(createMenuItem(label, "", [this, panelMeta, key, compName, hex]() {
 				json_t* args = json_object();
@@ -3553,12 +3553,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void openMultiColorPicker(const std::string& key, const std::vector<std::string>& compNames) {
 		ui::Menu* menu = createMenu();
 		menu->addChild(createMenuLabel(tr("Designer.color")));
-		struct Swatch { const char* name; const char* hex; };
+		struct Swatch { const char* key; const char* hex; };
 		static const Swatch swatches[] = {
-			{"Accent", "#4f8cff"}, {"Blue", "#3b82f6"}, {"Cyan", "#22d3ee"}, {"Green", "#22c55e"},
-			{"Yellow", "#eab308"}, {"Orange", "#f97316"}, {"Red", "#ef4444"}, {"Pink", "#ec4899"},
-			{"Purple", "#a855f7"}, {"White", "#ffffff"}, {"Gray", "#9ca3af"}, {"Dark", "#1b1e26"},
-			{"Black", "#000000"},
+			{"Designer.color.accent", "#4f8cff"}, {"Designer.color.blue", "#3b82f6"}, {"Designer.color.cyan", "#22d3ee"}, {"Designer.color.green", "#22c55e"},
+			{"Designer.color.yellow", "#eab308"}, {"Designer.color.orange", "#f97316"}, {"Designer.color.red", "#ef4444"}, {"Designer.color.pink", "#ec4899"},
+			{"Designer.color.purple", "#a855f7"}, {"Designer.color.white", "#ffffff"}, {"Designer.color.gray", "#9ca3af"}, {"Designer.color.dark", "#1b1e26"},
+			{"Designer.color.black", "#000000"},
 		};
 		auto applyColor = [this, key, compNames](const std::string& hex) {
 			std::vector<std::pair<std::string, json_t*>> ops;
@@ -3577,7 +3577,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		};
 		menu->addChild(createMenuItem(tr("Designer.default"), "", [applyColor]() { applyColor(""); }));
 		for (const Swatch& sw : swatches) {
-			std::string label = std::string(sw.name) + "  " + sw.hex;
+			std::string label = tr(sw.key) + "  " + sw.hex;
 			std::string hex = sw.hex;
 			menu->addChild(createMenuItem(label, "", [applyColor, hex]() { applyColor(hex); }));
 		}
@@ -3629,7 +3629,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void openFitPicker(const std::string& compName, const std::string& current) {
-		openChoicePicker("Designer.fit", {{"Stretch", "stretch"}, {"Contain", "contain"}, {"Cover", "cover"}}, current,
+		openChoicePicker("Designer.fit", {{tr("Designer.fit.stretch"), "stretch"}, {tr("Designer.fit.contain"), "contain"}, {tr("Designer.fit.cover"), "cover"}}, current,
 			[this, compName](const std::string& value) {
 				json_t* args = json_object();
 				json_object_set_new(args, "name", json_string(compName.c_str()));
@@ -3642,7 +3642,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	void openBehaviorPicker(const std::string& compName, const std::string& current) {
 		openChoicePicker("Designer.behavior",
-			{{"Static", "static"}, {"Knob", "knob"}, {"Slider", "slider"}, {"Toggle", "toggle"}, {"Button", "button"}},
+			{{tr("Designer.behavior.static"), "static"}, {tr("Designer.kind.knob"), "knob"}, {tr("Designer.kind.slider"), "slider"}, {tr("Designer.kind.toggle"), "toggle"}, {tr("Designer.kind.button"), "button"}},
 			current, [this, compName](const std::string& value) {
 				json_t* args = json_object();
 				json_object_set_new(args, "name", json_string(compName.c_str()));
@@ -3671,7 +3671,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 		}
 		if (choices.empty())
-			choices.push_back({"(aucune image)", ""});
+			choices.push_back({tr("Designer.none"), ""});
 		openChoicePicker("Designer.asset", choices, "", [this, compName](const std::string& id) {
 			if (id.empty())
 				return;
@@ -3757,7 +3757,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(addCompArgs, "h", json_real(h));
 			json_object_set_new(addCompArgs, "asset", json_string(assetId.c_str()));
 			if (kind == "filmstrip") {
-				json_object_set_new(addCompArgs, "label", json_string(behavior == "knob" ? "Knob" : (behavior == "slider" ? "Slider" : (behavior == "toggle" ? "Toggle" : ""))));
+				json_object_set_new(addCompArgs, "label", json_string(behavior == "knob" ? tr("Designer.kind.knob").c_str() : (behavior == "slider" ? tr("Designer.kind.slider").c_str() : (behavior == "toggle" ? tr("Designer.kind.toggle").c_str() : ""))));
 				json_object_set_new(addCompArgs, "frames", json_integer(frames));
 				json_object_set_new(addCompArgs, "columns", json_integer(frames));
 				json_object_set_new(addCompArgs, "rows", json_integer(1));
@@ -3794,7 +3794,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		std::string path = pathC;
 		std::free(pathC);
 		if (system::getFileSize(path) > 2u * 1024u * 1024u) {
-			lastError = "Image file is empty or larger than 2 MB";
+			lastError = tr("Designer.error.imageEmpty");
 			pendingRebuild = true;
 			return;
 		}
@@ -3808,14 +3808,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		}
 		if (bytes.empty() || bytes.size() > 2 * 1024 * 1024) {
-			lastError = "Image file is empty or larger than 2 MB";
+			lastError = tr("Designer.error.imageEmpty");
 			pendingRebuild = true;
 			return;
 		}
 		std::string format;
 		int width = 0, height = 0;
 		if (!panelassets::imageInfo(bytes, &format, &width, &height) || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-			lastError = "Unsupported image format (use PNG, JPEG, BMP or GIF)";
+			lastError = tr("Designer.error.imageFormat");
 			pendingRebuild = true;
 			return;
 		}
@@ -4043,7 +4043,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			json_object_set_new(args, "h", json_real(16));
 		}
 		else if (kind == "label") {
-			json_object_set_new(args, "label", json_string("Label"));
+			json_object_set_new(args, "label", json_string(tr("Designer.kind.label").c_str()));
 			json_object_set_new(args, "fontSize", json_real(16));
 		}
 		else if (kind == "slider") {
@@ -4053,7 +4053,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		else if (kind == "button" || kind == "toggle") {
 			json_object_set_new(args, "w", json_real(90));
 			json_object_set_new(args, "h", json_real(28));
-			json_object_set_new(args, "label", json_string(kind == "button" ? "Button" : "Toggle"));
+			json_object_set_new(args, "label", json_string(kind == "button" ? tr("Designer.kind.button").c_str() : tr("Designer.kind.toggle").c_str()));
 		}
 		else if (kind == "meter") {
 			json_object_set_new(args, "w", json_real(18));
@@ -5153,7 +5153,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			}
 
 			if (isAudioKindStr(kind)) {
-				addSection(y, "Audio");
+				addSection(y, "Designer.secAudio");
 				std::string srcName = getStr(comp, "source");
 				std::string srcDisplay = srcName.empty() ? tr("Designer.none") : srcName;
 				json_t* audioSources = json_object_get(design, "audioSources");
@@ -5165,24 +5165,24 @@ struct DesignerWidget : widget::OpaqueWidget {
 							if (!pl.empty())
 								srcDisplay = srcName + " · " + pl;
 							if (getNum(a, "moduleId", 0.0) <= 0.0)
-								srcDisplay += " (unbound)";
+								srcDisplay += " (" + tr("Designer.audio.unbound") + ")";
 							break;
 						}
 					}
 				}
-				addPickerRow(ix + labelInset, y, labelW, fieldW, "Source", srcDisplay,
+				addPickerRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.source", srcDisplay,
 					[this, compName]() { openAudioSourcePicker(compName); }, "chevron-down");
 				y += 28.f;
 				if (kind == "spectrum" || kind == "spectrogram") {
-					addStepperRow(ix + labelInset, y, labelW, fieldW, "FFT", getNum(comp, "fftSize", 2048), 1.0, 1024.0, 16384.0,
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.fft", getNum(comp, "fftSize", 2048), 1.0, 1024.0, 16384.0,
 						[setCompNum, compName](double v) { setCompNum(compName, "fftSize", v); });
 					y += 28.f;
-					addStepperRow(ix + labelInset, y, labelW, fieldW, "Smoothing", getNum(comp, "smoothing", 0.5), 0.05, 0.0, 0.95,
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.smoothing", getNum(comp, "smoothing", 0.5), 0.05, 0.0, 0.95,
 						[setCompNum, compName](double v) { setCompNum(compName, "smoothing", v); });
 					y += 28.f;
 				}
 				if (kind == "spectrum") {
-					addLabel("Scale", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addLabel(tr("Designer.audio.scale"), ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
 					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "scale", "log"), "",
 					           [this, compName](const std::string& text) {
 						           json_t* args = json_object();
@@ -5194,7 +5194,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 					y += 28.f;
 				}
 				if (kind == "oscilloscope" || kind == "waveform") {
-					addLabel("Trigger", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addLabel(tr("Designer.audio.trigger"), ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
 					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "trigger", "free"), "",
 					           [this, compName](const std::string& text) {
 						           json_t* args = json_object();
@@ -5206,12 +5206,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 					y += 28.f;
 				}
 				if (kind == "oscilloscope") {
-					addStepperRow(ix + labelInset, y, labelW, fieldW, "Cycles", getNum(comp, "cycles", 2), 1.0, 1.0, 8.0,
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.cycles", getNum(comp, "cycles", 2), 1.0, 1.0, 8.0,
 						[setCompNum, compName](double v) { setCompNum(compName, "cycles", v); });
 					y += 28.f;
 				}
 				if (kind == "spectrogram") {
-					addLabel("Orientation", ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
+					addLabel(tr("Designer.audio.orientation"), ix + labelInset, y + 12.f, 10.f, 1, 0, 0);
 					addFieldAt(math::Rect(fieldX, y, fieldW, 24.f), getStr(comp, "orientation", "horizontal"), "",
 					           [this, compName](const std::string& text) {
 						           json_t* args = json_object();
@@ -5221,12 +5221,12 @@ struct DesignerWidget : widget::OpaqueWidget {
 						           json_decref(args);
 						           });
 					y += 28.f;
-					addStepperRow(ix + labelInset, y, labelW, fieldW, "Columns", getNum(comp, "historyColumns", 128), 8.0, 16.0, 256.0,
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.columns", getNum(comp, "historyColumns", 128), 8.0, 16.0, 256.0,
 						[setCompNum, compName](double v) { setCompNum(compName, "historyColumns", v); });
 					y += 28.f;
 				}
 				if (kind == "vu") {
-					addStepperRow(ix + labelInset, y, labelW, fieldW, "Cal dB", getNum(comp, "calDb", 0), 1.0, -60.0, 24.0,
+					addStepperRow(ix + labelInset, y, labelW, fieldW, "Designer.audio.calDb", getNum(comp, "calDb", 0), 1.0, -60.0, 24.0,
 						[setCompNum, compName](double v) { setCompNum(compName, "calDb", v); });
 					y += 28.f;
 				}
@@ -6126,9 +6126,9 @@ struct DesignerWidget : widget::OpaqueWidget {
 		std::string ghost = "";
 		if (sourceDragKind == 1) ghost = srcCompKind;
 		else if (sourceDragKind == 2) ghost = srcParamLabel.empty() ? srcParamName : srcParamLabel;
-		else if (sourceDragKind == 3) ghost = "Macro: " + srcMacroName;
-		else if (sourceDragKind == 4) ghost = "Page: " + srcViewName;
-		else if (sourceDragKind == 5) ghost = "Layer: " + srcLayerName;
+		else if (sourceDragKind == 3) ghost = string::f(tr("Designer.drag.macro").c_str(), srcMacroName.c_str());
+		else if (sourceDragKind == 4) ghost = string::f(tr("Designer.drag.page").c_str(), srcViewName.c_str());
+		else if (sourceDragKind == 5) ghost = string::f(tr("Designer.drag.layer").c_str(), srcLayerName.c_str());
 		if (!ghost.empty()) {
 			float tw = measureText(vg, ghost, 10.5f, 1);
 			float w = std::min(220.f, tw + 20.f);

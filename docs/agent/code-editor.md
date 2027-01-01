@@ -1,7 +1,12 @@
-# Script Panel code editor
+# Scripting code editor
 
-The Script Panel Editor tab edits AngelScript files, bundled examples, patch-attached
-scripts and inline panel/presentation scripts.
+The Scripting panel Editor tab edits AngelScript files (My Tools and bundled
+examples), patch-attached scripts and inline panel/presentation scripts.
+Tool management (catalog, metadata, favorites, import/export, run/use in patch,
+attached-script sync) lives in the dedicated **Tools** manager/Command Palette,
+not in the Scripting tabs; see [`mcp.md`](mcp.md#tools-scripts-and-scripting-api)
+and the `rack-tools` skill. Scripting tabs are Console and Editor (`:script`,
+`rack_navigate({interface:"script", tab:"console"|"editor"})`).
 
 ## Editing
 
@@ -17,8 +22,10 @@ scripts and inline panel/presentation scripts.
   highlighted. `Shift+Alt+F` formats the current buffer.
 - `Cmd/Ctrl+F` opens Find, `Cmd/Ctrl+H` opens Find & Replace (with `Aa`, `W`, `.*`
   toggles and Replace / Replace All). `Cmd/Ctrl+G` goes to a line (`:N`), and
-  `Cmd/Ctrl+P` opens the command palette (commands, script library, `:line` and
-  `@symbol` jumps, snippets).
+  `Cmd/Ctrl+P` opens the editor command palette (commands, tool catalog,
+  `:line` and `@symbol` jumps, snippets). The global Command Palette is
+  `Ctrl/Cmd+Shift+P` (**View → Command Palette…**, `rack.navigate("launcher")`);
+  the Tools manager is `Ctrl/Cmd+Shift+T` (`rack.navigate("tools")`).
 - `F12` or `Cmd/Ctrl+Click` goes to the definition of a local symbol;
   `Cmd/Ctrl+Space` opens completion from keywords, locals, snippets, API globals
   and members after `.` (with documentation/details); hovering an identifier shows
@@ -48,7 +55,10 @@ clickable Problems strip and can be clicked in the Console to jump to the source
 `rack_editor_state`, `rack_editor_diagnostics`, `rack_editor_check`,
 `rack_editor_open`, `rack_editor_apply_edit`, `rack_editor_save` and
 `rack_editor_debug` expose the active buffer, diagnostics, breakpoints,
-saving/applying and debugger control to MCP clients.
+saving/applying and debugger control to MCP clients. Tool catalog operations
+use `rack_list_tools`, `rack_run_tool`, `rack_use_tool`,
+`rack_set_tool_metadata`, `rack_sync_attached_script` and
+`rack_save_attached_as_tool`.
 `rack_editor_state` includes `debugActive`, `debugLine` and `breakpoints`;
 `rack_editor_debug` supports `start`, `continue`, `stepOver`, `stepInto`,
 `stepOut`, `stop` and `state`, returning paused line, call stack, local

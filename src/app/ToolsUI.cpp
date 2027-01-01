@@ -503,7 +503,7 @@ static RunResult runToolItem(const ToolItem& t, bool builtin) {
 	RunResult r;
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc) {
-		r.error = "No active document";
+		r.error = string::translate("Tools.error.noDocument");
 		return r;
 	}
 	std::string source = t.source, err;
@@ -526,7 +526,7 @@ static bool enablePatchAttachment(int index, std::string* out, std::string* err)
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size()) {
 		if (err)
-			*err = "Script is not attached";
+			*err = string::translate("Tools.error.scriptNotAttached");
 		return false;
 	}
 	ScriptAttachment& s = doc->attachedScripts()[index];
@@ -568,7 +568,7 @@ static bool ensureToolActive(const std::string& rawName, bool builtin, std::stri
 	Document* doc = APP->scene ? APP->scene->document : NULL;
 	if (!doc) {
 		if (err)
-			*err = "No active document";
+			*err = string::translate("Tools.error.noDocument");
 		return false;
 	}
 	std::string name = scriptrepo::normalizeName(rawName);
@@ -1042,6 +1042,11 @@ std::vector<ToolSummary> listTools() {
 std::vector<std::string> recentTools() {
 	loadRecent();
 	return gRecentTools;
+}
+
+
+void recordRecentTool(const std::string& name) {
+	recordRecent(name);
 }
 
 
@@ -2525,7 +2530,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 				cx += drawChip(vg, string::translate("Script.toolsEachTick"), cx, cy, p.accent) + 6.f;
 		}
 		if (t.hasOnTick)
-			cx += drawChip(vg, "onTick", cx, cy, p.accent) + 6.f;
+			cx += drawChip(vg, string::translate("Tools.cap.onTick"), cx, cy, p.accent) + 6.f;
 		if (t.hasBuildPanel)
 			cx += drawChip(vg, string::translate("Tools.cap.interfaceShort"), cx, cy, p.accent) + 6.f;
 		y += 26.f;
@@ -2659,7 +2664,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 		if (ps.autorun)
 			cx += drawChip(vg, string::translate("Script.toolsEachTick"), cx, cy, p.accent) + 6.f;
 		if (ps.hasOnTick)
-			cx += drawChip(vg, "onTick", cx, cy, p.accent) + 6.f;
+			cx += drawChip(vg, string::translate("Tools.cap.onTick"), cx, cy, p.accent) + 6.f;
 		if (!ps.userExists)
 			cx += drawChip(vg, string::translate(ps.builtin ? "Script.patchFromExample" : "Script.patchCopyOnly"), cx, cy,
 				ps.builtin ? p.muted : p.warning) + 6.f;

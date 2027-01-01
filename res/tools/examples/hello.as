@@ -1,5 +1,5 @@
 // Hello world — AngelScript console example.
-// Run with :run hello.as or the Run button in the Library tab.
+// Run with :run hello.as, the Tools manager (Ctrl/Cmd+Shift+T) or the Run action.
 
 void main() {
     println("Hello from AngelScript!");

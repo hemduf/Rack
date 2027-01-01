@@ -1449,7 +1449,7 @@ struct SubpatchOverlay : widget::Widget {
 			}
 		}));
 		bool hasPanel = frame->hasPanel;
-		menu->addChild(createSubmenuItem("Custom Panel", hasPanel ? frame->panelName : "", [id](ui::Menu* submenu) {
+		menu->addChild(createSubmenuItem(string::translate("Subpatch.customPanel"), hasPanel ? frame->panelName : "", [id](ui::Menu* submenu) {
 			json_t* listJ = scriptrepo::list();
 			auto addScripts = [&](const char* key, const char* label) {
 				json_t* arr = listJ ? json_object_get(listJ, key) : NULL;
@@ -1481,8 +1481,8 @@ struct SubpatchOverlay : widget::Widget {
 					}));
 				}
 			};
-			addScripts("user", "My Tools");
-			addScripts("examples", "Examples");
+			addScripts("user", string::translate("Tools.sidebar.tools").c_str());
+			addScripts("examples", string::translate("Tools.sidebar.examples").c_str());
 			if (listJ)
 				json_decref(listJ);
 		}));
@@ -1490,7 +1490,7 @@ struct SubpatchOverlay : widget::Widget {
 			panelDesignerOpen(false, id);
 		}));
 		if (hasPanel) {
-			menu->addChild(createMenuItem("Remove Custom Panel", "", [id]() {
+			menu->addChild(createMenuItem(string::translate("Subpatch.removeCustomPanel"), "", [id]() {
 				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 				if (!doc)
 					return;
@@ -1503,7 +1503,7 @@ struct SubpatchOverlay : widget::Widget {
 				if (res)
 					json_decref(res);
 			}));
-			menu->addChild(createMenuItem("Reload Panels", "", []() {
+			menu->addChild(createMenuItem(string::translate("Subpatch.reloadPanels"), "", []() {
 				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
 				if (!doc)
 					return;

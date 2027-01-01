@@ -23,9 +23,11 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
 - Reference examples:
   [`res/tools/examples/custom_panel.as`](../../res/tools/examples/custom_panel.as)
   (12 HP group panel: macros, bindings, custom Canvas component,
-  mouse/wheel/key/text) and
+  mouse/wheel/key/text),
   [`res/tools/examples/presentation.as`](../../res/tools/examples/presentation.as)
-  (full-surface root patch presentation interface).
+  (full-surface root patch presentation interface) and
+  [`res/tools/examples/views_demo.as`](../../res/tools/examples/views_demo.as)
+  (multi-view panel).
 - Root presentation mode: [`docs/agent/presentation.md`](../../docs/agent/presentation.md)
   — same `buildPanel(Panel@ p)` with `p.isPresentation == true`, live
   `p.width`/`p.height` full window surface, no required `p.hp`, rebuild on
@@ -42,8 +44,12 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack.openPanelDesigner(presentation, subpatchId)` / MCP
   `rack_open_panel_designer`. Design model JSON is stored as `panelDesign`
   (group) or `presentation.design`; `Rack.getPanelDesign`/`setPanelDesign`,
-  `Rack.setPresentationView`/`setPanelView`; views: `p.addView(name)`,
-  `p.setView(name)`, `Component.view`, `Component.viewTarget`. Figma-like UI:
+  `Rack.createPanelDesign`/`designOp`, `Rack.setPresentationView`/`setPanelView`,
+  `Rack.getPresentationView`/`presentationViews`/`getPanelView`/`panelViews`;
+  views: `p.addView(name)`, `p.setView(name)`, `p.renameView(old, new)`,
+  `p.removeView(name)`, `p.moveView(name, index)`, `p.duplicateView(name,
+  newName)`, `Component.view`, `Component.viewTarget`; `Subpatch.panelViews`/
+  `get_panelView`/`setPanelView`. Figma-like UI:
   Pages panel + Layers/Patch in the left sidebar, draggable floating
   component toolbar, grid/snap chips, layer reordering, drag & drop
   param/macro/view bindings, embedded images and KnobMan-style filmstrips
@@ -76,7 +82,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `_move_component`/`_duplicate_component`/`_duplicate_view`/`_move_view`,
   `rack_design_add_audio_source`/`_update_audio_source`/`_remove_audio_source`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (109 tools total; API manifest 645 entries);
+  `rack_close_panel_designer` (118 tools total; API manifest 683 entries);
   interfaces/screenshots: `rack_get_interface`, `rack_list_interfaces`,
   `rack_navigate`, `rack_screenshot` (Rack window only, never the OS desktop);
   resources `rack://api` and guide `rack://guide`. `rack_get_panel`,
@@ -190,12 +196,20 @@ void main() { /* optional: runs when the script is executed from the library */ 
   1..64 chars, labels ≤256 chars.
 - **Views/pages**: `p.addView(name)` declares a view during build; `p.setView`
   activates a build or runtime view; components added while a view is active
-  belong to it (`Component.view`). `Component.viewTarget = "Name"` switches
-  view on built-in click after `onClick`. Runtime APIs: `p.view`/`viewCount`/
-  `viewAt`/`hasView`/`setView`, `rack.setPanelView(id, name)`,
-  `rack.setPresentationView(name)`, MCP `rack_set_panel_view`. Only active-view
-  components draw/receive input; switching resets focus/hover/drag. Panels
-  without views are unchanged.
+  belong to it (`Component.view`). Manage views during build with
+  `p.renameView(old, new)`, `p.removeView(name)` (one view remains minimum),
+  `p.moveView(name, index)`, `p.duplicateView(name, newName)` (clones
+  components with unique names). `Component.viewTarget = "Name"` switches view
+  on built-in click after `onClick`. Runtime/inspection APIs:
+  `p.view`/`viewCount`/`viewAt`/`hasView`/`setView`,
+  `Subpatch.get_panelView()`/`panelViews()`/`setPanelView(name)`,
+  `rack.getPanelView(id)`/`panelViews(id)`/`setPanelView(id, name)`,
+  `rack.getPresentationView()`/`presentationViews()`/
+  `rack.setPresentationView(name)`, MCP `rack_set_panel_view` and views in
+  `rack_get_panel`/`rack_get_presentation`. See
+  `res/tools/examples/views_demo.as`. Only active-view components draw/receive
+  input; switching resets focus/hover/drag. Panels without views are
+  unchanged.
 - **WYSIWYG designer**: for visual editing use the Panel Designer instead of
   writing layout AngelScript — `rack_create_panel_design` (`target:"panel",
   subpatchId` for groups; default `presentation`), add components/macros/

@@ -2,6 +2,7 @@
 #include <app/Document.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/ToolsUI.hpp>
 #include <app/AudioAnalysis.hpp>
 #include <app/CodeEditorModel.hpp>
 #include <app/Subpatch.hpp>
@@ -340,20 +341,25 @@ static const char* kGuideText =
 	"   `rack_list_script_api` or resource `rack://api`; examples live in resource `rack://scripts`.\n"
 	"7. Presentation mode: attach a full-surface root patch interface with `rack_set_presentation`\n"
 	"   (script defines `buildPanel(Panel@ p)` using `p.width`/`p.height`; p.hp is not required),\n"
-	"   inspect with `rack_get_presentation`, control values with `rack_set_presentation_value`,\n"
-	"   toggle the view with `rack_set_presentation_active` (or F5 in Rack), and control automatic\n"
-	"   presentation mode on patch load with `rack_set_presentation_open_on_load`.\n"
-	"   Build/edit interfaces visually with the Panel Designer tools (`rack_get_panel_design`,\n"
-	"   `rack_create_panel_design`, `rack_design_add_component`, `rack_design_add_macro`,\n"
-	"   `rack_design_add_audio_source`, `rack_design_add_binding`, `rack_design_add_view`,\n"
-	"   `rack_open_panel_designer`).\n"
+	"   inspect with `rack_get_presentation` (including `views`/`activeView`), control values with\n"
+	"   `rack_set_presentation_value`, switch views with `rack_set_panel_view`, toggle the view with\n"
+	"   `rack_set_presentation_active` (or F5 in Rack), and control automatic presentation mode on\n"
+	"   patch load with `rack_set_presentation_open_on_load`. Build/edit interfaces visually with\n"
+	"   the Panel Designer tools (`rack_get_panel_design`, `rack_create_panel_design`,\n"
+	"   `rack_design_add_component`, `rack_design_add_macro`, `rack_design_add_audio_source`,\n"
+	"   `rack_design_add_binding`, `rack_design_add_view`, `rack_open_panel_designer`).\n"
 	"8. Audio analysis: list taps with `rack_list_audio_sources`, create/configure/release with\n"
 	"   `rack_audio_source` (same API as `rack.audio`), and read measurements with `rack_audio_snapshot`.\n"
 	"9. Debugging: `rack_editor_debug` starts/continues/steps/stops the AngelScript debugger on the\n"
 	"   active editor buffer or a provided source and reports paused line, stack and variables.\n"
-	"10. Editor/scripts: `rack_editor_save` saves/applies the active buffer; `rack_update_attached_script`\n"
-	"   enables/disables attached scripts or toggles autorun; `rack_save_patch` persists the patch;\n"
-	"   `rack_undo`/`rack_redo` revert changes.\n"
+	"10. Tools and scripts: `rack_list_tools` lists user tools/examples with metadata, favorites,\n"
+	"   recent usage and patch state; `rack_read_script`/`rack_write_script`/`rack_write_new_tool`/\n"
+	"   `rack_duplicate_tool`/`rack_import_tool`/`rack_set_tool_metadata` manage My Tools;\n"
+	"   `rack_use_tool` attaches and enables a tool in the patch, `rack_run_tool` runs it once;\n"
+	"   `rack_sync_attached_script` refreshes a patch copy from its tool, `rack_save_attached_as_tool`\n"
+	"   saves a patch script as a tool. `rack_editor_save` saves/applies the active editor buffer;\n"
+	"   `rack_update_attached_script` enables/disables attached scripts or toggles autorun;\n"
+	"   `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
 	"11. Interfaces/screenshots: `rack_list_interfaces` / `rack_get_interface` inspect all UI\n"
 	"   interfaces; `rack_navigate` switches between them (rack, nodal, split, presentation,\n"
 	"   presentation-split, designer, browser, script, settings, tips; script tabs via tab);\n"
@@ -369,6 +375,7 @@ static const char* kGuideText =
 	"- `rack://patch`  current document snapshot JSON\n"
 	"- `rack://api`    AngelScript API manifest JSON\n"
 	"- `rack://scripts` user and example scripts\n"
+	"- `rack://tools` tool catalog with metadata, recent and attached state\n"
 	"- `rack://guide`  this document\n"
 	"- `rack://script/{name}` source of a user/example script\n"
 	"- `rack://status` MCP server status\n";
@@ -634,8 +641,35 @@ static const ToolSpec kTools[] = {
 	{"rack_close_panel_designer", "Close panel designer", "Close the Panel Designer overlay.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
 
-	{"rack_list_scripts", "List scripts", "List user scripts, examples, and patch-attached scripts.",
+	{"rack_list_scripts", "List scripts", "List user tools, examples, and patch-attached scripts with metadata, favorites, recent state and patch status.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_list_tools", "List tools", "List the tool catalog: My Tools, bundled examples, metadata, recently used names, and attached patch scripts (without source).",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_set_tool_metadata", "Set tool metadata", "Update a tool's description, tags and/or favorite flag (privileged writes to .script-meta.json). Omitted fields are preserved.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"tags":{"type":"string"},"favorite":{"type":"boolean"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_duplicate_tool", "Duplicate tool", "Duplicate a user tool or bundled example as a new unique user tool; returns the created tool name.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false,"description":"True when duplicating a bundled example."}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_write_new_tool", "Write new tool", "Create a new user tool with a unique name derived from name (never overwrites); returns the created name.",
+	 R"({"type":"object","properties":{"name":{"type":"string","description":"Preferred base name."},"source":{"type":"string"}},"required":["source"],"additionalProperties":false})", false, false},
+
+	{"rack_import_tool", "Import tool", "Import an external .as file as a new unique user tool; returns the created name.",
+	 R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})", false, false},
+
+	{"rack_use_tool", "Use tool in patch", "Activate a tool in the current patch: duplicates examples into My Tools, attaches the script, enables it (running once) and records recent usage.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false},"autorun":{"type":"boolean","description":"Optional autorun flag for the attached script."}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_sync_attached_script", "Sync attached script", "Refresh an attached patch script's source from its user tool file on disk and clear its runtime error state.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_save_attached_as_tool", "Save attached script as tool", "Save an attached patch script's source as a new unique user tool and rename the attachment to the created tool name.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"newName":{"type":"string","description":"Preferred base name for the new tool."}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_run_tool", "Run tool", "Run a saved user tool or bundled example once against the live document without attaching it. Records recent usage; privileged defaults to false.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false},"privileged":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":50,"maximum":10000,"default":1500}},"required":["name"],"additionalProperties":false})", false, false},
 
 	{"rack_read_script", "Read script", "Read a user script or bundled example.",
 	 R"({"type":"object","properties":{"name":{"type":"string"},"builtin":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false})", true, false},
@@ -900,6 +934,56 @@ static json_t* buildDocumentSnapshot(Document* doc) {
 		}
 	}
 	return snapshot;
+}
+
+
+static json_t* buildToolsPayload(Document* doc) {
+	json_t* out = json_object();
+	json_t* emptyArgs = json_object();
+	std::string err;
+	json_t* list = callDocument(doc, "scripts.list", emptyArgs, &err);
+	if (list && json_is_object(list)) {
+		json_t* user = json_object_get(list, "user");
+		json_t* examples = json_object_get(list, "examples");
+		json_object_set_new(out, "tools", user ? json_incref(user) : json_array());
+		json_object_set_new(out, "examples", examples ? json_incref(examples) : json_array());
+		json_decref(list);
+	}
+	else {
+		json_object_set_new(out, "tools", json_array());
+		json_object_set_new(out, "examples", json_array());
+		if (list)
+			json_decref(list);
+		if (!err.empty())
+			json_object_set_new(out, "scriptsError", json_string(err.c_str()));
+	}
+	err.clear();
+	json_t* recent = callDocument(doc, "scripts.recent", emptyArgs, &err);
+	json_object_set_new(out, "recent", recent ? recent : json_array());
+	if (!recent && !err.empty())
+		json_object_set_new(out, "recentError", json_string(err.c_str()));
+	err.clear();
+	json_t* meta = callDocument(doc, "scripts.metadata", emptyArgs, &err);
+	json_object_set_new(out, "metadata", meta ? meta : json_object());
+	if (!meta && !err.empty())
+		json_object_set_new(out, "metadataError", json_string(err.c_str()));
+	err.clear();
+	json_t* attached = callDocument(doc, "scripts.listAttached", emptyArgs, &err);
+	if (!attached)
+		attached = json_array();
+	if (json_is_array(attached)) {
+		size_t i;
+		json_t* entry;
+		json_array_foreach(attached, i, entry) {
+			if (entry && json_is_object(entry))
+				json_object_del(entry, "source");
+		}
+	}
+	json_object_set_new(out, "attached", attached);
+	if (!err.empty())
+		json_object_set_new(out, "attachedError", json_string(err.c_str()));
+	json_decref(emptyArgs);
+	return out;
 }
 
 
@@ -1793,6 +1877,90 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			json_object_set_new(out, "attachedError", json_string(err.c_str()));
 		return toolPayload(out);
 	}
+	if (name == "rack_list_tools") {
+		return toolPayload(buildToolsPayload(doc));
+	}
+	if (name == "rack_set_tool_metadata") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "description");
+		copyArg(a, args, "tags");
+		copyArg(a, args, "favorite");
+		return simpleDocCallOwned(doc, "scripts.setMetadata", a);
+	}
+	if (name == "rack_duplicate_tool") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "builtin");
+		return simpleDocCallOwned(doc, "scripts.duplicate", a);
+	}
+	if (name == "rack_write_new_tool") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "source");
+		return simpleDocCallOwned(doc, "scripts.writeNew", a);
+	}
+	if (name == "rack_import_tool") {
+		json_t* a = json_object();
+		copyArg(a, args, "path");
+		return simpleDocCallOwned(doc, "scripts.import", a);
+	}
+	if (name == "rack_use_tool") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "builtin");
+		copyArg(a, args, "autorun");
+		return simpleDocCallOwned(doc, "scripts.use", a);
+	}
+	if (name == "rack_sync_attached_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		return simpleDocCallOwned(doc, "scripts.syncAttached", a);
+	}
+	if (name == "rack_save_attached_as_tool") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "newName");
+		return simpleDocCallOwned(doc, "scripts.saveAttachedAsTool", a);
+	}
+	if (name == "rack_run_tool") {
+		if (!doc)
+			return toolError("No active document");
+		std::string reqName = jsonStr(args, "name", "");
+		if (reqName.empty())
+			return toolError("name is required");
+		bool builtin = jsonBool(args, "builtin", false);
+		json_t* readArgs = json_object();
+		json_object_set_new(readArgs, "name", json_string(reqName.c_str()));
+		json_object_set_new(readArgs, "builtin", json_boolean(builtin));
+		std::string readErr;
+		json_t* readRes = callDocument(doc, "scripts.read", readArgs, &readErr);
+		json_decref(readArgs);
+		if (!readRes)
+			return toolError(readErr);
+		std::string toolName = jsonStr(readRes, "name", reqName.c_str());
+		std::string source = jsonStr(readRes, "source", "");
+		json_decref(readRes);
+		if (source.empty())
+			return toolError("Tool source is empty: " + reqName);
+		bool privileged = jsonBool(args, "privileged", false);
+		int timeoutMs = (int) jsonInt(args, "timeoutMs", 1500);
+		timeoutMs = (int) math::clamp((float) timeoutMs, 50.f, 10000.f);
+		auto t0 = std::chrono::steady_clock::now();
+		std::string out, runErr;
+		bool ok = doc->runScript(source, toolName, "script", privileged, &out, &runErr, timeoutMs);
+		long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		if (ok)
+			toolsui::recordRecentTool(toolName);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "ok", json_boolean(ok));
+		json_object_set_new(payload, "output", json_stringn(out.data(), out.size()));
+		json_object_set_new(payload, "error", json_string(runErr.c_str()));
+		json_object_set_new(payload, "name", json_string(toolName.c_str()));
+		json_object_set_new(payload, "builtin", json_boolean(builtin));
+		json_object_set_new(payload, "ms", json_integer(ms));
+		return toolPayload(payload, !ok);
+	}
 	if (name == "rack_read_script") {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
@@ -2434,6 +2602,7 @@ static json_t* buildResourcesList() {
 	add("rack://patch", "Current patch", "Complete document snapshot as JSON", "application/json");
 	add("rack://api", "AngelScript API", "Scripting API manifest as JSON", "application/json");
 	add("rack://scripts", "Scripts", "User tools, examples and attached scripts", "application/json");
+	add("rack://tools", "Tools", "Tool catalog with metadata, recent usage and attached state", "application/json");
 	add("rack://guide", "Rack MCP guide", "Workflow and safety guide for agents", "text/markdown");
 	add("rack://status", "MCP status", "Server endpoint and discovery information", "application/json");
 	return arr;
@@ -3210,6 +3379,12 @@ struct McpServer::Internal {
 				json_t* out = json_object();
 				json_object_set_new(out, "scripts", scriptrepo::list());
 				json_object_set_new(out, "attached", document ? document->attachedScriptsJson() : json_array());
+				json_object_set_new(content, "text", json_string(dumpJson(out).c_str()));
+				json_decref(out);
+			}
+			else if (uri == "rack://tools") {
+				json_object_set_new(content, "mimeType", json_string("application/json"));
+				json_t* out = buildToolsPayload(document);
 				json_object_set_new(content, "text", json_string(dumpJson(out).c_str()));
 				json_decref(out);
 			}

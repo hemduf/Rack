@@ -24,6 +24,8 @@ struct ToolSummary {
 std::vector<ToolSummary> listTools();
 /** Most recently run/used tool names, newest first. */
 std::vector<std::string> recentTools();
+/** Record a tool as recently used (moves it to the front, persists prefs). */
+void recordRecentTool(const std::string& name);
 
 
 } // namespace toolsui

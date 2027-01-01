@@ -1227,6 +1227,27 @@
   {
     "kind": "method",
     "category": "Subpatch",
+    "name": "get_panelView",
+    "signature": "string Subpatch::get_panelView() const",
+    "description": "Current active view/page of this group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "panelViews",
+    "signature": "string[]@ Subpatch::panelViews() const",
+    "description": "List view/page names of this group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
+    "name": "setPanelView",
+    "signature": "bool Subpatch::setPanelView(const string&in name) const",
+    "description": "Switch the active view/page of this group panel by name."
+  },
+  {
+    "kind": "method",
+    "category": "Subpatch",
     "name": "setMacro",
     "signature": "void Subpatch::setMacro(const string&in name, double value) const",
     "description": "Set a panel macro/component value by name (0..1)."
@@ -1397,35 +1418,105 @@
     "category": "ScriptInfo",
     "name": "get_name",
     "signature": "string ScriptInfo::get_name() const",
-    "description": ""
+    "description": "Tool script filename."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_description",
+    "signature": "string ScriptInfo::get_description() const",
+    "description": "Tool description from metadata or first line comment."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_tags",
+    "signature": "string ScriptInfo::get_tags() const",
+    "description": "Tool tags metadata."
   },
   {
     "kind": "method",
     "category": "ScriptInfo",
     "name": "get_builtin",
     "signature": "bool ScriptInfo::get_builtin() const",
-    "description": ""
+    "description": "True for bundled example tools."
   },
   {
     "kind": "method",
     "category": "ScriptInfo",
     "name": "get_autorun",
     "signature": "bool ScriptInfo::get_autorun() const",
-    "description": ""
+    "description": "True when the attached script is ticked every frame."
   },
   {
     "kind": "method",
     "category": "ScriptInfo",
     "name": "get_enabled",
     "signature": "bool ScriptInfo::get_enabled() const",
-    "description": ""
+    "description": "True when the attached script is enabled (or the tool is listed)."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_favorite",
+    "signature": "bool ScriptInfo::get_favorite() const",
+    "description": "True when the user tool is marked as favorite."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_inPatch",
+    "signature": "bool ScriptInfo::get_inPatch() const",
+    "description": "True when a script with this name is attached to the current patch."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_patchEnabled",
+    "signature": "bool ScriptInfo::get_patchEnabled() const",
+    "description": "True when the attached copy is enabled."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_patchAutorun",
+    "signature": "bool ScriptInfo::get_patchAutorun() const",
+    "description": "True when the attached copy has autorun enabled."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_sourceDiffers",
+    "signature": "bool ScriptInfo::get_sourceDiffers() const",
+    "description": "True when the attached patch copy differs from the tool file on disk."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_hasOnTick",
+    "signature": "bool ScriptInfo::get_hasOnTick() const",
+    "description": "True when the source defines onTick."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_tickErrorCount",
+    "signature": "int ScriptInfo::get_tickErrorCount() const",
+    "description": "Consecutive tick errors for the attached copy."
+  },
+  {
+    "kind": "method",
+    "category": "ScriptInfo",
+    "name": "get_lastError",
+    "signature": "string ScriptInfo::get_lastError() const",
+    "description": "Last runtime error of the attached copy, if any."
   },
   {
     "kind": "method",
     "category": "ScriptInfo",
     "name": "get_modified",
     "signature": "double ScriptInfo::get_modified() const",
-    "description": ""
+    "description": "File modification time."
   },
   {
     "kind": "type",
@@ -2396,6 +2487,83 @@
   {
     "kind": "method",
     "category": "Rack",
+    "name": "get_focusSubpatchId",
+    "signature": "int64 Rack::get_focusSubpatchId() const",
+    "description": "Id of the subpatch currently focused in the view (0 = root)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "reloadPanels",
+    "signature": "bool Rack::reloadPanels() const",
+    "description": "Rebuild all custom panels and the root presentation panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "reloadPresentation",
+    "signature": "bool Rack::reloadPresentation() const",
+    "description": "Rebuild the root presentation panel only."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "getPresentationOpenOnLoad",
+    "signature": "bool Rack::getPresentationOpenOnLoad() const",
+    "description": "True when this patch opens presentation mode automatically on load."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setPresentationOpenOnLoad",
+    "signature": "bool Rack::setPresentationOpenOnLoad(bool openOnLoad) const",
+    "description": "Enable/disable automatic presentation mode on patch load (undoable, saved in patch)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "getPresentationView",
+    "signature": "string Rack::getPresentationView() const",
+    "description": "Current active presentation view/page name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "presentationViews",
+    "signature": "string[]@ Rack::presentationViews() const",
+    "description": "List presentation view/page names."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "getPanelView",
+    "signature": "string Rack::getPanelView(int64 subpatchId) const",
+    "description": "Current active view/page name of a group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "panelViews",
+    "signature": "string[]@ Rack::panelViews(int64 subpatchId) const",
+    "description": "List view/page names of a group panel."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "createPanelDesign",
+    "signature": "string Rack::createPanelDesign(bool presentation = true, int64 subpatchId = 0, const string&in name = \"\") const",
+    "description": "Create an empty WYSIWYG design for the presentation or group panel and return its JSON result."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "designOp",
+    "signature": "string Rack::designOp(bool presentation, int64 subpatchId, const string&in op, const string&in argsJson = \"\") const",
+    "description": "Apply one WYSIWYG design operation (views, components, macros, bindings, assets, audio sources) with JSON arguments; returns result JSON."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
     "name": "getPanelDesign",
     "signature": "string Rack::getPanelDesign(bool presentation = true, int64 subpatchId = 0) const",
     "description": "Get the WYSIWYG design model JSON for the presentation (default) or a group panel."
@@ -2447,77 +2615,147 @@
     "category": "Scripts",
     "name": "list",
     "signature": "ScriptInfo[]@ Scripts::list() const",
-    "description": "List user scripts."
+    "description": "List user tools with metadata, patch status and capabilities."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "examples",
     "signature": "ScriptInfo[]@ Scripts::examples() const",
-    "description": "List bundled example scripts."
+    "description": "List bundled example tools with metadata and capabilities."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "read",
     "signature": "string Scripts::read(const string&in name) const",
-    "description": "Read a user script source."
+    "description": "Read a user tool source."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "readExample",
     "signature": "string Scripts::readExample(const string&in name) const",
-    "description": "Read a user script source."
+    "description": "Read a bundled example tool source."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "write",
     "signature": "void Scripts::write(const string&in name, const string&in source) const",
-    "description": "Write a user script (privileged runs only)."
+    "description": "Write (overwrite) a user tool source (privileged runs only)."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "remove",
     "signature": "void Scripts::remove(const string&in name) const",
-    "description": ""
+    "description": "Delete a user tool (privileged runs only)."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "rename",
     "signature": "void Scripts::rename(const string&in oldName, const string&in newName) const",
-    "description": ""
+    "description": "Rename a user tool (privileged runs only)."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "copyExample",
     "signature": "void Scripts::copyExample(const string&in name) const",
-    "description": ""
+    "description": "Copy a bundled example into a unique user tool name (privileged runs only)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "duplicate",
+    "signature": "string Scripts::duplicate(const string&in name, bool builtin = false) const",
+    "description": "Duplicate a user tool or example under a unique user tool name; returns the created name."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "writeNew",
+    "signature": "string Scripts::writeNew(const string&in name, const string&in source) const",
+    "description": "Write source to a new unique user tool derived from name; returns the created name."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "importTool",
+    "signature": "string Scripts::importTool(const string&in path) const",
+    "description": "Import an external .as file as a new unique user tool; returns the created name (privileged)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "metadataJson",
+    "signature": "string Scripts::metadataJson() const",
+    "description": "Return the user tools metadata map (.script-meta.json) as JSON."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "setMetadata",
+    "signature": "void Scripts::setMetadata(const string&in name, const string&in description, const string&in tags, bool favorite) const",
+    "description": "Set description, tags and favorite metadata for a tool (privileged runs only)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "setFavorite",
+    "signature": "void Scripts::setFavorite(const string&in name, bool favorite) const",
+    "description": "Toggle the favorite flag of a tool while preserving its other metadata (privileged)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "recent",
+    "signature": "string[]@ Scripts::recent() const",
+    "description": "Return recently run/used tool names, newest first."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "favorites",
+    "signature": "ScriptInfo[]@ Scripts::favorites() const",
+    "description": "Return favorite user tools as ScriptInfo handles."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "attached",
     "signature": "ScriptInfo[]@ Scripts::attached() const",
-    "description": "Attach a script to the current patch."
+    "description": "List tools attached to the current patch with runtime state."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "attach",
-    "signature": "void Scripts::attach(const string&in name, bool autorun = false) const",
-    "description": "Attach a script to the current patch."
+    "signature": "void Scripts::attach(const string&in name, bool autorun = false, bool builtin = false) const",
+    "description": "Attach a tool or example to the current patch (privileged)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "syncAttached",
+    "signature": "bool Scripts::syncAttached(const string&in name) const",
+    "description": "Refresh an attached patch script source from its user tool file (privileged)."
+  },
+  {
+    "kind": "method",
+    "category": "Scripts",
+    "name": "saveAttachedAsTool",
+    "signature": "string Scripts::saveAttachedAsTool(const string&in name, const string&in newName = \"\") const",
+    "description": "Save an attached patch script as a new unique user tool and rename the attachment; returns the created name."
   },
   {
     "kind": "method",
     "category": "Scripts",
     "name": "detach",
     "signature": "void Scripts::detach(const string&in name) const",
-    "description": "Detach a script from the current patch."
+    "description": "Detach a tool from the current patch (privileged)."
   },
   {
     "kind": "type",
@@ -2581,6 +2819,34 @@
     "name": "hasView",
     "signature": "bool Panel::hasView(const string&in name) const",
     "description": "True when the panel defines a view with this name."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "renameView",
+    "signature": "bool Panel::renameView(const string&in oldName, const string&in newName)",
+    "description": "Rename a view during buildPanel and update component view/viewTarget references."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "removeView",
+    "signature": "bool Panel::removeView(const string&in name)",
+    "description": "Remove a view and its components during buildPanel (at least one view must remain)."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "moveView",
+    "signature": "bool Panel::moveView(const string&in name, int index)",
+    "description": "Reorder a view during buildPanel."
+  },
+  {
+    "kind": "method",
+    "category": "Panel",
+    "name": "duplicateView",
+    "signature": "string Panel::duplicateView(const string&in name, const string&in newName = \"\")",
+    "description": "Duplicate a view and its components during buildPanel; returns the new view name."
   },
   {
     "kind": "method",

@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (109)
+## Tools (118)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -163,7 +163,7 @@ index.
 
 Canonical interface ids: `rack`, `nodal`, `split`, `presentation`,
 `presentation-split`, `designer`, `browser`, `script`, `settings`, `tips`.
-`rack_navigate` also accepts aliases and `next`/`prev` to cycle.
+`rack_navigate` also accepts aliases and `next`/`prev` to cycle; `launcher` opens the global Command Palette (also **View → Command Palette…**, `Ctrl/Cmd+Shift+P`), and `tools` opens the Tools manager.
 When the Module Browser is pinned as a docked sidebar (`browserPinned: true`),
 it stays visible alongside the workspace and the active interface remains
 `rack`/`nodal`/`split`; the `browser` interface id refers to the modal overlay.
@@ -172,7 +172,7 @@ it stays visible alongside the workspace and the active interface remains
 | --- | --- | --- |
 | `rack_get_interface` | *(none)* | Return current top-level interface, view mode, presentation state/view, designer/browser/Script/Settings/Tips visibility, `browserVisible`/`browserPinned`, active Settings page (`settingsPage`, `settingsPageIndex`) and available interfaces. |
 | `rack_list_interfaces` | *(none)* | List all top-level interfaces with id, label, description, availability, aliases and active state. |
-| `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `interface`, `name` and `target` are accepted interface keys, `tab` selects Script tabs (`console`/`editor`/`library`/`api`), `view` a presentation page, `page` Settings pages (`appearance`/`interface`/`engine`/`modules`/`library`; aliases `audio`, `audio-engine`, `libraries`, `providers`, `provider`, `plugins`, `updates`), `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state (`target`, `fallback`). Navigating to `designer` on a script-authored panel falls back to the Script editor with `fallback:true` and `interface:"script"`. |
+| `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `interface`, `name` and `target` are accepted interface keys, `tab` selects Scripting tabs (`console`/`editor`); `tools`/`patch`/`this-patch` (legacy `library`) open the Tools manager, `view` a presentation page, `page` Settings pages (`appearance`/`interface`/`engine`/`modules`/`library`; aliases `audio`, `audio-engine`, `libraries`, `providers`, `provider`, `plugins`, `updates`), `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state (`target`, `fallback`). Navigating to `designer` on a script-authored panel falls back to the Script editor with `fallback:true` and `interface:"script"`. |
 | `rack_screenshot` | `path? includeData:bool?` | Capture only the VCV Rack window framebuffer as PNG (never the OS desktop), up to 24 megapixels. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`; `path` saves the PNG. |
 
 ### Models and modules
@@ -227,7 +227,7 @@ it stays visible alongside the workspace and the active interface remains
 | Tool | Arguments | Description |
 | --- | --- | --- |
 | `rack_set_panel` | `subpatchId:num script? source? name? hp:num?` | Attach an AngelScript custom panel to a group by repository script name or inline source. The script must set p.hp. |
-| `rack_get_panel` | `subpatchId:num` | Return a group's custom panel metadata, source, values and build error. |
+| `rack_get_panel` | `subpatchId:num` | Return a group's custom panel metadata, source, values, build error, `activeView`, `views` and `viewCount`. |
 | `rack_clear_panel` | `subpatchId:num` | Remove the custom panel from a group. |
 | `rack_set_panel_value` | `subpatchId:num name value:num` | Set a panel macro/component value (0..1) by name. |
 | `rack_get_panel_value` | `subpatchId:num name` | Get a panel macro/component value by name. |
@@ -238,7 +238,7 @@ it stays visible alongside the workspace and the active interface remains
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, `openOnLoad` flag, build state, error, active view state and active view (`has`, `built`, `active`, `openOnLoad`, `name`, `width`, `height`, `activeView`). |
+| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, `openOnLoad` flag, build state, error, `activeView`, `views` and `viewCount` (`has`, `built`, `active`, `openOnLoad`, `name`, `width`, `height`, `activeView`, `views`, `viewCount`). |
 | `rack_set_presentation` | `script? source? name?` | Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines `buildPanel(Panel@ p)` and can use `p.width`/`p.height`; `p.hp` is not required. |
 | `rack_clear_presentation` | *(none)* | Remove the root patch presentation interface and exit presentation mode. |
 | `rack_set_presentation_value` | `name value:num` | Set a root presentation panel macro/component value (0..1) by name. |
@@ -285,20 +285,29 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. Script-authored panels without a design open in the script editor (`scriptEditor:true`). |
 | `rack_close_panel_designer` | *(none)* | Close the Panel Designer overlay. |
 
-### Scripts and scripting API
+### Tools, scripts and scripting API
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_list_scripts` | *(none)* | List user scripts, examples, and patch-attached scripts. |
-| `rack_read_script` | `name builtin:bool?` | Read a user script or bundled example. |
-| `rack_write_script` | `name source` | Create or overwrite a user script in the script library. |
-| `rack_delete_script` | `name` | Delete a user script. |
-| `rack_rename_script` | `oldName newName` | Rename a user script. |
-| `rack_copy_example_script` | `name` | Copy a bundled example script into the user script library. |
-| `rack_list_attached_scripts` | *(none)* | List scripts attached to the current patch. |
-| `rack_attach_script` | `name autorun:bool? builtin:bool?` | Attach a repository script (or bundled example with `builtin:true`) to the current patch (disabled until enabled). |
+| `rack_list_tools` | *(none)* | List the tool catalog: My Tools, examples, metadata, recent names and attached scripts (without source). |
+| `rack_list_scripts` | *(none)* | List user tools, examples, and patch-attached scripts with metadata, favorites, recent state and patch status. |
+| `rack_read_script` | `name builtin:bool?` | Read a user tool or bundled example. |
+| `rack_write_script` | `name source` | Create or overwrite a user tool in My Tools. |
+| `rack_write_new_tool` | `source name?` | Create a new user tool with a unique name derived from `name` (never overwrites); returns the created name. |
+| `rack_delete_script` | `name` | Delete a user tool. |
+| `rack_rename_script` | `oldName newName` | Rename a user tool. |
+| `rack_copy_example_script` | `name` | Copy a bundled example into My Tools under a unique non-overwriting name. |
+| `rack_duplicate_tool` | `name builtin:bool?` | Duplicate a user tool or example under a unique user name; returns the created name. |
+| `rack_import_tool` | `path` | Import an external `.as` file as a new unique user tool; returns the created name. |
+| `rack_set_tool_metadata` | `name description? tags? favorite?` | Partially update tool metadata (`.script-meta.json`); omitted fields are preserved. |
+| `rack_run_tool` | `name builtin:bool? privileged:bool? timeoutMs:num?` | Run a saved tool or bundled example once against the live document (not attached). Records recent usage; returns `{ok, output, error, name, builtin, ms}`. |
+| `rack_use_tool` | `name builtin:bool? autorun:bool?` | Activate a tool in the current patch: duplicate examples into My Tools, attach, enable/run once, record recent usage. |
+| `rack_list_attached_scripts` | *(none)* | List scripts attached to the current patch with runtime, error and sync state. |
+| `rack_attach_script` | `name autorun:bool? builtin:bool?` | Attach a tool or example to the current patch (disabled until enabled). |
 | `rack_detach_script` | `name` | Detach a script from the current patch. |
-| `rack_update_attached_script` | `name enabled? autorun?` | Enable/disable or toggle autorun on an attached script. Enabling validates and runs the script once (stays disabled on error). |
+| `rack_update_attached_script` | `name enabled?:bool autorun?:bool` | Enable/disable or toggle autorun on an attached script. Enabling validates and runs the script once (stays disabled on error). |
+| `rack_sync_attached_script` | `name` | Refresh an attached patch script source from its user tool file on disk. |
+| `rack_save_attached_as_tool` | `name newName?` | Save an attached patch script source as a new unique user tool and rename the attachment. |
 | `rack_list_script_api` | `query? category? limit:num?` | Return the AngelScript API manifest (types, methods, functions) with optional filter. |
 | `rack_editor_state` | *(none)* | Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs, dirty/debug state, debug line and breakpoints). |
 | `rack_editor_diagnostics` | *(none)* | Return the last diagnostics shown by the Script Panel editor for the active buffer. |
@@ -334,7 +343,10 @@ same named sources.
 ### Tool behavior notes
 
 - `rack_get_patch` returns `info`, `view`, `modules`, `cables`, `subpatches`,
-  `virtualPorts`, `attachedScripts` and `audioSources`.
+  `virtualPorts`, `attachedScripts`, `presentation` and `audioSources`.
+  Subpatch and presentation entries include `views`/`activeView` (group
+  subpatches expose `panelViews`/`panelActiveView`), and attached scripts
+  include runtime/sync state.
 - `rack_list_models` queries support words plus `plugin:`, `tag:`, `slug:`,
   `name:` filters. `rack_resolve_model` resolves one query; use
   `plugin:slug` (e.g. `Core:Notes`) for exact matches.
@@ -377,9 +389,17 @@ same named sources.
   `rack_audio_snapshot` directly, or use `rack.audio.source(...)` /
   `AudioSnapshot@ s = src.snapshot()` inside `rack_run_script` and panel
   scripts; see [`audio-analysis.md`](audio-analysis.md).
-- Attached scripts: `rack_attach_script` attaches disabled; use
-  `rack_update_attached_script` to enable/disable and toggle `autorun`
-  (enabling runs the script once and keeps it disabled on error).
+- Tools: user Tools live in `<Rack user dir>/tools` (legacy `scripts` folder
+  migrated automatically), examples in `res/tools/examples`, metadata in
+  `.script-meta.json`. `rack_list_tools` returns `{tools, examples, metadata,
+  recent, attached}` (attached entries omit `source`); use `rack_run_tool` to
+  run a tool once (unprivileged by default; `privileged:true` allows file/patch
+  writes), `rack_use_tool` to duplicate examples and attach/enable in the patch,
+  `rack_set_tool_metadata` for description/tags/favorite, and
+  `rack_sync_attached_script` / `rack_save_attached_as_tool` to reconcile patch
+  copies with files. Notes: `rack_attach_script` attaches disabled;
+  `rack_update_attached_script` enables/disables and toggles `autorun`
+  (enabling runs once and stays disabled on error).
 - Debugger: `rack_editor_debug` drives the interactive debugger on the
   active editor buffer or an inline source; `rack_editor_state` reports
   `debugActive`, `debugLine` and `breakpoints`.
@@ -387,10 +407,10 @@ same named sources.
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
   `rack.savePatch` and script-file writes; `timeoutMs` is clamped to
-  `50..10000` (default `1500`). Returns `{ok, output, error, timedOut}`.
+  `50..10000` (default `1500`). Returns `{ok, output, error}`.
 - UI navigation/screenshots: `rack_navigate` switches between all interfaces
-  (canonical ids above) or cycles with `next`/`prev`; optional `tab` (Script
-  console/editor/library/api), `view` (presentation page), `page` (Settings:
+  (canonical ids above) or cycles with `next`/`prev`; optional `tab` (Scripting
+  `console`/`editor`; `tools`/`patch`/`this-patch` open the Tools manager), `view` (presentation page), `page` (Settings:
   `appearance`, `interface`, `engine`, `modules`, `library`, plus aliases
   `audio`, `audio-engine`, `libraries`, `providers`, `provider`, `plugins`,
   `updates`) and `subpatchId`/`designerTarget` (Panel Designer) refine the target;
@@ -409,16 +429,22 @@ same named sources.
 - `rack_load_patch` and `rack_clear_panel`/`rack_remove_module`/script
   deletes are destructive; mutation tools are undoable with `rack_undo`
   except loading a different patch (which resets history).
-- `rack_attach_script` attaches a repository script disabled until enabled;
-  `rack_run_script` does not need attachment.
+- `rack_attach_script` attaches a tool or example disabled until enabled;
+  `rack_run_script` and `rack_run_tool` do not need attachment.
+- Views: `rack_get_panel`, `rack_get_presentation` and `rack_get_subpatch`
+  report active view and available view names; switch pages with
+  `rack_set_panel_view({target, subpatchId?, name})` and edit view pages with
+  the `rack_design_*_view` tools or script `Panel.renameView/removeView/
+  moveView/duplicateView` / `Rack.designOp`.
 
 ## Resources
 
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (645 entries) |
-| `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
+| `rack://api` | `application/json` | Full AngelScript API manifest (683 entries) |
+| `rack://scripts` | `application/json` | User tools, examples and patch-attached scripts |
+| `rack://tools` | `application/json` | Tool catalog with metadata, recent usage and attached state |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
 | `rack://script/{name}` | `text/plain` | Source of a user script or bundled example |
@@ -489,6 +515,9 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
    `rack_set_panel_view` → `rack_set_presentation_active(true)` or
    `rack_open_panel_designer`; use `target:"panel", subpatchId` for group
    panels. See [`panel-designer.md`](panel-designer.md).
+9. Tools: `rack_list_tools` → `rack_write_new_tool` / `rack_read_script` /
+   `rack_set_tool_metadata` → `rack_run_tool` or `rack_use_tool`; see the
+   `rack-tools` skill and resource `rack://tools`.
 
 ## Security model
 
@@ -529,9 +558,9 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (109), `resources/read`
-  `rack://api` (645), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
-  presentation get/set/value/active, panel designer get/create/component/
+- Direct TCP: auth, `initialize`, `tools/list` (118), `resources/read`
+  `rack://api` (683), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+  presentation get/set/value/active, panel/group views and Tools metadata/run/attach helpers, panel designer get/create/component/
   macro/binding/view/switch/open/close, interface get/list/navigate and
   screenshot (PNG image content, Rack window only).
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,

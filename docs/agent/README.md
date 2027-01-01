@@ -5,8 +5,8 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 109 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (645 entries, 23 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 118 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (683 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, default rendering recipe, events, persistence, debug |
 | [`performance.md`](performance.md) | Panel rendering benchmarks: built-in `Panel.drawMs`/`CanvasImage` metrics, before/after results for the three example patches, Path/text/sprites optimization status and remaining ideas |
@@ -30,6 +30,9 @@ Script examples in [`res/tools/examples/`](../../res/tools/examples/):
 - `presentation.as` — full-surface root patch presentation interface with
   responsive layout, macro, binding, custom Canvas scope, cached static
   background/grid and batched Path waveform.
+- `views_demo.as` — multi-view panel using `addView`/`duplicateView`/`moveView`
+  and `viewTarget` navigation.
+- `tools_catalog.as` — read-only Tools/Scripts API catalog example.
 - `audio_monitor.as` — `rack.audio` example: create a source, enable waveform,
   levels, loudness and spectrum, and print the latest snapshot.
 
@@ -90,10 +93,19 @@ the default rendering best practices required by the agent skills.
    `rack_audio_source`, `rack_list_audio_sources` and `rack_audio_snapshot`
    (and the `rack_design_*_audio_source` tools for design tap tables). See
    [`audio-analysis.md`](audio-analysis.md).
-9. **Scripts, editor & debugger**: `rack_editor_state`, `rack_editor_apply_edit`,
-   `rack_editor_save`, `rack_editor_check`, `rack_editor_debug` (breakpoints,
-   step/continue, stack/locals) and `rack_update_attached_script`; see
-   [`code-editor.md`](code-editor.md) and [`mcp.md`](mcp.md).
+9. **Tools, scripts, editor & debugger**: Tools live in `<Rack>/tools`
+   (bundled examples in `res/tools/examples`), managed by the Tools menu /
+   manager (`Ctrl/Cmd+Shift+T`) and **View → Command Palette…**
+   (`Ctrl/Cmd+Shift+P`).
+   Over MCP use `rack_list_tools`, `rack_read_script`/`rack_write_script`/
+   `rack_write_new_tool`, `rack_duplicate_tool`, `rack_import_tool`,
+   `rack_set_tool_metadata`, `rack_run_tool`, `rack_use_tool`,
+   `rack_sync_attached_script`, `rack_save_attached_as_tool` and
+   `rack_update_attached_script`; editor/debugger via `rack_editor_state`,
+   `rack_editor_apply_edit`, `rack_editor_save`, `rack_editor_check`,
+   `rack_editor_debug` (breakpoints, step/continue, stack/locals). See
+   [`code-editor.md`](code-editor.md), [`mcp.md`](mcp.md) and the
+   `rack-tools` skill.
 10. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
     inspect the UI, `rack_navigate` switches between `rack`, `nodal`, `split`,
     `presentation`, `presentation-split`, `designer`, `browser`, `script`,
@@ -123,6 +135,9 @@ Installable skills live in [`skills/`](../../skills/):
   group panels and root presentation interfaces (WYSIWYG designer, components,
   views, bindings/macros, Canvas, events, persistence, default rendering recipe:
   cached backdrop/component sprites, batched `Path`s, spaced text, `Panel.drawMs`).
+- `skills/rack-tools/SKILL.md` — create, organize, run and manage Tools:
+  storage, metadata/favorites/recent, Tools manager / Command Palette, patch activation/sync,
+  complete `scripts`/`ScriptInfo` API, MCP Tools tools and examples.
 
 They reference the full docs above and the `rack://api` / `rack_call` tools.
 Install them by symlinking into your agent skills directory:
@@ -131,11 +146,13 @@ Install them by symlinking into your agent skills directory:
 ln -sfn "$PWD/skills/rack-mcp" ~/.agents/skills/rack-mcp
 ln -sfn "$PWD/skills/rack-scripting" ~/.agents/skills/rack-scripting
 ln -sfn "$PWD/skills/rack-custom-panels" ~/.agents/skills/rack-custom-panels
+ln -sfn "$PWD/skills/rack-tools" ~/.agents/skills/rack-tools
 # Claude Code (if it uses ~/.claude/skills on this machine)
 mkdir -p ~/.claude/skills
 ln -sfn "$PWD/skills/rack-mcp" ~/.claude/skills/rack-mcp
 ln -sfn "$PWD/skills/rack-scripting" ~/.claude/skills/rack-scripting
 ln -sfn "$PWD/skills/rack-custom-panels" ~/.claude/skills/rack-custom-panels
+ln -sfn "$PWD/skills/rack-tools" ~/.claude/skills/rack-tools
 ```
 
 (Here the repository is `/Users/fabrizioduhem/Code/Rack`.)
