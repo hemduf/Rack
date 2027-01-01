@@ -344,6 +344,26 @@ struct BrowserOverlay : ui::MenuOverlay {
 	}
 };
 
+/** Shared GPU texture for a rendered preview. Kept alive by the browser's
+texture LRU cache so scrolling away and back reattaches it without any disk,
+CPU decode or GPU upload work.
+*/
+struct PreviewTexture {
+	int handle = -1;
+	int width = 0;
+	int height = 0;
+	size_t bytes = 0;
+	std::string path;
+	uint64_t contextGeneration = 0;
+
+	~PreviewTexture() {
+		if (handle >= 0 && APP && APP->window && APP->window->vg &&
+		    contextGeneration == window::getRenderContextGeneration())
+			nvgDeleteImage(APP->window->vg, handle);
+	}
+};
+
+
 struct ModelBox : widget::OpaqueWidget {
 	Browser* browser = NULL;
 	plugin::Model* model = NULL;
@@ -373,6 +393,7 @@ struct ModelBox : widget::OpaqueWidget {
 	int imageHandle = -1;
 	int imageWidth = 0;
 	int imageHeight = 0;
+	std::shared_ptr<PreviewTexture> previewTexture;
 	bool inActivePreviews = false;
 	bool previewSaved = false;
 	bool cacheCounted = false;
@@ -857,6 +878,59 @@ struct Browser : widget::OpaqueWidget {
 
 	// Preview cache: only keep textures near the viewport to bound GPU memory.
 	std::vector<ModelBox*> activePreviews;
+
+	// Bounded LRU cache of GPU preview textures, independent of scroll position.
+	struct PreviewTextureCacheEntry {
+		std::string path;
+		std::shared_ptr<PreviewTexture> texture;
+	};
+	static const size_t kPreviewTextureBudgetBytes = 256ull * 1024ull * 1024ull;
+	std::list<PreviewTextureCacheEntry> previewTextureLru;
+	std::unordered_map<std::string, std::list<PreviewTextureCacheEntry>::iterator> previewTextureIndex;
+	size_t previewTextureBytes = 0;
+
+	std::shared_ptr<PreviewTexture> acquirePreviewTexture(const std::string& path) {
+		auto it = previewTextureIndex.find(path);
+		if (it == previewTextureIndex.end())
+			return NULL;
+		if (it->second->texture->contextGeneration != window::getRenderContextGeneration()) {
+			previewTextureBytes -= it->second->texture->bytes;
+			previewTextureLru.erase(it->second);
+			previewTextureIndex.erase(it);
+			return NULL;
+		}
+		previewTextureLru.splice(previewTextureLru.begin(), previewTextureLru, it->second);
+		return it->second->texture;
+	}
+
+	void storePreviewTexture(const std::string& path, const std::shared_ptr<PreviewTexture>& texture) {
+		if (!texture || texture->handle < 0 || path.empty())
+			return;
+		auto it = previewTextureIndex.find(path);
+		if (it != previewTextureIndex.end()) {
+			previewTextureBytes -= it->second->texture->bytes;
+			previewTextureLru.erase(it->second);
+			previewTextureIndex.erase(it);
+		}
+		PreviewTextureCacheEntry entry;
+		entry.path = path;
+		entry.texture = texture;
+		previewTextureLru.push_front(std::move(entry));
+		previewTextureIndex[path] = previewTextureLru.begin();
+		previewTextureBytes += texture->bytes;
+		while (previewTextureBytes > kPreviewTextureBudgetBytes && !previewTextureLru.empty()) {
+			auto last = std::prev(previewTextureLru.end());
+			previewTextureBytes -= last->texture->bytes;
+			previewTextureIndex.erase(last->path);
+			previewTextureLru.erase(last);
+		}
+	}
+
+	void clearPreviewTextureCache() {
+		previewTextureIndex.clear();
+		previewTextureLru.clear();
+		previewTextureBytes = 0;
+	}
 	std::vector<ModelBox*> visibleOrder;
 	std::set<std::string> visibleBrands;
 	std::unordered_map<std::string, int> visibleBrandCounts;
@@ -883,6 +957,7 @@ struct Browser : widget::OpaqueWidget {
 	double lastDrawMs = 0.0;
 	bool typingWindowActive = false;
 	int previewUploadBudget = 0;
+	double previewUploadBudgetMs = 0.0;
 
 	// Scroll-aware preview scheduling and optional trace instrumentation.
 	bool scrollTrace = false;
@@ -894,15 +969,22 @@ struct Browser : widget::OpaqueWidget {
 	int scrollTraceFrames = 0;
 	int scrollTraceUploads = 0;
 	int scrollTraceRenders = 0;
+	int scrollTraceCacheHits = 0;
 	double scrollTraceMaxFrameMs = 0.0;
 	double scrollTraceMaxStepMs = 0.0;
 	double scrollTraceMaxDrawMs = 0.0;
 	double scrollTraceMaxUploadMs = 0.0;
 	double scrollTraceMaxRenderMs = 0.0;
+	int scrollTraceResumeFrames = 0;
+	int scrollTraceResumeUploads = 0;
+	int scrollTraceResumeRenders = 0;
+	int scrollTraceResumeCacheHits = 0;
+	double scrollTraceResumeMaxFrameMs = 0.0;
 	int lastStepUploads = 0;
 	double lastStepUploadMs = 0.0;
 	int lastStepRenders = 0;
 	double lastStepRenderMs = 0.0;
+	int lastStepCacheHits = 0;
 
 	Browser() {
 		const char* traceEnv = std::getenv("RACK_BROWSER_SEARCH_TRACE");
@@ -998,6 +1080,8 @@ struct Browser : widget::OpaqueWidget {
 			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
+		previewSetRenderPaused(false);
+		clearPreviewTextureCache();
 	}
 
 	void resetCacheWarmup() {
@@ -1211,8 +1295,11 @@ struct Browser : widget::OpaqueWidget {
 		float margin = 10.f;
 		float viewTop = modelScroll->offset.y;
 		float viewBottom = viewTop + modelScroll->box.size.y;
-		float keepTop = viewTop - modelScroll->box.size.y * 0.5f;
-		float keepBottom = viewBottom + modelScroll->box.size.y * 0.5f;
+		// Only boxes currently in the viewport hold a live reference/request.
+		// Offscreen textures remain in the browser's GPU LRU cache, so keeping
+		// an offscreen keep band would only pin pixel buffers and FIFO renders.
+		float keepTop = viewTop;
+		float keepBottom = viewBottom;
 
 		int maxIters = allowUploads ? 8 : 1;
 		for (int iter = 0; iter < maxIters; iter++) {
@@ -1461,49 +1548,75 @@ struct Browser : widget::OpaqueWidget {
 			}
 		}
 		if (offsetMoved)
-			scrollActiveUntil = stepNow + 0.12;
+			scrollActiveUntil = stepNow + 0.10;
 		bool scrollActive = stepNow < scrollActiveUntil;
 
 		if (scrollTrace) {
+			// Ignore huge occluded/gap frames in max metrics.
+			double sampleFrameMs = (frameMs > 0.0 && frameMs < 2000.0) ? frameMs : 0.0;
 			if (scrollTraceWindowUntil > 0.0 && prevScrollMoved) {
 				scrollTraceFrames++;
-				scrollTraceMaxFrameMs = std::max(scrollTraceMaxFrameMs, frameMs);
+				scrollTraceMaxFrameMs = std::max(scrollTraceMaxFrameMs, sampleFrameMs);
 				scrollTraceMaxStepMs = std::max(scrollTraceMaxStepMs, lastStepWorkMs);
 				scrollTraceMaxDrawMs = std::max(scrollTraceMaxDrawMs, lastDrawMs);
 				scrollTraceUploads += lastStepUploads;
 				scrollTraceMaxUploadMs = std::max(scrollTraceMaxUploadMs, lastStepUploadMs);
 				scrollTraceRenders += lastStepRenders;
 				scrollTraceMaxRenderMs = std::max(scrollTraceMaxRenderMs, lastStepRenderMs);
+				scrollTraceCacheHits += lastStepCacheHits;
 				if (frameMs > 32.0 && frameMs < 2000.0)
-					INFO("BROWSER_SCROLL_SPIKE frame=%.3f step=%.3f draw=%.3f uploads=%d uploadMs=%.3f renders=%d renderMs=%.3f",
-					     frameMs, lastStepWorkMs, lastDrawMs, lastStepUploads, lastStepUploadMs, lastStepRenders, lastStepRenderMs);
+					INFO("BROWSER_SCROLL_SPIKE frame=%.3f step=%.3f draw=%.3f uploads=%d uploadMs=%.3f renders=%d renderMs=%.3f hits=%d",
+					     frameMs, lastStepWorkMs, lastDrawMs, lastStepUploads, lastStepUploadMs, lastStepRenders, lastStepRenderMs, lastStepCacheHits);
+			}
+			else if (scrollTraceWindowUntil > 0.0 && scrollTraceFrames > 0) {
+				// Post-scroll catch-up frames until the trace window closes.
+				scrollTraceResumeFrames++;
+				scrollTraceResumeMaxFrameMs = std::max(scrollTraceResumeMaxFrameMs, sampleFrameMs);
+				scrollTraceResumeUploads += lastStepUploads;
+				scrollTraceResumeRenders += lastStepRenders;
+				scrollTraceResumeCacheHits += lastStepCacheHits;
 			}
 			if (scrollTraceWindowUntil > 0.0 && stepNow > scrollTraceWindowUntil) {
 				if (scrollTraceFrames > 0) {
-					INFO("BROWSER_SCROLL_SUMMARY frames=%d maxFrame=%.3f maxStep=%.3f maxDraw=%.3f uploads=%d maxUploadMs=%.3f renders=%d maxRenderMs=%.3f",
+					INFO("BROWSER_SCROLL_SUMMARY frames=%d maxFrame=%.3f maxStep=%.3f maxDraw=%.3f uploads=%d maxUploadMs=%.3f renders=%d maxRenderMs=%.3f cacheHits=%d",
 					     scrollTraceFrames, scrollTraceMaxFrameMs, scrollTraceMaxStepMs, scrollTraceMaxDrawMs,
-					     scrollTraceUploads, scrollTraceMaxUploadMs, scrollTraceRenders, scrollTraceMaxRenderMs);
+					     scrollTraceUploads, scrollTraceMaxUploadMs, scrollTraceRenders, scrollTraceMaxRenderMs, scrollTraceCacheHits);
+					INFO("BROWSER_SCROLL_RESUME frames=%d maxFrame=%.3f uploads=%d renders=%d cacheHits=%d",
+					     scrollTraceResumeFrames, scrollTraceResumeMaxFrameMs,
+					     scrollTraceResumeUploads, scrollTraceResumeRenders, scrollTraceResumeCacheHits);
 				}
 				scrollTraceWindowUntil = 0.0;
 				scrollTraceFrames = 0;
 				scrollTraceUploads = 0;
 				scrollTraceRenders = 0;
+				scrollTraceCacheHits = 0;
 				scrollTraceMaxFrameMs = 0.0;
 				scrollTraceMaxStepMs = 0.0;
 				scrollTraceMaxDrawMs = 0.0;
 				scrollTraceMaxUploadMs = 0.0;
 				scrollTraceMaxRenderMs = 0.0;
+				scrollTraceResumeFrames = 0;
+				scrollTraceResumeUploads = 0;
+				scrollTraceResumeRenders = 0;
+				scrollTraceResumeCacheHits = 0;
+				scrollTraceResumeMaxFrameMs = 0.0;
 			}
 			if (offsetMoved) {
 				if (scrollTraceWindowUntil <= 0.0) {
 					scrollTraceFrames = 0;
 					scrollTraceUploads = 0;
 					scrollTraceRenders = 0;
+					scrollTraceCacheHits = 0;
 					scrollTraceMaxFrameMs = 0.0;
 					scrollTraceMaxStepMs = 0.0;
 					scrollTraceMaxDrawMs = 0.0;
 					scrollTraceMaxUploadMs = 0.0;
 					scrollTraceMaxRenderMs = 0.0;
+					scrollTraceResumeFrames = 0;
+					scrollTraceResumeUploads = 0;
+					scrollTraceResumeRenders = 0;
+					scrollTraceResumeCacheHits = 0;
+					scrollTraceResumeMaxFrameMs = 0.0;
 				}
 				scrollTraceWindowUntil = stepNow + 0.5;
 			}
@@ -1615,16 +1728,34 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->onDirty(eDirty);
 		}
 
+		// Refresh/selection/layout may move the scroll offset after the initial
+		// check; treat that as scroll activity too so no preview work leaks into
+		// a frame that jumped to a new viewport.
+		if (modelScroll) {
+			math::Vec cur = modelScroll->offset;
+			if (cur.x != lastStepScrollOffset.x || cur.y != lastStepScrollOffset.y) {
+				lastStepScrollOffset = cur;
+				offsetMoved = true;
+				scrollActiveUntil = stepNow + 0.10;
+				scrollActive = true;
+			}
+		}
+
 		// Keep search/typing and scrolling frames free of preview renders and
 		// GPU texture uploads. Scrolling still starts asynchronous cache loads so
 		// previews are ready as soon as the scroll settles.
 		bool typingSuspended = searchAppliedThisStep || searchPending || stepNow < previewResumeTime;
 		bool interactionSuspended = typingSuspended || scrollActive;
-		previewUploadBudget = interactionSuspended ? 0 : 1;
+		// Also pause shared PreviewService renders for other views (e.g. NodalView)
+		// while the browser interaction would otherwise trigger a render.
+		previewSetRenderPaused(interactionSuspended);
+		previewUploadBudget = interactionSuspended ? 0 : 4;
+		previewUploadBudgetMs = interactionSuspended ? 0.0 : 2.0;
 		lastStepUploads = 0;
 		lastStepUploadMs = 0.0;
 		lastStepRenders = 0;
 		lastStepRenderMs = 0.0;
+		lastStepCacheHits = 0;
 		if (!interactionSuspended && stepNow >= nextPreviewRenderTime) {
 			double renderStart = system::getTime();
 			bool rendered = previewStep(1);
@@ -1632,10 +1763,11 @@ struct Browser : widget::OpaqueWidget {
 				double renderMs = (system::getTime() - renderStart) * 1000.0;
 				lastStepRenders = 1;
 				lastStepRenderMs = renderMs;
-				// Space cache-miss renders; expensive ones get a longer cooldown so
-				// stationary frames stay responsive while previews fill in.
-				double cooldown = std::max(0.12, renderMs * 0.008);
-				cooldown = std::min(1.5, cooldown);
+				// One cache-miss render per frame for fast catch-up. Only genuinely
+				// expensive renders are throttled so frames keep 60 fps headroom.
+				double cooldown = 0.0;
+				if (renderMs > 12.0)
+					cooldown = std::min(0.20, (renderMs - 12.0) * 0.004);
 				nextPreviewRenderTime = stepNow + cooldown;
 			}
 		}
@@ -1659,6 +1791,7 @@ struct Browser : widget::OpaqueWidget {
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
 		cancelPreviewRequests();
 		releaseAllPreviews();
+		clearPreviewTextureCache();
 		resetBrowserFonts();
 		OpaqueWidget::onContextDestroy(e);
 	}
@@ -2075,17 +2208,15 @@ inline void BrowserOverlay::onHide(const HideEvent& e) {
 			browser->searchFocusRequested = true;
 		}
 	}
+	previewSetRenderPaused(false);
 	MenuOverlay::onHide(e);
 }
 
 
 inline ModelBox::~ModelBox() {
 	cancelPreviewLoad();
-	if (imageHandle >= 0) {
-		if (APP && APP->window && APP->window->vg)
-			nvgDeleteImage(APP->window->vg, imageHandle);
-		imageHandle = -1;
-	}
+	previewTexture.reset();
+	imageHandle = -1;
 }
 
 inline std::string ModelBox::previewCachePath() const {
@@ -2108,15 +2239,13 @@ inline void ModelBox::cancelPreviewLoad() {
 
 inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent& e) {
 	cancelPreviewLoad();
-	if (imageHandle >= 0) {
-		if (APP && APP->window && APP->window->vg)
-			nvgDeleteImage(APP->window->vg, imageHandle);
-		imageHandle = -1;
-	}
+	previewTexture.reset();
+	imageHandle = -1;
 	if (browser)
 		browser->removeActivePreview(this);
 	imageWidth = 0;
 	imageHeight = 0;
+	placeholderWidth = -1.f;
 	inActivePreviews = false;
 	OpaqueWidget::onContextDestroy(e);
 }
@@ -2128,6 +2257,30 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 	if (!APP || !APP->window || !APP->window->vg)
 		return false;
 
+	// Reattach a cached GPU texture instantly, even while scrolling: no request,
+	// decode or upload is needed for a preview seen earlier in the session.
+	std::string cachePath;
+	if (browser) {
+		cachePath = previewCachePath();
+		std::shared_ptr<PreviewTexture> cached = browser->acquirePreviewTexture(cachePath);
+		if (cached) {
+			if (previewRequestId != 0)
+				cancelPreviewLoad();
+			previewTexture = cached;
+			imageHandle = cached->handle;
+			imageWidth = cached->width;
+			imageHeight = cached->height;
+			float zoom = std::pow(2.f, settings::browserZoom);
+			float dpr = previewPixelRatio();
+			realWidth = static_cast<float>(cached->width) / (zoom * dpr);
+			updateZoom();
+			addActivePreview();
+			browser->lastStepCacheHits++;
+			browser->notePreviewCached(this);
+			return true;
+		}
+	}
+
 	if (previewRequestId == 0) {
 		previewRequestId = previewRequest(model);
 		if (previewRequestId == 0)
@@ -2138,8 +2291,9 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 	}
 
 	// During active scrolling/search, only warm the CPU/disk cache: never upload
-	// a texture or block the UI frame. Bound uploads per idle frame as well.
-	if (!allowUpload || (browser && browser->previewUploadBudget <= 0))
+	// a texture or block the UI frame. Bound uploads per idle frame by count and
+	// a small time budget so large previews do not pile up in one frame.
+	if (!allowUpload || (browser && (browser->previewUploadBudget <= 0 || browser->previewUploadBudgetMs <= 0.0)))
 		return false;
 
 	ModulePreviewResult result;
@@ -2161,14 +2315,26 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 		return false;
 	}
 
+	std::shared_ptr<PreviewTexture> texture = std::make_shared<PreviewTexture>();
+	texture->handle = handle;
+	texture->width = result.width;
+	texture->height = result.height;
+	texture->bytes = static_cast<size_t>(result.width) * static_cast<size_t>(result.height) * 4ull;
+	texture->path = cachePath;
+	texture->contextGeneration = window::getRenderContextGeneration();
+
 	if (browser) {
 		if (browser->previewUploadBudget > 0)
 			browser->previewUploadBudget--;
+		browser->previewUploadBudgetMs -= uploadMs;
 		browser->lastStepUploads++;
 		browser->lastStepUploadMs += uploadMs;
+		if (!cachePath.empty())
+			browser->storePreviewTexture(cachePath, texture);
 	}
 	float zoom = std::pow(2.f, settings::browserZoom);
 	float dpr = previewPixelRatio();
+	previewTexture = texture;
 	imageHandle = handle;
 	imageWidth = result.width;
 	imageHeight = result.height;
@@ -2183,11 +2349,9 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 
 inline void ModelBox::releasePreview() {
 	cancelPreviewLoad();
-	if (imageHandle >= 0) {
-		if (APP && APP->window && APP->window->vg)
-			nvgDeleteImage(APP->window->vg, imageHandle);
-		imageHandle = -1;
-	}
+	// The texture (if any) stays in the browser's GPU LRU cache for instant reuse.
+	previewTexture.reset();
+	imageHandle = -1;
 	imageWidth = 0;
 	imageHeight = 0;
 	inActivePreviews = false;

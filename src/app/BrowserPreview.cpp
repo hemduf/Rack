@@ -689,7 +689,7 @@ public:
 	bool step(int maxRenders) {
 		pollLoads();
 		pruneRenderQueue();
-		if (maxRenders <= 0)
+		if (maxRenders <= 0 || renderPaused_)
 			return false;
 		if (maxRenders > 1)
 			maxRenders = 1;
@@ -707,6 +707,10 @@ public:
 			attempted++;
 		}
 		return attempted > 0;
+	}
+
+	void setRenderPaused(bool paused) {
+		renderPaused_ = paused;
 	}
 
 private:
@@ -871,6 +875,7 @@ private:
 	size_t readyBytes_ = 0;
 	uint64_t nextRequestId_ = 1;
 	double lastRenderFrameTime_ = std::numeric_limits<double>::quiet_NaN();
+	bool renderPaused_ = false;
 };
 
 
@@ -934,6 +939,11 @@ void previewCancel(uint64_t id) {
 
 bool previewStep(int maxRenders) {
 	return PreviewService::get().step(maxRenders);
+}
+
+
+void previewSetRenderPaused(bool paused) {
+	PreviewService::get().setRenderPaused(paused);
 }
 
 
