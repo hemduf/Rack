@@ -1,6 +1,6 @@
 ---
 name: rack-custom-panels
-description: "Design, attach and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches and root presentation interfaces: WYSIWYG Panel Designer (design JSON, macros, bindings, views/pages), buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, offscreen CanvasImage render cache (pre-render static layers), reusable Path objects with batched arrays submitted in one fill/stroke call, mouse/key/text/wheel events, persistence and undo. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, visual panel editing/designer, views/pages, panel drawing with Canvas, optimizing UI redraws with cached images or batched Paths, or when a panel fails to build or its callbacks misbehave."
+description: "Design, attach, optimize and debug custom AngelScript front panels for VCV Rack 2.6.6 groups/subpatches and root presentation interfaces: WYSIWYG Panel Designer (design JSON, macros, bindings, views/pages), buildPanel with required p.hp, knob/slider/button/toggle/label/LED/meter/display/custom components, parameter and macro bindings, low-level NanoVG Canvas drawing, offscreen CanvasImage render cache (pre-render static layers and per-component sprites), reusable Path objects with batched arrays submitted in one fill/stroke call, textSpaced, Panel.drawMs benchmarking, mouse/key/text/wheel events, persistence and undo. Defaults to optimized rendering: cache full backdrop and component bases, batch repeated geometry in Paths, avoid per-character text loops. Use when the user asks for a custom panel on a group, a scripted module/group UI, panel widgets/macros, visual panel editing/designer, views/pages, panel drawing with Canvas, improving/optimizing panel rendering performance, or when a panel fails to build or its callbacks misbehave."
 ---
 
 # Rack custom group panels
@@ -79,6 +79,83 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack_close_panel_designer` (104 tools total; API manifest 634 entries);
   resources `rack://api` and guide `rack://guide`. `rack_get_panel`,
   `rack_get_presentation` and `rack_get_panel_design` report `activeView`.
+
+## Default rendering recipe (apply to every scripted panel)
+
+Script-drawn panels and presentations **use static caching and batching by
+default**; direct per-frame drawing is only the fallback when a surface
+exceeds cache limits or a framebuffer fails. New/edited panel scripts that
+draw substantial artwork without this recipe are not finished.
+
+1. **Cache the full static backdrop** in `buildPanel` when the surface fits:
+   `p.width <= 4096`, `p.height <= 4096`, `p.width * p.height <= 4194304`.
+
+   ```angelscript
+   // buildPanel: only when within the 4096 px / 4 Mpx limits
+   if (p.width <= 4096.0 && p.height <= 4096.0 &&
+       p.width * p.height <= 4194304.0)
+       p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop");
+   ```
+
+   `drawPanelBackdrop(Panel@ p, Canvas@ c)` draws only static artwork (chassis,
+   labels, logos, gradients, static grid). The panel draw blits it and skips
+   direct drawing **only if `bg.valid`** (so framebuffer failures fall back):
+
+   ```angelscript
+   void drawPanel(Panel@ p, Canvas@ c) {
+       CanvasImage@ bg = p.image("panelBg");
+       if (bg !is null) {
+           c.drawImage(bg, 0, 0, c.width, c.height);
+           if (bg.valid) return;
+       }
+       drawPanelBackdrop(p, c); // fallback beyond 4 Mpx / 4096 px or on failure
+   }
+   ```
+
+2. **Cache per-component static bases in sprites.** In `buildPanel` (when
+   adding each expensive repeated component, e.g. custom-drawn standard
+   knobs/buttons/faders): `p.createImage(w.name, w.width, w.height,
+   "drawKnobBase")`. A shared callback resolves the component with
+   `Component@ w = p.component(c.imageName);`, draws label/ticks/body/gradient
+   once, and the per-frame component callback blits `p.image(w.name)` then
+   draws only the live pointer/hover/value overlay. Check `base.valid` and
+   fall back to direct drawing on failure. Prioritize repeated heavy
+   components and stay within **64 images/panel** (use a shared atlas with
+   `drawImageRegion` when needed).
+
+3. **Batch repeated geometry into reusable `Path` objects.** Create unit or
+   fixed `Path`s once in `buildPanel` (`Path()`) for knurl ridges, ticks,
+   grain, grid lines and pointer wedges. Each frame, fill a preallocated flat
+   `array<double>` and call `path.reset()` + `path.addPolyline(...)`/
+   `addLines(...)`, then submit once with `strokePath`/`fillPath`/`drawPath`.
+   Transform unit paths with `save`/`translate`/`rotate`/`scale` and compensate
+   stroke width (`w / scale`) instead of recomputing every segment. Do not
+   loop per-segment `Canvas.line`/`moveTo`/`lineTo` when one `Path` call does
+   the same work.
+
+4. **Use single-call tracked text** — `c.textWidthSpaced(text, size, spacing)`
+   and `c.textSpaced(text, x, y, size, spacing, color, align)` — never
+   per-character `textWidth`/`text` loops. Bake static labels into the
+   backdrop/component sprites; format live values directly in one text call.
+
+5. **Keep dynamic state and theme correct.** `themeColor(...)`-dependent
+   chrome must stay dynamic or be invalidated via `image.invalidate()` on
+   theme change. Do not trigger a nested dirty image render inside an image
+   callback (sample only already-cached images there). Avoid allocations and
+   expensive loops in draw callbacks; use cached handles/arrays/locals.
+
+6. **Verify and benchmark with built-in metrics.** Read `Panel.drawMs` (last
+   completed panel draw), `image.lastRenderMs`, `renderCount` and `blitCount`.
+   After warmup, static caches must have `renderCount == 1` and `blitCount`
+   growing every frame; if `renderCount` keeps increasing, something is
+   invalidating redraws. Compare `Panel.drawMs` before/after (not FPS); use the
+   accumulator in `docs/agent/custom-panels.md` and see
+   [`docs/agent/performance.md`](../../docs/agent/performance.md).
+
+Limits: max **64** images/panel, **4096 px** per side, **4 Mpx** logical/image,
+**6 Mpx** logical/panel, **8 Mpx** physical/image (auto DPR ≤ 2×), 12 ms
+offscreen timeout. Guard dimensions before `createImage`; always keep a direct
+drawing fallback so large surfaces and framebuffer failures still render.
 
 ## Contract
 
@@ -200,6 +277,9 @@ knob.bind("VCO-1", "Frequency");               // direct parameter binding
 
 ## Drawing and events
 
+Apply the **default rendering recipe** above to every callback that draws;
+the APIs below are the building blocks.
+
 Panel callbacks (override names via `p.onDraw`, `p.onMouse`, `p.onKey`,
 `p.onText`; defaults optional):
 
@@ -289,8 +369,9 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   invalidate on theme change. Framebuffers are released on reload/destroy/
   context destruction by a generation token; errors latch that image, while
   any timeout or 3 errors disable all panel callbacks until reload (invalidate
-  alone cannot recover a disabled panel). Static panel artwork ideally goes in
-  a full-panel `p.createImage(...)` drawn first from `onPanelDraw`; cache
+  alone cannot recover a disabled panel). Static panel artwork goes in
+  a guarded full-panel `p.createImage(...)` drawn first from `onPanelDraw` per
+  the default rendering recipe above; cache
   per-component static bases (labels/ticks/knob body/gradients) in images
   named after the component (callback resolves `p.component(c.imageName)`),
   then blit and draw only the dynamic pointer/value/hover overlay each frame —
@@ -303,11 +384,12 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
 - Limits/timeouts: draw panel 10 ms, draw component 12 ms, draw CanvasImage
   12 ms, input callbacks 30 ms. Timeout disables panel callbacks; 3 errors also
   disable callbacks for that instance (reload to recover). Avoid costly loops/
-  allocations in draw; draw state resets between callbacks. Cache static layers
-  and per-component bases in `CanvasImage` sprites, batch multi-segment vector
-  geometry into `Path` objects (including transformed pointer overlays), and
-  use `textSpaced` instead of per-character text loops; see
-  `docs/agent/performance.md` for measured results and remaining ideas.
+  allocations in draw; draw state resets between callbacks. Apply the default
+  rendering recipe above: cache static layers and per-component bases in
+  `CanvasImage` sprites, batch multi-segment vector geometry into `Path`
+  objects (including transformed pointer overlays), and use `textSpaced`
+  instead of per-character text loops; see `docs/agent/performance.md` for
+  measured results and remaining ideas.
 
 ## Transactions, persistence and errors
 

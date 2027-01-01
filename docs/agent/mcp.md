@@ -330,6 +330,11 @@ same named sources.
   `source` (inline AngelScript), optional `name` and `hp`. The script itself
   must set `p.hp` in `buildPanel(Panel@ p)`. Builds happen on the next UI
   step; check `rack_get_panel` (`built`, `hp`, `activeView`, `error`) afterwards.
+  Script-drawn panels/presentations use the default rendering recipe
+  (`docs/agent/performance.md`): cache static artwork in `CanvasImage`, batch
+  repeated geometry in reusable `Path`s, use `textSpaced`, keep dynamic/theme
+  chrome live, and measure `Panel.drawMs` / `CanvasImage.renderCount` /
+  `blitCount` after edits.
 - Root presentation: `rack_set_presentation` uses the same `buildPanel` but no
   `p.hp`; `p.isPresentation` is true and `p.width`/`p.height` are the live
   presentation surface size (window size, or the reduced top area when split
@@ -432,7 +437,13 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 5. For batch/procedural edits use `rack_run_script`; consult
    [`scripting-api.md`](scripting-api.md) or `rack://api` for the full API.
 6. Use `rack_undo`/`rack_redo` on mistakes; verify panel builds with
-   `rack_get_panel` and script output in the tool result.
+   `rack_get_panel` and script output in the tool result. For script-drawn
+   panels and presentations, apply the default rendering recipe
+   ([`custom-panels.md`](custom-panels.md#default-rendering-recipe-performance-by-default),
+   [`performance.md`](performance.md)): guarded `CanvasImage` backdrop and
+   component sprites, reusable `Path` batches, `textSpaced`, and direct
+   fallbacks; verify `Panel.drawMs`, static `renderCount == 1` and rising
+   `blitCount` before reporting done.
 7. Presentation mode: `rack_set_presentation` (example `presentation.as` or
    inline source) → `rack_get_presentation` (`built:true`) →
    `rack_set_presentation_value` → `rack_set_presentation_active(true)`.

@@ -16,6 +16,37 @@ and the bundled example synths.
 These replace temporary `Window::step` instrumentation and stay available in
 normal builds (no environment flag).
 
+## Default best practices (required by the agent skills)
+
+The repository skills (`rack-custom-panels`, `rack-scripting`, `rack-mcp`)
+point to the canonical recipe in
+[`custom-panels.md`](custom-panels.md#default-rendering-recipe-performance-by-default)
+and require it by default for every script-drawn panel or presentation:
+
+1. Cache static backdrop artwork in a guarded full-panel `CanvasImage`
+   (`<= 4096 px` per side, `<= 4 Mpx`), blit it in `onPanelDraw`, and skip
+   direct drawing only after `bg.valid` (direct fallback otherwise).
+2. Cache per-component static bases in `CanvasImage` sprites named after the
+   component (`p.component(c.imageName)` in a shared callback); blit the base
+   and draw only live pointer/hover/value overlays.
+3. Precompute unit/fixed `Path` geometry in `buildPanel`; reuse dynamic paths
+   with `reset()` + `addPolyline`/`addLines` on preallocated flat arrays and
+   submit one `strokePath`/`fillPath`/`drawPath` call (transform unit paths;
+   compensate stroke width by `1 / scale`). No per-segment loops for ridges,
+   grids, grain or waveforms.
+4. Use `textSpaced`/`textWidthSpaced` instead of per-character text loops;
+   bake static labels into images; keep `themeColor()` chrome dynamic or
+   invalidate.
+5. Avoid allocations/heavy loops in draw callbacks, never trigger a dirty
+   nested image render inside an image callback, and keep the guarded direct
+   fallback.
+6. Verify with `Panel.drawMs`, `image.lastRenderMs`, `renderCount` (`== 1`
+   after warmup for static caches) and `blitCount` (grows each frame); compare
+   `Panel.drawMs` averages, not FPS.
+
+The recipe is also encoded in `skills/rack-custom-panels/SKILL.md`,
+`skills/rack-scripting/SKILL.md` and `skills/rack-mcp/SKILL.md`.
+
 ## Method
 
 - Standalone Rack 2.6.6 macOS ARM64 build from this repository.

@@ -8,7 +8,7 @@ MCP, the in-process AngelScript API, and custom group panels.
 | [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 104 tools, resources, prompts, security, troubleshooting |
 | [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (634 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
-| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, events, persistence, debug |
+| [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, default rendering recipe, events, persistence, debug |
 | [`performance.md`](performance.md) | Panel rendering benchmarks: built-in `Panel.drawMs`/`CanvasImage` metrics, before/after results for the three example patches, Path/text/sprites optimization status and remaining ideas |
 | [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
 | [`audio-analysis.md`](audio-analysis.md) | Real-time audio analysis (`rack.audio`), immutable snapshots (waveform, levels, LUFS including integrated gating, spectrum, spectrogram, stereo), safe SPSC/worker transport and MiniMeters-inspired monitor components |
@@ -30,13 +30,14 @@ Script examples in [`res/scripts/examples/`](../../res/scripts/examples/):
 - `presentation.as` — full-surface root patch presentation interface with
   responsive layout, macro, binding, custom Canvas scope, cached static
   background/grid and batched Path waveform.
+- `audio_monitor.as` — `rack.audio` example: create a source, enable waveform,
+  levels, loudness and spectrum, and print the latest snapshot.
 
 The three example synth patches (`examples/*.vcv`) cache full-panel backdrops
 and per-knob static bases in `CanvasImage` sprites, batch knurl/grain/pointer
 geometry in `Path` objects and use `textSpaced`; see
-[`performance.md`](performance.md) for measured before/after render times.
-- `audio_monitor.as` — `rack.audio` example: create a source, enable waveform,
-  levels, loudness and spectrum, and print the latest snapshot.
+[`performance.md`](performance.md) for measured before/after render times and
+the default rendering best practices required by the agent skills.
 
 ## Quick start for agents
 
@@ -107,12 +108,14 @@ geometry in `Path` objects and use `textSpaced`; see
 Installable skills live in [`skills/`](../../skills/):
 
 - `skills/rack-mcp/SKILL.md` — connect an MCP client, inspect and edit
-  patches, build/debug workflows, safety rules.
+  patches, build/debug/rendering-benchmark workflows, safety rules.
 - `skills/rack-scripting/SKILL.md` — write/run AngelScript against the
-  document model, API discovery, limits/rollback, examples.
-- `skills/rack-custom-panels/SKILL.md` — design and debug custom group
-  panels and root presentation interfaces (WYSIWYG designer, components,
-  views, bindings/macros, Canvas, events, persistence).
+  document model, API discovery, limits/rollback, examples, default panel
+  rendering performance rules.
+- `skills/rack-custom-panels/SKILL.md` — design, optimize and debug custom
+  group panels and root presentation interfaces (WYSIWYG designer, components,
+  views, bindings/macros, Canvas, events, persistence, default rendering recipe:
+  cached backdrop/component sprites, batched `Path`s, spaced text, `Panel.drawMs`).
 
 They reference the full docs above and the `rack://api` / `rack_call` tools.
 Install them by symlinking into your agent skills directory:

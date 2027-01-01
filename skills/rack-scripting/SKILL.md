@@ -1,6 +1,6 @@
 ---
 name: rack-scripting
-description: "Write, run and debug in-process AngelScript against a live VCV Rack 2.6.6 Document: modules/models/params/ports/cables, subpatches, virtual ports, script library, custom panels, root presentation mode and the WYSIWYG panel designer, using the complete API reference. Use when the user asks what a Rack script API can do, wants AngelScript examples, needs to automate a patch, attach an onTick script, inspect the API manifest, or debug script errors/timeouts/rollback."
+description: "Write, run and debug in-process AngelScript against a live VCV Rack 2.6.6 Document: modules/models/params/ports/cables, subpatches, virtual ports, script library, custom panels, root presentation mode and the WYSIWYG panel designer, using the complete API reference. Defaults panel/presentation rendering to optimized practices: CanvasImage static caches and component sprites, batched reusable Paths, textSpaced and Panel.drawMs benchmarks. Use when the user asks what a Rack script API can do, wants AngelScript examples, needs to automate a patch, attach an onTick script, inspect the API manifest, draw/optimize custom UI, or debug script errors/timeouts/rollback."
 ---
 
 # Rack AngelScript scripting
@@ -27,6 +27,8 @@ mutations.
   `custom_panel.as`, `presentation.as`, `audio_monitor.as`.
 - Custom UI scripts: see the `rack-custom-panels` skill,
   [`docs/agent/custom-panels.md`](../../docs/agent/custom-panels.md),
+  [`docs/agent/performance.md`](../../docs/agent/performance.md) (rendering
+  best practices, `Panel.drawMs`/`CanvasImage` metrics, measured results),
   [`docs/agent/presentation.md`](../../docs/agent/presentation.md) (root patch
   presentation mode: `rack.setPresentation`, `rack.presentationActive`,
   `Panel.isPresentation`, `p.width`/`p.height`) and
@@ -209,6 +211,43 @@ Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
 the manifest has a signature and a description (634 entries, including
 operators).
+
+## Panel rendering defaults (performance by default)
+
+Every script that draws a custom panel/presentation must follow the
+`rack-custom-panels` **Default rendering recipe** instead of drawing all
+artwork from scratch each frame:
+
+- **Static artwork in `CanvasImage`**: in `buildPanel`, create a full-panel
+  `p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop")` when
+  `p.width <= 4096 && p.height <= 4096 && p.width*p.height <= 4194304`, plus a
+  per-component base sprite named after each expensive repeated component
+  (`p.createImage(w.name, w.width, w.height, "drawKnobBase")`, shared callback
+  resolves `p.component(c.imageName)`). Blit with `c.drawImage(...)`; return
+  only after checking `bg.valid`/`base.valid`, otherwise draw the direct
+  fallback. Theme-dependent chrome stays dynamic or calls `image.invalidate()`.
+- **Repeated geometry in `Path`s**: precompute unit/fixed paths once in
+  `buildPanel` (`Path()`) or reuse via `reset()` + `addPolyline`/`addLines` on
+  preallocated flat `array<double>` buffers; submit once per paint with
+  `strokePath`/`fillPath`/`drawPath` (transform unit paths instead of
+  recomputing segments; compensate stroke width `w / scale`). Never write
+  per-segment `line`/`moveTo`/`lineTo` loops for ridges, grids, grain or
+  waveforms.
+- **Text**: use `c.textWidthSpaced`/`c.textSpaced` (one call) instead of
+  per-character `textWidth`/`text` loops; bake static labels into the backdrop
+  or sprites and keep live values in one text call.
+- **Draw-safe code**: no allocations, string building or heavy loops in draw
+  callbacks; cache handles/arrays/materials; never trigger a nested dirty image
+  render inside an image callback.
+- **Measure**: `Panel.drawMs` is the last completed panel draw; static images
+  must show `renderCount == 1` and rising `blitCount` after warmup. Use
+  `image.lastRenderMs` and compare `Panel.drawMs` before/after with the
+  accumulator in `docs/agent/custom-panels.md`.
+
+Reference implementations: `res/scripts/examples/custom_panel.as`,
+`presentation.as`, and the embedded presentations in `examples/*.vcv`
+(backdrop cache, per-knob sprites, Path batches, `textSpaced`; OB-X
+`Panel.drawMs` 4.32 → ~1.0 ms).
 
 ## Running and debugging
 

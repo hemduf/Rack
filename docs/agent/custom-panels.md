@@ -76,7 +76,7 @@ void buildPanel(Panel@ p) {
   MCP `rack_set_panel_view({target:"panel", subpatchId, name})`. Inspect with
   `p.view`, `p.viewCount`, `p.viewAt(i)`, `p.hasView(name)`. Panels without
   views (and components with empty `view`) behave as before.
-- Limits: 256 components, 64 macros, 16 offscreen images, 32 bindings per
+- Limits: 256 components, 64 macros, 64 offscreen images, 32 bindings per
   component/macro, 256 KB panel source (`kMaxPanelSource`), names 1..64 chars,
   labels up to 256 chars. Adding components or offscreen images outside
   `buildPanel` returns `NULL` and reports a script error.
@@ -408,6 +408,153 @@ void drawExample(Panel@ p, Canvas@ c) {
   only pointers/hover/value changes live; their full-panel backdrops are
   cached in `CanvasImage` with a 4 Mpx / 4096 px guard and direct-draw
   fallback.
+
+## Default rendering recipe (performance by default)
+
+Use this recipe for **every** script-drawn panel or presentation. Direct
+per-frame drawing of all artwork is only the fallback for surfaces beyond the
+cache limits or after a framebuffer failure. The repository agent skills
+(`rack-custom-panels`, `rack-scripting`, `rack-mcp`) require this recipe by
+default.
+
+### 1. Cache the static backdrop
+
+During `buildPanel`, cache theme-independent static artwork (chassis, printed
+labels, logos, gradients, static grids) when the surface fits the 4 Mpx /
+4096 px limits. `onPanelDraw` blits it and returns only after confirming
+`bg.valid`, so failed framebuffers and oversized surfaces still draw directly.
+
+```angelscript
+void buildPanel(Panel@ p) {
+    // ... add components/macros ...
+    if (p.width <= 4096.0 && p.height <= 4096.0 &&
+        p.width * p.height <= 4194304.0)
+        p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop");
+    p.onDraw = "drawPanel";
+}
+
+void drawPanelBackdrop(Panel@ p, Canvas@ c) {
+    // Static artwork only; no live values, no themeColor().
+}
+
+void drawPanel(Panel@ p, Canvas@ c) {
+    CanvasImage@ bg = p.image("panelBg");
+    if (bg !is null) {
+        c.drawImage(bg, 0, 0, c.width, c.height);
+        if (bg.valid) return;
+    }
+    drawPanelBackdrop(p, c);
+}
+```
+
+### 2. Cache per-component static bases as sprites
+
+For expensive repeated components (custom-drawn knobs, buttons, faders), cache
+the static base (body, cap, ticks, label, static gradients) in a `CanvasImage`
+named after the component and blit it every frame; redraw only the live
+pointer/hover/value overlay. The shared base callback resolves its component
+through `c.imageName`.
+
+```angelscript
+// During buildPanel, when creating a component w:
+p.createImage(w.name, w.width, w.height, "drawKnobBase");
+
+void drawKnobBase(Panel@ p, Canvas@ c) {
+    Component@ w = p.component(c.imageName);
+    if (w is null) return;
+    drawKnobStatic(p, c, w); // body, ticks, label, static gradients
+}
+
+void drawKnob(Panel@ p, Canvas@ c, Component@ w) {
+    CanvasImage@ base = p.image(w.name);
+    if (base !is null) {
+        c.drawImage(base, 0, 0, c.width, c.height);
+        if (base.valid) {
+            drawKnobOverlay(c, w); // pointer, hover, live value only
+            return;
+        }
+    }
+    drawKnobStatic(p, c, w);
+    drawKnobOverlay(c, w);
+}
+```
+
+Limits: **64** images per panel, **4096 px** per side, **4 Mpx** logical/image,
+**6 Mpx** logical/panel, **8 Mpx** physical/image (DPR auto scale ≤ 2×).
+Prioritize repeated heavy components; use a shared atlas with
+`Canvas.drawImageRegion` when the 64-image budget is tight.
+
+### 3. Batch repeated geometry with reusable `Path` objects
+
+Precompute unit/fixed geometry once in `buildPanel` (knurl ridges, ticks,
+brushed grain, pointer wedges) or reuse a dynamic `Path` with `reset()` +
+`addPolyline`/`addLines` on a preallocated flat `array<double>`. Submit once
+with `strokePath`/`fillPath`/`drawPath`, and transform unit paths instead of
+recomputing all segments (compensate stroke width by `1 / scale`).
+
+```angelscript
+Path@ gRidges;
+Path@ gWave;
+array<double>@ gWavePoints;
+
+void buildPanel(Panel@ p) {
+    @gRidges = Path();
+    for (int i = 0; i < 32; i++) {
+        double a = 6.2831853 * double(i) / 32.0;
+        gRidges.line(cos(a) * 0.8, sin(a) * 0.8, cos(a) * 0.99, sin(a) * 0.99);
+    }
+    @gWave = Path();
+    @gWavePoints = array<double>(64 * 2);
+}
+
+void drawWave(Panel@ p, Canvas@ c, Component@ w) {
+    // Fill gWavePoints (x0,y0,x1,y1,...) from live data.
+    gWave.reset();
+    gWave.addPolyline(gWavePoints, false);
+    c.strokePath(gWave, "#36c98f", 1.5);
+}
+
+void drawRidgeRing(Canvas@ c, double cx, double cy, double R) {
+    c.save();
+    c.translate(cx, cy);
+    c.scale(R, R);
+    c.strokePath(gRidges, rgba(0, 0, 0, 200), 1.0 / R);
+    c.restore();
+}
+```
+
+Do not write per-segment `Canvas.line`/`moveTo`/`lineTo` loops when one `Path`
+call can submit the geometry.
+
+### 4. Text, paint and callback rules
+
+- Use `c.textWidthSpaced(...)` and `c.textSpaced(...)` for tracked labels —
+  one backend call with cached widths instead of per-character `textWidth`/
+  `text` loops. Bake static labels into the backdrop/component sprites; format
+  live values directly in one text call.
+- Bake static gradients and shapes into cache images; keep per-frame overlays
+  to solid paints where possible.
+- Keep `themeColor(...)`-dependent chrome dynamic or call
+  `image.invalidate()` when the theme changes; cached artwork must not freeze
+  theme colors.
+- Avoid allocations, string building and heavy loops in draw callbacks; keep
+  handles and arrays cached in locals/globals.
+- Do not start a dirty nested image render inside an image callback; sample
+  only already-cached images there.
+- Always keep the direct-drawing fallback for surfaces beyond limits or when
+  `image.valid` is false.
+
+### 5. Measure and verify
+
+Read `Panel.drawMs` (last completed panel draw), `image.lastRenderMs`,
+`image.renderCount` and `image.blitCount`. After warmup, static caches should
+have `renderCount == 1` and `blitCount` increasing every frame. Compare
+`Panel.drawMs` averages before/after (see the accumulator and results below),
+not FPS. If `renderCount` keeps rising, check invalidation/theme colors in
+cached callbacks; if `drawMs` is high, check for per-segment loops,
+per-character text, per-frame allocations or uncached artwork. Reference
+optimized implementations: `res/scripts/examples/custom_panel.as`,
+`presentation.as` and the three `examples/*.vcv` synth presentations.
 
 ## Performance instrumentation and benchmarking
 

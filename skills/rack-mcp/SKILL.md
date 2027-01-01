@@ -1,6 +1,6 @@
 ---
 name: rack-mcp
-description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode with open-on-load, scripts, editor, debugger, audio analysis), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
+description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode with open-on-load, scripts, editor, debugger, audio analysis), run AngelScript, optimize/benchmark panel rendering (CanvasImage caches, Path batching, textSpaced, Panel.drawMs), and undo/redo safely. Use when the user asks to build, inspect, optimize, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
 ---
 
 # Rack MCP
@@ -22,7 +22,8 @@ through Rack history.
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
 `docs/agent/scripting-api.md` (634 entries, 23 categories), panel guide
-`docs/agent/custom-panels.md`, presentation guide
+`docs/agent/custom-panels.md`, rendering performance recipe/results
+`docs/agent/performance.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
 `docs/agent/panel-designer.md`. The server exposes 104 tools.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
@@ -81,7 +82,9 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `name`/`hp`; script must set `p.hp`), then `rack_get_panel` to check
    `built`/`hp`/`error`; adjust values with `rack_set_panel_value` /
    `rack_get_panel_value`; `rack_reload_panels` after edits; see
-   `rack-custom-panels` skill.
+   `rack-custom-panels` skill. Script-drawn UIs must apply its
+   **default rendering recipe** by default (guarded `CanvasImage` backdrop and
+   component sprites, reusable `Path` batches, `textSpaced`, direct fallback).
 7. **Root presentation mode**: `rack_set_presentation` (`script` or inline
    `source`, optional `name`; same `buildPanel(Panel@ p)` using `p.width`/
    `p.height`, no `p.hp`), inspect with `rack_get_presentation`
@@ -92,6 +95,7 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    the toolbar checkbox (`openOnLoad`) so the patch opens directly in
    presentation mode; `rack_get_presentation` reports `activeView`, `width`,
    `height`, `openOnLoad`, `built`/`error`; see `docs/agent/presentation.md`.
+   The same default rendering recipe applies to presentation scripts.
 8. **WYSIWYG panel designer**: `rack_get_panel_design` /
    `rack_create_panel_design` / `rack_set_panel_design` (full JSON object or
    string), then granular `rack_design_add_component` / `_update_component` /
@@ -126,7 +130,20 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `docs/agent/audio-analysis.md`.
 12. **Example patches**: repository `examples/model-d.vcv`, `juno-106.vcv`,
    `oberheim-obx.vcv` embed presentations with `openOnLoad:true`; load with
-   `rack_load_patch({path:".../examples/oberheim-obx.vcv"})`.
+   `rack_load_patch({path:".../examples/oberheim-obx.vcv"})`. They are the
+   reference optimized panels (backdrop + per-knob `CanvasImage` sprites,
+   batched `Path` ridges/grain/pointers, `textSpaced`, measured `Panel.drawMs`).
+13. **Rendering optimization/benchmarking**: for any script-drawn panel or
+   presentation, apply the default rendering recipe in `rack-custom-panels` /
+   `docs/agent/performance.md` before reporting done. Measure using built-in
+   `Panel.drawMs` (last completed panel draw, excludes swap/vsync) and
+   `CanvasImage.lastRenderMs`/`renderCount`/`blitCount`: accumulate `drawMs`
+   after ~30 warmup frames (see accumulator in `docs/agent/custom-panels.md`),
+   confirm static caches show `renderCount == 1` with growing `blitCount`, and
+   compare before/after `Panel.drawMs` averages rather than FPS. If
+   `renderCount` keeps rising, find the invalidation/theme color in cached
+   layers; if `drawMs` is high, check for per-segment Canvas loops,
+   per-character text, per-frame allocations or uncached static artwork.
 
 Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 (`problem`).
@@ -151,7 +168,11 @@ Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
   loopback-only and token-authenticated. Do not try to bypass
   `privileged:false` with shell tricks; use explicit tools instead.
 - Scripts are time-limited and memory-limited (64 MB, 128 KB stack, 20000 API
-  calls); avoid heavy loops in `onTick`/panel draw callbacks.
+  calls); avoid heavy loops in `onTick`/panel draw callbacks. Panel and
+  presentation scripts must follow the default rendering recipe: cache static
+  backdrop/component bases in `CanvasImage`, batch repeated geometry in
+  reusable `Path`s, use `textSpaced`, keep theme-dependent chrome dynamic, and
+  keep a `valid`-checked direct fallback for larger surfaces/framebuffer errors.
 - If Rack shows a modal dialog (e.g. safe-mode missing modules), the UI thread
   is blocked and MCP calls stall; dismiss it or relaunch with clean settings.
 
@@ -165,6 +186,7 @@ Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 | `rack_get_panel.built:false` | read `error`: missing `p.hp`, compile error, duplicate names, timeout |
 | `rack_get_panel_design` `built:false` / `synced:false` | read `error`/console `[panel]`/`[presentation]`; invalid generated script (duplicate names, missing view) or `panelSource` edited outside the designer — fix design in designer or design tool; `synced:false` regenerates on next design edit |
 | `rack_set_panel_view` error | view not defined in that panel/presentation; check `design.views[].name` / `p.addView` |
+| slow panel/presentation or high `Panel.drawMs` | apply default rendering recipe; verify static `CanvasImage`s have `renderCount == 1` and rising `blitCount`; look for `themeColor` in cached layers, per-character text loops, per-segment `line` loops or allocations in draw |
 | script `ok:false` | inspect `error`/`output`; transactional rollback occurred; check API in `rack://api` |
 
 Full tool table, resources, prompts, protocol and troubleshooting:

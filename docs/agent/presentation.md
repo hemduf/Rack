@@ -19,11 +19,16 @@ rather than to a group, and fills the entire Rack viewport.
   are restored across rebuilds.
 - Same runtime limits, callbacks, Canvas drawing, `CanvasImage` offscreen
   render cache, `Path` batched geometry, event handling, bindings and
-  undo/rollback rules as group panels. Use `p.createImage` + `c.drawImage` to
-  cache static artwork (guard 4 Mpx / 4096 px limits and fall back to direct
-  drawing above them); the rebuild on resize recreates the cache at the new
-  size. Use `Path` + `strokePath`/`fillPath` to submit multi-segment geometry
-  in one backend call.
+  undo/rollback rules as group panels. Follow the **default rendering recipe**
+  in [`custom-panels.md`](custom-panels.md#default-rendering-recipe-performance-by-default):
+  cache static artwork in a guarded `CanvasImage`
+  (`p.createImage` + `c.drawImage`, 4 Mpx / 4096 px limits, `bg.valid` direct
+  fallback; the rebuild on resize recreates the cache at the new size), cache
+  per-component static bases as sprites (`c.imageName`), batch repeated
+  geometry once in reusable `Path` objects (`strokePath`/`fillPath`), use
+  `textSpaced` instead of per-character loops, and benchmark
+  `Panel.drawMs`/`CanvasImage` metrics. See
+  [`performance.md`](performance.md).
 - Presentation **active** state is a view toggle (not saved in the patch);
   F5 or the floating exit button returns to the normal Rack view. The
   `Open in presentation mode` checkbox in the top-right toolbar is saved per
