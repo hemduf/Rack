@@ -718,7 +718,7 @@ static void buildHelpMenu(MenuSink& menu) {
 }
 
 
-static void collectMenuBarCommands(MenuSink& sink) {
+void appendMenuCommands(MenuSink& sink) {
 	auto addMenu = [&sink](const char* titleKey, const std::function<void(MenuSink&)>& build) {
 		Submenu submenu;
 		submenu.title = string::translate(titleKey);
@@ -731,15 +731,6 @@ static void collectMenuBarCommands(MenuSink& sink) {
 	addMenu("MenuBar.engine", buildEngineMenu);
 	addMenu("MenuBar.help", buildHelpMenu);
 }
-
-
-struct MenuCommandProviderRegistrar {
-	MenuCommandProviderRegistrar() {
-		commands::registerProvider("menubar", collectMenuBarCommands);
-	}
-};
-
-static MenuCommandProviderRegistrar gMenuCommandProviderRegistrar;
 
 
 ////////////////////

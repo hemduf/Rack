@@ -85,14 +85,9 @@ struct ToolsPalette {
 };
 
 
-static const ToolsPalette& getPalette() {
-	static ToolsPalette p;
-	static uint64_t cachedGeneration = (uint64_t) -1;
-	static bool cachedValid = false;
-	uint64_t generation = ui::themeGeneration();
-	if (cachedValid && cachedGeneration == generation)
-		return p;
+static ToolsPalette getPalette() {
 	const theme::Palette t = theme::palette();
+	ToolsPalette p;
 	p.overlay = t.overlay;
 	p.panel = t.panel;
 	p.panelBorder = t.borderStrong;
@@ -114,8 +109,6 @@ static const ToolsPalette& getPalette() {
 	p.warning = settings::uiTheme == "light" ? nvgRGB(0xa8, 0x60, 0x00) : nvgRGB(0xff, 0xd7, 0x14);
 	p.success = settings::uiTheme == "light" ? nvgRGB(0x2f, 0x8a, 0x3f) : nvgRGB(0x90, 0xc7, 0x3e);
 	p.shadow = t.shadow;
-	cachedGeneration = generation;
-	cachedValid = true;
 	return p;
 }
 
@@ -261,17 +254,12 @@ static std::string prefsPath() {
 }
 
 
-static std::vector<std::string> gRecentTools;
-static bool gRecentLoaded = false;
-
-
-static void loadRecent() {
-	if (gRecentLoaded)
-		return;
-	gRecentLoaded = true;
-	gRecentTools.clear();
+// Recent tools are read from/written to the user preferences file on demand so
+// no process-global state is shared between Rack contexts (multi-instance VST3).
+static std::vector<std::string> loadRecent() {
+	std::vector<std::string> recent;
 	if (!system::isFile(prefsPath()) || system::getFileSize(prefsPath()) > 256u * 1024u)
-		return;
+		return recent;
 	try {
 		std::vector<uint8_t> data = system::readFile(prefsPath());
 		std::string text(data.begin(), data.end());
@@ -281,10 +269,10 @@ static void loadRecent() {
 			json_t* arr = json_object_get(root, "recent");
 			if (arr && json_is_array(arr)) {
 				size_t n = json_array_size(arr);
-				for (size_t i = 0; i < n && gRecentTools.size() < 12; i++) {
+				for (size_t i = 0; i < n && recent.size() < 12; i++) {
 					json_t* v = json_array_get(arr, i);
 					if (v && json_is_string(v))
-						gRecentTools.push_back(json_string_value(v));
+						recent.push_back(json_string_value(v));
 				}
 			}
 		}
@@ -293,13 +281,14 @@ static void loadRecent() {
 	}
 	catch (...) {
 	}
+	return recent;
 }
 
 
-static void saveRecent() {
+static void saveRecent(const std::vector<std::string>& recent) {
 	json_t* root = json_object();
 	json_t* arr = json_array();
-	for (const std::string& name : gRecentTools)
+	for (const std::string& name : recent)
 		json_array_append_new(arr, json_string(name.c_str()));
 	json_object_set_new(root, "recent", arr);
 	char* dumped = json_dumps(root, JSON_COMPACT);
@@ -320,12 +309,12 @@ static void saveRecent() {
 static void recordRecent(const std::string& name) {
 	if (name.empty())
 		return;
-	loadRecent();
-	gRecentTools.erase(std::remove(gRecentTools.begin(), gRecentTools.end(), name), gRecentTools.end());
-	gRecentTools.insert(gRecentTools.begin(), name);
-	if (gRecentTools.size() > 12)
-		gRecentTools.resize(12);
-	saveRecent();
+	std::vector<std::string> recent = loadRecent();
+	recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
+	recent.insert(recent.begin(), name);
+	if (recent.size() > 12)
+		recent.resize(12);
+	saveRecent(recent);
 }
 
 
@@ -715,10 +704,6 @@ static bool removePatchScript(const std::string& name) {
 ////////////////////
 
 
-struct ToolsToast;
-static ToolsToast* gToasts = NULL;
-
-
 struct ToolsToast : widget::OpaqueWidget {
 	std::string title;
 	std::string detail;
@@ -732,11 +717,6 @@ struct ToolsToast : widget::OpaqueWidget {
 		detail = detail_;
 		error = error_;
 		endTime = system::getTime() + (error ? 6.0 : 3.8);
-	}
-
-	~ToolsToast() override {
-		if (gToasts == this)
-			gToasts = NULL;
 	}
 
 	void updateGeometry() {
@@ -790,12 +770,11 @@ struct ToolsToast : widget::OpaqueWidget {
 static void showToast(const std::string& title, const std::string& detail, bool error = false) {
 	if (!APP || !APP->scene)
 		return;
-	if (gToasts) {
-		gToasts->requestDelete();
-		gToasts = NULL;
+	for (widget::Widget* child : APP->scene->children) {
+		if (ToolsToast* oldToast = dynamic_cast<ToolsToast*>(child))
+			oldToast->requestDelete();
 	}
 	ToolsToast* toast = new ToolsToast(title, detail, error);
-	gToasts = toast;
 	APP->scene->addChild(toast);
 }
 
@@ -1041,8 +1020,7 @@ std::vector<ToolSummary> listTools() {
 
 
 std::vector<std::string> recentTools() {
-	loadRecent();
-	return gRecentTools;
+	return loadRecent();
 }
 
 
@@ -3027,8 +3005,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			}
 			return false;
 		};
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		snapshot = loadSnapshot();
 		refreshPaletteCommands();
 		rebuild();
@@ -3073,8 +3050,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		rows.clear();
 		std::string q = trim(query);
 		std::vector<std::string> tokens = splitQuery(q);
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		std::vector<std::pair<int, LauncherRow>> ranked;
 		for (const ToolItem& t : snapshot.tools) {
 			std::string hay = t.name + " " + t.description + " " + t.tags;
@@ -3229,8 +3205,7 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 			return;
 		}
 		setResult(string::f(string::translate("Tools.feedback.runTitle"), name.c_str(), rr.ms), detail, !rr.ok);
-		loadRecent();
-		recent = gRecentTools;
+		recent = loadRecent();
 		snapshot = loadSnapshot();
 		refreshPaletteCommands();
 		rebuild();
@@ -3376,9 +3351,9 @@ struct ToolLauncherPanel : widget::OpaqueWidget {
 		}
 		// Footer hints
 		float footerY = box.size.y - 16.f;
-		static std::string enterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, 0);
-		static std::string ctrlEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_CTRL);
-		static std::string altEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_ALT);
+		std::string enterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, 0);
+		std::string ctrlEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_CTRL);
+		std::string altEnterKey = widget::getKeyCommandName(GLFW_KEY_ENTER, RACK_MOD_ALT);
 		std::string hints = enterKey + " " + string::translate("Tools.launcher.hintRun") +
 			"   " + ctrlEnterKey + " " + string::translate("Tools.launcher.hintUse") +
 			"   " + altEnterKey + " " + string::translate("Tools.launcher.hintEdit") +
@@ -3557,7 +3532,6 @@ bool toolRunByName(const std::string& rawName, bool builtin) {
 
 
 bool toolRunFavorite(int index) {
-	loadRecent();
 	std::vector<ToolSummary> all = listTools();
 	std::vector<std::string> favorites;
 	for (const ToolSummary& t : all) {

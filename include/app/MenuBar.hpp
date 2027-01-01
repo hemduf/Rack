@@ -7,6 +7,9 @@
 
 namespace rack {
 namespace app {
+namespace menuBar {
+PRIVATE void appendMenuCommands(commands::MenuSink& sink);
+}
 
 
 PRIVATE widget::Widget* createMenuBar();

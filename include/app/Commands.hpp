@@ -99,13 +99,7 @@ private:
 };
 
 
-using Provider = std::function<void(MenuSink&)>;
-
-/** Registers (or replaces) a command provider by id. Providers may emit
-dynamic commands each time the Command Palette is rebuilt.
-*/
-void registerProvider(const std::string& id, Provider provider);
-/** Collect all commands from all registered providers. */
+/** Collect all application menu commands as palette commands. */
 std::vector<Command> collect();
 
 

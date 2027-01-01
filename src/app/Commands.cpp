@@ -1,4 +1,5 @@
 #include <app/Commands.hpp>
+#include <app/MenuBar.hpp>
 #include <ui/Icon.hpp>
 #include <ui/Menu.hpp>
 #include <ui/MenuItem.hpp>
@@ -174,12 +175,6 @@ struct CommandCollector : MenuSink {
 };
 
 
-std::vector<std::pair<std::string, Provider>>& providerList() {
-	static std::vector<std::pair<std::string, Provider>> providers;
-	return providers;
-}
-
-
 } // namespace
 
 
@@ -239,27 +234,10 @@ void UiMenuSink::addCustom(const std::function<void(ui::Menu*)>& addWidget) {
 }
 
 
-void registerProvider(const std::string& id, Provider provider) {
-	std::vector<std::pair<std::string, Provider>>& providers = providerList();
-	for (auto& entry : providers) {
-		if (entry.first == id) {
-			entry.second = std::move(provider);
-			return;
-		}
-	}
-	providers.push_back({id, std::move(provider)});
-}
-
-
 std::vector<Command> collect() {
 	std::vector<Command> out;
-	std::vector<std::pair<std::string, Provider>>& providers = providerList();
-	for (auto& entry : providers) {
-		if (!entry.second)
-			continue;
-		CommandCollector collector(out, "");
-		entry.second(collector);
-	}
+	CommandCollector collector(out, "");
+	menuBar::appendMenuCommands(collector);
 	return out;
 }
 
