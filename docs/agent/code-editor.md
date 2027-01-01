@@ -25,7 +25,10 @@ and the `rack-tools` skill. Scripting tabs are Console and Editor (`:script`,
   `Cmd/Ctrl+P` opens the editor command palette (commands, tool catalog,
   `:line` and `@symbol` jumps, snippets). The global Command Palette is
   `Ctrl/Cmd+Shift+P` (**View → Command Palette…**, `rack.navigate("launcher")`);
-  the Tools manager is `Ctrl/Cmd+Shift+T` (`rack.navigate("tools")`).
+  it exposes every menu bar entry (File, Edit/selection, View, Tools, Engine,
+  Help and dynamic submenus) through the shared `Command`/`MenuSink` model,
+  with check state and disabled state; the Tools manager is
+  `Ctrl/Cmd+Shift+T` (`rack.navigate("tools")`).
 - `F12` or `Cmd/Ctrl+Click` goes to the definition of a local symbol;
   `Cmd/Ctrl+Space` opens completion from keywords, locals, snippets, API globals
   and members after `.` (with documentation/details); hovering an identifier shows

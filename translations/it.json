@@ -1045,5 +1045,6 @@
 	"Designer.behavior.static": "Statico",
 	"Designer.drag.macro": "Macro: %s",
 	"Designer.drag.page": "Pagina: %s",
-	"Designer.drag.layer": "Livello: %s"
+	"Designer.drag.layer": "Livello: %s",
+	"Tools.launcher.unavailable": "Non disponibile"
 }

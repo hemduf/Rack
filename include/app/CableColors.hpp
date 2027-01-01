@@ -10,12 +10,16 @@ namespace ui {
 struct Menu;
 }
 namespace app {
+namespace commands {
+class MenuSink;
+}
 
 
 PRIVATE std::string cableColorLabel(int index);
 PRIVATE bool pickCableColor(const NVGcolor& initial, NVGcolor* out);
-/** Appends the quick cable color picker, auto-rotate toggle and the single
-"Edit cable colors…" entry that opens Settings > Appearance.
+/** Builds the cable color picker entries as commands/menu entries. */
+PRIVATE void appendCableColorMenu(commands::MenuSink& menu);
+/** Appends the quick cable color picker to a live ui::Menu via the menu adapter.
 */
 PRIVATE void appendCableColorQuickMenu(ui::Menu* menu);
 

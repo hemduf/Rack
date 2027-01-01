@@ -1045,5 +1045,6 @@
 	"Designer.behavior.static": "静的",
 	"Designer.drag.macro": "マクロ: %s",
 	"Designer.drag.page": "ページ: %s",
-	"Designer.drag.layer": "レイヤー: %s"
+	"Designer.drag.layer": "レイヤー: %s",
+	"Tools.launcher.unavailable": "利用不可"
 }
