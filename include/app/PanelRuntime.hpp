@@ -340,7 +340,7 @@ struct Canvas : public std::enable_shared_from_this<Canvas> {
 };
 
 
-struct PanelMouseEvent {
+struct PanelMouseEvent : public std::enable_shared_from_this<PanelMouseEvent> {
 	double x = 0.0;
 	double y = 0.0;
 	double panelX = 0.0;
@@ -359,10 +359,19 @@ struct PanelMouseEvent {
 	bool wheel = false;
 	bool doubleClick = false;
 	bool consumed = false;
+	// Script handle keep-alive (UI thread only). Event callbacks receive a
+	// handle into the instance's event object; retaining it in `state` must not
+	// leave a dangling pointer after the panel instance is destroyed.
+	bool valid = true;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
+	PanelMouseEvent() = default;
+	PanelMouseEvent(const PanelMouseEvent& other);
+	PanelMouseEvent& operator=(const PanelMouseEvent& other);
 };
 
 
-struct PanelKeyEvent {
+struct PanelKeyEvent : public std::enable_shared_from_this<PanelKeyEvent> {
 	int key = 0;
 	int scancode = 0;
 	int action = 0;
@@ -373,13 +382,25 @@ struct PanelKeyEvent {
 	bool held = false;
 	std::string keyName;
 	bool consumed = false;
+	bool valid = true;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
+	PanelKeyEvent() = default;
+	PanelKeyEvent(const PanelKeyEvent& other);
+	PanelKeyEvent& operator=(const PanelKeyEvent& other);
 };
 
 
-struct PanelTextEvent {
+struct PanelTextEvent : public std::enable_shared_from_this<PanelTextEvent> {
 	uint32_t codepoint = 0;
 	std::string text;
 	bool consumed = false;
+	bool valid = true;
+	int scriptRefCount = 0;
+	std::shared_ptr<void> scriptKeepAlive;
+	PanelTextEvent() = default;
+	PanelTextEvent(const PanelTextEvent& other);
+	PanelTextEvent& operator=(const PanelTextEvent& other);
 };
 
 

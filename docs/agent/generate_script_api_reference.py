@@ -637,6 +637,7 @@ def main():
     lines.append("- AngelScript 2.39 in-process runtime, one per `Document`/Rack context, UI thread only.")
     lines.append("- Console/editor/script runs: timeout **1500 ms**; `onTick` event runs: **80 ms**; MCP `rack_run_script`: configurable 50–10000 ms (default 1500 ms).")
     lines.append("- Memory budget: **64 MB** per runtime; script stack 128 KB; max API calls **20000** per run; nested calls 32.")
+    lines.append("- Script source limit: **1 MB** (panel/presentation **256 KB**); script repository reads/writes are capped at **1 MB** and reject symlinks.")
     lines.append("- Each console/script/MCP run executes in a history transaction: errors/timeouts roll back document mutations.")
     lines.append("- Attached patch scripts are unprivileged by default (no `rack.savePatch`, no script file writes). Use explicit MCP tools or console privileged runs for those.")
     lines.append("- Values are handles (`Module`, `Param`, `Port`, `Cable`, `Subpatch`, `VirtualPort`, `Panel`, `Component`, `Macro`); check `.exists()` where available.")

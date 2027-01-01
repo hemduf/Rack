@@ -4,16 +4,28 @@
 #include <string.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <mutex>
 #include <sys/stat.h>
 #include <fstream>
 #include <sstream>
+#if !defined ARCH_WIN
+	#include <fcntl.h>
+	#include <unistd.h>
+#else
+	#include <process.h>
+#endif
 
 
 namespace rack {
 namespace app {
 namespace scriptrepo {
+
+
+static const size_t kMaxScriptBytes = 1024u * 1024u;
+static const size_t kMaxListEntries = 4096;
 
 
 static bool isValidChar(char c) {
@@ -41,6 +53,27 @@ std::string userDir() {
 
 std::string examplesDir() {
 	return asset::system("res/scripts/examples");
+}
+
+
+/** Returns true for an existing regular file, rejecting symlinks on POSIX. */
+static bool isRegularEntry(const std::string& path) {
+#if defined ARCH_WIN
+	return system::isFile(path);
+#else
+	struct stat st;
+	return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+
+static bool entryExists(const std::string& path) {
+#if defined ARCH_WIN
+	return system::exists(path);
+#else
+	struct stat st;
+	return ::lstat(path.c_str(), &st) == 0;
+#endif
 }
 
 
@@ -77,11 +110,13 @@ static json_t* listDir(const std::string& dir, bool builtin) {
 	std::vector<std::string> entries = system::getEntries(dir);
 	std::sort(entries.begin(), entries.end());
 	for (const std::string& fullPath : entries) {
+		if (json_array_size(arr) >= (size_t) kMaxListEntries)
+			break;
 		std::string filename = system::getFilename(fullPath);
 		if (system::getExtension(filename) != ".as")
 			continue;
 		std::string path = fullPath;
-		if (!system::isFile(path))
+		if (!isRegularEntry(path))
 			continue;
 		json_t* entry = json_object();
 		std::string baseName = system::getFilename(path);
@@ -166,7 +201,7 @@ static std::string pathFor(const std::string& name, bool builtin, bool* ok = NUL
 bool exists(const std::string& name, bool builtin) {
 	bool ok = false;
 	std::string path = pathFor(name, builtin, &ok);
-	return ok && system::isFile(path);
+	return ok && isRegularEntry(path);
 }
 
 
@@ -176,8 +211,13 @@ bool statScript(const std::string& name, bool builtin, double* modified, long lo
 	if (!ok)
 		return false;
 	struct stat st;
-	if (stat(path.c_str(), &st) != 0)
+#if defined ARCH_WIN
+	if (::stat(path.c_str(), &st) != 0 || !system::isFile(path))
 		return false;
+#else
+	if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		return false;
+#endif
 	if (modified)
 		*modified = (double) st.st_mtime;
 	if (size)
@@ -194,17 +234,79 @@ bool read(const std::string& name, std::string* source, bool builtin, std::strin
 			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
-	std::ifstream file(path, std::ios::binary);
-	if (!file) {
+	auto notFound = [&]() {
 		if (error)
 			*error = string::f(string::translate("Script.error.notFound").c_str(), name.c_str());
 		return false;
+	};
+	auto tooLarge = [&]() {
+		if (error)
+			*error = string::translate("Script.error.tooLarge");
+		return false;
+	};
+#if !defined ARCH_WIN
+	int fd = -1;
+	do {
+		fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	} while (fd < 0 && errno == EINTR);
+	if (fd < 0)
+		return notFound();
+	struct stat st;
+	if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		::close(fd);
+		return notFound();
 	}
-	std::ostringstream ss;
-	ss << file.rdbuf();
+	if (st.st_size < 0 || (uint64_t) st.st_size > (uint64_t) kMaxScriptBytes) {
+		::close(fd);
+		return tooLarge();
+	}
+	std::string out;
+	out.reserve(std::min<size_t>((size_t) st.st_size, kMaxScriptBytes));
+	char buf[65536];
+	for (;;) {
+		ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			::close(fd);
+			return notFound();
+		}
+		if (n == 0)
+			break;
+		if (out.size() + (size_t) n > kMaxScriptBytes) {
+			::close(fd);
+			return tooLarge();
+		}
+		out.append(buf, (size_t) n);
+	}
+	if (::close(fd) != 0 && errno != EINTR)
+		return notFound();
 	if (source)
-		*source = ss.str();
+		*source = std::move(out);
 	return true;
+#else
+	if (!isRegularEntry(path))
+		return notFound();
+	std::ifstream file(path, std::ios::binary);
+	if (!file)
+		return notFound();
+	std::string out;
+	char buf[65536];
+	while (file) {
+		file.read(buf, sizeof(buf));
+		std::streamsize n = file.gcount();
+		if (n > 0) {
+			if (out.size() + (size_t) n > kMaxScriptBytes)
+				return tooLarge();
+			out.append(buf, (size_t) n);
+		}
+	}
+	if (file.bad())
+		return notFound();
+	if (source)
+		*source = std::move(out);
+	return true;
+#endif
 }
 
 
@@ -216,12 +318,65 @@ bool write(const std::string& name, const std::string& source, std::string* erro
 			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
-	if (source.size() > 1024 * 1024) {
+	if (source.size() > kMaxScriptBytes) {
 		if (error)
 			*error = string::translate("Script.error.tooLarge");
 		return false;
 	}
-	std::string tmp = path + ".tmp";
+	static std::atomic<unsigned> tmpCounter{0};
+#if !defined ARCH_WIN
+	std::string tmp;
+	int fd = -1;
+	for (int attempt = 0; attempt < 16; attempt++) {
+		unsigned n = tmpCounter.fetch_add(1, std::memory_order_relaxed);
+		tmp = path + ".tmp." + std::to_string((long long) ::getpid()) + "." + std::to_string(n);
+		fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd >= 0)
+			break;
+		if (errno != EEXIST)
+			break;
+	}
+	if (fd < 0) {
+		if (error)
+			*error = string::f(string::translate("Script.error.writeFailed").c_str(), path.c_str());
+		return false;
+	}
+	bool writeOk = true;
+	size_t offset = 0;
+	while (offset < source.size()) {
+		ssize_t n = ::write(fd, source.data() + offset, source.size() - offset);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			writeOk = false;
+			break;
+		}
+		if (n == 0) {
+			writeOk = false;
+			break;
+		}
+		offset += (size_t) n;
+	}
+	if (writeOk && ::fsync(fd) != 0)
+		writeOk = false;
+	if (::close(fd) != 0)
+		writeOk = false;
+	if (!writeOk) {
+		::unlink(tmp.c_str());
+		if (error)
+			*error = string::f(string::translate("Script.error.writeFailed").c_str(), path.c_str());
+		return false;
+	}
+	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+		::unlink(tmp.c_str());
+		if (error)
+			*error = string::f(string::translate("Script.error.replaceFailed").c_str(), path.c_str());
+		return false;
+	}
+#else
+	std::string tmp;
+	unsigned n = tmpCounter.fetch_add(1, std::memory_order_relaxed);
+	tmp = path + ".tmp." + std::to_string((long long) _getpid()) + "." + std::to_string(n);
 	{
 		std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
 		if (!file) {
@@ -231,17 +386,21 @@ bool write(const std::string& name, const std::string& source, std::string* erro
 		}
 		file.write(source.data(), (std::streamsize) source.size());
 		if (!file.good()) {
+			file.close();
+			std::remove(tmp.c_str());
 			if (error)
 				*error = string::f(string::translate("Script.error.writeFailed").c_str(), path.c_str());
 			return false;
 		}
 	}
+	std::remove(path.c_str());
 	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
 		std::remove(tmp.c_str());
 		if (error)
 			*error = string::f(string::translate("Script.error.replaceFailed").c_str(), path.c_str());
 		return false;
 	}
+#endif
 	invalidateListCache();
 	return true;
 }
@@ -255,7 +414,16 @@ bool remove(const std::string& name, std::string* error) {
 			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
+	if (!isRegularEntry(path)) {
+		if (error)
+			*error = string::f(string::translate("Script.error.deleteFailed").c_str(), name.c_str());
+		return false;
+	}
+#if defined ARCH_WIN
 	if (std::remove(path.c_str()) != 0) {
+#else
+	if (::unlink(path.c_str()) != 0) {
+#endif
 		if (error)
 			*error = string::f(string::translate("Script.error.deleteFailed").c_str(), name.c_str());
 		return false;
@@ -274,7 +442,12 @@ bool rename(const std::string& oldName, const std::string& newName, std::string*
 			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
-	if (system::isFile(to)) {
+	if (!isRegularEntry(from)) {
+		if (error)
+			*error = string::translate("Script.error.renameFailed");
+		return false;
+	}
+	if (entryExists(to)) {
 		if (error)
 			*error = string::translate("Script.error.exists");
 		return false;

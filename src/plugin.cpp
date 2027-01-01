@@ -599,7 +599,7 @@ static std::string findPluginPathBySlug(const std::string& pluginSlug) {
 }
 
 bool loadPluginBySlug(const std::string& pluginSlug) {
-	if (pluginSlug.empty())
+	if (pluginSlug.empty() || !isSlugValid(pluginSlug))
 		return false;
 	{
 		std::lock_guard<std::recursive_mutex> lock(pluginMutex);

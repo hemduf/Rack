@@ -530,6 +530,12 @@ static void Path_scriptAddRef(Path* self) { retainScriptHandle(self); }
 static void Path_scriptRelease(Path* self) { releaseScriptHandle(self); }
 static void Canvas_scriptAddRef(Canvas* self) { retainScriptHandle(self); }
 static void Canvas_scriptRelease(Canvas* self) { releaseScriptHandle(self); }
+static void MouseEvent_scriptAddRef(PanelMouseEvent* self) { retainScriptHandle(self); }
+static void MouseEvent_scriptRelease(PanelMouseEvent* self) { releaseScriptHandle(self); }
+static void KeyEvent_scriptAddRef(PanelKeyEvent* self) { retainScriptHandle(self); }
+static void KeyEvent_scriptRelease(PanelKeyEvent* self) { releaseScriptHandle(self); }
+static void TextEvent_scriptAddRef(PanelTextEvent* self) { retainScriptHandle(self); }
+static void TextEvent_scriptRelease(PanelTextEvent* self) { releaseScriptHandle(self); }
 
 
 static std::set<CanvasImage*> gCanvasImageRegistry;
@@ -2387,43 +2393,117 @@ static void Canvas_reset(Canvas* self) {
 ////////////////////
 
 
-static double Mouse_getX(const PanelMouseEvent* self) { return self->x; }
-static double Mouse_getY(const PanelMouseEvent* self) { return self->y; }
-static double Mouse_getPanelX(const PanelMouseEvent* self) { return self->panelX; }
-static double Mouse_getPanelY(const PanelMouseEvent* self) { return self->panelY; }
-static double Mouse_getDx(const PanelMouseEvent* self) { return self->dx; }
-static double Mouse_getDy(const PanelMouseEvent* self) { return self->dy; }
-static double Mouse_getScrollX(const PanelMouseEvent* self) { return self->scrollX; }
-static double Mouse_getScrollY(const PanelMouseEvent* self) { return self->scrollY; }
-static int Mouse_getButton(const PanelMouseEvent* self) { return self->button; }
-static int Mouse_getAction(const PanelMouseEvent* self) { return self->action; }
-static int Mouse_getMods(const PanelMouseEvent* self) { return self->mods; }
-static bool Mouse_getPress(const PanelMouseEvent* self) { return self->press; }
-static bool Mouse_getRelease(const PanelMouseEvent* self) { return self->release; }
-static bool Mouse_getMove(const PanelMouseEvent* self) { return self->move; }
-static bool Mouse_getDragging(const PanelMouseEvent* self) { return self->dragging; }
-static bool Mouse_getWheel(const PanelMouseEvent* self) { return self->wheel; }
-static bool Mouse_getDoubleClick(const PanelMouseEvent* self) { return self->doubleClick; }
-static bool Mouse_getConsumed(const PanelMouseEvent* self) { return self->consumed; }
-static void Mouse_setConsumed(PanelMouseEvent* self, bool v) { self->consumed = v; }
+PanelMouseEvent::PanelMouseEvent(const PanelMouseEvent& other)
+	: x(other.x), y(other.y), panelX(other.panelX), panelY(other.panelY),
+	  dx(other.dx), dy(other.dy), scrollX(other.scrollX), scrollY(other.scrollY),
+	  button(other.button), action(other.action), mods(other.mods),
+	  press(other.press), release(other.release), move(other.move),
+	  dragging(other.dragging), wheel(other.wheel), doubleClick(other.doubleClick),
+	  consumed(other.consumed), valid(other.valid) {
+}
 
-static int Key_getKey(const PanelKeyEvent* self) { return self->key; }
-static int Key_getScancode(const PanelKeyEvent* self) { return self->scancode; }
-static int Key_getAction(const PanelKeyEvent* self) { return self->action; }
-static int Key_getMods(const PanelKeyEvent* self) { return self->mods; }
-static std::string Key_getKeyName(const PanelKeyEvent* self) { return self->keyName; }
-static bool Key_getPress(const PanelKeyEvent* self) { return self->press; }
-static bool Key_getRelease(const PanelKeyEvent* self) { return self->release; }
-static bool Key_getRepeat(const PanelKeyEvent* self) { return self->repeat; }
-static bool Key_getHeld(const PanelKeyEvent* self) { return self->held; }
-static bool Key_getConsumed(const PanelKeyEvent* self) { return self->consumed; }
-static void Key_setConsumed(PanelKeyEvent* self, bool v) { self->consumed = v; }
+PanelMouseEvent& PanelMouseEvent::operator=(const PanelMouseEvent& other) {
+	if (this == &other)
+		return *this;
+	x = other.x;
+	y = other.y;
+	panelX = other.panelX;
+	panelY = other.panelY;
+	dx = other.dx;
+	dy = other.dy;
+	scrollX = other.scrollX;
+	scrollY = other.scrollY;
+	button = other.button;
+	action = other.action;
+	mods = other.mods;
+	press = other.press;
+	release = other.release;
+	move = other.move;
+	dragging = other.dragging;
+	wheel = other.wheel;
+	doubleClick = other.doubleClick;
+	consumed = other.consumed;
+	valid = true;
+	return *this;
+}
 
-static uint32_t Text_getCodepoint(const PanelTextEvent* self) { return self->codepoint; }
-static std::string Text_getText(const PanelTextEvent* self) { return self->text; }
-static bool Text_getConsumed(const PanelTextEvent* self) { return self->consumed; }
-static void Text_setConsumed(PanelTextEvent* self, bool v) { self->consumed = v; }
+PanelKeyEvent::PanelKeyEvent(const PanelKeyEvent& other)
+	: key(other.key), scancode(other.scancode), action(other.action), mods(other.mods),
+	  press(other.press), release(other.release), repeat(other.repeat), held(other.held),
+	  keyName(other.keyName), consumed(other.consumed), valid(other.valid) {
+}
 
+PanelKeyEvent& PanelKeyEvent::operator=(const PanelKeyEvent& other) {
+	if (this == &other)
+		return *this;
+	key = other.key;
+	scancode = other.scancode;
+	action = other.action;
+	mods = other.mods;
+	press = other.press;
+	release = other.release;
+	repeat = other.repeat;
+	held = other.held;
+	keyName = other.keyName;
+	consumed = other.consumed;
+	valid = true;
+	return *this;
+}
+
+PanelTextEvent::PanelTextEvent(const PanelTextEvent& other)
+	: codepoint(other.codepoint), text(other.text), consumed(other.consumed), valid(other.valid) {
+}
+
+PanelTextEvent& PanelTextEvent::operator=(const PanelTextEvent& other) {
+	if (this == &other)
+		return *this;
+	codepoint = other.codepoint;
+	text = other.text;
+	consumed = other.consumed;
+	valid = true;
+	return *this;
+}
+
+static bool mouseValid(const PanelMouseEvent* self) { return self && self->valid; }
+static bool keyValid(const PanelKeyEvent* self) { return self && self->valid; }
+static bool textValid(const PanelTextEvent* self) { return self && self->valid; }
+
+static double Mouse_getX(const PanelMouseEvent* self) { return mouseValid(self) ? self->x : 0.0; }
+static double Mouse_getY(const PanelMouseEvent* self) { return mouseValid(self) ? self->y : 0.0; }
+static double Mouse_getPanelX(const PanelMouseEvent* self) { return mouseValid(self) ? self->panelX : 0.0; }
+static double Mouse_getPanelY(const PanelMouseEvent* self) { return mouseValid(self) ? self->panelY : 0.0; }
+static double Mouse_getDx(const PanelMouseEvent* self) { return mouseValid(self) ? self->dx : 0.0; }
+static double Mouse_getDy(const PanelMouseEvent* self) { return mouseValid(self) ? self->dy : 0.0; }
+static double Mouse_getScrollX(const PanelMouseEvent* self) { return mouseValid(self) ? self->scrollX : 0.0; }
+static double Mouse_getScrollY(const PanelMouseEvent* self) { return mouseValid(self) ? self->scrollY : 0.0; }
+static int Mouse_getButton(const PanelMouseEvent* self) { return mouseValid(self) ? self->button : 0; }
+static int Mouse_getAction(const PanelMouseEvent* self) { return mouseValid(self) ? self->action : 0; }
+static int Mouse_getMods(const PanelMouseEvent* self) { return mouseValid(self) ? self->mods : 0; }
+static bool Mouse_getPress(const PanelMouseEvent* self) { return mouseValid(self) && self->press; }
+static bool Mouse_getRelease(const PanelMouseEvent* self) { return mouseValid(self) && self->release; }
+static bool Mouse_getMove(const PanelMouseEvent* self) { return mouseValid(self) && self->move; }
+static bool Mouse_getDragging(const PanelMouseEvent* self) { return mouseValid(self) && self->dragging; }
+static bool Mouse_getWheel(const PanelMouseEvent* self) { return mouseValid(self) && self->wheel; }
+static bool Mouse_getDoubleClick(const PanelMouseEvent* self) { return mouseValid(self) && self->doubleClick; }
+static bool Mouse_getConsumed(const PanelMouseEvent* self) { return mouseValid(self) && self->consumed; }
+static void Mouse_setConsumed(PanelMouseEvent* self, bool v) { if (mouseValid(self)) self->consumed = v; }
+
+static int Key_getKey(const PanelKeyEvent* self) { return keyValid(self) ? self->key : 0; }
+static int Key_getScancode(const PanelKeyEvent* self) { return keyValid(self) ? self->scancode : 0; }
+static int Key_getAction(const PanelKeyEvent* self) { return keyValid(self) ? self->action : 0; }
+static int Key_getMods(const PanelKeyEvent* self) { return keyValid(self) ? self->mods : 0; }
+static std::string Key_getKeyName(const PanelKeyEvent* self) { return keyValid(self) ? self->keyName : ""; }
+static bool Key_getPress(const PanelKeyEvent* self) { return keyValid(self) && self->press; }
+static bool Key_getRelease(const PanelKeyEvent* self) { return keyValid(self) && self->release; }
+static bool Key_getRepeat(const PanelKeyEvent* self) { return keyValid(self) && self->repeat; }
+static bool Key_getHeld(const PanelKeyEvent* self) { return keyValid(self) && self->held; }
+static bool Key_getConsumed(const PanelKeyEvent* self) { return keyValid(self) && self->consumed; }
+static void Key_setConsumed(PanelKeyEvent* self, bool v) { if (keyValid(self)) self->consumed = v; }
+
+static uint32_t Text_getCodepoint(const PanelTextEvent* self) { return textValid(self) ? self->codepoint : 0; }
+static std::string Text_getText(const PanelTextEvent* self) { return textValid(self) ? self->text : ""; }
+static bool Text_getConsumed(const PanelTextEvent* self) { return textValid(self) && self->consumed; }
+static void Text_setConsumed(PanelTextEvent* self, bool v) { if (textValid(self)) self->consumed = v; }
 
 ////////////////////
 // Global panel functions
@@ -2535,9 +2615,9 @@ void registerScriptApi(asIScriptEngine* engine) {
 	regRefType("Path", asFUNCTION(Path_scriptAddRef), asFUNCTION(Path_scriptRelease));
 	checkReg(engine->RegisterObjectBehaviour("Path", asBEHAVE_FACTORY, "Path@ f()", asFUNCTION(Path_factory), asCALL_CDECL), "Path");
 	regRefType("Canvas", asFUNCTION(Canvas_scriptAddRef), asFUNCTION(Canvas_scriptRelease));
-	checkReg(engine->RegisterObjectType("MouseEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "MouseEvent");
-	checkReg(engine->RegisterObjectType("KeyEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "KeyEvent");
-	checkReg(engine->RegisterObjectType("TextEvent", 0, asOBJ_REF | asOBJ_NOCOUNT), "TextEvent");
+	regRefType("MouseEvent", asFUNCTION(MouseEvent_scriptAddRef), asFUNCTION(MouseEvent_scriptRelease));
+	regRefType("KeyEvent", asFUNCTION(KeyEvent_scriptAddRef), asFUNCTION(KeyEvent_scriptRelease));
+	regRefType("TextEvent", asFUNCTION(TextEvent_scriptAddRef), asFUNCTION(TextEvent_scriptRelease));
 
 	// Panel
 	PREG("Panel", "int get_hp() const", Panel_getHp);
@@ -3484,6 +3564,9 @@ struct Manager::Impl {
 			canvas = std::make_shared<Canvas>();
 			componentCanvas = std::make_shared<Canvas>();
 			imageCanvas = std::make_shared<Canvas>();
+			mouseEvent = std::make_shared<PanelMouseEvent>();
+			keyEvent = std::make_shared<PanelKeyEvent>();
+			textEvent = std::make_shared<PanelTextEvent>();
 		}
 		int64_t subpatchId = 0;
 		float surfaceWidth = 0.f;
@@ -3508,9 +3591,9 @@ struct Manager::Impl {
 		std::shared_ptr<Canvas> canvas;
 		std::shared_ptr<Canvas> componentCanvas;
 		std::shared_ptr<Canvas> imageCanvas;
-		PanelMouseEvent mouseEvent;
-		PanelKeyEvent keyEvent;
-		PanelTextEvent textEvent;
+		std::shared_ptr<PanelMouseEvent> mouseEvent;
+		std::shared_ptr<PanelKeyEvent> keyEvent;
+		std::shared_ptr<PanelTextEvent> textEvent;
 
 		struct AssetData {
 			int width = 0;
@@ -3519,6 +3602,7 @@ struct Manager::Impl {
 		};
 		struct TextureEntry {
 			NVGcontext* vg = nullptr;
+			uint64_t generation = 0;
 			int handle = -1;
 		};
 		std::map<std::string, AssetData> assets;
@@ -3615,6 +3699,21 @@ struct Manager::Impl {
 		}
 	}
 
+	void destroyTextures(Instance& inst) {
+		uint64_t currentGen = window::getRenderContextGeneration();
+		for (auto& pair : inst.textures) {
+			Instance::TextureEntry& te = pair.second;
+			// Only delete through a context that still belongs to the current
+			// render generation; a stale NanoVG context pointer is invalid.
+			if (te.handle >= 0 && te.vg && te.generation != 0 && te.generation == currentGen)
+				nvgDeleteImage(te.vg, te.handle);
+			te.handle = -1;
+			te.vg = nullptr;
+			te.generation = 0;
+		}
+		inst.textures.clear();
+	}
+
 	void releasePanelAudioSources(Instance& inst) {
 		AudioAnalysis* analysis = doc ? doc->audioAnalysis() : NULL;
 		for (const std::string& name : inst.audioSourceNames) {
@@ -3638,6 +3737,7 @@ struct Manager::Impl {
 		}
 		releasePanelAudioSources(inst);
 		destroyImages(inst);
+		destroyTextures(inst);
 		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
 			doc->scriptRuntime()->unloadModule(inst.moduleName);
 		if (inst.panel) {
@@ -3669,6 +3769,18 @@ struct Manager::Impl {
 			inst.imageCanvas->active = false;
 			inst.imageCanvas->imageName.clear();
 		}
+		// Invalidate event handles that scripts may have retained in `state`,
+		// then drop the instance's ownership; any retained handle keeps the
+		// event object alive safely and all accessors become no-ops.
+		if (inst.mouseEvent)
+			inst.mouseEvent->valid = false;
+		if (inst.keyEvent)
+			inst.keyEvent->valid = false;
+		if (inst.textEvent)
+			inst.textEvent->valid = false;
+		inst.mouseEvent.reset();
+		inst.keyEvent.reset();
+		inst.textEvent.reset();
 		if (focusedPanelId == inst.subpatchId)
 			focusedPanelId = 0;
 	}
@@ -3973,40 +4085,77 @@ struct Manager::Impl {
 		}
 		inst->source = info.panelSource;
 		std::vector<std::string> designAudioSources;
-		if (!info.panelDesign.empty()) {
+		if (!info.panelDesign.empty() && info.panelDesign.size() <= 16u * 1024u * 1024u) {
 			json_error_t jerr;
-			json_t* designJ = json_loads(info.panelDesign.c_str(), 0, &jerr);
+			json_t* designJ = json_loadb(info.panelDesign.data(), info.panelDesign.size(), 0, &jerr);
 			if (designJ && json_is_object(designJ)) {
 				json_t* audioSourcesJ = json_object_get(designJ, "audioSources");
 				if (audioSourcesJ && json_is_array(audioSourcesJ)) {
 					size_t si;
 					json_t* sJ;
 					json_array_foreach(audioSourcesJ, si, sJ) {
+						if (designAudioSources.size() >= 16)
+							break;
 						if (!sJ || !json_is_object(sJ))
 							continue;
 						json_t* nameJ = json_object_get(sJ, "name");
-						if (nameJ && json_is_string(nameJ) && json_string_length(nameJ) > 0)
-							designAudioSources.push_back(std::string(json_string_value(nameJ), json_string_length(nameJ)));
+						if (!nameJ || !json_is_string(nameJ))
+							continue;
+						size_t len = json_string_length(nameJ);
+						if (len == 0 || len > 64)
+							continue;
+						designAudioSources.push_back(std::string(json_string_value(nameJ), len));
 					}
 				}
 				json_t* assetsJ = json_object_get(designJ, "assets");
 				if (assetsJ && json_is_array(assetsJ)) {
+					static const size_t kRuntimeMaxAssetBytes = 2u * 1024u * 1024u;
+					static const size_t kRuntimeMaxTotalAssetBytes = 8u * 1024u * 1024u;
+					static const size_t kRuntimeMaxBase64 = ((kRuntimeMaxAssetBytes + 2u) / 3u) * 4u + 4u;
+					const size_t maxAssets = 32;
+					size_t totalBytes = 0;
 					size_t ai;
 					json_t* aJ;
 					json_array_foreach(assetsJ, ai, aJ) {
-						if (!json_is_object(aJ))
+						if (ai >= maxAssets || totalBytes >= kRuntimeMaxTotalAssetBytes)
+							break;
+						if (!aJ || !json_is_object(aJ))
 							continue;
 						json_t* idJ = json_object_get(aJ, "id");
 						json_t* dataJ = json_object_get(aJ, "data");
 						if (!idJ || !json_is_string(idJ) || !dataJ || !json_is_string(dataJ))
 							continue;
-						std::string id = json_string_value(idJ);
-						std::vector<uint8_t> bytes;
-						if (!panelassets::base64Decode(std::string(json_string_value(dataJ), json_string_length(dataJ)), bytes) || bytes.empty())
+						size_t idLen = json_string_length(idJ);
+						const char* idPtr = json_string_value(idJ);
+						if (idLen == 0 || idLen > 64 || !idPtr)
 							continue;
+						bool idValid = true;
+						for (size_t i = 0; i < idLen; i++) {
+							unsigned char ch = (unsigned char) idPtr[i];
+							if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) {
+								idValid = false;
+								break;
+							}
+						}
+						if (!idValid)
+							continue;
+						size_t dataLen = json_string_length(dataJ);
+						if (dataLen == 0 || dataLen > kRuntimeMaxBase64)
+							continue;
+						double aw = json_number_value(json_object_get(aJ, "width"));
+						double ah = json_number_value(json_object_get(aJ, "height"));
+						if (!std::isfinite(aw) || !std::isfinite(ah) || aw < 1.0 || ah < 1.0 || aw > 4096.0 || ah > 4096.0)
+							continue;
+						std::vector<uint8_t> bytes;
+						if (!panelassets::base64Decode(std::string(json_string_value(dataJ), dataLen), bytes) || bytes.empty())
+							continue;
+						if (bytes.size() > kRuntimeMaxAssetBytes || totalBytes + bytes.size() > kRuntimeMaxTotalAssetBytes)
+							continue;
+						totalBytes += bytes.size();
+						std::string id(idPtr, idLen);
 						Instance::AssetData ad;
-						ad.width = (int) std::lround(json_number_value(json_object_get(aJ, "width")));
-						ad.height = (int) std::lround(json_number_value(json_object_get(aJ, "height")));
+						ad.width = (int) std::lround(aw);
+						ad.height = (int) std::lround(ah);
 						ad.bytes = std::move(bytes);
 						inst->assets[id] = std::move(ad);
 					}
@@ -4368,8 +4517,12 @@ struct Manager::Impl {
 		if (ait == inst.assets.end() || !vg)
 			return -1;
 		Instance::TextureEntry& te = inst.textures[assetId];
-		if (te.vg != vg) {
+		uint64_t gen = window::getRenderContextGeneration();
+		if (te.vg != vg || te.generation != gen) {
+			if (te.handle >= 0 && te.vg && te.generation != 0 && te.generation == gen)
+				nvgDeleteImage(te.vg, te.handle);
 			te.vg = vg;
+			te.generation = gen;
 			te.handle = -1;
 		}
 		if (te.handle < 0) {
@@ -5298,7 +5451,7 @@ bool Manager::mousePress(int64_t subpatchId, math::Vec local, int button, int mo
 	bool handled = false;
 	bool handledByPanel = false;
 	bool doubleClickReset = false;
-	PanelMouseEvent& ev = inst->mouseEvent;
+	PanelMouseEvent& ev = *inst->mouseEvent;
 	ev = internal->makeMouseEvent(local, button, GLFW_PRESS, mods);
 	ev.press = true;
 	double now = system::getTime();
@@ -5425,7 +5578,7 @@ bool Manager::mouseMove(int64_t subpatchId, math::Vec local, int mods, math::Vec
 		d = local.minus(inst->lastMouse);
 	inst->lastMouse = local;
 	inst->hasLastMouse = true;
-	PanelMouseEvent& ev = inst->mouseEvent;
+	PanelMouseEvent& ev = *inst->mouseEvent;
 	ev = internal->makeMouseEvent(local, inst->dragButton, RACK_HELD, mods);
 	ev.move = true;
 	ev.dragging = true;
@@ -5482,7 +5635,7 @@ bool Manager::mouseRelease(int64_t subpatchId, math::Vec local, int mods) {
 	Panel* p = inst->panel.get();
 	bool hadCapture = inst->dragging || inst->pressedId >= 0 || inst->dragId >= 0;
 	Component* comp = p->findComponentById(inst->pressedId >= 0 ? inst->pressedId : inst->dragId);
-	PanelMouseEvent& ev = inst->mouseEvent;
+	PanelMouseEvent& ev = *inst->mouseEvent;
 	ev = internal->makeMouseEvent(local, inst->dragButton, GLFW_RELEASE, mods);
 	ev.release = true;
 	bool handled = false;
@@ -5551,7 +5704,7 @@ bool Manager::mouseWheel(int64_t subpatchId, math::Vec local, math::Vec delta, i
 		return false;
 	Panel* p = inst->panel.get();
 	Component* comp = internal->componentAt(*inst, local);
-	PanelMouseEvent& ev = inst->mouseEvent;
+	PanelMouseEvent& ev = *inst->mouseEvent;
 	ev = internal->makeMouseEvent(local, -1, RACK_HELD, mods);
 	ev.wheel = true;
 	ev.scrollX = delta.x;
@@ -5623,7 +5776,7 @@ void Manager::mouseHover(int64_t subpatchId, math::Vec local, int mods, math::Ve
 	}
 	if (!comp && inst->hoveredId >= 0)
 		inst->hoveredId = -1;
-	PanelMouseEvent& ev = inst->mouseEvent;
+	PanelMouseEvent& ev = *inst->mouseEvent;
 	ev = internal->makeMouseEvent(local, -1, RACK_HELD, mods);
 	ev.move = true;
 	ev.dx = delta.x;
@@ -5683,7 +5836,7 @@ bool Manager::keyEvent(int64_t subpatchId, int key, int scancode, int action, in
 	if (!inst || !inst->panel)
 		return false;
 	Panel* p = inst->panel.get();
-	PanelKeyEvent& ev = inst->keyEvent;
+	PanelKeyEvent& ev = *inst->keyEvent;
 	ev = PanelKeyEvent();
 	ev.key = key;
 	ev.scancode = scancode;
@@ -5786,7 +5939,7 @@ bool Manager::textEvent(int64_t subpatchId, uint32_t codepoint) {
 	if (!inst || !inst->panel)
 		return false;
 	Panel* p = inst->panel.get();
-	PanelTextEvent& ev = inst->textEvent;
+	PanelTextEvent& ev = *inst->textEvent;
 	ev = PanelTextEvent();
 	ev.codepoint = codepoint;
 	ev.text = utf8FromCodepoint(codepoint);

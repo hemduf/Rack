@@ -53,15 +53,57 @@ namespace {
 
 
 static const size_t kMaxBridgeLineBytes = 32u * 1024u * 1024u;
+static const size_t kMaxDiscoveryBytes = 64u * 1024u;
 
 
-static std::string readFile(const std::string& path) {
+static std::string readFileLimited(const std::string& path, size_t maxBytes) {
 	std::ifstream in(path, std::ios::binary);
 	if (!in)
 		return "";
-	std::stringstream ss;
-	ss << in.rdbuf();
-	return ss.str();
+	std::string out;
+	char buf[4096];
+	while (in) {
+		in.read(buf, sizeof(buf));
+		std::streamsize n = in.gcount();
+		if (n <= 0)
+			continue;
+		if (out.size() + (size_t) n > maxBytes)
+			return "";
+		out.append(buf, (size_t) n);
+	}
+	if (in.bad())
+		return "";
+	return out;
+}
+
+
+static std::string escapeJsonString(const std::string& text) {
+	std::string out;
+	out.reserve(text.size() + 8);
+	static const char hex[] = "0123456789abcdef";
+	for (size_t i = 0; i < text.size(); i++) {
+		unsigned char c = (unsigned char) text[i];
+		switch (c) {
+			case '"': out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (c < 0x20) {
+					out += "\\u00";
+					out += hex[(c >> 4) & 0xf];
+					out += hex[c & 0xf];
+				}
+				else {
+					out += (char) c;
+				}
+				break;
+		}
+	}
+	return out;
 }
 
 
@@ -123,10 +165,13 @@ static bool extractJsonString(const std::string& json, const std::string& key, s
 		return false;
 	pos++;
 	std::string value;
+	bool closed = false;
 	while (pos < json.size()) {
 		char c = json[pos++];
-		if (c == '"')
+		if (c == '"') {
+			closed = true;
 			break;
+		}
 		if (c == '\\' && pos < json.size()) {
 			char e = json[pos++];
 			switch (e) {
@@ -145,6 +190,8 @@ static bool extractJsonString(const std::string& json, const std::string& key, s
 			value += c;
 		}
 	}
+	if (!closed)
+		return false;
 	if (out)
 		*out = value;
 	return true;
@@ -270,11 +317,17 @@ static bool loadEndpoint(const std::string& discoveryPath, Endpoint* out, std::s
 	}
 	const char* envToken = std::getenv("RACK_MCP_TOKEN");
 	if (envPort > 0 && envToken && *envToken) {
+		std::string token = envToken;
+		if (token.size() > 1024) {
+			if (error)
+				*error = "RACK_MCP_TOKEN is too long";
+			return false;
+		}
 		out->port = envPort;
-		out->token = envToken;
+		out->token = token;
 		return true;
 	}
-	std::string json = readFile(discoveryPath);
+	std::string json = readFileLimited(discoveryPath, kMaxDiscoveryBytes);
 	if (json.empty()) {
 		if (envPort > 0) {
 			out->port = envPort;
@@ -297,8 +350,14 @@ static bool loadEndpoint(const std::string& discoveryPath, Endpoint* out, std::s
 			*error = "Missing token in Rack MCP discovery file: " + discoveryPath;
 		return false;
 	}
+	std::string selectedToken = (envPort > 0 && envToken && *envToken) ? envToken : token;
+	if (selectedToken.empty() || selectedToken.size() > 1024) {
+		if (error)
+			*error = "Invalid token in Rack MCP discovery file: " + discoveryPath;
+		return false;
+	}
 	out->port = envPort > 0 ? envPort : port;
-	out->token = (envPort > 0 && envToken && *envToken) ? envToken : token;
+	out->token = selectedToken;
 	return true;
 }
 
@@ -343,7 +402,7 @@ static Socket connectTo(const Endpoint& ep, const std::string& discoveryPath, st
 	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTv, sizeof(sendTv));
 #endif
 	// Authenticate with the per-process token.
-	std::string auth = "{\"rackAuth\":\"" + ep.token + "\"}\n";
+	std::string auth = "{\"rackAuth\":\"" + escapeJsonString(ep.token) + "\"}\n";
 	if (!sendAll(s, auth)) {
 		closeSocket(s);
 		if (error)
@@ -600,22 +659,39 @@ int main(int argc, char** argv) {
 	std::shared_ptr<BridgeState> state = std::make_shared<BridgeState>();
 	state->sock = sock;
 	std::thread stdinThread([state]() {
-		std::string line;
-		while (!state->closed.load() && std::getline(std::cin, line)) {
+		auto sendLine = [&](std::string& line) -> bool {
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			if (line.empty())
-				continue;
+				return true;
 			line += "\n";
 			std::lock_guard<std::mutex> lock(state->sendMutex);
 			if (state->closed.load())
-				break;
+				return false;
 			if (!sendAll(state->sock, line)) {
 				state->closed.store(true);
 				shutdownSocket(state->sock);
+				return false;
+			}
+			return true;
+		};
+		std::string line;
+		char c;
+		bool ok = true;
+		while (ok && !state->closed.load() && std::cin.get(c)) {
+			if (c == '\n') {
+				ok = sendLine(line);
+				line.clear();
+				continue;
+			}
+			if (line.size() >= kMaxBridgeLineBytes) {
+				ok = false;
 				break;
 			}
+			line.push_back(c);
 		}
+		if (ok && !line.empty() && !state->closed.load())
+			sendLine(line);
 		state->closed.store(true);
 		{
 			std::lock_guard<std::mutex> lock(state->sendMutex);

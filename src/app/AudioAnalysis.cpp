@@ -486,7 +486,7 @@ struct AudioAnalysis::Impl {
 		});
 	}
 
-	void reapRetiredLocked() {
+	void reapRetiredLocked(bool force = false) {
 		// Never destroy Sources while an audio block is in progress: the audio
 		// thread may still hold pointers from its block snapshot.
 		if (audioBlockActive.load(std::memory_order_seq_cst))
@@ -498,6 +498,8 @@ struct AudioAnalysis::Impl {
 				return false;
 			if (src->retiredAt <= 0.0)
 				src->retiredAt = now;
+			if (force)
+				return true;
 			// Drain proof: slots are cleared before retirement, no audio block
 			// is active, and either a full block completed after retirement or
 			// a 1 s fallback elapsed (engine stopped / no blocks).
@@ -539,7 +541,13 @@ struct AudioAnalysis::Impl {
 			detachListener();
 			engine = APP->engine;
 		}
-		bool hasSources = activeSourceCount.load(std::memory_order_acquire) > 0;
+		int activeCount = activeSourceCount.load(std::memory_order_acquire);
+		{
+			std::lock_guard<std::mutex> lk(listMutex);
+			if (allSources.size() > (size_t) std::max(0, activeCount))
+				reapRetiredLocked();
+		}
+		bool hasSources = activeCount > 0;
 		if (changed || hasSources) {
 			if (engine->getAudioTapListener() != analysis)
 				engine->setAudioTapListener(analysis);
@@ -1384,6 +1392,10 @@ bool AudioAnalysis::releaseSource(const std::string& name) {
 	if (becameEmpty) {
 		impl->stopWorkerThread();
 		impl->detachListener();
+		// setAudioTapListener(nullptr) waited for any in-flight audio block,
+		// so all retired sources can now be reclaimed immediately.
+		std::lock_guard<std::mutex> lk(impl->listMutex);
+		impl->reapRetiredLocked(true);
 	}
 	else {
 		impl->wakeWorker();
@@ -1412,6 +1424,10 @@ void AudioAnalysis::clearSources() {
 	}
 	impl->stopWorkerThread();
 	impl->detachListener();
+	{
+		std::lock_guard<std::mutex> lk(impl->listMutex);
+		impl->reapRetiredLocked(true);
+	}
 }
 
 

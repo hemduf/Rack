@@ -458,10 +458,13 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 ## Security model
 
 - The server binds **loopback only** (`127.0.0.1`) and requires a random
-  128-bit per-process token from the first line of each connection.
-- The token is stored in the user-dir `mcp.json` written with mode `0600`;
-  keep it private. Rotate by restarting Rack (`:mcp restart`) — a new token is
-  generated per server start.
+  128-bit per-process token from the first line of each connection. The auth
+  line is capped at 4 KB and must arrive within 5 s; request lines are capped
+  at 32 MB, batches at 64 requests, and editor buffers at 1 MB.
+- The token is stored in the user-dir `mcp.json` written from a unique
+  `0600` temporary file and atomically renamed into place; keep it private.
+  Rotate by restarting Rack (`:mcp restart`) — a new token is generated per
+  server start.
 - No network exposure, no shell execution, no filesystem access beyond the
   Rack script library and user-scoped patch save/load paths explicitly invoked
   by tools. Script runs are sandboxed in AngelScript (memory/stack/time/API

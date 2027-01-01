@@ -298,6 +298,16 @@ std::string getExtension(const std::string& path) {
 }
 
 
+static size_t getReadableFileSize(FILE* f, const std::string& path) {
+	if (std::fseek(f, 0, SEEK_END) != 0)
+		throw Exception("Cannot read file %s", path.c_str());
+	long end = std::ftell(f);
+	if (end < 0 || std::fseek(f, 0, SEEK_SET) != 0)
+		throw Exception("Cannot read file %s", path.c_str());
+	return (size_t) end;
+}
+
+
 std::vector<uint8_t> readFile(const std::string& path) {
 	std::vector<uint8_t> data;
 	FILE* f = std::fopen(path.c_str(), "rb");
@@ -307,13 +317,11 @@ std::vector<uint8_t> readFile(const std::string& path) {
 		std::fclose(f);
 	});
 
-	// Get file size so we can make a single allocation
-	std::fseek(f, 0, SEEK_END);
-	size_t len = std::ftell(f);
-	std::fseek(f, 0, SEEK_SET);
-
+	// Get file size so we can make a single allocation.
+	size_t len = getReadableFileSize(f, path);
 	data.resize(len);
-	std::fread(data.data(), 1, len, f);
+	if (len > 0 && std::fread(data.data(), 1, len, f) != len)
+		throw Exception("Cannot read file %s", path.c_str());
 	return data;
 }
 
@@ -326,13 +334,15 @@ uint8_t* readFile(const std::string& path, size_t* size) {
 		std::fclose(f);
 	});
 
-	// Get file size so we can make a single allocation
-	std::fseek(f, 0, SEEK_END);
-	size_t len = std::ftell(f);
-	std::fseek(f, 0, SEEK_SET);
-
-	uint8_t* data = (uint8_t*) std::malloc(len);
-	std::fread(data, 1, len, f);
+	// Get file size so we can make a single allocation.
+	size_t len = getReadableFileSize(f, path);
+	uint8_t* data = (uint8_t*) std::malloc(std::max<size_t>(1, len));
+	if (!data)
+		throw Exception("Could not allocate %zu bytes for %s", len, path.c_str());
+	if (len > 0 && std::fread(data, 1, len, f) != len) {
+		std::free(data);
+		throw Exception("Cannot read file %s", path.c_str());
+	}
 	if (size)
 		*size = len;
 	return data;
@@ -347,7 +357,10 @@ void writeFile(const std::string& path, const std::vector<uint8_t>& data) {
 		std::fclose(f);
 	});
 
-	std::fwrite(data.data(), 1, data.size(), f);
+	if (!data.empty() && std::fwrite(data.data(), 1, data.size(), f) != data.size())
+		throw Exception("Cannot write file %s", path.c_str());
+	if (std::fflush(f) != 0)
+		throw Exception("Cannot write file %s", path.c_str());
 }
 
 
@@ -424,7 +437,7 @@ static void archiveDirectory(const std::string& archivePath, std::vector<uint8_t
 #endif
 	if (r < ARCHIVE_OK)
 		throw Exception("Archiver could not open dir %s for reading: %s", dirPath.c_str(), archive_error_string(a));
-	DEFER({archive_read_close(a);});
+	DEFER({archive_read_close(disk);});
 
 	// Iterate dir
 	for (;;) {
@@ -505,6 +518,10 @@ static la_ssize_t archiveReadVectorCallback(struct archive *a, void* client_data
 	ArchiveReadVectorData* arvd = (ArchiveReadVectorData*) client_data;
 	assert(arvd->data);
 	const std::vector<uint8_t>& data = *arvd->data;
+	if (arvd->pos >= data.size()) {
+		*buffer = NULL;
+		return 0;
+	}
 	*buffer = &data[arvd->pos];
 	// Read up to some block size of bytes
 	size_t len = std::min(data.size() - arvd->pos, size_t(1 << 16));
@@ -525,6 +542,15 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 #endif
 
 	fs::path dirPath = fs::u8path(dirPathStr);
+	// Resolve symlinks in the destination path itself (e.g. /var -> /private/var
+	// on macOS) so libarchive's SECURE_SYMLINKS check only rejects symlinks
+	// encountered below the extraction root, not the OS temp directory.
+	{
+		std::error_code ec;
+		fs::path canonicalDir = fs::canonical(dirPath, ec);
+		if (!ec && !canonicalDir.empty())
+			dirPath = canonicalDir;
+	}
 
 	// Based on minitar.c extract() in libarchive examples
 	int r;
@@ -543,7 +569,9 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 	if (archiveData) {
 		// Open vector
 		arvd.data = archiveData;
-		archive_read_open(a, &arvd, NULL, archiveReadVectorCallback, NULL);
+		r = archive_read_open(a, &arvd, NULL, archiveReadVectorCallback, NULL);
+		if (r < ARCHIVE_OK)
+			throw Exception("Unarchiver could not open archive data: %s", archive_error_string(a));
 	}
 	else {
 		// Open file
@@ -560,15 +588,26 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 
 	// Open dir for writing
 	struct archive* disk = archive_write_disk_new();
+	if (!disk)
+		throw Exception("Unarchiver could not be created");
 	DEFER({archive_write_free(disk);});
-	// Don't restore timestamps
 	int flags = 0;
-	// Delete existing files instead of truncating and rewriting
+	// Delete existing files instead of truncating and rewriting.
 	flags |= ARCHIVE_EXTRACT_UNLINK;
-	archive_write_disk_set_options(disk, flags);
+	// Never follow symlinks or allow parent-directory traversal. Absolute entry
+	// names were rejected and re-rooted under dirPath above, so libarchive's
+	// NOABSOLUTEPATHS flag is intentionally not used with the rewritten path.
+	flags |= ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_SECURE_NODOTDOT;
+	int optRes = archive_write_disk_set_options(disk, flags);
+	if (optRes != ARCHIVE_OK)
+		throw Exception("Unarchiver could not configure safe extraction: %s", archive_error_string(disk));
 	DEFER({archive_write_close(disk);});
 
 	// Iterate archive
+	const uint64_t kMaxArchiveEntries = 65536;
+	const uint64_t kMaxArchiveTotalBytes = 2ull * 1024ull * 1024ull * 1024ull;
+	uint64_t entryCount = 0;
+	uint64_t totalExtractedBytes = 0;
 	for (;;) {
 		// Get next entry
 		struct archive_entry* entry;
@@ -577,12 +616,41 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 			break;
 		if (r < ARCHIVE_OK)
 			throw Exception("Unarchiver could not read entry from archive: %s", archive_error_string(a));
+		if (++entryCount > kMaxArchiveEntries)
+			throw Exception("Archive has too many entries (max %llu)", (unsigned long long) kMaxArchiveEntries);
 
-		// Convert relative pathname to absolute based on dirPath
-		fs::path entryPath = fs::u8path(archive_entry_pathname(entry));
-		// DEBUG("entryPath: %s", entryPath.generic_u8string().c_str());
-		if (!entryPath.is_relative())
+		// Convert relative pathname to absolute based on dirPath.
+		const char* rawEntryName = archive_entry_pathname(entry);
+		if (!rawEntryName)
+			throw Exception("Unarchiver encountered an entry without a path");
+		fs::path entryPath = fs::u8path(rawEntryName);
+		if (!entryPath.is_relative() || !entryPath.root_name().empty() || !entryPath.root_directory().empty())
 			throw Exception("Unarchiver does not support absolute tar paths: %s", entryPath.u8string().c_str());
+		// Reject any path containing a parent (`..`) component so the archive
+		// cannot overwrite/delete files outside `dirPath`.
+		bool escaped = false;
+		bool hasNameComponent = false;
+		for (const fs::path& part : entryPath) {
+			if (part == "..") {
+				escaped = true;
+				break;
+			}
+			if (part != "." && !part.empty())
+				hasNameComponent = true;
+		}
+		if (escaped)
+			throw Exception("Unarchiver rejected unsafe tar path: %s", entryPath.u8string().c_str());
+		// Only create regular files and directories. Symlinks, hardlinks and
+		// device/fifo entries can be abused to access paths outside the target.
+		mode_t filetype = archive_entry_filetype(entry);
+		if ((filetype != AE_IFREG && filetype != AE_IFDIR) ||
+		    archive_entry_symlink(entry) || archive_entry_hardlink(entry))
+			throw Exception("Unarchiver rejected unsupported entry type: %s", entryPath.u8string().c_str());
+		// A regular entry targeting the extraction root itself (e.g. "." or
+		// "./") could delete/replace the destination directory via the
+		// zero-byte removal rule. Allow the root directory entry only.
+		if (filetype == AE_IFREG && !hasNameComponent)
+			throw Exception("Unarchiver rejected unsafe tar path: %s", entryPath.u8string().c_str());
 
 		entryPath = dirPath / entryPath;
 #if defined ARCH_WIN
@@ -592,7 +660,6 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 #endif
 
 		mode_t mode = archive_entry_mode(entry);
-		mode_t filetype = archive_entry_filetype(entry);
 		int64_t size = archive_entry_size(entry);
 
 		// Force minimum modes
@@ -628,6 +695,9 @@ static void unarchiveToDirectory(const std::string& archivePath, const std::vect
 				throw Exception("Unarchiver could not read data from archive: %s", archive_error_string(a));
 
 			// Write data to file
+			if ((uint64_t) size > kMaxArchiveTotalBytes - totalExtractedBytes)
+				throw Exception("Archive expands beyond the extraction size limit");
+			totalExtractedBytes += (uint64_t) size;
 			r = archive_write_data_block(disk, buf, size, offset);
 			if (r < ARCHIVE_OK)
 				throw Exception("Unarchiver could not write data to file: %s", archive_error_string(disk));

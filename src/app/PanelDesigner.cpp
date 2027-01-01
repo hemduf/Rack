@@ -874,6 +874,8 @@ static void loadPersistedDesignClipboard() {
 		return;
 	tried = true;
 	try {
+		if (system::getFileSize(designClipboardPath()) > 48u * 1024u * 1024u)
+			return;
 		std::vector<uint8_t> data = system::readFile(designClipboardPath());
 		if (data.empty())
 			return;
@@ -3802,6 +3804,11 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		std::string path = pathC;
 		std::free(pathC);
+		if (system::getFileSize(path) > 2u * 1024u * 1024u) {
+			lastError = "Image file is empty or larger than 2 MB";
+			pendingRebuild = true;
+			return;
+		}
 		std::vector<uint8_t> bytes;
 		try {
 			bytes = system::readFile(path);

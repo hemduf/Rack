@@ -52,6 +52,7 @@
 	#include <sys/stat.h>
 	#include <unistd.h>
 	#include <errno.h>
+	#include <fcntl.h>
 	typedef int McpSocket;
 	static const McpSocket kInvalidMcpSocket = -1;
 	static void mcpCloseSocket(McpSocket s) { if (s >= 0) ::close(s); }
@@ -67,6 +68,9 @@ namespace doc {
 static const char* kMcpProtocolVersion = "2025-06-18";
 static const char* kMcpServerName = "Rack MCP";
 static const size_t kMcpMaxRequestBytes = 32u * 1024u * 1024u;
+static const size_t kMcpMaxAuthLineBytes = 4096;
+static const size_t kMcpMaxBatchRequests = 64;
+static const size_t kMcpMaxEditorBytes = 1024u * 1024u;
 static const double kMcpUiJobTimeoutSeconds = 30.0;
 
 
@@ -113,11 +117,185 @@ static bool jsonBool(json_t* obj, const char* key, bool fallback = false) {
 }
 
 
-static json_t* parseJsonText(const char* text) {
+static json_t* parseJsonText(const char* text, size_t length) {
 	if (!text)
 		return NULL;
 	json_error_t error;
-	return json_loads(text, 0, &error);
+	return json_loadb(text, length, 0, &error);
+}
+
+
+static json_t* parseJsonLiteral(const char* text) {
+	return text ? parseJsonText(text, std::strlen(text)) : NULL;
+}
+
+
+static bool secureEquals(const std::string& a, const std::string& b) {
+	if (a.size() != b.size())
+		return false;
+	unsigned char diff = 0;
+	for (size_t i = 0; i < a.size(); i++)
+		diff |= (unsigned char) a[i] ^ (unsigned char) b[i];
+	return diff == 0;
+}
+
+
+#if !defined ARCH_WIN
+static bool mcpSetCloseOnExec(int fd) {
+	int flags = fcntl(fd, F_GETFD);
+	if (flags < 0)
+		return false;
+	return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+#endif
+
+
+static std::string mcpTempPath(const std::string& path) {
+	static std::atomic<unsigned> counter{0};
+	unsigned n = counter.fetch_add(1, std::memory_order_relaxed);
+	return path + ".tmp." + std::to_string(mcpGetPid()) + "." + std::to_string(n);
+}
+
+
+/** Atomically writes a small file with owner-only permissions (POSIX). */
+static bool writeDiscoveryFileSecure(const std::string& path, const std::string& data, std::string* error) {
+#if !defined ARCH_WIN
+	std::string tmp;
+	int fd = -1;
+	for (int attempt = 0; attempt < 16; attempt++) {
+		tmp = mcpTempPath(path);
+		fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd >= 0)
+			break;
+		if (errno != EEXIST)
+			break;
+	}
+	if (fd < 0) {
+		if (error)
+			*error = "Could not write MCP discovery file: " + path;
+		return false;
+	}
+	bool ok = true;
+	size_t offset = 0;
+	while (offset < data.size()) {
+		ssize_t n = ::write(fd, data.data() + offset, data.size() - offset);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			ok = false;
+			break;
+		}
+		if (n == 0) {
+			ok = false;
+			break;
+		}
+		offset += (size_t) n;
+	}
+	if (ok && ::fsync(fd) != 0)
+		ok = false;
+	if (::close(fd) != 0)
+		ok = false;
+	if (!ok) {
+		::unlink(tmp.c_str());
+		if (error)
+			*error = "Could not write MCP discovery file: " + path;
+		return false;
+	}
+	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+		::unlink(tmp.c_str());
+		if (error)
+			*error = "Could not publish MCP discovery file: " + path;
+		return false;
+	}
+	return true;
+#else
+	std::string tmp = mcpTempPath(path);
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (!out) {
+			if (error)
+				*error = "Could not write MCP discovery file: " + path;
+			return false;
+		}
+		out.write(data.data(), (std::streamsize) data.size());
+		if (!out.good()) {
+			out.close();
+			std::remove(tmp.c_str());
+			if (error)
+				*error = "Could not write MCP discovery file: " + path;
+			return false;
+		}
+	}
+	std::remove(path.c_str());
+	if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+		std::remove(tmp.c_str());
+		if (error)
+			*error = "Could not publish MCP discovery file: " + path;
+		return false;
+	}
+	return true;
+#endif
+}
+
+
+/** Reads a regular file up to maxBytes without following symlinks on POSIX. */
+static bool readSmallFile(const std::string& path, size_t maxBytes, std::string* out) {
+#if !defined ARCH_WIN
+	struct stat st;
+	if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t) st.st_size > (uint64_t) maxBytes)
+		return false;
+	int fd = -1;
+	do {
+		fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	} while (fd < 0 && errno == EINTR);
+	if (fd < 0)
+		return false;
+	std::string data;
+	char buf[4096];
+	bool ok = true;
+	for (;;) {
+		ssize_t n = ::read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			ok = false;
+			break;
+		}
+		if (n == 0)
+			break;
+		if (data.size() + (size_t) n > maxBytes) {
+			ok = false;
+			break;
+		}
+		data.append(buf, (size_t) n);
+	}
+	::close(fd);
+	if (!ok)
+		return false;
+	if (out)
+		*out = std::move(data);
+	return true;
+#else
+	std::ifstream in(path, std::ios::binary);
+	if (!in)
+		return false;
+	std::string data;
+	char buf[4096];
+	while (in) {
+		in.read(buf, sizeof(buf));
+		std::streamsize n = in.gcount();
+		if (n > 0) {
+			if (data.size() + (size_t) n > maxBytes)
+				return false;
+			data.append(buf, (size_t) n);
+		}
+	}
+	if (in.bad())
+		return false;
+	if (out)
+		*out = std::move(data);
+	return true;
+#endif
 }
 
 
@@ -1673,6 +1851,8 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		std::string newText;
 		json_t* sourceJ = json_object_get(args, "source");
 		if (sourceJ && json_is_string(sourceJ)) {
+			if (json_string_length(sourceJ) > kMcpMaxEditorBytes)
+				return toolError("Editor buffer exceeds 1 MB limit");
 			newText.assign(json_string_value(sourceJ), json_string_length(sourceJ));
 		}
 		else {
@@ -1686,6 +1866,9 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			int64_t sourceSize = (int64_t) source.size();
 			if (start < 0 || length < 0 || start > sourceSize || length > sourceSize - start)
 				return toolError("Edit range is out of bounds");
+			int64_t textLen = (int64_t) json_string_length(textJ);
+			if (textLen < 0 || sourceSize - length + textLen > (int64_t) kMcpMaxEditorBytes)
+				return toolError("Editor buffer exceeds 1 MB limit");
 			int64_t end = start + length;
 			auto isContinuation = [&](int64_t offset) {
 				return offset > 0 && offset < sourceSize && ((unsigned char) source[(size_t) offset] & 0xC0) == 0x80;
@@ -2120,7 +2303,7 @@ static json_t* buildToolsList() {
 		json_object_set_new(tool, "name", json_string(spec.name));
 		json_object_set_new(tool, "title", json_string(spec.title));
 		json_object_set_new(tool, "description", json_string(spec.description));
-		json_t* schema = parseJsonText(spec.schema);
+		json_t* schema = parseJsonLiteral(spec.schema);
 		if (!schema) {
 			schema = json_object();
 			json_object_set_new(schema, "type", json_string("object"));
@@ -2294,10 +2477,11 @@ struct McpServer::Internal {
 		if (!token.empty())
 			return;
 		std::random_device rd;
-		std::mt19937_64 gen(((uint64_t) rd() << 32) ^ (uint64_t) rd() ^ (uint64_t) system::getTime());
 		char buf[33];
+		uint64_t seed = (uint64_t) system::getTime() ^ ((uint64_t) mcpGetPid() << 32);
 		for (int i = 0; i < 4; i++) {
-			uint64_t v = gen();
+			uint64_t v = ((uint64_t) (uint32_t) rd() << 32) ^ (uint64_t) (uint32_t) rd() ^ seed ^ (uint64_t) i;
+			seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
 			std::snprintf(buf + i * 8, 9, "%08x", (unsigned int) (v & 0xffffffffULL));
 		}
 		buf[32] = 0;
@@ -2305,15 +2489,18 @@ struct McpServer::Internal {
 	}
 
 	static std::string readLineFromSocket(McpSocket s, std::string* buffer, std::atomic<bool>* stopFlag,
-	                                      size_t* scanFrom, double deadline = 0.0) {
+	                                      size_t* scanFrom, double deadline = 0.0,
+	                                      size_t maxBytes = kMcpMaxRequestBytes) {
 		if (!scanFrom)
 			return "";
 		while (!stopFlag->load()) {
+			if (deadline > 0.0 && system::getTime() >= deadline)
+				return "";
 			if (*scanFrom > buffer->size())
 				*scanFrom = 0;
 			size_t nl = buffer->find('\n', *scanFrom);
 			if (nl != std::string::npos) {
-				if (nl > kMcpMaxRequestBytes)
+				if (nl > maxBytes)
 					return "";
 				std::string line = buffer->substr(0, nl);
 				buffer->erase(0, nl + 1);
@@ -2327,7 +2514,7 @@ struct McpServer::Internal {
 			int n = (int) recv(s, tmp, sizeof(tmp), 0);
 			if (n > 0) {
 				buffer->append(tmp, n);
-				if (buffer->size() > kMcpMaxRequestBytes)
+				if (buffer->size() > maxBytes)
 					return "";
 				*scanFrom = scanned;
 				continue;
@@ -2439,15 +2626,17 @@ struct McpServer::Internal {
 		bool authed = false;
 		double authDeadline = system::getTime() + 5.0;
 		while (!stop.load()) {
-			std::string line = readLineFromSocket(sock, &buffer, &stop, &scanFrom, authed ? 0.0 : authDeadline);
+			std::string line = readLineFromSocket(sock, &buffer, &stop, &scanFrom,
+			                                      authed ? 0.0 : authDeadline,
+			                                      authed ? kMcpMaxRequestBytes : kMcpMaxAuthLineBytes);
 			if (line.empty())
 				break;
 			if (!authed) {
-				json_t* auth = parseJsonText(line.c_str());
+				json_t* auth = parseJsonText(line.data(), line.size());
 				bool ok = false;
 				if (auth && json_is_object(auth)) {
 					std::string t = jsonStr(auth, "rackAuth", "");
-					ok = !token.empty() && t == token;
+					ok = !token.empty() && !t.empty() && secureEquals(t, token);
 				}
 				if (auth)
 					json_decref(auth);
@@ -2461,7 +2650,7 @@ struct McpServer::Internal {
 				continue;
 			}
 			requestCount.fetch_add(1, std::memory_order_relaxed);
-			json_t* req = parseJsonText(line.c_str());
+			json_t* req = parseJsonText(line.data(), line.size());
 			if (!req) {
 				std::string err = dumpErrorCompact(NULL, -32700, "Parse error") + "\n";
 				if (!sendAll(sock, err))
@@ -2553,6 +2742,9 @@ struct McpServer::Internal {
 			McpSocket client = accept(listenSocket, (struct sockaddr*) &clientAddr, &clientLen);
 			if (client == kInvalidMcpSocket)
 				continue;
+#if !defined ARCH_WIN
+			mcpSetCloseOnExec(client);
+#endif
 			bool accepted = false;
 			{
 				std::lock_guard<std::mutex> lock(connectionMutex);
@@ -2590,7 +2782,12 @@ struct McpServer::Internal {
 			if (s == kInvalidMcpSocket)
 				return kInvalidMcpSocket;
 			int one = 1;
+#if defined ARCH_WIN
+			setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*) &one, sizeof(one));
+#else
 			setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*) &one, sizeof(one));
+			mcpSetCloseOnExec(s);
+#endif
 			struct sockaddr_in addr;
 			std::memset(&addr, 0, sizeof(addr));
 			addr.sin_family = AF_INET;
@@ -2630,6 +2827,10 @@ struct McpServer::Internal {
 #endif
 			}
 		}
+		// Let the listener thread notice `stop` and exit before closing its
+		// socket, so select() never races with a closed/invalid descriptor.
+		if (listenerThread.joinable())
+			listenerThread.join();
 		if (listenSocket != kInvalidMcpSocket) {
 #if defined ARCH_WIN
 			closesocket(listenSocket);
@@ -2638,8 +2839,6 @@ struct McpServer::Internal {
 #endif
 			listenSocket = kInvalidMcpSocket;
 		}
-		if (listenerThread.joinable())
-			listenerThread.join();
 		// Wake any connection threads waiting on UI jobs.
 		{
 			std::lock_guard<std::mutex> lock(queueMutex);
@@ -2691,37 +2890,19 @@ struct McpServer::Internal {
 		json_object_set_new(root, "startedAt", json_string(string::formatTimeISO(system::getUnixTime()).c_str()));
 		std::string text = dumpJson(root);
 		json_decref(root);
-		std::string tmp = discoveryPath + ".tmp";
-		{
-			std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-			if (!out) {
-				setError("Could not write MCP discovery file: " + discoveryPath);
-				return;
-			}
-			out.write(text.data(), (std::streamsize) text.size());
-			if (!out.good()) {
-				setError("Could not write MCP discovery file: " + discoveryPath);
-				return;
-			}
-		}
-#if !defined ARCH_WIN
-		chmod(tmp.c_str(), S_IRUSR | S_IWUSR);
-#endif
-		std::remove(discoveryPath.c_str());
-		if (std::rename(tmp.c_str(), discoveryPath.c_str()) != 0)
-			setError("Could not publish MCP discovery file: " + discoveryPath);
+		std::string err;
+		if (!writeDiscoveryFileSecure(discoveryPath, text, &err))
+			setError(err.empty() ? ("Could not write MCP discovery file: " + discoveryPath) : err);
 	}
 
 	void removeDiscovery() {
 		if (discoveryPath.empty())
 			return;
 		bool mine = false;
-		std::ifstream in(discoveryPath, std::ios::binary);
-		if (in) {
-			std::stringstream ss;
-			ss << in.rdbuf();
+		std::string text;
+		if (readSmallFile(discoveryPath, 64u * 1024u, &text)) {
 			json_error_t error;
-			json_t* root = json_loads(ss.str().c_str(), 0, &error);
+			json_t* root = parseJsonText(text.data(), text.size());
 			if (root && json_is_object(root))
 				mine = jsonInt(root, "pid", -1) == mcpGetPid();
 			if (root)
@@ -3056,13 +3237,18 @@ struct McpServer::Internal {
 			return true;
 		}
 		if (json_is_array(parsed)) {
-			if (json_array_size(parsed) == 0) {
+			size_t n = json_array_size(parsed);
+			if (n == 0) {
 				if (responseOut)
 					*responseOut = dumpErrorCompact(NULL, -32600, "Invalid Request");
 				return true;
 			}
+			if (n > kMcpMaxBatchRequests) {
+				if (responseOut)
+					*responseOut = dumpErrorCompact(NULL, -32600, "Batch too large (max 64)");
+				return true;
+			}
 			json_t* responses = json_array();
-			size_t n = json_array_size(parsed);
 			for (size_t i = 0; i < n; i++) {
 				json_t* req = json_array_get(parsed, i);
 				json_t* resp = NULL;
@@ -3155,7 +3341,12 @@ bool McpServer::handleRequestLine(const std::string& line, std::string* response
 		return false;
 	if (responseOut)
 		responseOut->clear();
-	json_t* parsed = parseJsonText(line.c_str());
+	if (line.size() > kMcpMaxRequestBytes) {
+		if (responseOut)
+			*responseOut = dumpErrorCompact(NULL, -32600, "Request too large");
+		return true;
+	}
+	json_t* parsed = parseJsonText(line.data(), line.size());
 	bool ok = internal->processRequestLine(parsed, responseOut);
 	if (parsed)
 		json_decref(parsed);

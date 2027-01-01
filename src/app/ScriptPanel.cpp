@@ -323,6 +323,8 @@ static std::string editorPrefsPath() {
 static float loadEditorFontSize() {
 	if (!system::isFile(editorPrefsPath()))
 		return 12.5f;
+	if (system::getFileSize(editorPrefsPath()) > 64u * 1024u)
+		return 12.5f;
 	try {
 		std::vector<uint8_t> data = system::readFile(editorPrefsPath());
 		if (data.empty())
@@ -4026,6 +4028,8 @@ void ScriptPanel::syncDraft() {
 void ScriptPanel::loadDraft() {
 	if (!system::isFile(editorDraftPath()))
 		return;
+	if (system::getFileSize(editorDraftPath()) > 4u * 1024u * 1024u)
+		return;
 	std::vector<uint8_t> data;
 	try {
 		data = system::readFile(editorDraftPath());
@@ -4037,7 +4041,7 @@ void ScriptPanel::loadDraft() {
 		return;
 	std::string text(data.begin(), data.end());
 	json_error_t jerr;
-	json_t* root = json_loads(text.c_str(), 0, &jerr);
+	json_t* root = json_loadb(text.data(), text.size(), 0, &jerr);
 	if (!root || !json_is_object(root)) {
 		if (root)
 			json_decref(root);
@@ -4047,7 +4051,7 @@ void ScriptPanel::loadDraft() {
 	internal->activeBuffer = -1;
 	json_t* tabsJ = json_object_get(root, "tabs");
 	if (tabsJ && json_is_array(tabsJ)) {
-		size_t count = json_array_size(tabsJ);
+		size_t count = std::min<size_t>(json_array_size(tabsJ), 64u);
 		for (size_t i = 0; i < count; i++) {
 			json_t* tabJ = json_array_get(tabsJ, i);
 			if (!tabJ || !json_is_object(tabJ))

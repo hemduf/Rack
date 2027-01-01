@@ -40,6 +40,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <deque>
 #include <time.h>
@@ -97,54 +98,6 @@ static bool getBool(json_t* obj, const char* key, bool fallback = false) {
 	if (json_is_number(v))
 		return json_number_value(v) != 0.0;
 	return fallback;
-}
-
-
-////////////////////
-// Memory budget
-////////////////////
-
-
-static const size_t kMemoryLimitBytes = 64u * 1024u * 1024u;
-static size_t gMemoryAllocated = 0;
-static size_t gMemoryPeak = 0;
-static size_t gMemoryFailures = 0;
-static bool gMemoryFunctionsSet = false;
-
-struct MemHeader {
-	uint64_t size;
-	uint64_t magic;
-};
-
-static const uint64_t kMemMagic = 0x41534D454D4F5259ull;
-
-static void* trackedAlloc(size_t size) {
-	if (size > kMemoryLimitBytes || gMemoryAllocated + size > kMemoryLimitBytes) {
-		gMemoryFailures++;
-		return NULL;
-	}
-	uint8_t* raw = (uint8_t*) std::malloc(size + 16);
-	if (!raw)
-		return NULL;
-	MemHeader* header = (MemHeader*) raw;
-	header->size = (uint64_t) size;
-	header->magic = kMemMagic;
-	gMemoryAllocated += size;
-	if (gMemoryAllocated > gMemoryPeak)
-		gMemoryPeak = gMemoryAllocated;
-	return raw + 16;
-}
-
-static void trackedFree(void* ptr) {
-	if (!ptr)
-		return;
-	uint8_t* raw = (uint8_t*) ptr - 16;
-	MemHeader* header = (MemHeader*) raw;
-	if (header->magic != kMemMagic)
-		return;
-	gMemoryAllocated -= (size_t) header->size;
-	header->magic = 0;
-	std::free(raw);
 }
 
 
@@ -227,7 +180,15 @@ static void debugReleaseContext(DebugState& dbg) {
 static void debugCleanup(DebugState& dbg);
 
 
+struct MemoryTracker {
+	std::atomic<size_t> allocated {0};
+	std::atomic<size_t> peak {0};
+	std::atomic<size_t> failures {0};
+};
+
+
 struct RuntimeState {
+	MemoryTracker memory;
 	asIScriptEngine* engine = NULL;
 	CScriptDictionary* state = NULL;
 	CScriptDictionary* stateHandle = NULL;
@@ -245,10 +206,6 @@ struct RuntimeState {
 	std::string messages;
 	json_t* apiManifestJ = NULL;
 	std::map<std::string, ModuleCacheEntry> moduleCache;
-	bool lastSourceHashValid = false;
-	std::string lastSourceHashKey;
-	std::string lastSourceHashSource;
-	uint64_t lastSourceHash = 0;
 	int64_t moduleUseCounter = 0;
 	int64_t consoleCounter = 0;
 	bool privileged = true;
@@ -296,6 +253,78 @@ static thread_local RuntimeState* gRt = NULL;
 #define gConsoleCounter (gRt->consoleCounter)
 
 
+////////////////////
+// Memory budget (per ScriptRuntime, thread-safe accounting)
+////////////////////
+
+
+static const size_t kMemoryLimitBytes = 64u * 1024u * 1024u;
+static const uint64_t kMemMagic = 0x41534D454D4F5259ull;
+static const size_t kMemHeaderSize = 32;
+
+struct MemHeader {
+	uint64_t size;
+	uint64_t magic;
+	MemoryTracker* owner;
+};
+
+static MemoryTracker gFallbackMemory;
+
+static void updateMemoryPeak(MemoryTracker* tracker, size_t value) {
+	size_t peak = tracker->peak.load(std::memory_order_relaxed);
+	while (value > peak && !tracker->peak.compare_exchange_weak(peak, value, std::memory_order_relaxed)) {
+	}
+}
+
+static void* trackedAlloc(size_t size) {
+	MemoryTracker* tracker = gRt ? &gRt->memory : &gFallbackMemory;
+	if (size > kMemoryLimitBytes) {
+		tracker->failures.fetch_add(1, std::memory_order_relaxed);
+		return NULL;
+	}
+	size_t current = tracker->allocated.load(std::memory_order_relaxed);
+	for (;;) {
+		if (current > kMemoryLimitBytes - size) {
+			tracker->failures.fetch_add(1, std::memory_order_relaxed);
+			return NULL;
+		}
+		if (tracker->allocated.compare_exchange_weak(current, current + size, std::memory_order_acq_rel, std::memory_order_relaxed))
+			break;
+	}
+	uint8_t* raw = (uint8_t*) std::malloc(size + kMemHeaderSize);
+	if (!raw) {
+		tracker->allocated.fetch_sub(size, std::memory_order_acq_rel);
+		tracker->failures.fetch_add(1, std::memory_order_relaxed);
+		return NULL;
+	}
+	MemHeader* header = (MemHeader*) raw;
+	header->size = (uint64_t) size;
+	header->magic = kMemMagic;
+	header->owner = tracker;
+	updateMemoryPeak(tracker, current + size);
+	return raw + kMemHeaderSize;
+}
+
+static void trackedFree(void* ptr) {
+	if (!ptr)
+		return;
+	uint8_t* raw = (uint8_t*) ptr - kMemHeaderSize;
+	MemHeader* header = (MemHeader*) raw;
+	if (header->magic != kMemMagic)
+		return;
+	MemoryTracker* tracker = header->owner ? header->owner : &gFallbackMemory;
+	size_t size = (size_t) header->size;
+	header->magic = 0;
+	std::free(raw);
+	for (;;) {
+		size_t current = tracker->allocated.load(std::memory_order_relaxed);
+		size_t next = current >= size ? current - size : 0;
+		if (tracker->allocated.compare_exchange_weak(current, next, std::memory_order_acq_rel, std::memory_order_relaxed))
+			break;
+	}
+}
+
+
 static int64_t nowMs() {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -304,6 +333,7 @@ static int64_t nowMs() {
 
 static const int kCallLimit = 20000;
 static const size_t kLogLimit = 256u * 1024u;
+static const size_t kMaxScriptSourceBytes = 1024u * 1024u;
 
 
 static void writeLog(const std::string& text, bool newline = true) {
@@ -3874,7 +3904,7 @@ static bool executeFunction(asIScriptModule* mod, const std::string& entry, cons
 	gTimedOut = false;
 	gRt->lineCounter = 0;
 	gRt->timeoutGraceUsed = false;
-	size_t failuresBefore = gMemoryFailures;
+	size_t failuresBefore = gRt->memory.failures.load(std::memory_order_relaxed);
 	int64_t budget = timeoutMs > 150 ? timeoutMs - 100 : timeoutMs;
 	gDeadlineMs = nowMs() + std::max<int64_t>(5, budget);
 
@@ -3904,7 +3934,7 @@ static bool executeFunction(asIScriptModule* mod, const std::string& entry, cons
 	}
 	if (r == asEXECUTION_EXCEPTION) {
 		std::string msg = formatException(ctx, filename);
-		if (gMemoryFailures > failuresBefore)
+		if (gRt->memory.failures.load(std::memory_order_relaxed) > failuresBefore)
 			msg += "\n  (script memory limit exceeded: " + std::to_string(kMemoryLimitBytes / (1024 * 1024)) + " MB)";
 		if (error)
 			*error = msg;
@@ -3962,17 +3992,9 @@ static bool runScriptRequest(const std::string& source, const std::string& filen
 
 	std::string key = filename.empty() ? std::string("<script>") : filename;
 	std::string moduleName = "script_" + std::to_string(hashSource(key) & 0x7fffffffffffffffULL);
-	uint64_t sourceHash;
-	if (gRt->lastSourceHashValid && gRt->lastSourceHashKey == key && gRt->lastSourceHashSource == source) {
-		sourceHash = gRt->lastSourceHash;
-	}
-	else {
-		sourceHash = hashSource(source);
-		gRt->lastSourceHashValid = true;
-		gRt->lastSourceHashKey = key;
-		gRt->lastSourceHashSource = source;
-		gRt->lastSourceHash = sourceHash;
-	}
+	// Never retain a full copy of the previous script source outside the
+	// AngelScript memory budget; hashing is negligible compared to compiling.
+	uint64_t sourceHash = hashSource(source);
 	auto it = gModuleCache.find(key);
 	asIScriptModule* mod = NULL;
 	bool wrapped = true;
@@ -4807,10 +4829,6 @@ ScriptRuntime::~ScriptRuntime() {
 	clearPanelRuntimeCaches(gRt);
 	releaseRuntimeStateObjects(gRt);
 	gRt->moduleCache.clear();
-	gRt->lastSourceHashValid = false;
-	gRt->lastSourceHashKey.clear();
-	gRt->lastSourceHashSource.clear();
-	gRt->lastSourceHash = 0;
 	gRt->messages.clear();
 	if (gEngine) {
 		gEngine->ShutDownAndRelease();
@@ -4827,10 +4845,10 @@ bool ScriptRuntime::ensure(std::string* error) {
 	RuntimeState* previous = gRt;
 	gRt = &internal->state;
 	bool ok = false;
-	if (!gMemoryFunctionsSet) {
+	static std::once_flag memoryFunctionsOnce;
+	std::call_once(memoryFunctionsOnce, []() {
 		asSetGlobalMemoryFunctions(trackedAlloc, trackedFree);
-		gMemoryFunctionsSet = true;
-	}
+	});
 	gEngine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
 	if (!gEngine) {
 		if (error)
@@ -4879,10 +4897,6 @@ void ScriptRuntime::reset() {
 		gRt->engine = NULL;
 	}
 	gRt->moduleCache.clear();
-	gRt->lastSourceHashValid = false;
-	gRt->lastSourceHashKey.clear();
-	gRt->lastSourceHashSource.clear();
-	gRt->lastSourceHash = 0;
 	gRt->messages.clear();
 	gRt->moduleUseCounter = 0;
 	gRt->consoleCounter = 0;
@@ -5005,6 +5019,12 @@ bool ScriptRuntime::check(const std::string& source, const std::string& filename
 		diagnostics->clear();
 	if (error)
 		error->clear();
+	size_t sourceLimit = (mode == "panel") ? 256u * 1024u : kMaxScriptSourceBytes;
+	if (source.size() > sourceLimit) {
+		if (error)
+			*error = (mode == "panel") ? "Panel script source is too large (limit 256 KB)" : "Script source is too large (limit 1 MB)";
+		return false;
+	}
 	std::string initErr;
 	if (!ensure(&initErr)) {
 		if (error)
@@ -5177,6 +5197,11 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		error->clear();
 	if (pausedOut)
 		*pausedOut = false;
+	if (source.size() > kMaxScriptSourceBytes) {
+		if (error)
+			*error = "Script source is too large (limit 1 MB)";
+		return false;
+	}
 	if (internal->debug.active) {
 		if (error)
 			*error = "A debug session is already active";
@@ -5458,6 +5483,11 @@ std::string ScriptRuntime::debugVariables() {
 bool ScriptRuntime::run(Document* document, const std::string& source, const std::string& filename,
                         const std::string& mode, bool privileged, std::string* output,
                         std::string* error, int timeoutMs) {
+	if (source.size() > kMaxScriptSourceBytes) {
+		if (error)
+			*error = "Script source is too large (limit 1 MB)";
+		return false;
+	}
 	std::string initErr;
 	if (!ensure(&initErr)) {
 		if (error)
