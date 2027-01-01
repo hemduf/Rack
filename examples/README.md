@@ -69,20 +69,21 @@ fonts, diagrams and paddings are derived from the surface size; the layout
 stays intact without overlaps at 1681×1125, 1229×694, 1000×560, 800×480 and
 640×480.
 
-The Juno-106 presentation shares one control grid as well: section labels
-(`17 px` baseline), slider tracks and scale rows (`gCtrlMidY`), the full-height
-section toggles, the expanded CHORUS mode selector (`gChorusBtnH`) and the
-right-panel controllers (`gRightCtlTop`/`gRightLabelY`/`gRightCtlMidY`, with
-the PORTA switch centered on the VOLUME/PORTAMENTO knob row). Long labels adapt
-at narrow widths (`PWM MODE` wraps, `POLARITY` shortens to `POL`, chorus mode
-labels stay on the button grid), and toggle/wave-button geometry shrinks from
-available component height instead of overflowing. Its screen-printed
-background layer (`drawBackgroundSilkscreen`) adds the blue-band signal-path
-legend (`DCO > HPF > VCF > VCA > CHORUS`), right-panel `128 PROGRAM MEMORY`
-fine print, a main footer rail with section ticks and legend, and a stereo
-chorus waveform diagram in the clear lower CHORUS field. Layout and silkscreen
-were verified without overlaps at 1681×916, 1000×528, 800×480 and 640×480.
-
+The Juno-106 presentation follows the original hardware composition and
+graphic theme: a left Roland brand panel with white logo and panel seam, the
+red header band over LFO/DCO/HPF/VCF/VCA/ENV/CHORUS, the blue header band over
+the JUNO-106 logo panel, a neutral charcoal panel finish, and a compact printed
+nameplate rail. Its interactive controls are only real patch controls: a
+3-position DCO range selector (16'/8'/4' cream keys with red LEDs), side-by-side
+PULSE/SAW waveform keys with printed waveform symbols and LEDs, a 3-key
+OFF/I/II chorus selector (I+II by latching both I and II, matching the original
+buttons), vertical PWM MODE / POLARITY / MODE / PORTA switches, cream faders in
+recessed slots, and black fluted VOLUME/PORTAMENTO knobs with ivory pointers and
+0/10 scale ticks. No decorative non-functional buttons are drawn. All controls
+share one grid (`gCtrlMidY`, `gRightCtlTop`/`gRightLabelY`/`gRightCtlMidY`),
+labels adapt at narrow widths (`PWM MODE` wraps, `POLARITY` shortens to `POL`),
+and geometry scales from available component height without overlaps at
+1681×1125, 1000×528, 800×480 and 640×480.
 All three example patches pre-render their static panel artwork (backdrop,
 chassis/wood grain, printed labels and logos) into an offscreen `CanvasImage`
 with `p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop")` when
