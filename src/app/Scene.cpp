@@ -160,6 +160,7 @@ Scene::Scene() {
 	addChild(browser);
 
 	scriptPanel = createScriptPanel();
+	scriptPanel->hide();
 	addChild(scriptPanel);
 
 	if (settings::showTipsOnLaunch) {
