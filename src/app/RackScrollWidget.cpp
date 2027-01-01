@@ -64,7 +64,7 @@ void RackScrollWidget::setZoom(float zoom) {
 
 
 void RackScrollWidget::setZoom(float zoom, math::Vec pivot) {
-	zoom = math::clamp(zoom, std::pow(2.f, -2), std::pow(2.f, 2));
+	zoom = math::clamp(zoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
 
 	offset = (offset + pivot) * (zoom / zoomWidget->getZoom()) - pivot;
 	zoomWidget->setZoom(zoom);
@@ -84,7 +84,7 @@ void RackScrollWidget::zoomToBound(math::Rect bound) {
 	bound = bound.grow(math::Vec(24, 24));
 	math::Vec size = getSize();
 	float zoom = std::min(size.x / bound.size.x, size.y / bound.size.y);
-	zoom = math::clamp(zoom, std::pow(2.f, -2), std::pow(2.f, 2));
+	zoom = math::clamp(zoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
 	offset = bound.getCenter() * zoom - size / 2;
 	zoomWidget->setZoom(zoom);
 }
@@ -159,9 +159,7 @@ void RackScrollWidget::onHoverKey(const HoverKeyEvent& e) {
 
 void RackScrollWidget::onHoverScroll(const HoverScrollEvent& e) {
 	int mods = APP->window->getMods();
-	bool doZoom = mods & RACK_MOD_CTRL;
-	if (settings::mouseWheelZoom)
-		doZoom ^= true;
+	bool doZoom = nav::wheelZooms(settings::navigation, (mods & RACK_MOD_CTRL) != 0);
 
 	if (doZoom) {
 		// Dispatch to children first and zoom only if they don't consume
@@ -169,10 +167,7 @@ void RackScrollWidget::onHoverScroll(const HoverScrollEvent& e) {
 		if (e.isConsumed())
 			return;
 		// Increase zoom
-		float zoomDelta = e.scrollDelta.y / 50 / 4;
-		if (settings::invertZoom)
-			zoomDelta *= -1;
-		float zoom = getZoom() * std::pow(2.f, zoomDelta);
+		float zoom = getZoom() * nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
 		setZoom(zoom, e.pos);
 		e.consume(this);
 		return;

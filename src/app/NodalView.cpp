@@ -2083,7 +2083,7 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void zoomAt(float newZoom, math::Vec pivot) {
-		newZoom = math::clamp(newZoom, 0.25f, 2.f);
+		newZoom = math::clamp(newZoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
 		math::Vec world = screenToWorld(pivot);
 		zoom = newZoom;
 		pan = pivot.minus(world.mult(zoom));
@@ -3118,7 +3118,7 @@ struct NodalView : widget::OpaqueWidget {
 		const float bottomInset = 56.f;
 		float availW = std::max(40.f, cw - sideInset * 2.f);
 		float availH = std::max(40.f, ch - topInset - bottomInset);
-		float z = math::clamp(std::min(availW / bounds.size.x, availH / bounds.size.y), 0.25f, 1.5f);
+		float z = math::clamp(std::min(availW / bounds.size.x, availH / bounds.size.y), nav::minZoom(settings::navigation), std::min(1.5f, nav::maxZoom(settings::navigation)));
 		zoom = z;
 		math::Vec center(cw * 0.5f, topInset + availH * 0.5f);
 		pan = center.minus(bounds.getCenter().mult(z));
@@ -4246,14 +4246,10 @@ struct NodalView : widget::OpaqueWidget {
 			return;
 		}
 		int mods = APP->window->getMods();
-		bool doZoom = mods & RACK_MOD_CTRL;
-		if (settings::mouseWheelZoom)
-			doZoom ^= true;
+		bool doZoom = nav::wheelZooms(settings::navigation, (mods & RACK_MOD_CTRL) != 0);
 		if (doZoom) {
-			float zoomDelta = e.scrollDelta.y / 50.f / 4.f;
-			if (settings::invertZoom)
-				zoomDelta *= -1.f;
-			float newZoom = math::clamp(zoom * std::pow(2.f, zoomDelta), 0.25f, 2.f);
+			float factor = nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
+			float newZoom = math::clamp(zoom * factor, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
 			math::Vec world = screenToWorld(e.pos);
 			zoom = newZoom;
 			pan = e.pos.minus(world.mult(zoom));

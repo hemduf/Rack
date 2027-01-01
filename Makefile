@@ -156,11 +156,17 @@ $(BROWSER_SEARCH_BENCH): tests/browser_search_bench.cpp src/app/BrowserSearchInd
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -o $@ tests/browser_search_bench.cpp src/app/BrowserSearchIndex.cpp
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH)
+NAV_TEST := build/tests/navigation_test
+$(NAV_TEST): tests/navigation_test.cpp src/app/Navigation.cpp include/app/Navigation.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -Idep/include -o $@ tests/navigation_test.cpp src/app/Navigation.cpp
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST)
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
 	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv
+	./$(NAV_TEST)
 
 bench-browser: $(BROWSER_SEARCH_BENCH)
 	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv

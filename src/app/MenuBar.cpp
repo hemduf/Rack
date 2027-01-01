@@ -293,10 +293,10 @@ struct ZoomQuantity : Quantity {
 		return std::log2(APP->scene->rackScroll->getZoom());
 	}
 	float getMinValue() override {
-		return -2.f;
+		return std::log2(nav::minZoom(settings::navigation));
 	}
 	float getMaxValue() override {
-		return 2.f;
+		return std::log2(nav::maxZoom(settings::navigation));
 	}
 	float getDefaultValue() override {
 		return 0.0;
@@ -745,7 +745,7 @@ struct EngineButton : MenuButton {
 		menu->addChild(new ui::MenuSeparator);
 
 		menu->addChild(withIcon(createMenuItem(string::translate("Settings.engine"), "", []() {
-			openSettingsWindow(2);
+			openSettingsWindow(3);
 		}), "settings"));
 	}
 };
@@ -795,7 +795,7 @@ struct LibraryUpdatesItem : ui::MenuItem {
 	}
 
 	void onAction(const ActionEvent& e) override {
-		openSettingsWindow(4);
+		openSettingsWindow(5);
 		e.consume(this);
 	}
 };

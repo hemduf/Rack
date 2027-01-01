@@ -10,6 +10,7 @@
 #include <common.hpp>
 #include <math.hpp>
 #include <color.hpp>
+#include <app/Navigation.hpp>
 
 
 namespace rack {
@@ -41,10 +42,8 @@ extern bool windowMaximized;
 extern math::Vec windowSize;
 /** Position in window in pixels */
 extern math::Vec windowPos;
-/** Reverse the zoom scroll direction */
-extern bool invertZoom;
-/** Mouse wheel zooms instead of pans. */
-extern bool mouseWheelZoom;
+/** Canvas navigation preferences shared by Eurorack, Nodal and Panel Designer views. */
+extern app::nav::Settings navigation;
 /** Ratio between UI pixel and physical screen pixel.
 0 for auto.
 */

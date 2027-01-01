@@ -110,7 +110,7 @@ the default rendering best practices required by the agent skills.
     inspect the UI, `rack_navigate` switches between `rack`, `nodal`, `split`,
     `presentation`, `presentation-split`, `designer`, `browser`, `script`,
     `settings` and `tips` (or cycles with `next`/`prev`; Settings pages:
-    `appearance`, `interface`, `engine`, `modules`, `library`), and
+    `appearance`, `interface`, `navigation`, `engine`, `modules`, `library`), and
     `rack_screenshot` returns a PNG of the Rack window only (never the OS
     desktop); see [`mcp.md`](mcp.md#interfaces-and-screenshots).
 
