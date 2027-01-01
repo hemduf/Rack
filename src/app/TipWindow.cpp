@@ -1,6 +1,7 @@
 #include <thread>
 
 #include <app/TipWindow.hpp>
+#include <app/Scene.hpp>
 #include <widget/OpaqueWidget.hpp>
 #include <ui/MenuOverlay.hpp>
 #include <ui/Label.hpp>
@@ -8,6 +9,7 @@
 #include <ui/OptionButton.hpp>
 #include <ui/MenuItem.hpp>
 #include <ui/SequentialLayout.hpp>
+#include <context.hpp>
 #include <settings.hpp>
 #include <system.hpp>
 
@@ -201,6 +203,50 @@ widget::Widget* tipWindowCreate() {
 	overlay->addChild(tipWindow);
 
 	return overlay;
+}
+
+
+static ui::MenuOverlay* findTipOverlay() {
+	if (!APP || !APP->scene)
+		return NULL;
+	for (widget::Widget* child : APP->scene->children) {
+		ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(child);
+		if (!overlay)
+			continue;
+		for (widget::Widget* grand : overlay->children) {
+			if (dynamic_cast<TipWindow*>(grand))
+				return overlay;
+		}
+	}
+	return NULL;
+}
+
+
+bool tipWindowIsOpen() {
+	ui::MenuOverlay* overlay = findTipOverlay();
+	return overlay && overlay->isVisible();
+}
+
+
+void tipWindowOpen() {
+	if (!APP || !APP->scene)
+		return;
+	if (tipWindowIsOpen())
+		return;
+	ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(tipWindowCreate());
+	if (overlay) {
+		APP->scene->addChild(overlay);
+		overlay->show();
+	}
+}
+
+
+void tipWindowClose() {
+	ui::MenuOverlay* overlay = findTipOverlay();
+	if (!overlay)
+		return;
+	overlay->hide();
+	overlay->requestDelete();
 }
 
 

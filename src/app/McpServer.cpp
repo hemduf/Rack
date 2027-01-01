@@ -354,6 +354,10 @@ static const char* kGuideText =
 	"10. Editor/scripts: `rack_editor_save` saves/applies the active buffer; `rack_update_attached_script`\n"
 	"   enables/disables attached scripts or toggles autorun; `rack_save_patch` persists the patch;\n"
 	"   `rack_undo`/`rack_redo` revert changes.\n"
+	"11. Interfaces/screenshots: `rack_list_interfaces` / `rack_get_interface` inspect all UI\n"
+	"   interfaces; `rack_navigate` switches between them (rack, nodal, split, presentation,\n"
+	"   presentation-split, designer, browser, script, settings, tips; script tabs via tab);\n"
+	"   `rack_screenshot` captures the VCV Rack window only (never the OS desktop).\n"
 	"\n"
 	"## Safety\n"
 	"- Prefer small, verifiable steps and inspect results with `rack_get_patch`/`rack_get_module`.\n"
@@ -387,6 +391,18 @@ static const ToolSpec kTools[] = {
 
 	{"rack_get_view", "Get view state", "Return current view mode, focus subpatch, selected modules and selected subpatch count.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_get_interface", "Get current interface", "Return the current top-level interface, workspace/overlay state, presentation view and the list of available interfaces.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_list_interfaces", "List interfaces", "List all top-level interfaces (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips) with availability, aliases and active state.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_navigate", "Navigate interface", "Switch the live UI to an interface by id or alias (e.g. rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips), or cycle with interface:'next'/'prev'. Optional tab for Script tabs (console/editor/library/api), view for a presentation page, page for Settings, and subpatchId/designerTarget for the Panel Designer.",
+	 R"({"type":"object","properties":{"interface":{"type":"string","description":"Interface id/alias, or next/prev to cycle."},"tab":{"oneOf":[{"type":"string","enum":["console","editor","library","api"]},{"type":"integer","minimum":0,"maximum":3}]},"view":{"type":"string","description":"Optional presentation view/page name."},"page":{"oneOf":[{"type":"string","enum":["appearance","interface","engine","modules"]},{"type":"integer","minimum":0,"maximum":3}]},"subpatchId":{"type":"integer","minimum":1,"description":"Optional group subpatch target for designer."},"designerTarget":{"type":"string","enum":["presentation","panel"]},"target":{"type":"string","enum":["presentation","panel"]}},"additionalProperties":false})", false, false},
+
+	{"rack_screenshot", "Capture Rack screenshot", "Capture only the VCV Rack application window framebuffer as PNG (never the OS desktop). Returns MCP image content plus structured metadata/base64; optional path saves the PNG.",
+	 R"({"type":"object","properties":{"path":{"type":"string","description":"Optional PNG file path to save the Rack window screenshot."},"includeData":{"type":"boolean","default":true,"description":"Include base64 PNG data in the result."}},"additionalProperties":false})", false, false},
 
 	{"rack_set_view_mode", "Set view mode", "Switch between Eurorack (0), Nodal (1) and Split (2).",
 	 R"({"type":"object","properties":{"mode":{"type":"integer","enum":[0,1,2],"description":"0 Eurorack, 1 Nodal, 2 Split"}},"required":["mode"],"additionalProperties":false})", false, false},
@@ -1119,6 +1135,40 @@ static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool 
 }
 
 
+/** Builds an MCP tool result carrying the PNG as standard image content.
+ * Consumes the payload reference (stores it as structuredContent). */
+static json_t* screenshotToolResult(json_t* payload) {
+	json_t* metadata = json_object();
+	static const char* kMetaKeys[] = {"ok", "source", "mimeType", "format", "width", "height", "bytes", "interface", "path"};
+	for (const char* key : kMetaKeys) {
+		json_t* v = json_object_get(payload, key);
+		if (v)
+			json_object_set_new(metadata, key, json_incref(v));
+	}
+	json_t* result = json_object();
+	json_t* content = json_array();
+	json_t* textItem = json_object();
+	json_object_set_new(textItem, "type", json_string("text"));
+	std::string metaText = dumpJson(metadata);
+	json_object_set_new(textItem, "text", json_stringn(metaText.data(), metaText.size()));
+	json_array_append_new(content, textItem);
+	json_decref(metadata);
+
+	json_t* dataJ = json_object_get(payload, "data");
+	if (dataJ && json_is_string(dataJ)) {
+		json_t* imageItem = json_object();
+		json_object_set_new(imageItem, "type", json_string("image"));
+		json_object_set_new(imageItem, "mimeType", json_string(jsonStr(payload, "mimeType", "image/png")));
+		json_object_set_new(imageItem, "data", json_incref(dataJ));
+		json_array_append_new(content, imageItem);
+	}
+	json_object_set_new(result, "content", content);
+	json_object_set_new(result, "structuredContent", payload);
+	json_object_set_new(result, "isError", json_false());
+	return result;
+}
+
+
 /** Runs a tool on the UI thread. Returns a new reference to the MCP tool result,
  * or NULL when the tool name is unknown. */
 static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
@@ -1133,6 +1183,47 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* r = simpleDocCall(doc, "view.get", a);
 		json_decref(a);
 		return r;
+	}
+	if (name == "rack_get_interface") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "ui.get", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_list_interfaces") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "ui.list", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_navigate") {
+		json_t* a = json_object();
+		copyArg(a, args, "interface");
+		copyArg(a, args, "name");
+		copyArg(a, args, "tab");
+		copyArg(a, args, "view");
+		copyArg(a, args, "page");
+		copyArg(a, args, "subpatchId");
+		copyArg(a, args, "designerTarget");
+		copyArg(a, args, "target");
+		return simpleDocCallOwned(doc, "ui.navigate", a);
+	}
+	if (name == "rack_screenshot") {
+		if (!doc)
+			return toolError("No active document");
+		json_t* a = json_object();
+		copyArg(a, args, "path");
+		json_t* incJ = args ? json_object_get(args, "includeData") : NULL;
+		if (incJ && json_is_boolean(incJ))
+			json_object_set_new(a, "includeData", json_incref(incJ));
+		else
+			json_object_set_new(a, "includeData", json_true());
+		std::string err;
+		json_t* payload = callDocument(doc, "ui.screenshot", a, &err);
+		json_decref(a);
+		if (!payload)
+			return toolError(err);
+		return screenshotToolResult(payload);
 	}
 	if (name == "rack_set_view_mode") {
 		json_t* a = json_object();

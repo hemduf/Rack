@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <memory>
 #include <map>
+#include <string>
+#include <vector>
 
 #include <common.hpp>
 #include <math.hpp>
@@ -105,6 +107,11 @@ struct Window {
 	PRIVATE void step();
 	/** Takes a screenshot of the screen and saves it to a PNG file. */
 	PRIVATE void screenshot(const std::string& screenshotPath);
+	/** Captures only this Rack window's framebuffer (never the OS desktop)
+	as a top-down RGBA PNG in `out`. Works for standalone and embedded/plugin
+	windows when the window is visible and its OpenGL context is current.
+	*/
+	bool capturePNG(std::vector<uint8_t>* out, int* width = NULL, int* height = NULL, std::string* error = NULL);
 	/** Saves a PNG image of all modules to `screenshotsDir/<plugin slug>/<module slug>.png`.
 	Skips screenshot if the file already exists.
 	*/

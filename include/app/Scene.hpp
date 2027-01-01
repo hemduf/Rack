@@ -32,6 +32,8 @@ struct Scene : widget::OpaqueWidget {
 
 	PRIVATE Scene();
 	PRIVATE ~Scene();
+	/** Recomputes workspace/overlay layout and visibility from current interface state. */
+	void updateLayout();
 	math::Vec getMousePos();
 	void step() override;
 	void draw(const DrawArgs& args) override;

@@ -8,6 +8,9 @@ namespace app {
 
 
 PRIVATE widget::Widget* tipWindowCreate();
+PRIVATE bool tipWindowIsOpen();
+PRIVATE void tipWindowOpen();
+PRIVATE void tipWindowClose();
 
 
 } // namespace app

@@ -130,7 +130,7 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 104, f"tools/list returns 104 tools (got {len(tools)})")
+        check(len(tools) == 108, f"tools/list returns 108 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
@@ -140,8 +140,9 @@ def test_direct(discovery, wait):
                "rack_select_all", "rack_set_presentation_open_on_load", "rack_update_attached_script",
                "rack_editor_debug", "rack_editor_save", "rack_list_audio_sources", "rack_audio_source", "rack_audio_snapshot",
                "rack_design_add_audio_source", "rack_design_update_audio_source",
-               "rack_design_remove_audio_source"} <= names,
-              "expected core, audio, debug and panel designer tools are present")
+               "rack_design_remove_audio_source",
+               "rack_get_interface", "rack_list_interfaces", "rack_navigate", "rack_screenshot"} <= names,
+              "expected core, audio, debug, panel designer and interface tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
         check({"rack://patch", "rack://api", "rack://scripts", "rack://guide", "rack://status"} <= resources, "resources/list exposes expected URIs")
@@ -156,13 +157,17 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 634, f"rack://api manifest has 634 entries (got {len(api)})")
+        check(len(api) == 642, f"rack://api manifest has 642 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
         api_names = {(e["category"], e["name"]) for e in api}
         check({("Panel", "createImage"), ("CanvasImage", "invalidate"), ("Canvas", "drawImage"),
                ("Path", "addPolyline"), ("Canvas", "strokePath"), ("Panel", "get_drawMs"),
                ("Canvas", "textSpaced"), ("Canvas", "drawImageRegion"), ("CanvasImage", "resize")} <= api_names,
               "manifest exposes CanvasImage cache, Path batching, text spacing and perf metrics APIs")
+        check({("Rack", "get_interface"), ("Rack", "get_currentInterface"), ("Rack", "interfaces"),
+               ("Rack", "navigate"), ("Rack", "setInterface"), ("Rack", "nextInterface"),
+               ("Rack", "prevInterface"), ("Rack", "screenshot")} <= api_names,
+              "manifest exposes interface navigation and app-window screenshot APIs")
 
         result, text = client.call("rack_get_patch")
         patch = json.loads(text)
@@ -177,6 +182,18 @@ def test_direct(discovery, wait):
         design = json.loads(text)
         check(isinstance(design, dict) and all(k in design for k in ("hasDesign", "design", "synced", "built", "designerActive")),
               "rack_get_panel_design returns design state")
+        _, text = client.call("rack_get_interface")
+        interface_state = json.loads(text)
+        check(isinstance(interface_state, dict) and interface_state.get("interface") in
+              {e.get("id") for e in interface_state.get("interfaces", [])},
+              "rack_get_interface returns current interface state")
+        _, text = client.call("rack_list_interfaces")
+        interfaces = json.loads(text)
+        interface_ids = {e.get("id") for e in interfaces.get("interfaces", [])}
+        check(interfaces.get("count") == len(interfaces.get("interfaces", [])) and
+              {"rack", "nodal", "split", "presentation", "presentation-split",
+               "designer", "browser", "script", "settings", "tips"} <= interface_ids,
+              "rack_list_interfaces lists all canonical interfaces")
         check(any(e.get("name") == "getPanelDesign" and e.get("category") == "Rack" for e in api),
               "api manifest exposes designer methods")
         _, text = client.call("rack_list_script_api", {"query": "addModule", "limit": 5})
@@ -187,6 +204,11 @@ def test_direct(discovery, wait):
         script = json.loads(text)
         check(script.get("ok") is True and "smoke-ok" in script.get("output", ""), "rack_run_script executes and returns output")
         check(json.loads(text).get("ok") is True, "script result parses as JSON")
+        _, text = client.call("rack_run_script", {"source": 'void main() { println(rack.get_interface()); println(rack.currentInterface); }'})
+        script = json.loads(text)
+        lines = script.get("output", "").strip().splitlines()
+        check(script.get("ok") is True and len(lines) == 2 and lines[0] == interface_state.get("interface") and lines[1] == lines[0],
+              "rack_run_script reads the current interface via script API")
 
         client.next_id += 1
         client.send({"jsonrpc": "2.0", "id": client.next_id, "method": "tools/call",
@@ -234,7 +256,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 104, "bridge tools/list returns 104 tools")
+        check(len(tools) == 108, "bridge tools/list returns 108 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

@@ -222,12 +222,20 @@ void FramebufferWidget::render(math::Vec scale, math::Vec offsetF, math::Rect cl
 
 	// DEBUG("Drawing to framebuffer of size (%f, %f)", VEC_ARGS(internal->fbSize));
 
+	// Preserve an outer framebuffer binding (e.g. offscreen panel caches or
+	// full-scene screenshot rendering) instead of assuming the default FBO.
+	GLint prevFbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+	auto restoreFbo = [&]() {
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
+	};
+
 	// Render to framebuffer
 	if (oversample == 1.0) {
 		// If not oversampling, render directly to framebuffer.
 		nvgluBindFramebuffer(internal->fb);
 		drawFramebuffer();
-		nvgluBindFramebuffer(NULL);
+		restoreFbo();
 	}
 	else {
 		NVGLUframebuffer* fb = internal->fb;
@@ -246,7 +254,7 @@ void FramebufferWidget::render(math::Vec scale, math::Vec offsetF, math::Rect cl
 		internal->fb = oversampledFb;
 		drawFramebuffer();
 		internal->fb = fb;
-		nvgluBindFramebuffer(NULL);
+		restoreFbo();
 
 		// Use NanoVG for copying oversampled framebuffer to normal framebuffer
 		nvgluBindFramebuffer(internal->fb);
@@ -267,7 +275,7 @@ void FramebufferWidget::render(math::Vec scale, math::Vec offsetF, math::Rect cl
 		nvgEndFrame(fbVg);
 		nvgReset(fbVg);
 
-		nvgluBindFramebuffer(NULL);
+		restoreFbo();
 		nvgluDeleteFramebuffer(oversampledFb);
 	}
 };

@@ -5,8 +5,8 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 104 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (634 entries, 23 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 108 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (642 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, default rendering recipe, events, persistence, debug |
 | [`performance.md`](performance.md) | Panel rendering benchmarks: built-in `Panel.drawMs`/`CanvasImage` metrics, before/after results for the three example patches, Path/text/sprites optimization status and remaining ideas |
@@ -94,6 +94,12 @@ the default rendering best practices required by the agent skills.
    `rack_editor_save`, `rack_editor_check`, `rack_editor_debug` (breakpoints,
    step/continue, stack/locals) and `rack_update_attached_script`; see
    [`code-editor.md`](code-editor.md) and [`mcp.md`](mcp.md).
+10. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
+    inspect the UI, `rack_navigate` switches between `rack`, `nodal`, `split`,
+    `presentation`, `presentation-split`, `designer`, `browser`, `script`,
+    `settings` and `tips` (or cycles with `next`/`prev`), and
+    `rack_screenshot` returns a PNG of the Rack window only (never the OS
+    desktop); see [`mcp.md`](mcp.md#interfaces-and-screenshots).
 
 ## Enabling / controlling the MCP server
 

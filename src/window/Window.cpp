@@ -38,6 +38,10 @@
 #endif
 
 
+// Implemented in src/dep.cpp (STB_IMAGE_WRITE_IMPLEMENTATION).
+unsigned char *stbi_write_png_to_mem(unsigned char *pixels, int stride_bytes, int x, int y, int n, int *out_len);
+
+
 namespace rack {
 namespace window {
 
@@ -747,33 +751,148 @@ void Window::step() {
 
 
 static void flipBitmap(uint8_t* pixels, int width, int height, int depth) {
+	size_t rowBytes = (size_t) width * (size_t) depth;
+	std::vector<uint8_t> tmp(rowBytes);
 	for (int y = 0; y < height / 2; y++) {
 		int flipY = height - y - 1;
-		uint8_t tmp[width * depth];
-		std::memcpy(tmp, &pixels[y * width * depth], width * depth);
-		std::memcpy(&pixels[y * width * depth], &pixels[flipY * width * depth], width * depth);
-		std::memcpy(&pixels[flipY * width * depth], tmp, width * depth);
+		uint8_t* top = pixels + (size_t) y * rowBytes;
+		uint8_t* bottom = pixels + (size_t) flipY * rowBytes;
+		std::memcpy(tmp.data(), top, rowBytes);
+		std::memcpy(top, bottom, rowBytes);
+		std::memcpy(bottom, tmp.data(), rowBytes);
 	}
 }
 
 
+bool Window::capturePNG(std::vector<uint8_t>* out, int* widthOut, int* heightOut, std::string* error) {
+	auto fail = [&](const std::string& msg) -> bool {
+		if (error)
+			*error = msg;
+		return false;
+	};
+	if (!out)
+		return fail("No output buffer for screenshot");
+	if (!APP || !APP->window || !APP->scene || APP->window != this)
+		return fail("Rack window is unavailable");
+	if (!vg || !fbVg)
+		return fail("Rack OpenGL context is unavailable");
+
+	int width = 0, height = 0;
+	if (internal->backend) {
+		if (!internal->backend->isVisible())
+			return fail("Rack editor window is not visible");
+		internal->backend->getFramebufferSize(&width, &height);
+	}
+	else {
+		if (!win)
+			return fail("Rack window is unavailable");
+		if (!glfwGetWindowAttrib(win, GLFW_VISIBLE) || glfwGetWindowAttrib(win, GLFW_ICONIFIED))
+			return fail("Rack window is not visible");
+		glfwGetFramebufferSize(win, &width, &height);
+	}
+	if (width <= 0 || height <= 0)
+		return fail("Rack window has an invalid framebuffer size");
+
+	// Bound memory use for unusually large / malformed surfaces (24 Mpx = ~96 MB RGBA).
+	const uint64_t kMaxScreenshotPixels = 24ull * 1024ull * 1024ull;
+	if ((uint64_t) width * (uint64_t) height > kMaxScreenshotPixels)
+		return fail("Rack window is too large for a screenshot (max 24 megapixels)");
+
+	// Standalone UI callbacks normally run with the Rack GL context current;
+	// make it current defensively and restore the previous one on return.
+	GLFWwindow* prevContext = NULL;
+	if (!internal->backend) {
+		prevContext = glfwGetCurrentContext();
+		if (prevContext != win)
+			glfwMakeContextCurrent(win);
+	}
+
+	// Save GL state we modify so the regular frame drawn after this function
+	// (or the surrounding UI callback) sees a clean context.
+	GLint prevFbo = 0;
+	GLint prevViewport[4] = {0, 0, 0, 0};
+	GLfloat prevClearColor[4] = {0.f, 0.f, 0.f, 0.f};
+	GLint prevPackAlignment = 4;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+	glGetIntegerv(GL_VIEWPORT, prevViewport);
+	glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClearColor);
+	glGetIntegerv(GL_PACK_ALIGNMENT, &prevPackAlignment);
+
+	// Render the live Scene into a private offscreen framebuffer using the main
+	// NanoVG context. This captures only Rack's own UI (never the OS desktop)
+	// and reflects the state just after navigation without waiting a frame.
+	NVGLUframebuffer* fb = nvgluCreateFramebuffer(vg, width, height, 0);
+	if (!fb) {
+		if (!internal->backend && prevContext != win)
+			glfwMakeContextCurrent(prevContext);
+		return fail("Could not create screenshot framebuffer");
+	}
+
+	nvgluBindFramebuffer(fb);
+	nvgBeginFrame(vg, (float) width, (float) height, pixelRatio);
+	nvgScale(vg, pixelRatio, pixelRatio);
+	widget::Widget::DrawArgs args;
+	args.vg = vg;
+	args.clipBox = APP->scene->box.zeroPos();
+	APP->scene->draw(args);
+	glViewport(0, 0, width, height);
+	glClearColor(0.f, 0.f, 0.f, 1.f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	nvgEndFrame(vg);
+	nvgReset(vg);
+
+	std::vector<uint8_t> pixels((size_t) width * (size_t) height * 4);
+	while (glGetError() != GL_NO_ERROR) {
+	}
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+	GLenum glErr = glGetError();
+	glPixelStorei(GL_PACK_ALIGNMENT, prevPackAlignment);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
+	if (prevViewport[2] > 0 && prevViewport[3] > 0)
+		glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+	glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+	nvgluDeleteFramebuffer(fb);
+
+	if (!internal->backend && prevContext != win)
+		glfwMakeContextCurrent(prevContext);
+
+	if (glErr != GL_NO_ERROR)
+		return fail("Could not read Rack screenshot framebuffer (OpenGL error " + std::to_string((int) glErr) + ")");
+
+	flipBitmap(pixels.data(), width, height, 4);
+
+	int pngLen = 0;
+	unsigned char* png = stbi_write_png_to_mem(pixels.data(), width * 4, width, height, 4, &pngLen);
+	if (!png || pngLen <= 0) {
+		if (png)
+			std::free(png);
+		return fail("Could not encode Rack screenshot as PNG");
+	}
+	out->assign(png, png + pngLen);
+	std::free(png);
+	if (widthOut)
+		*widthOut = width;
+	if (heightOut)
+		*heightOut = height;
+	return true;
+}
+
 void Window::screenshot(const std::string& screenshotPath) {
-	// Get window framebuffer size
-	int width, height;
-	glfwGetFramebufferSize(APP->window->win, &width, &height);
-
-	// Allocate pixel color buffer
-	uint8_t* pixels = new uint8_t[height * width * 4];
-
-	// glReadPixels defaults to GL_BACK, but the back-buffer is unstable, so use the front buffer (what the user sees)
-	glReadBuffer(GL_FRONT);
-	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-
-	// Write pixels to PNG
-	flipBitmap(pixels, width, height, 4);
-	stbi_write_png(screenshotPath.c_str(), width, height, 4, pixels, width * 4);
-
-	delete[] pixels;
+	std::vector<uint8_t> png;
+	int width = 0, height = 0;
+	std::string err;
+	if (!capturePNG(&png, &width, &height, &err)) {
+		WARN("%s", err.c_str());
+		return;
+	}
+	try {
+		system::writeFile(screenshotPath, png);
+	}
+	catch (const std::exception& e) {
+		WARN("Could not save screenshot %s: %s", screenshotPath.c_str(), e.what());
+	}
 }
 
 

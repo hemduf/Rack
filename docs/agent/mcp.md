@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (104)
+## Tools (108)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -157,6 +157,19 @@ index.
 | `rack_select_modules` | `moduleIds:ids[]` | Replace selection with the given module ids. |
 | `rack_deselect_all` | *(none)* | Clear module and subpatch selection. |
 | `rack_select_all` | *(none)* | Select all root modules in the current view. |
+
+### Interfaces and screenshots
+
+Canonical interface ids: `rack`, `nodal`, `split`, `presentation`,
+`presentation-split`, `designer`, `browser`, `script`, `settings`, `tips`.
+`rack_navigate` also accepts aliases and `next`/`prev` to cycle.
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_get_interface` | *(none)* | Return current top-level interface, view mode, presentation state/view, designer/browser/Script/Settings/Tips visibility and available interfaces. |
+| `rack_list_interfaces` | *(none)* | List all top-level interfaces with id, label, description, availability, aliases and active state. |
+| `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `tab` selects Script tabs (`console`/`editor`/`library`/`api`), `view` a presentation page, `page` Settings pages, `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state. |
+| `rack_screenshot` | `path? includeData:bool?` | Capture only the VCV Rack window framebuffer as PNG (never the OS desktop), up to 24 megapixels. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`; `path` saves the PNG. |
 
 ### Models and modules
 
@@ -371,6 +384,18 @@ same named sources.
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
   `rack.savePatch` and script-file writes; `timeoutMs` is clamped to
   `50..10000` (default `1500`). Returns `{ok, output, error, timedOut}`.
+- UI navigation/screenshots: `rack_navigate` switches between all interfaces
+  (canonical ids above) or cycles with `next`/`prev`; optional `tab` (Script
+  console/editor/library/api), `view` (presentation page), `page` (Settings)
+  and `subpatchId`/`designerTarget` (Panel Designer) refine the target.
+  `rack_screenshot` renders the live `Scene` into a private offscreen
+  framebuffer with Rack's NanoVG context, encodes PNG at the window
+  framebuffer size (max 24 megapixels) and never captures the OS desktop;
+  warm captures take about 0.5 s. Script equivalents:
+  `rack.get_interface()`/`rack.currentInterface`, `rack.interfaces()`,
+  `rack.navigate(target)`, `rack.nextInterface()`/`rack.prevInterface()`,
+  `rack.screenshot([path])`. Navigation and screenshots are refused inside
+  panel callbacks; `rack.screenshot(path)` requires a privileged script run.
 - `rack_load_patch` and `rack_clear_panel`/`rack_remove_module`/script
   deletes are destructive; mutation tools are undoable with `rack_undo`
   except loading a different patch (which resets history).
@@ -382,7 +407,7 @@ same named sources.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (634 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (642 entries) |
 | `rack://scripts` | `application/json` | User scripts, examples and patch-attached scripts |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
 | `rack://status` | `application/json` | Running state, endpoint, pid, discovery path, counts |
@@ -471,6 +496,10 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
   call limits, no host process access) and unprivileged by default.
 - `rack_load_patch` can read a patch file path requested by the client; only
   expose the server to trusted local agents.
+- `rack_screenshot` captures only Rack's own OpenGL scene (no OS desktop or
+  other windows), caps output at 24 megapixels, and writes a PNG only to the
+  explicitly requested `path`. Script-side path saving is restricted to
+  privileged runs; unprivileged runs receive base64 data only.
 
 ## Troubleshooting
 
@@ -490,10 +519,11 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (104), `resources/read`
-  `rack://api` (634), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+- Direct TCP: auth, `initialize`, `tools/list` (108), `resources/read`
+  `rack://api` (642), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
-  macro/binding/view/switch/open/close.
+  macro/binding/view/switch/open/close, interface get/list/navigate and
+  screenshot (PNG image content, Rack window only).
 - Bridge: `initialize`, `tools/list`, `tools/call rack_get_patch`,
   `resources/read rack://guide`, clean exit on stdin EOF.
 - UI: Settings toggle and `:mcp` console output; server stops/restarts and

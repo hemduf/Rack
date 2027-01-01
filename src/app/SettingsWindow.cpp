@@ -1283,17 +1283,37 @@ static void buildModulesPage(SettingsPage* page) {
 ////////////////////
 
 
+bool settingsWindowIsOpen() {
+	if (!APP || !APP->scene)
+		return false;
+	for (widget::Widget* child : APP->scene->children) {
+		if (SettingsOverlay* overlay = dynamic_cast<SettingsOverlay*>(child)) {
+			if (overlay->isVisible())
+				return true;
+		}
+	}
+	return false;
+}
+
+
+void closeSettingsWindow() {
+	if (!APP || !APP->scene)
+		return;
+	for (widget::Widget* child : APP->scene->children) {
+		if (SettingsOverlay* overlay = dynamic_cast<SettingsOverlay*>(child)) {
+			overlay->hide();
+			overlay->requestDelete();
+		}
+	}
+}
+
+
 void openSettingsWindow(int page) {
 	if (!APP || !APP->scene)
 		return;
 
 	// Close any existing settings overlay first.
-	for (widget::Widget* child : APP->scene->children) {
-		if (SettingsOverlay* old = dynamic_cast<SettingsOverlay*>(child)) {
-			old->requestDelete();
-			break;
-		}
-	}
+	closeSettingsWindow();
 
 	SettingsOverlay* overlay = new SettingsOverlay(page);
 	SettingsPanel* panel = overlay->panel;

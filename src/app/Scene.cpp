@@ -192,7 +192,9 @@ math::Vec Scene::getMousePos() {
 }
 
 
-void Scene::step() {
+void Scene::updateLayout() {
+	if (!internal || !APP || !APP->window)
+		return;
 	if (internal->presentationView) {
 		if (presentationIsActive())
 			internal->presentationView->show();
@@ -288,6 +290,12 @@ void Scene::step() {
 				APP->event->setSelectedWidget(internal->presentationView);
 		}
 	}
+
+}
+
+
+void Scene::step() {
+	updateLayout();
 
 	// Autosave periodically
 	if (settings::autosaveInterval > 0.0) {

@@ -2172,6 +2172,62 @@
   {
     "kind": "method",
     "category": "Rack",
+    "name": "get_interface",
+    "signature": "string Rack::get_interface() const",
+    "description": "Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "get_currentInterface",
+    "signature": "string Rack::get_currentInterface() const",
+    "description": "Current top-level interface id (property form, because 'interface' is an AngelScript keyword)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "interfaces",
+    "signature": "string[]@ Rack::interfaces() const",
+    "description": "List available top-level interface ids for navigation."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "navigate",
+    "signature": "bool Rack::navigate(const string&in target) const",
+    "description": "Navigate to an interface id/alias, or \"next\"/\"prev\", and return true on success."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setInterface",
+    "signature": "bool Rack::setInterface(const string&in target) const",
+    "description": "Alias for navigate(): switch to an interface id/alias."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "nextInterface",
+    "signature": "bool Rack::nextInterface() const",
+    "description": "Switch to the next available interface in the cycle."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "prevInterface",
+    "signature": "bool Rack::prevInterface() const",
+    "description": "Switch to the previous available interface in the cycle."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "screenshot",
+    "signature": "string Rack::screenshot(const string&in path = \"\") const",
+    "description": "Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
     "name": "focusSubpatch",
     "signature": "void Rack::focusSubpatch(int64 id) const",
     "description": ""

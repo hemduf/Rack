@@ -2139,6 +2139,66 @@ static void Rack_fitView(const ScriptRack* self) {
 	json_t* res = rpcCall("view.fit", makeArgs());
 	if (res) json_decref(res);
 }
+static std::string Rack_interface(const ScriptRack* self) {
+	json_t* res = rpcCall("ui.get", makeArgs());
+	std::string v = getString(res, "interface", "");
+	if (res) json_decref(res);
+	return v;
+}
+static CScriptArray* Rack_interfaces(const ScriptRack* self) {
+	json_t* res = rpcCall("ui.get", makeArgs());
+	json_t* arrJ = (res && json_is_object(res)) ? json_object_get(res, "interfaces") : NULL;
+	asUINT count = (arrJ && json_is_array(arrJ)) ? (asUINT) json_array_size(arrJ) : 0;
+	CScriptArray* arr = newArrayOfCount("string", count);
+	if (!arr) {
+		if (res) json_decref(res);
+		return NULL;
+	}
+	for (asUINT i = 0; i < count; i++) {
+		json_t* e = json_array_get(arrJ, i);
+		std::string id = getString(e, "id", "");
+		arraySetString(arr, i, id);
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static bool Rack_navigate(const ScriptRack* self, const std::string& target) {
+	if (gRt && (gRt->panelHandle || gRt->canvasHandle)) {
+		raiseScriptError("Interface navigation is not allowed in panel callbacks");
+		return false;
+	}
+	json_t* args = makeArgs();
+	json_object_set_new(args, "interface", json_stringn(target.data(), target.size()));
+	json_t* res = rpcCall("ui.navigate", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_nextInterface(const ScriptRack* self) {
+	return Rack_navigate(self, "next");
+}
+static bool Rack_prevInterface(const ScriptRack* self) {
+	return Rack_navigate(self, "prev");
+}
+static std::string Rack_screenshot(const ScriptRack* self, const std::string& path) {
+	if (gRt && (gRt->panelHandle || gRt->canvasHandle)) {
+		raiseScriptError("Screenshots are not allowed in panel callbacks");
+		return "";
+	}
+	bool hasPath = !path.empty();
+	json_t* args = makeArgs();
+	if (hasPath)
+		json_object_set_new(args, "path", json_stringn(path.data(), path.size()));
+	json_object_set_new(args, "includeData", json_boolean(!hasPath));
+	json_t* res = rpcCall("ui.screenshot", args);
+	json_decref(args);
+	if (!res)
+		return "";
+	std::string out = hasPath ? getString(res, "path", path.c_str()) : getString(res, "data", "");
+	json_decref(res);
+	return out;
+}
 static std::string Rack_patchPath(const ScriptRack* self) {
 	json_t* res = rpcCall("patch.info", makeArgs());
 	std::string v = getString(res, "path", "");
@@ -3276,6 +3336,14 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "array<int64>@ selected() const", Rack_selected);
 	REG_METHOD("Rack", "int get_viewMode() const", Rack_viewMode);
 	REG_METHOD("Rack", "void set_viewMode(int mode)", Rack_setViewMode);
+	REG_METHOD("Rack", "string get_interface() const", Rack_interface);
+	REG_METHOD("Rack", "string get_currentInterface() const", Rack_interface);
+	REG_METHOD("Rack", "array<string>@ interfaces() const", Rack_interfaces);
+	REG_METHOD("Rack", "bool navigate(const string &in target) const", Rack_navigate);
+	REG_METHOD("Rack", "bool setInterface(const string &in target) const", Rack_navigate);
+	REG_METHOD("Rack", "bool nextInterface() const", Rack_nextInterface);
+	REG_METHOD("Rack", "bool prevInterface() const", Rack_prevInterface);
+	REG_METHOD("Rack", "string screenshot(const string &in path = \"\") const", Rack_screenshot);
 	REG_METHOD("Rack", "void focusSubpatch(int64 id) const", Rack_focusSubpatch);
 	REG_METHOD("Rack", "void focusRoot() const", Rack_focusRoot);
 	REG_METHOD("Rack", "void fitView() const", Rack_fitView);
@@ -3423,6 +3491,14 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.openPanelDesigner", "Open the Panel Designer overlay for the presentation (default) or a group panel."},
 		{"rack.closePanelDesigner", "Close the Panel Designer overlay."},
 		{"rack.designerActive", "True when the Panel Designer overlay is open."},
+		{"rack.interface", "Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips)."},
+		{"rack.currentInterface", "Current top-level interface id (property form, because 'interface' is an AngelScript keyword)."},
+		{"rack.interfaces", "List available top-level interface ids for navigation."},
+		{"rack.navigate", "Navigate to an interface id/alias, or \"next\"/\"prev\", and return true on success."},
+		{"rack.setInterface", "Alias for navigate(): switch to an interface id/alias."},
+		{"rack.nextInterface", "Switch to the next available interface in the cycle."},
+		{"rack.prevInterface", "Switch to the previous available interface in the cycle."},
+		{"rack.screenshot", "Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path."},
 		{"rack.findModels", "Search available module models."},
 		{"Module.param", "Get a parameter by name or index."},
 		{"Module.setParam", "Set a parameter value by name or index."},

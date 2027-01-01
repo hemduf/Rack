@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (634 entries, 23 categories)**:
+- **Complete API reference (642 entries, 23 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -89,6 +89,13 @@ math add-ons (`format`, `formatInt`, `parseInt`, `parseFloat`, `join`,
 `selected()`, `viewMode`/`set_viewMode(mode)`, `focusSubpatch(id)`,
 `focusRoot()`, `fitView()`, `patchPath`, `dirty`, `moduleCount`,
 `cableCount`, `savePatch([path])` (privileged), `connect(outPort,inPort)`.
+UI/navigation & screenshots: `get_interface()` / `currentInterface`,
+`interfaces()`, `navigate(target)` / `setInterface` / `interface`,
+`nextInterface()`, `prevInterface()` (targets: `rack`, `nodal`, `split`,
+`presentation`, `presentation-split`, `designer`, `browser`, `script`,
+`settings`, `tips`; `next`/`prev` cycle), `screenshot([path])` (Rack window
+PNG only as base64; saving `path` requires privileged runs; navigation and
+screenshots are refused inside panel callbacks).
 Presentation/design: `hasPresentation`, `presentationName`,
 `presentationActive`, `presentationError`, `setPresentation(name)`,
 `setPresentationSource(name, source)`, `clearPresentation()`,
@@ -209,7 +216,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (634 entries, including
+the manifest has a signature and a description (642 entries, including
 operators).
 
 ## Panel rendering defaults (performance by default)

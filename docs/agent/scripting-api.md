@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **634 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **642 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -126,6 +126,14 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `selected` | `int64[]@ Rack::selected() const` | Select a module or array of module ids. |
 | method | `get_viewMode` | `int Rack::get_viewMode() const` | Return the current view mode: 0 Eurorack, 1 Nodal, 2 Split. |
 | method | `set_viewMode` | `void Rack::set_viewMode(int mode)` | Set view mode: 0 Eurorack, 1 Nodal, 2 Split. |
+| method | `get_interface` | `string Rack::get_interface() const` | Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips). |
+| method | `get_currentInterface` | `string Rack::get_currentInterface() const` | Current top-level interface id (property form, because 'interface' is an AngelScript keyword). |
+| method | `interfaces` | `string[]@ Rack::interfaces() const` | List available top-level interface ids for navigation. |
+| method | `navigate` | `bool Rack::navigate(const string&in target) const` | Navigate to an interface id/alias, or "next"/"prev", and return true on success. |
+| method | `setInterface` | `bool Rack::setInterface(const string&in target) const` | Alias for navigate(): switch to an interface id/alias. |
+| method | `nextInterface` | `bool Rack::nextInterface() const` | Switch to the next available interface in the cycle. |
+| method | `prevInterface` | `bool Rack::prevInterface() const` | Switch to the previous available interface in the cycle. |
+| method | `screenshot` | `string Rack::screenshot(const string&in path = "") const` | Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path. |
 | method | `focusSubpatch` | `void Rack::focusSubpatch(int64 id) const` | Navigate into a subpatch (0 = root). |
 | method | `focusRoot` | `void Rack::focusRoot() const` | Return to the root subpatch. |
 | method | `fitView` | `void Rack::fitView() const` | Zoom/fit the current view to the patch. |
@@ -791,4 +799,5 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M reserved command slots total; callbacks/draw shape limits apply.
 - `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
+- UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|"next"|"prev")`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run.
 

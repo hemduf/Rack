@@ -1,6 +1,6 @@
 ---
 name: rack-mcp
-description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode with open-on-load, scripts, editor, debugger, audio analysis), run AngelScript, optimize/benchmark panel rendering (CanvasImage caches, Path batching, textSpaced, Panel.drawMs), and undo/redo safely. Use when the user asks to build, inspect, optimize, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
+description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode with open-on-load, interface navigation and app-window screenshots, scripts, editor, debugger, audio analysis), run AngelScript, optimize/benchmark panel rendering (CanvasImage caches, Path batching, textSpaced, Panel.drawMs), and undo/redo safely. Use when the user asks to build, inspect, optimize, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
 ---
 
 # Rack MCP
@@ -21,11 +21,11 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` (634 entries, 23 categories), panel guide
+`docs/agent/scripting-api.md` (642 entries, 23 categories), panel guide
 `docs/agent/custom-panels.md`, rendering performance recipe/results
 `docs/agent/performance.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
-`docs/agent/panel-designer.md`. The server exposes 104 tools.
+`docs/agent/panel-designer.md`. The server exposes 108 tools.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 `rack://status`.
 
@@ -144,6 +144,19 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `renderCount` keeps rising, find the invalidation/theme color in cached
    layers; if `drawMs` is high, check for per-segment Canvas loops,
    per-character text, per-frame allocations or uncached static artwork.
+14. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
+   inspect the live UI; `rack_navigate` switches to `rack`, `nodal`, `split`,
+   `presentation`, `presentation-split`, `designer`, `browser`, `script`,
+   `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
+   (Script console/editor/library/api), `view` (presentation page), `page`
+   (Settings) and `subpatchId`/`designerTarget` (Panel Designer).
+   `rack_screenshot` captures only the VCV Rack window framebuffer as PNG
+   (never the OS desktop) at window pixel size, max 24 Mpx; response carries
+   metadata text, MCP image content (when `includeData`, default true) and
+   `structuredContent`; optional `path` saves the PNG. Warm captures take
+   ~0.5 s. Script equivalents: `rack.get_interface()`/`rack.currentInterface`,
+   `rack.interfaces()`, `rack.navigate(target)`, `rack.screenshot([path])`;
+   panel callbacks refuse navigation and screenshots.
 
 Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 (`problem`).

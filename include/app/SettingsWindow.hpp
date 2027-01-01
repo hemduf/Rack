@@ -10,6 +10,8 @@ namespace app {
 Pages: 0 = Appearance, 1 = Interface, 2 = Audio & Engine, 3 = Modules.
 */
 PRIVATE void openSettingsWindow(int page = 0);
+PRIVATE bool settingsWindowIsOpen();
+PRIVATE void closeSettingsWindow();
 
 
 } // namespace app

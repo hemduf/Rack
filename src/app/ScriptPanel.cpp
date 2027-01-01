@@ -7002,6 +7002,34 @@ void scriptPanelShow() {
 }
 
 
+void scriptPanelHide() {
+	if (!APP || !APP->scene)
+		return;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (panel && panel->isVisible())
+		panel->toggle();
+}
+
+
+int scriptPanelTab() {
+	if (!APP || !APP->scene)
+		return 0;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	return panel ? panel->internal->tab : 0;
+}
+
+
+std::string scriptPanelTabName(int tab) {
+	switch (tab) {
+		case 0: return "console";
+		case 1: return "editor";
+		case 2: return "library";
+		case 3: return "api";
+		default: return "console";
+	}
+}
+
+
 void scriptPanelShowTab(int tab) {
 	if (!APP || !APP->scene)
 		return;

@@ -16,6 +16,7 @@
 #include <app/NodalView.hpp>
 #include <app/SubpatchUI.hpp>
 #include <app/Theme.hpp>
+#include <app/UiNavigation.hpp>
 #include <asset.hpp>
 #include <color.hpp>
 #include <context.hpp>
@@ -2518,6 +2519,40 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return false;
 		subpatch::removeVirtualPortTargetAction(vpId, moduleId, portId);
 		return succeed(virtualPortJson(sm.virtualPorts[vpId]));
+	}
+	if (method == "ui.get") {
+		return succeed(uinav::stateJson(this));
+	}
+	if (method == "ui.list") {
+		return succeed(uinav::listJson(this));
+	}
+	if (method == "ui.navigate") {
+		json_t* out = NULL;
+		std::string err;
+		if (!uinav::navigate(this, args, &out, &err)) {
+			if (out)
+				json_decref(out);
+			return fail(err);
+		}
+		return succeed(out);
+	}
+	if (method == "ui.screenshot") {
+		std::string path;
+		json_t* pathJ = args ? json_object_get(args, "path") : NULL;
+		if (pathJ) {
+			if (!json_is_string(pathJ))
+				return fail("ui.screenshot path must be a string");
+			path.assign(json_string_value(pathJ), json_string_length(pathJ));
+		}
+		bool includeData = getBool(args, "includeData", true);
+		json_t* out = NULL;
+		std::string err;
+		if (!uinav::screenshot(this, path, includeData, privileged, &out, &err)) {
+			if (out)
+				json_decref(out);
+			return fail(err);
+		}
+		return succeed(out);
 	}
 	if (method == "view.get") {
 		json_t* obj = json_object();
