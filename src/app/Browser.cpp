@@ -9,6 +9,7 @@
 #include <deque>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -575,6 +576,8 @@ struct BrowserOverlay : ui::MenuOverlay {
 			MenuOverlay::step();
 	}
 
+	void onHide(const HideEvent& e) override;
+
 	void onAction(const ActionEvent& e) override {
 		// Hide instead of requestDelete()
 		hide();
@@ -655,6 +658,346 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 }
 
 
+/** Asynchronous module preview coordinator shared by Browser and NodalView.
+All methods are called on the UI thread. Disk/zstd loading runs on PreviewCache
+worker threads; cache-miss framebuffer rendering is time-sliced to at most one
+render per frame on the UI thread.
+*/
+class PreviewService {
+public:
+	enum {
+		kMaxRequests = 256,
+		kMaxReadyEntries = 512,
+		kMaxReadyBytes = 48 * 1024 * 1024,
+	};
+
+	struct Entry {
+		enum State {
+			LOADING,
+			MISS,
+			READY,
+			FAILED,
+		};
+		std::string path;
+		plugin::Model* model = NULL;
+		float expectedHeight = 0.f;
+		uint64_t cacheLoadId = 0;
+		State state = LOADING;
+		int width = 0;
+		int height = 0;
+		std::shared_ptr<std::vector<uint8_t>> pixels;
+		bool fromCache = false;
+		bool queuedForRender = false;
+		std::unordered_set<uint64_t> requests;
+	};
+
+	struct ReadyItem {
+		int width = 0;
+		int height = 0;
+		std::shared_ptr<std::vector<uint8_t>> pixels;
+	};
+	typedef std::pair<std::string, ReadyItem> ReadyEntry;
+	typedef std::list<ReadyEntry> ReadyList;
+
+	static PreviewService& get() {
+		static PreviewService service;
+		return service;
+	}
+
+	uint64_t request(plugin::Model* model) {
+		if (!model || !model->plugin)
+			return 0;
+		if (!APP || !APP->window || !APP->window->vg)
+			return 0;
+		if (requests_.size() >= static_cast<size_t>(kMaxRequests))
+			return 0;
+		std::string path = previewCachePathForModel(model);
+		if (path.empty())
+			return 0;
+		float zoom = std::pow(2.f, settings::browserZoom);
+		float dpr = std::fmax(1.f, APP->window->pixelRatio);
+		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
+
+		// Serve a recent ready result (shared pixel buffer, no disk or GL work).
+		auto readyIt = readyMap_.find(path);
+		if (readyIt != readyMap_.end()) {
+			ReadyItem& item = readyIt->second->second;
+			if (item.pixels && item.width > 0 && item.height > 0 &&
+			    std::fabs(static_cast<float>(item.height) - expectedHeight) <= 2.f) {
+				readyLru_.splice(readyLru_.begin(), readyLru_, readyIt->second);
+				std::shared_ptr<Entry> entry = std::make_shared<Entry>();
+				entry->path = path;
+				entry->model = model;
+				entry->state = Entry::READY;
+				entry->width = item.width;
+				entry->height = item.height;
+				entry->pixels = item.pixels;
+				entry->fromCache = true;
+				return addRequest(std::move(entry));
+			}
+			removeReady(readyIt);
+		}
+
+		std::shared_ptr<Entry> entry;
+		auto pendingIt = pendingByPath_.find(path);
+		if (pendingIt != pendingByPath_.end()) {
+			// Coalesce requests for the same preview.
+			entry = pendingIt->second;
+		}
+		else {
+			entry = std::make_shared<Entry>();
+			entry->path = path;
+			entry->model = model;
+			entry->expectedHeight = expectedHeight;
+			entry->state = Entry::LOADING;
+			entry->cacheLoadId = PreviewCache::get().requestLoad(path);
+			pendingByPath_[path] = entry;
+		}
+		return addRequest(std::move(entry));
+	}
+
+	bool poll(uint64_t id, ModulePreviewResult* out) {
+		if (out)
+			*out = ModulePreviewResult();
+		if (id == 0)
+			return false;
+		auto it = requests_.find(id);
+		if (it == requests_.end()) {
+			if (out)
+				out->failed = true;
+			return true;
+		}
+		std::shared_ptr<Entry> entry = it->second;
+		if (entry->state == Entry::LOADING || entry->state == Entry::MISS)
+			return false;
+		requests_.erase(it);
+		entry->requests.erase(id);
+		if (out) {
+			if (entry->state == Entry::READY && entry->pixels &&
+			    entry->width > 0 && entry->height > 0) {
+				out->ready = true;
+				out->fromCache = entry->fromCache;
+				out->width = entry->width;
+				out->height = entry->height;
+				out->pixels = entry->pixels;
+			}
+			else {
+				out->failed = true;
+			}
+		}
+		return true;
+	}
+
+	void cancel(uint64_t id) {
+		if (id == 0)
+			return;
+		auto it = requests_.find(id);
+		if (it == requests_.end())
+			return;
+		std::shared_ptr<Entry> entry = it->second;
+		requests_.erase(it);
+		entry->requests.erase(id);
+		if (!entry->requests.empty())
+			return;
+		if (entry->state == Entry::LOADING) {
+			if (entry->cacheLoadId != 0) {
+				PreviewCache::get().cancel(entry->cacheLoadId);
+				entry->cacheLoadId = 0;
+			}
+			detachPending(entry);
+		}
+		else if (entry->state == Entry::MISS) {
+			detachPending(entry);
+		}
+	}
+
+	void step(int maxRenders) {
+		pollLoads();
+		pruneRenderQueue();
+		if (maxRenders <= 0)
+			return;
+		if (maxRenders > 1)
+			maxRenders = 1;
+		double frameTime = (APP && APP->window) ? APP->window->getFrameTime() : std::numeric_limits<double>::quiet_NaN();
+		if (std::isfinite(frameTime) && lastRenderFrameTime_ == frameTime)
+			return;
+		int attempted = 0;
+		while (attempted < maxRenders) {
+			std::shared_ptr<Entry> entry = nextRenderable();
+			if (!entry)
+				break;
+			if (std::isfinite(frameTime))
+				lastRenderFrameTime_ = frameTime;
+			renderEntry(entry);
+			attempted++;
+		}
+	}
+
+private:
+	PreviewService() {}
+	PreviewService(const PreviewService&) = delete;
+	PreviewService& operator=(const PreviewService&) = delete;
+
+	uint64_t addRequest(std::shared_ptr<Entry> entry) {
+		uint64_t id = nextRequestId_++;
+		if (id == 0)
+			id = nextRequestId_++;
+		entry->requests.insert(id);
+		requests_[id] = std::move(entry);
+		return id;
+	}
+
+	void detachPending(const std::shared_ptr<Entry>& entry) {
+		auto it = pendingByPath_.find(entry->path);
+		if (it != pendingByPath_.end() && it->second == entry)
+			pendingByPath_.erase(it);
+	}
+
+	void removeReady(std::unordered_map<std::string, ReadyList::iterator>::iterator it) {
+		ReadyList::iterator listIt = it->second;
+		size_t bytes = (listIt->second.pixels && !listIt->second.pixels->empty()) ? listIt->second.pixels->size() : 0;
+		if (readyBytes_ >= bytes)
+			readyBytes_ -= bytes;
+		else
+			readyBytes_ = 0;
+		readyMap_.erase(it);
+		readyLru_.erase(listIt);
+	}
+
+	void insertReady(const std::string& path, int width, int height,
+		const std::shared_ptr<std::vector<uint8_t>>& pixels) {
+		if (!pixels || width <= 0 || height <= 0)
+			return;
+		size_t bytes = pixels->size();
+		if (bytes == 0 || bytes > static_cast<size_t>(kMaxReadyBytes))
+			return;
+		auto it = readyMap_.find(path);
+		if (it != readyMap_.end())
+			removeReady(it);
+		ReadyItem item;
+		item.width = width;
+		item.height = height;
+		item.pixels = pixels;
+		readyLru_.push_front(ReadyEntry(path, item));
+		readyMap_[path] = readyLru_.begin();
+		readyBytes_ += bytes;
+		while ((readyBytes_ > static_cast<size_t>(kMaxReadyBytes) ||
+		        readyLru_.size() > static_cast<size_t>(kMaxReadyEntries)) &&
+		       !readyLru_.empty()) {
+			ReadyList::iterator back = std::prev(readyLru_.end());
+			size_t backBytes = back->second.pixels ? back->second.pixels->size() : 0;
+			if (readyBytes_ >= backBytes)
+				readyBytes_ -= backBytes;
+			else
+				readyBytes_ = 0;
+			readyMap_.erase(back->first);
+			readyLru_.erase(back);
+		}
+	}
+
+	void pollLoads() {
+		for (auto it = pendingByPath_.begin(); it != pendingByPath_.end(); ) {
+			std::shared_ptr<Entry> entry = it->second;
+			if (!entry || entry->state != Entry::LOADING || entry->cacheLoadId == 0) {
+				++it;
+				continue;
+			}
+			std::shared_ptr<PreviewCacheResult> result;
+			if (!PreviewCache::get().pollLoad(entry->cacheLoadId, &result)) {
+				++it;
+				continue;
+			}
+			entry->cacheLoadId = 0;
+			bool valid = result && result->hit && result->pixels &&
+				result->width > 0 && result->height > 0 &&
+				std::fabs(static_cast<float>(result->height) - entry->expectedHeight) <= 2.f;
+			if (valid) {
+				entry->state = Entry::READY;
+				entry->width = result->width;
+				entry->height = result->height;
+				entry->pixels = result->pixels;
+				entry->fromCache = true;
+				insertReady(entry->path, entry->width, entry->height, entry->pixels);
+				it = pendingByPath_.erase(it);
+			}
+			else {
+				entry->state = Entry::MISS;
+				if (!entry->queuedForRender) {
+					entry->queuedForRender = true;
+					renderQueue_.push_back(entry);
+				}
+				++it;
+			}
+		}
+	}
+
+	void pruneRenderQueue() {
+		if (renderQueue_.size() <= static_cast<size_t>(kMaxRequests * 2))
+			return;
+		std::deque<std::weak_ptr<Entry>> kept;
+		for (const std::weak_ptr<Entry>& weak : renderQueue_) {
+			std::shared_ptr<Entry> entry = weak.lock();
+			if (!entry || !entry->queuedForRender || entry->state != Entry::MISS || entry->requests.empty())
+				continue;
+			kept.push_back(weak);
+		}
+		renderQueue_.swap(kept);
+	}
+
+	std::shared_ptr<Entry> nextRenderable() {
+		while (!renderQueue_.empty()) {
+			std::shared_ptr<Entry> entry = renderQueue_.front().lock();
+			renderQueue_.pop_front();
+			if (!entry)
+				continue;
+			entry->queuedForRender = false;
+			if (entry->state != Entry::MISS || entry->requests.empty())
+				continue;
+			auto it = pendingByPath_.find(entry->path);
+			if (it == pendingByPath_.end() || it->second != entry)
+				continue;
+			return entry;
+		}
+		return NULL;
+	}
+
+	void renderEntry(const std::shared_ptr<Entry>& entry) {
+		if (!entry->model || !entry->model->plugin ||
+		    previewCachePathForModel(entry->model) != entry->path) {
+			entry->state = Entry::FAILED;
+			detachPending(entry);
+			return;
+		}
+		INFO("Creating module widget %s", entry->model->getFullName().c_str());
+		RenderedPreview rendered;
+		if (!renderPreviewPixels(entry->model, &rendered) ||
+		    !rendered.pixels || rendered.width <= 0 || rendered.height <= 0) {
+			entry->state = Entry::FAILED;
+			detachPending(entry);
+			return;
+		}
+		entry->state = Entry::READY;
+		entry->width = rendered.width;
+		entry->height = rendered.height;
+		entry->pixels = rendered.pixels;
+		entry->fromCache = false;
+		insertReady(entry->path, entry->width, entry->height, entry->pixels);
+		std::shared_ptr<std::vector<uint8_t>> savePixels = entry->pixels;
+		PreviewCache::get().enqueueSave(entry->path, entry->width, entry->height, std::move(savePixels));
+		detachPending(entry);
+	}
+
+	std::unordered_map<uint64_t, std::shared_ptr<Entry>> requests_;
+	std::unordered_map<std::string, std::shared_ptr<Entry>> pendingByPath_;
+	std::deque<std::weak_ptr<Entry>> renderQueue_;
+	ReadyList readyLru_;
+	std::unordered_map<std::string, ReadyList::iterator> readyMap_;
+	size_t readyBytes_ = 0;
+	uint64_t nextRequestId_ = 1;
+	double lastRenderFrameTime_ = std::numeric_limits<double>::quiet_NaN();
+};
+
+
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels) {
 	if (!model || !model->plugin || !width || !height || !pixels)
 		return false;
@@ -706,7 +1049,7 @@ struct ModelBox : widget::OpaqueWidget {
 
 	ui::Tooltip* tooltip = NULL;
 
-	// Preview texture (loaded from disk cache or rendered on demand)
+	// Preview texture (loaded asynchronously from disk cache or rendered on demand)
 	int imageHandle = -1;
 	int imageWidth = 0;
 	int imageHeight = 0;
@@ -714,8 +1057,7 @@ struct ModelBox : widget::OpaqueWidget {
 	bool previewSaved = false;
 	bool cacheCounted = false;
 	bool previewFailed = false;
-	uint64_t previewLoadId = 0;
-	bool cacheLoadChecked = false;
+	uint64_t previewRequestId = 0;
 
 	ModelBox() {
 		updateZoom();
@@ -1385,6 +1727,16 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->markDirty();
 	}
 
+	void cancelPreviewRequests() {
+		if (!modelContainer)
+			return;
+		for (Widget* w : modelContainer->children) {
+			ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+			if (mb)
+				mb->cancelPreviewLoad();
+		}
+	}
+
 	void resetModelBoxes() {
 		if (cacheScanId != 0) {
 			PreviewCache::get().cancel(cacheScanId);
@@ -1428,9 +1780,9 @@ struct Browser : widget::OpaqueWidget {
 		modelContainer->markDirty();
 	}
 
-	/** Loads or renders every preview intersecting the viewport before drawing.
-	This makes modules appear complete in a single frame (no progressive pop-in)
-	and keeps the grid layout stable before the frame is rendered.
+	/** Polls asynchronous preview results for every box intersecting the viewport
+	and requests cache loads. Cache misses are rendered by PreviewService::step()
+	at most once per frame, so the UI never stalls on a burst of renders.
 	*/
 	void prepareVisiblePreviews() {
 		if (visibleOrder.empty() || modelScroll->box.size.y <= 0.f)
@@ -1440,8 +1792,6 @@ struct Browser : widget::OpaqueWidget {
 		float viewBottom = viewTop + modelScroll->box.size.y;
 		float keepTop = viewTop - modelScroll->box.size.y * 0.5f;
 		float keepBottom = viewBottom + modelScroll->box.size.y * 0.5f;
-		int renderedThisFrame = 0;
-		const int maxRendersPerFrame = 1;
 
 		for (int iter = 0; iter < 8; iter++) {
 			bool layoutChanged = false;
@@ -1463,8 +1813,7 @@ struct Browser : widget::OpaqueWidget {
 				if (mb->box.getBottom() < viewTop)
 					continue;
 				float oldWidth = mb->box.size.x;
-				if (mb->preparePreview(renderedThisFrame < maxRendersPerFrame))
-					renderedThisFrame++;
+				mb->preparePreview(true);
 				if (mb->box.size.x != oldWidth)
 					layoutChanged = true;
 			}
@@ -1536,6 +1885,8 @@ struct Browser : widget::OpaqueWidget {
 			modelContainer->onDirty(eDirty);
 		}
 
+		// Poll worker cache loads and render at most one cache miss this frame.
+		PreviewService::get().step(1);
 		prepareVisiblePreviews();
 		OpaqueWidget::step();
 	}
@@ -1822,6 +2173,16 @@ struct Browser : widget::OpaqueWidget {
 // Implementations to resolve dependencies
 
 
+inline void BrowserOverlay::onHide(const HideEvent& e) {
+	for (Widget* child : children) {
+		Browser* browser = dynamic_cast<Browser*>(child);
+		if (browser)
+			browser->cancelPreviewRequests();
+	}
+	MenuOverlay::onHide(e);
+}
+
+
 inline ModelBox::~ModelBox() {
 	cancelPreviewLoad();
 	if (imageHandle >= 0) {
@@ -1843,11 +2204,10 @@ inline void ModelBox::addActivePreview() {
 }
 
 inline void ModelBox::cancelPreviewLoad() {
-	if (previewLoadId != 0) {
-		PreviewCache::get().cancel(previewLoadId);
-		previewLoadId = 0;
+	if (previewRequestId != 0) {
+		PreviewService::get().cancel(previewRequestId);
+		previewRequestId = 0;
 	}
-	cacheLoadChecked = false;
 }
 
 inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent& e) {
@@ -1864,78 +2224,46 @@ inline void ModelBox::onContextDestroy(const widget::Widget::ContextDestroyEvent
 }
 
 inline bool ModelBox::preparePreview(bool allowRender) {
+	// Rendering cache misses is time-sliced by PreviewService::step(), not here.
+	(void) allowRender;
 	if (imageHandle >= 0 || previewFailed || !model || !model->plugin)
 		return false;
 	if (!APP || !APP->window || !APP->window->vg)
 		return false;
 
-	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = std::fmax(1.f, APP->window->pixelRatio);
-	float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
-	std::string path = previewCachePath();
-
-	std::shared_ptr<PreviewCacheResult> cached;
-	if (!cacheLoadChecked) {
-		if (previewLoadId == 0) {
-			previewLoadId = PreviewCache::get().requestLoad(path);
-			if (previewLoadId != 0)
-				return false;
-		}
-		if (previewLoadId != 0) {
-			if (!PreviewCache::get().pollLoad(previewLoadId, &cached))
-				return false;
-			previewLoadId = 0;
-			cacheLoadChecked = true;
-		}
-	}
-
-	int width = 0;
-	int height = 0;
-	std::shared_ptr<std::vector<uint8_t>> pixels;
-	bool fromCache = false;
-
-	if (cached && cached->hit && cached->pixels &&
-	    std::fabs(static_cast<float>(cached->height) - expectedHeight) <= 2.f) {
-		width = cached->width;
-		height = cached->height;
-		pixels = cached->pixels;
-		fromCache = true;
-	}
-
-	if (!fromCache) {
-		if (!allowRender)
+	if (previewRequestId == 0) {
+		previewRequestId = PreviewService::get().request(model);
+		if (previewRequestId == 0)
 			return false;
-		INFO("Creating module widget %s", model->getFullName().c_str());
-		RenderedPreview rendered;
-		if (!renderPreviewPixels(model, &rendered) || !rendered.pixels) {
-			previewFailed = true;
-			return false;
-		}
-		width = rendered.width;
-		height = rendered.height;
-		pixels = rendered.pixels;
 	}
 
-	int handle = nvgCreateImageRGBA(APP->window->vg, width, height, NVG_IMAGE_PREMULTIPLIED, pixels->data());
+	ModulePreviewResult result;
+	if (!PreviewService::get().poll(previewRequestId, &result))
+		return false;
+	previewRequestId = 0;
+	if (!result.ready || !result.pixels || result.width <= 0 || result.height <= 0) {
+		previewFailed = true;
+		return false;
+	}
+
+	int handle = nvgCreateImageRGBA(APP->window->vg, result.width, result.height, NVG_IMAGE_PREMULTIPLIED, result.pixels->data());
 	if (handle <= 0) {
 		previewFailed = true;
 		return false;
 	}
 
+	float zoom = std::pow(2.f, settings::browserZoom);
+	float dpr = std::fmax(1.f, APP->window->pixelRatio);
 	imageHandle = handle;
-	imageWidth = width;
-	imageHeight = height;
-	realWidth = static_cast<float>(width) / (zoom * dpr);
+	imageWidth = result.width;
+	imageHeight = result.height;
+	realWidth = static_cast<float>(result.width) / (zoom * dpr);
 	updateZoom();
 	addActivePreview();
 
-	if (!fromCache) {
-		PreviewCache::get().enqueueSave(path, width, height, std::move(pixels));
-		if (browser)
-			browser->notePreviewCached(this);
-		return true;
-	}
-	return false;
+	if (browser)
+		browser->notePreviewCached(this);
+	return true;
 }
 
 inline void ModelBox::releasePreview() {
@@ -2282,6 +2610,26 @@ inline void ZoomButton::onAction(const ActionEvent& e) {
 
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels) {
 	return browser::getModulePreviewPixels(model, width, height, pixels);
+}
+
+
+uint64_t requestModulePreview(plugin::Model* model) {
+	return browser::PreviewService::get().request(model);
+}
+
+
+bool pollModulePreview(uint64_t requestId, ModulePreviewResult* result) {
+	return browser::PreviewService::get().poll(requestId, result);
+}
+
+
+void cancelModulePreview(uint64_t requestId) {
+	browser::PreviewService::get().cancel(requestId);
+}
+
+
+void stepModulePreviews(int maxRenders) {
+	browser::PreviewService::get().step(maxRenders);
 }
 
 

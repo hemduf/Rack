@@ -9,11 +9,21 @@
 // The panel script must define buildPanel(Panel@ p) and specify its width in HP:
 //   p.hp = 12;   // 12 HP = 12 * 15 = 180 pixels wide, 3U tall.
 
+// Fixed theme-independent colors are formatted once during buildPanel instead
+// of allocating a new rgba() string in every frame callback.
+string gScopeRidge;
+string gScopeTextDim;
+
 void buildPanel(Panel@ p) {
     p.hp = 12;
     p.title = "Mini Voice";
     p.background = "#1b1e26";
     p.accent = "#4f8cff";
+    gScopeRidge = rgba(255, 255, 255, 18);
+    gScopeTextDim = rgba(255, 255, 255, 100);
+    gScopeLabel = "";
+    gScopeLabelMode = -1;
+    gScopeLabelKey = "";
 
     // Macros are panel-owned virtual controls that can drive several parameters.
     Macro@ brightness = p.addMacro("Brightness", 0.5);
@@ -56,7 +66,7 @@ void buildPanel(Panel@ p) {
     // grid are rendered once into a framebuffer. Each frame only blits that
     // texture, draws theme-dependent chrome and batches the animated waveform
     // into one Path submitted in a single strokePath call.
-    p.createImage("scopeBg", 164, 72, "drawScopeBackground");
+    @gScopeBg = p.createImage("scopeBg", 164, 72, "drawScopeBackground");
     @gWavePath = Path();
     @gWavePoints = array<double>(50 * 2);
 }
@@ -66,21 +76,36 @@ double scopeValue = 0.0;
 string lastKey = "";
 Path@ gWavePath;
 array<double>@ gWavePoints;
+CanvasImage@ gScopeBg;
+string gScopeLabel = "";
+int gScopeLabelMode = -1;
+string gScopeLabelKey = "";
 
-void drawScopeBackground(Panel@ p, Canvas@ c) {
+void drawScopeCard(Canvas@ c) {
     c.fillRoundRect(0, 0, c.width, c.height, 5, "#10131a");
-    c.setStroke(rgba(255, 255, 255, 18));
+    c.setStroke(gScopeRidge);
     c.setStrokeWidth(1);
     for (int i = 1; i < 4; i++)
         c.line(0, c.height * i / 4.0, c.width, c.height * i / 4.0);
 }
 
+void drawScopeBackground(Panel@ p, Canvas@ c) {
+    drawScopeCard(c);
+}
+
 void drawScope(Panel@ p, Canvas@ c, Component@ w) {
     // Use the cached static card; theme-dependent chrome stays dynamic so
     // Appearance changes apply immediately.
-    CanvasImage@ bg = p.image("scopeBg");
-    if (bg !is null)
+    CanvasImage@ bg = gScopeBg;
+    if (bg is null)
+        @bg = p.image("scopeBg");
+    bool cached = false;
+    if (bg !is null) {
         c.drawImage(bg, 0, 0, w.width, w.height);
+        cached = bg.valid;
+    }
+    if (!cached)
+        drawScopeCard(c);
     c.strokeRoundRect(0.5, 0.5, c.width - 1, c.height - 1, 5, themeColor("border"), 1);
     // Waveform (dynamic): fill a flat coordinate array in one batch, then
     // submit the reusable Path to the C++ backend in a single strokePath call.
@@ -99,7 +124,12 @@ void drawScope(Panel@ p, Canvas@ c, Component@ w) {
         c.strokePath(gWavePath, w.pressed ? themeColor("accent") : "#36c98f", 1.5);
     }
     c.text("scope", 6, 10, 8, themeColor("muted"), 0);
-    c.text("mode " + (scopeMode + 1) + (lastKey == "" ? "" : "  key " + lastKey), w.width - 6, w.height - 8, 7, rgba(255, 255, 255, 100), 2);
+    if (gScopeLabelMode != scopeMode || gScopeLabelKey != lastKey) {
+        gScopeLabelMode = scopeMode;
+        gScopeLabelKey = lastKey;
+        gScopeLabel = "mode " + (scopeMode + 1) + (lastKey == "" ? "" : "  key " + lastKey);
+    }
+    c.text(gScopeLabel, w.width - 6, w.height - 8, 7, gScopeTextDim, 2);
     c.icon("scan", 8, w.height - 24, 14, themeColor("accent"));
 }
 

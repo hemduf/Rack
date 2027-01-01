@@ -16,7 +16,8 @@ audio engine.
   scripts can share the same source.
 - The audio thread only appends samples to preallocated SPSC rings. A worker
   thread runs FFT / envelope / loudness / stereo analysis and swaps immutable
-  snapshots. Script callbacks and panels only read published snapshots.
+  shared-buffer snapshots (spectrum copy-on-write, spectrogram per-column tiles).
+  Script callbacks and panels only read published snapshots.
 
 ## Script API
 

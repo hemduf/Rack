@@ -1290,10 +1290,728 @@ struct SnapshotAction : history::Action {
 };
 
 
+static void pushHistoryAction(history::Action* action) {
+	if (!action)
+		return;
+	if (APP && APP->history)
+		APP->history->push(action);
+	else
+		delete action;
+}
+
+
+static bool virtualPortEquals(const VirtualPort& a, const VirtualPort& b) {
+	if (a.id != b.id || a.subpatchId != b.subpatchId || a.name != b.name || a.isInput != b.isInput)
+		return false;
+	if (a.targets.size() != b.targets.size())
+		return false;
+	for (size_t i = 0; i < a.targets.size(); i++) {
+		if (a.targets[i].moduleId != b.targets[i].moduleId || a.targets[i].portId != b.targets[i].portId)
+			return false;
+	}
+	return true;
+}
+
+
+struct PortChange {
+	int64_t id = 0;
+	bool hasBefore = false;
+	bool hasAfter = false;
+	VirtualPort before;
+	VirtualPort after;
+};
+
+
+static void appendPortChanges(const std::map<int64_t, VirtualPort>& before,
+                              const std::map<int64_t, VirtualPort>& after,
+                              std::vector<PortChange>& out) {
+	for (auto& pair : before) {
+		auto ait = after.find(pair.first);
+		if (ait == after.end()) {
+			PortChange pc;
+			pc.id = pair.first;
+			pc.hasBefore = true;
+			pc.before = pair.second;
+			out.push_back(pc);
+		}
+		else if (!virtualPortEquals(pair.second, ait->second)) {
+			PortChange pc;
+			pc.id = pair.first;
+			pc.hasBefore = true;
+			pc.before = pair.second;
+			pc.hasAfter = true;
+			pc.after = ait->second;
+			out.push_back(pc);
+		}
+	}
+	for (auto& pair : after) {
+		if (before.count(pair.first))
+			continue;
+		PortChange pc;
+		pc.id = pair.first;
+		pc.hasAfter = true;
+		pc.after = pair.second;
+		out.push_back(pc);
+	}
+}
+
+
+struct SubpatchFieldChange {
+	int64_t id = 0;
+	bool nameChanged = false;
+	std::string beforeName;
+	std::string afterName;
+	bool parentChanged = false;
+	int64_t beforeParent = 0;
+	int64_t afterParent = 0;
+	bool collapsedChanged = false;
+	bool beforeCollapsed = false;
+	bool afterCollapsed = false;
+	bool posChanged = false;
+	math::Vec beforePos = math::Vec(0.f, 0.f);
+	math::Vec afterPos = math::Vec(0.f, 0.f);
+	bool sizeChanged = false;
+	int beforeWidth = 8;
+	int beforeHeight = 4;
+	int afterWidth = 8;
+	int afterHeight = 4;
+};
+
+
+struct ModuleParentChange {
+	int64_t moduleId = 0;
+	int64_t beforeParent = 0;
+	int64_t afterParent = 0;
+};
+
+
+struct ModulePosChange {
+	int64_t moduleId = 0;
+	bool hasBefore = false;
+	bool hasAfter = false;
+	math::Vec before = math::Vec(0.f, 0.f);
+	math::Vec after = math::Vec(0.f, 0.f);
+};
+
+
+/** Compact field-level action for subpatch/port/parent/nodal-position changes. */
+struct SubpatchChangesAction : history::Action {
+	std::vector<SubpatchFieldChange> fields;
+	std::vector<ModuleParentChange> moduleParents;
+	std::vector<PortChange> ports;
+	std::vector<ModulePosChange> modulePositions;
+	bool nextIdChanged = false;
+	int64_t nextIdBefore = 0;
+	int64_t nextIdAfter = 0;
+
+	bool empty() const {
+		return fields.empty() && moduleParents.empty() && ports.empty() &&
+		       modulePositions.empty() && !nextIdChanged;
+	}
+
+	void apply(bool useAfter) {
+		Manager& m = get();
+		for (const SubpatchFieldChange& fc : fields) {
+			auto it = m.subpatches.find(fc.id);
+			if (it == m.subpatches.end())
+				continue;
+			Info& info = it->second;
+			if (fc.nameChanged)
+				info.name = useAfter ? fc.afterName : fc.beforeName;
+			if (fc.parentChanged)
+				info.parent = useAfter ? fc.afterParent : fc.beforeParent;
+			if (fc.collapsedChanged)
+				info.collapsed = useAfter ? fc.afterCollapsed : fc.beforeCollapsed;
+			if (fc.posChanged)
+				info.nodalPos = useAfter ? fc.afterPos : fc.beforePos;
+			if (fc.sizeChanged) {
+				info.widthUnits = useAfter ? fc.afterWidth : fc.beforeWidth;
+				info.heightUnits = useAfter ? fc.afterHeight : fc.beforeHeight;
+			}
+		}
+		for (const ModuleParentChange& pc : moduleParents) {
+			int64_t parent = useAfter ? pc.afterParent : pc.beforeParent;
+			if (parent == 0)
+				m.moduleParent.erase(pc.moduleId);
+			else
+				m.moduleParent[pc.moduleId] = parent;
+		}
+		for (const PortChange& pc : ports) {
+			bool has = useAfter ? pc.hasAfter : pc.hasBefore;
+			if (has) {
+				const VirtualPort& vp = useAfter ? pc.after : pc.before;
+				// Avoid restoring a port whose subpatch no longer exists.
+				if (m.subpatches.count(vp.subpatchId)) {
+					VirtualPort copy = vp;
+					copy.id = pc.id;
+					m.virtualPorts[pc.id] = copy;
+				}
+				else {
+					m.virtualPorts.erase(pc.id);
+				}
+			}
+			else {
+				m.virtualPorts.erase(pc.id);
+			}
+			m.jackPositions.erase(pc.id);
+		}
+		if (nextIdChanged)
+			m.nextId = useAfter ? nextIdAfter : nextIdBefore;
+		RackWidget* rack = (APP && APP->scene) ? APP->scene->rack : NULL;
+		for (const ModulePosChange& mp : modulePositions) {
+			bool has = useAfter ? mp.hasAfter : mp.hasBefore;
+			if (has) {
+				if (rack) {
+					if (ModuleWidget* mw = rack->getModule(mp.moduleId))
+						rack->setNodalPos(mw, useAfter ? mp.after : mp.before);
+				}
+			}
+			else {
+				if (rack)
+					rack->eraseNodalPos(mp.moduleId);
+			}
+		}
+		touch(m);
+	}
+
+	void undo() override {
+		apply(false);
+	}
+
+	void redo() override {
+		apply(true);
+	}
+};
+
+
+struct SubpatchNameAction : history::Action {
+	int64_t id = 0;
+	std::string before;
+	std::string after;
+
+	void apply(const std::string& name) {
+		Manager& m = get();
+		auto it = m.subpatches.find(id);
+		if (it == m.subpatches.end())
+			return;
+		it->second.name = name;
+		touch(m);
+	}
+
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
+struct SubpatchColorAction : history::Action {
+	int64_t id = 0;
+	NVGcolor before = nvgRGBA(0, 0, 0, 0);
+	NVGcolor after = nvgRGBA(0, 0, 0, 0);
+
+	void apply(NVGcolor color) {
+		Manager& m = get();
+		auto it = m.subpatches.find(id);
+		if (it == m.subpatches.end())
+			return;
+		it->second.color = color;
+		touch(m);
+	}
+
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
+struct SubpatchCollapsedAction : history::Action {
+	int64_t id = 0;
+	bool before = false;
+	bool after = false;
+
+	void apply(bool collapsed) {
+		Manager& m = get();
+		auto it = m.subpatches.find(id);
+		if (it == m.subpatches.end())
+			return;
+		it->second.collapsed = collapsed;
+		touch(m);
+	}
+
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
+struct SubpatchPosAction : history::Action {
+	int64_t id = 0;
+	math::Vec before = math::Vec(0.f, 0.f);
+	math::Vec after = math::Vec(0.f, 0.f);
+
+	void apply(math::Vec pos) {
+		Manager& m = get();
+		auto it = m.subpatches.find(id);
+		if (it == m.subpatches.end())
+			return;
+		it->second.nodalPos = pos;
+		touch(m);
+	}
+
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
+struct VirtualPortNameAction : history::Action {
+	int64_t id = 0;
+	std::string before;
+	std::string after;
+
+	void apply(const std::string& name) {
+		Manager& m = get();
+		auto it = m.virtualPorts.find(id);
+		if (it == m.virtualPorts.end())
+			return;
+		it->second.name = name;
+		touch(m);
+	}
+
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
+/** Field-level action for a single virtual port (add/remove target and add/remove port). */
+struct VirtualPortStateAction : history::Action {
+	int64_t id = 0;
+	bool hasBefore = false;
+	bool hasAfter = false;
+	VirtualPort before;
+	VirtualPort after;
+	bool nextIdChanged = false;
+	int64_t nextIdBefore = 0;
+	int64_t nextIdAfter = 0;
+
+	void apply(bool useAfter) {
+		Manager& m = get();
+		bool has = useAfter ? hasAfter : hasBefore;
+		if (has) {
+			const VirtualPort& vp = useAfter ? after : before;
+			if (m.subpatches.count(vp.subpatchId)) {
+				VirtualPort copy = vp;
+				copy.id = id;
+				m.virtualPorts[id] = copy;
+			}
+			else {
+				m.virtualPorts.erase(id);
+			}
+		}
+		else {
+			m.virtualPorts.erase(id);
+		}
+		m.jackPositions.erase(id);
+		if (nextIdChanged)
+			m.nextId = useAfter ? nextIdAfter : nextIdBefore;
+		touch(m);
+	}
+
+	void undo() override { apply(false); }
+	void redo() override { apply(true); }
+};
+
+
+static bool jsonStringEquals(const std::string& s, json_t* j) {
+	if (!j || json_is_null(j))
+		return s.empty();
+	if (!json_is_string(j))
+		return false;
+	size_t len = json_string_length(j);
+	if (len != s.size())
+		return false;
+	if (len == 0)
+		return true;
+	const char* p = json_string_value(j);
+	return p && std::memcmp(p, s.data(), len) == 0;
+}
+
+
+static bool jsonReadVec2(json_t* j, math::Vec* out) {
+	double x = 0.0, y = 0.0;
+	if (!j || json_unpack(j, "[F, F]", &x, &y) != 0)
+		return false;
+	*out = math::Vec((float) x, (float) y);
+	return true;
+}
+
+
+static bool parseVirtualPortJson(json_t* portJ, VirtualPort* out) {
+	if (!portJ || !json_is_object(portJ))
+		return false;
+	VirtualPort vp;
+	json_t* idJ = json_object_get(portJ, "id");
+	if (!idJ || !json_is_integer(idJ))
+		return false;
+	vp.id = json_integer_value(idJ);
+	if (vp.id <= 0)
+		return false;
+	json_t* nameJ = json_object_get(portJ, "name");
+	vp.name = (nameJ && json_is_string(nameJ)) ? json_string_value(nameJ) : "Port";
+	vp.isInput = json_is_true(json_object_get(portJ, "isInput"));
+	json_t* targetsJ = json_object_get(portJ, "targets");
+	if (targetsJ && json_is_array(targetsJ)) {
+		size_t ti;
+		json_t* targetJ;
+		json_array_foreach(targetsJ, ti, targetJ) {
+			if (!json_is_object(targetJ))
+				continue;
+			PortTarget target;
+			target.moduleId = json_integer_value(json_object_get(targetJ, "moduleId"));
+			target.portId = (int) json_integer_value(json_object_get(targetJ, "portId"));
+			if (target.moduleId > 0)
+				vp.targets.push_back(target);
+		}
+	}
+	else {
+		PortTarget target;
+		target.moduleId = json_integer_value(json_object_get(portJ, "moduleId"));
+		target.portId = (int) json_integer_value(json_object_get(portJ, "portId"));
+		if (target.moduleId > 0)
+			vp.targets.push_back(target);
+	}
+	if (vp.targets.empty())
+		return false;
+	*out = vp;
+	return true;
+}
+
+
+static bool snapshotPanelMatches(const subpatch::Info& info, json_t* subJ) {
+	if (!jsonStringEquals(info.panelSource, json_object_get(subJ, "panelSource")))
+		return false;
+	if (!jsonStringEquals(info.panelDesign, json_object_get(subJ, "panelDesign")))
+		return false;
+	if (!info.panelSource.empty()) {
+		if (!jsonStringEquals(info.panelName, json_object_get(subJ, "panelName")))
+			return false;
+		json_t* hpJ = json_object_get(subJ, "panelHp");
+		int64_t hp = (hpJ && json_is_integer(hpJ)) ? (int64_t) json_integer_value(hpJ) : 8;
+		if (hp != (int64_t) info.panelHp)
+			return false;
+		json_t* valsJ = json_object_get(subJ, "panelValues");
+		size_t validCount = 0;
+		for (auto& pair : info.panelValues) {
+			if (!pair.first.empty() && pair.first.size() <= 128 && std::isfinite(pair.second))
+				validCount++;
+		}
+		// Snapshot serialization drops invalid entries; fall back if they exist.
+		if (validCount != info.panelValues.size())
+			return false;
+		if (info.panelValues.empty()) {
+			if (valsJ)
+				return false;
+		}
+		else {
+			if (!valsJ || !json_is_object(valsJ))
+				return false;
+			size_t jsonCount = 0;
+			const char* key;
+			json_t* value;
+			json_object_foreach(valsJ, key, value) {
+				if (!key || !*key || std::strlen(key) > 128 || !json_is_number(value))
+					return false;
+				double v = json_number_value(value);
+				if (!std::isfinite(v))
+					return false;
+				auto it = info.panelValues.find(key);
+				if (it == info.panelValues.end() || it->second != v)
+					return false;
+				jsonCount++;
+			}
+			if (jsonCount != validCount)
+				return false;
+		}
+	}
+	else {
+		// Those fields are only serialized with a panel source.
+		if (!info.panelName.empty() || info.panelHp != 8 || !info.panelValues.empty())
+			return false;
+	}
+	return true;
+}
+
+
+/** Builds a compact diff action from a full before-snapshot and the current state.
+Returns false when the change is structural/unsupported and a full snapshot is needed.
+*/
+static bool buildSnapshotDiff(Manager& m, json_t* beforeJ, SubpatchChangesAction** outAction) {
+	if (outAction)
+		*outAction = NULL;
+	if (!beforeJ || !json_is_object(beforeJ))
+		return false;
+	json_t* subsJ = json_object_get(beforeJ, "subpatches");
+	if (!subsJ || !json_is_array(subsJ))
+		return false;
+
+	std::map<int64_t, json_t*> beforeSubs;
+	size_t i;
+	json_t* subJ;
+	json_array_foreach(subsJ, i, subJ) {
+		if (!json_is_object(subJ))
+			return false;
+		json_t* idJ = json_object_get(subJ, "id");
+		if (!idJ || !json_is_integer(idJ))
+			return false;
+		int64_t id = json_integer_value(idJ);
+		if (id <= 0 || beforeSubs.count(id))
+			return false;
+		beforeSubs[id] = subJ;
+	}
+	if (beforeSubs.size() != m.subpatches.size())
+		return false;
+	for (auto& pair : m.subpatches) {
+		if (!beforeSubs.count(pair.first))
+			return false;
+	}
+
+	SubpatchChangesAction* action = new SubpatchChangesAction;
+	auto fail = [&]() -> bool {
+		delete action;
+		return false;
+	};
+
+	std::map<int64_t, VirtualPort> beforePorts;
+	for (auto& pair : m.subpatches) {
+		json_t* bsubJ = beforeSubs[pair.first];
+		const Info& info = pair.second;
+		SubpatchFieldChange fc;
+		fc.id = pair.first;
+
+		json_t* nameJ = json_object_get(bsubJ, "name");
+		if (!nameJ || !json_is_string(nameJ))
+			return fail();
+		std::string beforeName = json_string_value(nameJ);
+		if (beforeName != info.name) {
+			fc.nameChanged = true;
+			fc.beforeName = beforeName;
+			fc.afterName = info.name;
+		}
+
+		int64_t beforeParent = 0;
+		json_t* parentJ = json_object_get(bsubJ, "parent");
+		if (parentJ) {
+			if (!json_is_integer(parentJ))
+				return fail();
+			beforeParent = json_integer_value(parentJ);
+		}
+		if (beforeParent != 0 && !beforeSubs.count(beforeParent))
+			return fail();
+		if (beforeParent != info.parent) {
+			fc.parentChanged = true;
+			fc.beforeParent = beforeParent;
+			fc.afterParent = info.parent;
+		}
+
+		// Color changes use the dedicated field action; keep full snapshot fallback.
+		json_t* colorJ = json_object_get(bsubJ, "color");
+		if (!colorJ || !json_is_string(colorJ))
+			return fail();
+		if (color::toHexString(info.color) != json_string_value(colorJ))
+			return fail();
+
+		bool beforeCollapsed = json_is_true(json_object_get(bsubJ, "collapsed"));
+		if (beforeCollapsed != info.collapsed) {
+			fc.collapsedChanged = true;
+			fc.beforeCollapsed = beforeCollapsed;
+			fc.afterCollapsed = info.collapsed;
+		}
+
+		math::Vec beforePos(0.f, 0.f);
+		json_t* posJ = json_object_get(bsubJ, "nodalPos");
+		if (posJ && !jsonReadVec2(posJ, &beforePos))
+			return fail();
+		if (!beforePos.equals(info.nodalPos)) {
+			fc.posChanged = true;
+			fc.beforePos = beforePos;
+			fc.afterPos = info.nodalPos;
+		}
+
+		int beforeWidth = 8;
+		int beforeHeight = 4;
+		json_t* wJ = json_object_get(bsubJ, "widthUnits");
+		if (wJ && json_is_integer(wJ))
+			beforeWidth = (int) math::clamp((int64_t) json_integer_value(wJ), 4, 16);
+		json_t* hJ = json_object_get(bsubJ, "heightUnits");
+		if (hJ && json_is_integer(hJ))
+			beforeHeight = (int) math::clamp((int64_t) json_integer_value(hJ), 2, 16);
+		if (beforeWidth != info.widthUnits || beforeHeight != info.heightUnits) {
+			fc.sizeChanged = true;
+			fc.beforeWidth = beforeWidth;
+			fc.beforeHeight = beforeHeight;
+			fc.afterWidth = info.widthUnits;
+			fc.afterHeight = info.heightUnits;
+		}
+
+		if (!snapshotPanelMatches(info, bsubJ))
+			return fail();
+
+		if (fc.nameChanged || fc.parentChanged || fc.collapsedChanged || fc.posChanged || fc.sizeChanged)
+			action->fields.push_back(fc);
+
+		json_t* portsJ = json_object_get(bsubJ, "ports");
+		if (portsJ) {
+			if (!json_is_array(portsJ))
+				return fail();
+			size_t pi;
+			json_t* portJ;
+			json_array_foreach(portsJ, pi, portJ) {
+				VirtualPort vp;
+				if (!parseVirtualPortJson(portJ, &vp))
+					return fail();
+				vp.subpatchId = pair.first;
+				if (beforePorts.count(vp.id))
+					return fail();
+				beforePorts[vp.id] = vp;
+			}
+		}
+	}
+
+	for (auto& pair : m.virtualPorts) {
+		if (!m.subpatches.count(pair.second.subpatchId))
+			return fail();
+	}
+	appendPortChanges(beforePorts, m.virtualPorts, action->ports);
+
+	// Module parents
+	std::map<int64_t, int64_t> beforeParents;
+	json_t* parentsJ = json_object_get(beforeJ, "moduleParents");
+	if (!parentsJ || !json_is_array(parentsJ))
+		return fail();
+	size_t mi;
+	json_t* moduleParentJ;
+	json_array_foreach(parentsJ, mi, moduleParentJ) {
+		if (!json_is_object(moduleParentJ))
+			return fail();
+		int64_t moduleId = json_integer_value(json_object_get(moduleParentJ, "module"));
+		int64_t parentId = json_integer_value(json_object_get(moduleParentJ, "parent"));
+		if (parentId != 0) {
+			if (!beforeSubs.count(parentId))
+				return fail();
+			beforeParents[moduleId] = parentId;
+		}
+	}
+	for (auto& pair : m.moduleParent) {
+		if (pair.second != 0 && !m.subpatches.count(pair.second))
+			return fail();
+	}
+	std::set<int64_t> parentKeys;
+	for (auto& pair : beforeParents)
+		parentKeys.insert(pair.first);
+	for (auto& pair : m.moduleParent)
+		parentKeys.insert(pair.first);
+	for (int64_t moduleId : parentKeys) {
+		auto bit = beforeParents.find(moduleId);
+		int64_t beforeParent = bit == beforeParents.end() ? 0 : bit->second;
+		auto ait = m.moduleParent.find(moduleId);
+		int64_t afterParent = (ait == m.moduleParent.end() || ait->second == 0) ? 0 : ait->second;
+		if (beforeParent != afterParent) {
+			ModuleParentChange ch;
+			ch.moduleId = moduleId;
+			ch.beforeParent = beforeParent;
+			ch.afterParent = afterParent;
+			action->moduleParents.push_back(ch);
+		}
+	}
+
+	int64_t beforeNextId = 1;
+	json_t* nextIdJ = json_object_get(beforeJ, "nextId");
+	if (!nextIdJ || !json_is_integer(nextIdJ))
+		return fail();
+	beforeNextId = std::max<int64_t>(1, json_integer_value(nextIdJ));
+	if (beforeNextId != m.nextId) {
+		action->nextIdChanged = true;
+		action->nextIdBefore = beforeNextId;
+		action->nextIdAfter = m.nextId;
+	}
+
+	// Nodal positions (module custom positions)
+	json_t* nodalJ = json_object_get(beforeJ, "nodalPositions");
+	RackWidget* rack = (APP && APP->scene) ? APP->scene->rack : NULL;
+	if (nodalJ && json_is_array(nodalJ)) {
+		std::map<int64_t, math::Vec> beforePos;
+		size_t ni;
+		json_t* entry;
+		json_array_foreach(nodalJ, ni, entry) {
+			if (!json_is_object(entry))
+				return fail();
+			json_t* modJ = json_object_get(entry, "module");
+			if (!modJ || !json_is_integer(modJ))
+				return fail();
+			int64_t moduleId = json_integer_value(modJ);
+			math::Vec pos(0.f, 0.f);
+			if (!jsonReadVec2(json_object_get(entry, "pos"), &pos))
+				return fail();
+			beforePos[moduleId] = pos;
+		}
+		std::map<int64_t, math::Vec> afterPos;
+		if (rack) {
+			for (ModuleWidget* mw : rack->getModules()) {
+				if (!mw || !mw->module)
+					continue;
+				math::Vec pos;
+				if (rack->getNodalPos(mw, &pos))
+					afterPos[mw->module->id] = pos;
+			}
+		}
+		std::set<int64_t> posKeys;
+		for (auto& pair : beforePos)
+			posKeys.insert(pair.first);
+		for (auto& pair : afterPos)
+			posKeys.insert(pair.first);
+		for (int64_t moduleId : posKeys) {
+			auto bit = beforePos.find(moduleId);
+			auto ait = afterPos.find(moduleId);
+			bool hasBefore = bit != beforePos.end();
+			bool hasAfter = ait != afterPos.end();
+			if (hasBefore && hasAfter && bit->second.equals(ait->second))
+				continue;
+			if (!hasBefore && !hasAfter)
+				continue;
+			ModulePosChange mp;
+			mp.moduleId = moduleId;
+			mp.hasBefore = hasBefore;
+			if (hasBefore)
+				mp.before = bit->second;
+			mp.hasAfter = hasAfter;
+			if (hasAfter)
+				mp.after = ait->second;
+			action->modulePositions.push_back(mp);
+		}
+	}
+	else if (rack) {
+		return fail();
+	}
+
+	if (action->empty()) {
+		delete action;
+		return true;
+	}
+	*outAction = action;
+	return true;
+}
+
+
 history::Action* makeSnapshotAction(const std::string& name, json_t* beforeJ) {
 	if (!beforeJ)
 		return NULL;
 	Manager& m = get();
+	SubpatchChangesAction* delta = NULL;
+	bool supported = buildSnapshotDiff(m, beforeJ, &delta);
+	if (supported) {
+		json_decref(beforeJ);
+		if (!delta)
+			return NULL;
+		delta->name = name;
+		return delta;
+	}
+	delete delta;
 	json_t* afterJ = snapshot(m);
 	if (json_equal(beforeJ, afterJ)) {
 		json_decref(beforeJ);
@@ -1311,7 +2029,237 @@ history::Action* makeSnapshotAction(const std::string& name, json_t* beforeJ) {
 void pushSnapshotAction(const std::string& name, json_t* beforeJ) {
 	history::Action* h = makeSnapshotAction(name, beforeJ);
 	if (h)
-		APP->history->push(h);
+		pushHistoryAction(h);
+}
+
+
+json_t* snapshotNodalDrag(Manager& m) {
+	RackWidget* rack = (APP && APP->scene) ? APP->scene->rack : NULL;
+	json_t* root = json_object();
+	json_object_set_new(root, "compactNodal", json_true());
+	json_t* subsJ = json_array();
+	for (auto& pair : m.subpatches) {
+		const Info& info = pair.second;
+		json_t* s = json_object();
+		json_object_set_new(s, "id", json_integer(pair.first));
+		json_object_set_new(s, "parent", json_integer(info.parent));
+		json_object_set_new(s, "collapsed", json_boolean(info.collapsed));
+		json_object_set_new(s, "nodalPos", json_pack("[f, f]", info.nodalPos.x, info.nodalPos.y));
+		json_object_set_new(s, "widthUnits", json_integer(info.widthUnits));
+		json_object_set_new(s, "heightUnits", json_integer(info.heightUnits));
+		json_array_append_new(subsJ, s);
+	}
+	json_object_set_new(root, "subpatches", subsJ);
+	json_t* parentsJ = json_array();
+	for (auto& pair : m.moduleParent) {
+		if (pair.second == 0)
+			continue;
+		json_t* p = json_object();
+		json_object_set_new(p, "module", json_integer(pair.first));
+		json_object_set_new(p, "parent", json_integer(pair.second));
+		json_array_append_new(parentsJ, p);
+	}
+	json_object_set_new(root, "moduleParents", parentsJ);
+	json_t* nodalJ = json_array();
+	if (rack) {
+		for (ModuleWidget* mw : rack->getModules()) {
+			if (!mw || !mw->module)
+				continue;
+			math::Vec pos;
+			if (!rack->getNodalPos(mw, &pos))
+				continue;
+			json_t* entry = json_object();
+			json_object_set_new(entry, "module", json_integer(mw->module->id));
+			json_object_set_new(entry, "pos", json_pack("[f, f]", pos.x, pos.y));
+			json_array_append_new(nodalJ, entry);
+		}
+	}
+	json_object_set_new(root, "nodalPositions", nodalJ);
+	return root;
+}
+
+
+history::Action* makeNodalDragAction(const std::string& name, json_t* beforeJ) {
+	if (!beforeJ)
+		return NULL;
+	if (!json_is_true(json_object_get(beforeJ, "compactNodal"))) {
+		// Compatibility: allow a full before-snapshot to fall back to the generic diff.
+		return makeSnapshotAction(name, beforeJ);
+	}
+	Manager& m = get();
+	SubpatchChangesAction* action = new SubpatchChangesAction;
+	action->name = name;
+	auto fail = [&]() -> history::Action* {
+		delete action;
+		json_decref(beforeJ);
+		return NULL;
+	};
+	std::map<int64_t, json_t*> beforeSubs;
+	json_t* subsJ = json_object_get(beforeJ, "subpatches");
+	if (!subsJ || !json_is_array(subsJ))
+		return fail();
+	size_t i;
+	json_t* subJ;
+	json_array_foreach(subsJ, i, subJ) {
+		if (!json_is_object(subJ))
+			return fail();
+		json_t* idJ = json_object_get(subJ, "id");
+		if (!idJ || !json_is_integer(idJ))
+			return fail();
+		beforeSubs[json_integer_value(idJ)] = subJ;
+	}
+	for (auto& pair : m.subpatches) {
+		auto it = beforeSubs.find(pair.first);
+		if (it == beforeSubs.end())
+			return fail();
+		json_t* b = it->second;
+		const Info& info = pair.second;
+		SubpatchFieldChange fc;
+		fc.id = pair.first;
+		json_t* parentJ = json_object_get(b, "parent");
+		int64_t beforeParent = (parentJ && json_is_integer(parentJ)) ? json_integer_value(parentJ) : 0;
+		if (beforeParent != info.parent) {
+			fc.parentChanged = true;
+			fc.beforeParent = beforeParent;
+			fc.afterParent = info.parent;
+		}
+		bool beforeCollapsed = json_is_true(json_object_get(b, "collapsed"));
+		if (beforeCollapsed != info.collapsed) {
+			fc.collapsedChanged = true;
+			fc.beforeCollapsed = beforeCollapsed;
+			fc.afterCollapsed = info.collapsed;
+		}
+		math::Vec beforePos(0.f, 0.f);
+		json_t* posJ = json_object_get(b, "nodalPos");
+		if (posJ && !jsonReadVec2(posJ, &beforePos))
+			return fail();
+		if (!beforePos.equals(info.nodalPos)) {
+			fc.posChanged = true;
+			fc.beforePos = beforePos;
+			fc.afterPos = info.nodalPos;
+		}
+		int beforeWidth = 8, beforeHeight = 4;
+		json_t* wJ = json_object_get(b, "widthUnits");
+		if (wJ && json_is_integer(wJ))
+			beforeWidth = (int) math::clamp((int64_t) json_integer_value(wJ), 4, 16);
+		json_t* hJ = json_object_get(b, "heightUnits");
+		if (hJ && json_is_integer(hJ))
+			beforeHeight = (int) math::clamp((int64_t) json_integer_value(hJ), 2, 16);
+		if (beforeWidth != info.widthUnits || beforeHeight != info.heightUnits) {
+			fc.sizeChanged = true;
+			fc.beforeWidth = beforeWidth;
+			fc.beforeHeight = beforeHeight;
+			fc.afterWidth = info.widthUnits;
+			fc.afterHeight = info.heightUnits;
+		}
+		if (fc.parentChanged || fc.collapsedChanged || fc.posChanged || fc.sizeChanged)
+			action->fields.push_back(fc);
+	}
+	// Module parents
+	std::map<int64_t, int64_t> beforeParents;
+	json_t* parentsJ = json_object_get(beforeJ, "moduleParents");
+	if (parentsJ && json_is_array(parentsJ)) {
+		size_t pi;
+		json_t* pJ;
+		json_array_foreach(parentsJ, pi, pJ) {
+			if (!json_is_object(pJ))
+				return fail();
+			int64_t moduleId = json_integer_value(json_object_get(pJ, "module"));
+			int64_t parentId = json_integer_value(json_object_get(pJ, "parent"));
+			if (parentId != 0)
+				beforeParents[moduleId] = parentId;
+		}
+	}
+	else {
+		return fail();
+	}
+	std::set<int64_t> parentKeys;
+	for (auto& pair : beforeParents)
+		parentKeys.insert(pair.first);
+	for (auto& pair : m.moduleParent) {
+		if (pair.second != 0)
+			parentKeys.insert(pair.first);
+	}
+	for (int64_t moduleId : parentKeys) {
+		auto bit = beforeParents.find(moduleId);
+		int64_t beforeParent = bit == beforeParents.end() ? 0 : bit->second;
+		auto ait = m.moduleParent.find(moduleId);
+		int64_t afterParent = (ait == m.moduleParent.end() || ait->second == 0) ? 0 : ait->second;
+		if (beforeParent != afterParent) {
+			ModuleParentChange ch;
+			ch.moduleId = moduleId;
+			ch.beforeParent = beforeParent;
+			ch.afterParent = afterParent;
+			action->moduleParents.push_back(ch);
+		}
+	}
+	// Nodal positions
+	RackWidget* rack = (APP && APP->scene) ? APP->scene->rack : NULL;
+	std::map<int64_t, math::Vec> beforePos;
+	json_t* nodalJ = json_object_get(beforeJ, "nodalPositions");
+	if (nodalJ && json_is_array(nodalJ)) {
+		size_t ni;
+		json_t* entry;
+		json_array_foreach(nodalJ, ni, entry) {
+			if (!json_is_object(entry))
+				return fail();
+			int64_t moduleId = json_integer_value(json_object_get(entry, "module"));
+			math::Vec pos(0.f, 0.f);
+			if (!jsonReadVec2(json_object_get(entry, "pos"), &pos))
+				return fail();
+			beforePos[moduleId] = pos;
+		}
+	}
+	else {
+		return fail();
+	}
+	std::map<int64_t, math::Vec> afterPos;
+	if (rack) {
+		for (ModuleWidget* mw : rack->getModules()) {
+			if (!mw || !mw->module)
+				continue;
+			math::Vec pos;
+			if (rack->getNodalPos(mw, &pos))
+				afterPos[mw->module->id] = pos;
+		}
+	}
+	std::set<int64_t> posKeys;
+	for (auto& pair : beforePos)
+		posKeys.insert(pair.first);
+	for (auto& pair : afterPos)
+		posKeys.insert(pair.first);
+	for (int64_t moduleId : posKeys) {
+		auto bit = beforePos.find(moduleId);
+		auto ait = afterPos.find(moduleId);
+		bool hasBefore = bit != beforePos.end();
+		bool hasAfter = ait != afterPos.end();
+		if (hasBefore && hasAfter && bit->second.equals(ait->second))
+			continue;
+		if (!hasBefore && !hasAfter)
+			continue;
+		ModulePosChange mp;
+		mp.moduleId = moduleId;
+		mp.hasBefore = hasBefore;
+		if (hasBefore)
+			mp.before = bit->second;
+		mp.hasAfter = hasAfter;
+		if (hasAfter)
+			mp.after = ait->second;
+		action->modulePositions.push_back(mp);
+	}
+	json_decref(beforeJ);
+	if (action->empty()) {
+		delete action;
+		return NULL;
+	}
+	return action;
+}
+
+
+void pushNodalDragAction(const std::string& name, json_t* beforeJ) {
+	history::Action* h = makeNodalDragAction(name, beforeJ);
+	if (h)
+		pushHistoryAction(h);
 }
 
 
@@ -1503,10 +2451,14 @@ void renameSubpatchAction(int64_t subpatchId, const std::string& name) {
 	trimmed = trimmed.substr(a, trimmed.find_last_not_of(" \t\r\n") - a + 1);
 	if (trimmed.empty() || trimmed == it->second.name)
 		return;
-	json_t* beforeJ = snapshot(m);
+	SubpatchNameAction* act = new SubpatchNameAction;
+	act->id = subpatchId;
+	act->before = it->second.name;
+	act->after = trimmed;
+	act->name = string::translate("Subpatch.history.rename");
 	it->second.name = trimmed;
 	touch(m);
-	pushSnapshotAction(string::translate("Subpatch.history.rename"), beforeJ);
+	pushHistoryAction(act);
 }
 
 
@@ -1515,10 +2467,14 @@ void setSubpatchColorAction(int64_t subpatchId, NVGcolor color) {
 	auto it = m.subpatches.find(subpatchId);
 	if (it == m.subpatches.end() || color::isEqual(it->second.color, color))
 		return;
-	json_t* beforeJ = snapshot(m);
+	SubpatchColorAction* act = new SubpatchColorAction;
+	act->id = subpatchId;
+	act->before = it->second.color;
+	act->after = color;
+	act->name = string::translate("Subpatch.history.color");
 	it->second.color = color;
 	touch(m);
-	pushSnapshotAction(string::translate("Subpatch.history.color"), beforeJ);
+	pushHistoryAction(act);
 }
 
 
@@ -1527,34 +2483,55 @@ void setSubpatchCollapsedAction(int64_t subpatchId, bool collapsed) {
 	auto it = m.subpatches.find(subpatchId);
 	if (it == m.subpatches.end() || it->second.collapsed == collapsed)
 		return;
-	json_t* beforeJ = snapshot(m);
+	SubpatchCollapsedAction* act = new SubpatchCollapsedAction;
+	act->id = subpatchId;
+	act->before = it->second.collapsed;
+	act->after = collapsed;
+	act->name = string::translate("Subpatch.history.collapse");
 	it->second.collapsed = collapsed;
 	touch(m);
-	pushSnapshotAction(string::translate("Subpatch.history.collapse"), beforeJ);
+	pushHistoryAction(act);
 }
 
 
 void setSubpatchPosAction(int64_t subpatchId, math::Vec pos) {
 	Manager& m = get();
 	auto it = m.subpatches.find(subpatchId);
-	if (it == m.subpatches.end())
+	if (it == m.subpatches.end() || it->second.nodalPos.equals(pos))
 		return;
-	json_t* beforeJ = snapshot(m);
+	SubpatchPosAction* act = new SubpatchPosAction;
+	act->id = subpatchId;
+	act->before = it->second.nodalPos;
+	act->after = pos;
+	act->name = string::translate("Subpatch.history.move");
 	it->second.nodalPos = pos;
 	touch(m);
-	pushSnapshotAction(string::translate("Subpatch.history.move"), beforeJ);
+	pushHistoryAction(act);
 }
 
 
-void addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool isInput) {
+VirtualPort* addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool isInput,
+                                  const std::string& name, const std::string& actionName) {
 	Manager& m = get();
 	if (!m.subpatches.count(subpatchId))
-		return;
+		return NULL;
 	if (findVirtualPort(m, subpatchId, moduleId, portId, isInput))
-		return;
-	json_t* beforeJ = snapshot(m);
-	addVirtualPort(m, subpatchId, moduleId, portId, isInput);
-	pushSnapshotAction(string::translate("Subpatch.history.addPort"), beforeJ);
+		return NULL;
+	int64_t nextIdBefore = m.nextId;
+	VirtualPort* vp = addVirtualPort(m, subpatchId, moduleId, portId, isInput, name);
+	if (!vp)
+		return NULL;
+	VirtualPortStateAction* act = new VirtualPortStateAction;
+	act->id = vp->id;
+	act->hasBefore = false;
+	act->hasAfter = true;
+	act->after = *vp;
+	act->nextIdChanged = nextIdBefore != m.nextId;
+	act->nextIdBefore = nextIdBefore;
+	act->nextIdAfter = m.nextId;
+	act->name = actionName.empty() ? string::translate("Subpatch.history.addPort") : actionName;
+	pushHistoryAction(act);
+	return vp;
 }
 
 
@@ -1567,12 +2544,20 @@ void addVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int por
 		return;
 	if (findVirtualPort(m, it->second.subpatchId, moduleId, portId, it->second.isInput))
 		return;
-	json_t* beforeJ = snapshot(m);
-	if (!addVirtualPortTarget(m, virtualPortId, moduleId, portId)) {
-		json_decref(beforeJ);
+	VirtualPort before = it->second;
+	if (!addVirtualPortTarget(m, virtualPortId, moduleId, portId))
 		return;
-	}
-	pushSnapshotAction(string::translate("Subpatch.history.addPortTarget"), beforeJ);
+	auto ait = m.virtualPorts.find(virtualPortId);
+	if (ait == m.virtualPorts.end())
+		return;
+	VirtualPortStateAction* act = new VirtualPortStateAction;
+	act->id = virtualPortId;
+	act->hasBefore = true;
+	act->before = before;
+	act->hasAfter = true;
+	act->after = ait->second;
+	act->name = string::translate("Subpatch.history.addPortTarget");
+	pushHistoryAction(act);
 }
 
 
@@ -1581,19 +2566,35 @@ void removeVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int 
 	auto it = m.virtualPorts.find(virtualPortId);
 	if (it == m.virtualPorts.end() || !virtualPortContains(it->second, moduleId, portId))
 		return;
-	json_t* beforeJ = snapshot(m);
+	VirtualPort before = it->second;
 	removeVirtualPortTarget(m, virtualPortId, moduleId, portId);
-	pushSnapshotAction(string::translate("Subpatch.history.removePortTarget"), beforeJ);
+	auto ait = m.virtualPorts.find(virtualPortId);
+	VirtualPortStateAction* act = new VirtualPortStateAction;
+	act->id = virtualPortId;
+	act->hasBefore = true;
+	act->before = before;
+	act->hasAfter = ait != m.virtualPorts.end();
+	if (act->hasAfter)
+		act->after = ait->second;
+	act->name = string::translate("Subpatch.history.removePortTarget");
+	pushHistoryAction(act);
 }
 
 
 void removeVirtualPortAction(int64_t virtualPortId) {
 	Manager& m = get();
-	if (!m.virtualPorts.count(virtualPortId))
+	auto it = m.virtualPorts.find(virtualPortId);
+	if (it == m.virtualPorts.end())
 		return;
-	json_t* beforeJ = snapshot(m);
+	VirtualPort before = it->second;
 	removeVirtualPort(m, virtualPortId);
-	pushSnapshotAction(string::translate("Subpatch.history.removePort"), beforeJ);
+	VirtualPortStateAction* act = new VirtualPortStateAction;
+	act->id = virtualPortId;
+	act->hasBefore = true;
+	act->before = before;
+	act->hasAfter = false;
+	act->name = string::translate("Subpatch.history.removePort");
+	pushHistoryAction(act);
 }
 
 
@@ -1609,10 +2610,190 @@ void renameVirtualPortAction(int64_t virtualPortId, const std::string& name) {
 	trimmed = trimmed.substr(a, trimmed.find_last_not_of(" \t\r\n") - a + 1);
 	if (trimmed.empty() || trimmed == it->second.name)
 		return;
-	json_t* beforeJ = snapshot(m);
+	VirtualPortNameAction* act = new VirtualPortNameAction;
+	act->id = virtualPortId;
+	act->before = it->second.name;
+	act->after = trimmed;
+	act->name = string::translate("Subpatch.history.renamePort");
 	it->second.name = trimmed;
 	touch(m);
-	pushSnapshotAction(string::translate("Subpatch.history.renamePort"), beforeJ);
+	pushHistoryAction(act);
+}
+
+
+struct ModuleNodalSnapshot {
+	bool has = false;
+	math::Vec pos = math::Vec(0.f, 0.f);
+};
+
+
+struct MoveCapture {
+	std::map<int64_t, int64_t> moduleParentBefore;
+	std::map<int64_t, int64_t> subParentBefore;
+	std::map<int64_t, VirtualPort> portsBefore;
+	int64_t nextIdBefore = 0;
+	std::map<int64_t, math::Vec> subPosBefore;
+	std::map<int64_t, ModuleNodalSnapshot> modulePosBefore;
+	bool captureModulePositions = false;
+
+	void capture(Manager& m, RackWidget* rack, const std::vector<int64_t>& moduleIds,
+	             const std::vector<int64_t>& subIds, bool capturePositions) {
+		captureModulePositions = capturePositions;
+		for (int64_t id : moduleIds) {
+			int64_t parent = 0;
+			auto it = m.moduleParent.find(id);
+			if (it != m.moduleParent.end() && it->second != 0)
+				parent = it->second;
+			moduleParentBefore[id] = parent;
+		}
+		for (auto& pair : m.subpatches)
+			subParentBefore[pair.first] = pair.second.parent;
+		portsBefore = m.virtualPorts;
+		nextIdBefore = m.nextId;
+		if (!capturePositions)
+			return;
+		for (int64_t id : subIds) {
+			auto it = m.subpatches.find(id);
+			if (it != m.subpatches.end())
+				subPosBefore[id] = it->second.nodalPos;
+		}
+		for (int64_t id : moduleIds) {
+			ModuleNodalSnapshot snap;
+			if (rack) {
+				ModuleWidget* mw = rack->getModule(id);
+				if (mw && rack->getNodalPos(mw, &snap.pos))
+					snap.has = true;
+			}
+			modulePosBefore[id] = snap;
+		}
+	}
+
+	void appendChanges(Manager& m, RackWidget* rack, const std::vector<int64_t>& moduleIds,
+	                   const std::vector<int64_t>& subIds, SubpatchChangesAction* action) const {
+		for (auto& pair : m.subpatches) {
+			auto bit = subParentBefore.find(pair.first);
+			if (bit == subParentBefore.end())
+				continue;
+			if (bit->second != pair.second.parent) {
+				SubpatchFieldChange fc;
+				fc.id = pair.first;
+				fc.parentChanged = true;
+				fc.beforeParent = bit->second;
+				fc.afterParent = pair.second.parent;
+				action->fields.push_back(fc);
+			}
+		}
+		if (captureModulePositions) {
+			for (int64_t id : subIds) {
+				auto sit = m.subpatches.find(id);
+				auto bit = subPosBefore.find(id);
+				if (sit == m.subpatches.end() || bit == subPosBefore.end())
+					continue;
+				if (!bit->second.equals(sit->second.nodalPos)) {
+					SubpatchFieldChange fc;
+					fc.id = id;
+					fc.posChanged = true;
+					fc.beforePos = bit->second;
+					fc.afterPos = sit->second.nodalPos;
+					action->fields.push_back(fc);
+				}
+			}
+		}
+		for (int64_t id : moduleIds) {
+			auto bit = moduleParentBefore.find(id);
+			int64_t beforeParent = bit == moduleParentBefore.end() ? 0 : bit->second;
+			auto ait = m.moduleParent.find(id);
+			int64_t afterParent = (ait == m.moduleParent.end() || ait->second == 0) ? 0 : ait->second;
+			if (beforeParent != afterParent) {
+				ModuleParentChange ch;
+				ch.moduleId = id;
+				ch.beforeParent = beforeParent;
+				ch.afterParent = afterParent;
+				action->moduleParents.push_back(ch);
+			}
+		}
+		appendPortChanges(portsBefore, m.virtualPorts, action->ports);
+		if (nextIdBefore != m.nextId) {
+			action->nextIdChanged = true;
+			action->nextIdBefore = nextIdBefore;
+			action->nextIdAfter = m.nextId;
+		}
+		if (captureModulePositions && rack) {
+			for (int64_t id : moduleIds) {
+				ModuleNodalSnapshot before;
+				auto bit = modulePosBefore.find(id);
+				if (bit != modulePosBefore.end())
+					before = bit->second;
+				ModuleNodalSnapshot after;
+				ModuleWidget* mw = rack->getModule(id);
+				if (mw && rack->getNodalPos(mw, &after.pos))
+					after.has = true;
+				if (before.has == after.has && (!before.has || before.pos.equals(after.pos)))
+					continue;
+				ModulePosChange mp;
+				mp.moduleId = id;
+				mp.hasBefore = before.has;
+				mp.before = before.pos;
+				mp.hasAfter = after.has;
+				mp.after = after.pos;
+				action->modulePositions.push_back(mp);
+			}
+		}
+	}
+};
+
+
+static void applyNodalDelta(Manager& m, RackWidget* rack, const std::vector<int64_t>& moduleIds,
+                            const std::vector<int64_t>& subIds, math::Vec nodalDelta) {
+	if (rack) {
+		for (int64_t id : moduleIds) {
+			ModuleWidget* mw = rack->getModule(id);
+			math::Vec pos;
+			if (mw && rack->getNodalPos(mw, &pos))
+				rack->setNodalPos(mw, pos.plus(nodalDelta));
+		}
+	}
+	for (int64_t id : subIds) {
+		auto it = m.subpatches.find(id);
+		if (it != m.subpatches.end())
+			it->second.nodalPos = it->second.nodalPos.plus(nodalDelta);
+	}
+}
+
+
+static history::Action* makeMoveAction(const MoveCapture& capture, Manager& m, RackWidget* rack,
+                                       const std::vector<int64_t>& moduleIds,
+                                       const std::vector<int64_t>& subIds,
+                                       const std::string& name) {
+	SubpatchChangesAction* action = new SubpatchChangesAction;
+	capture.appendChanges(m, rack, moduleIds, subIds, action);
+	if (action->empty()) {
+		delete action;
+		return NULL;
+	}
+	action->name = name;
+	return action;
+}
+
+
+void moveItemsToSubpatchAction(RackWidget* rack, const std::vector<int64_t>& moduleIds,
+                               const std::vector<int64_t>& subpatchIds, int64_t parentId,
+                               math::Vec nodalDelta, const std::string& actionName) {
+	rack = resolveRack(rack);
+	Manager& m = get();
+	if (parentId != 0 && !m.subpatches.count(parentId))
+		return;
+	if (moduleIds.empty() && subpatchIds.empty())
+		return;
+	MoveCapture capture;
+	capture.capture(m, rack, moduleIds, subpatchIds, !nodalDelta.isZero());
+	moveItemsToSubpatch(m, moduleIds, subpatchIds, parentId);
+	if (!nodalDelta.isZero()) {
+		applyNodalDelta(m, rack, moduleIds, subpatchIds, nodalDelta);
+		// moveItemsToSubpatch already touched the manager.
+	}
+	history::Action* action = makeMoveAction(capture, m, rack, moduleIds, subpatchIds, actionName);
+	pushHistoryAction(action);
 }
 
 
@@ -1650,21 +2831,19 @@ void moveSelectionIntoSubpatchAction(RackWidget* rack, int64_t parentId, math::V
 	}
 	if (!changed && nodalDelta.isZero())
 		return;
-	json_t* beforeJ = snapshot(m);
+	MoveCapture capture;
+	capture.capture(m, rack, moduleIds, subIds, !nodalDelta.isZero());
 	if (changed)
 		moveItemsToSubpatch(m, moduleIds, subIds, parentId);
 	if (!nodalDelta.isZero()) {
-		for (int64_t id : moduleIds) {
-			ModuleWidget* mw = rack->getModule(id);
-			math::Vec pos;
-			if (mw && rack->getNodalPos(mw, &pos))
-				rack->setNodalPos(mw, pos.plus(nodalDelta));
-		}
-		for (int64_t id : subIds)
-			m.subpatches[id].nodalPos = m.subpatches[id].nodalPos.plus(nodalDelta);
-		touch(m);
+		applyNodalDelta(m, rack, moduleIds, subIds, nodalDelta);
+		// Avoid a second touch when moveItemsToSubpatch already touched.
+		if (!changed)
+			touch(m);
 	}
-	pushSnapshotAction(string::translate("Subpatch.history.moveInto"), beforeJ);
+	history::Action* action = makeMoveAction(capture, m, rack, moduleIds, subIds,
+	                                         string::translate("Subpatch.history.moveInto"));
+	pushHistoryAction(action);
 }
 
 

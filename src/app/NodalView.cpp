@@ -1708,7 +1708,6 @@ struct NodalView : widget::OpaqueWidget {
 		bool hasPos = false;
 	};
 	std::vector<LayoutModuleSig> layoutModuleSig;
-	bool preloadThumbnailsPending = true;
 
 	// Subpatch interaction state
 	int hoveredVirtualPort = 0;
@@ -1751,10 +1750,13 @@ struct NodalView : widget::OpaqueWidget {
 		int handle = -1;
 		int width = 0;
 		int height = 0;
-		bool tried = false;
+		uint64_t requestId = 0;
+		uint64_t lastUsedFrame = 0;
+		bool failed = false;
 	};
 	std::map<plugin::Model*, ThumbTexture> thumbnails;
 	NVGcontext* thumbVg = NULL;
+	uint64_t thumbnailFrame = 0;
 	math::Vec panStart;
 	math::Vec panOrigin;
 	math::Vec dragStartWorld;
@@ -1857,12 +1859,24 @@ struct NodalView : widget::OpaqueWidget {
 		}
 	}
 
-	void clearThumbnails(bool deleteImages = true) {
-		if (deleteImages && thumbVg && APP && APP->window && APP->window->vg == thumbVg) {
-			for (auto& pair : thumbnails) {
-				if (pair.second.handle >= 0)
-					nvgDeleteImage(thumbVg, pair.second.handle);
+	void cancelThumbnailRequests() {
+		for (auto& pair : thumbnails) {
+			if (pair.second.requestId != 0) {
+				cancelModulePreview(pair.second.requestId);
+				pair.second.requestId = 0;
 			}
+		}
+	}
+
+	void clearThumbnails(bool deleteImages = true) {
+		bool canDelete = deleteImages && thumbVg && APP && APP->window && APP->window->vg == thumbVg;
+		for (auto& pair : thumbnails) {
+			if (pair.second.requestId != 0) {
+				cancelModulePreview(pair.second.requestId);
+				pair.second.requestId = 0;
+			}
+			if (canDelete && pair.second.handle >= 0)
+				nvgDeleteImage(thumbVg, pair.second.handle);
 		}
 		thumbnails.clear();
 		thumbVg = NULL;
@@ -1871,7 +1885,6 @@ struct NodalView : widget::OpaqueWidget {
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
 		clearThumbnails(false);
 		layoutValid = false;
-		preloadThumbnailsPending = true;
 		gNodalFontVg = NULL;
 		gNodalFontRegular = -1;
 		gNodalFontMedium = -1;
@@ -1881,12 +1894,12 @@ struct NodalView : widget::OpaqueWidget {
 
 	void onShow(const ShowEvent& e) override {
 		layoutValid = false;
-		preloadThumbnailsPending = true;
 		OpaqueWidget::onShow(e);
 	}
 
 	void onHide(const HideEvent& e) override {
 		releaseDragSnapshot();
+		cancelThumbnailRequests();
 		if (dragMode == DRAG_SUBPATCH || dragMode == DRAG_NODES) {
 			draggedSubpatch = 0;
 			subpatchDragMoved = false;
@@ -1897,30 +1910,180 @@ struct NodalView : widget::OpaqueWidget {
 		OpaqueWidget::onHide(e);
 	}
 
-	ThumbTexture* getThumbnail(plugin::Model* model) {
-		if (!model || !APP || !APP->window || !APP->window->vg)
+	/** Returns a ready thumbnail texture. Never loads, renders, or uploads. */
+	ThumbTexture* findThumbnail(plugin::Model* model) {
+		if (!model)
 			return NULL;
+		auto it = thumbnails.find(model);
+		if (it == thumbnails.end())
+			return NULL;
+		ThumbTexture& t = it->second;
+		if (t.handle >= 0 && t.width > 0 && t.height > 0)
+			return &t;
+		return NULL;
+	}
+
+	/** Requests and polls thumbnails for viewport-visible generic nodes.
+	Only touches the UI for polling/uploads (bounded per frame); disk loads and
+	cache-miss renders are handled asynchronously by the Browser preview service.
+	*/
+	void updateVisibleThumbnails() {
+		if (!visible)
+			return;
+		if (!APP || !APP->window || !APP->window->vg)
+			return;
 		NVGcontext* vg = APP->window->vg;
 		if (thumbVg != vg) {
+			// Context changed without onContextDestroy(); old handles are invalid.
 			clearThumbnails(false);
 			thumbVg = vg;
 		}
-		auto it = thumbnails.find(model);
-		if (it != thumbnails.end())
-			return it->second.handle >= 0 ? &it->second : NULL;
-		ThumbTexture& t = thumbnails[model];
-		t.tried = true;
-		int w = 0, h = 0;
-		std::vector<uint8_t> pixels;
-		if (!getModulePreviewPixels(model, &w, &h, &pixels) || w <= 0 || h <= 0)
-			return NULL;
-		int handle = nvgCreateImageRGBA(vg, w, h, NVG_IMAGE_PREMULTIPLIED, pixels.data());
-		if (handle > 0) {
-			t.handle = handle;
-			t.width = w;
-			t.height = h;
+		if (!showMiniViews) {
+			cancelThumbnailRequests();
+			return;
 		}
-		return t.handle >= 0 ? &t : NULL;
+		thumbnailFrame++;
+
+		math::Vec tl = screenToWorld(math::Vec(0.f, 0.f));
+		math::Vec br = screenToWorld(math::Vec(canvasWidth(), box.size.y));
+		math::Rect viewport = math::Rect::fromCorners(tl, br);
+
+		std::set<plugin::Model*> visibleModels;
+		for (const NodalNode& node : nodes) {
+			if (node.ext && node.ext->drawMiniView)
+				continue;
+			if (!node.mw || !node.mw->module || !node.mw->model)
+				continue;
+			if (!node.rect.intersects(viewport))
+				continue;
+			visibleModels.insert(node.mw->model);
+		}
+
+		// Cancel pending requests for nodes that left the viewport; refresh LRU stamps.
+		for (auto& pair : thumbnails) {
+			ThumbTexture& t = pair.second;
+			if (!visibleModels.count(pair.first)) {
+				if (t.requestId != 0) {
+					cancelModulePreview(t.requestId);
+					t.requestId = 0;
+				}
+				continue;
+			}
+			t.lastUsedFrame = thumbnailFrame;
+		}
+
+		// Advance worker loads and time-slice at most one cache-miss render per frame.
+		stepModulePreviews(1);
+
+		// Poll completed results and upload textures (bounded per frame).
+		int uploads = 0;
+		const int maxUploads = 4;
+		for (auto& pair : thumbnails) {
+			if (uploads >= maxUploads)
+				break;
+			ThumbTexture& t = pair.second;
+			if (t.requestId == 0)
+				continue;
+			if (!visibleModels.count(pair.first)) {
+				cancelModulePreview(t.requestId);
+				t.requestId = 0;
+				continue;
+			}
+			if (t.failed) {
+				cancelModulePreview(t.requestId);
+				t.requestId = 0;
+				continue;
+			}
+			ModulePreviewResult result;
+			if (!pollModulePreview(t.requestId, &result))
+				continue;
+			t.requestId = 0;
+			if (!result.ready || !result.pixels || result.width <= 0 || result.height <= 0) {
+				t.failed = true;
+				continue;
+			}
+			int handle = nvgCreateImageRGBA(vg, result.width, result.height, NVG_IMAGE_PREMULTIPLIED, result.pixels->data());
+			if (handle > 0) {
+				t.handle = handle;
+				t.width = result.width;
+				t.height = result.height;
+				t.lastUsedFrame = thumbnailFrame;
+				uploads++;
+			}
+			else {
+				t.failed = true;
+			}
+		}
+
+		// Request new previews with a per-frame budget, for visible generic nodes only.
+		int newRequests = 0;
+		const int maxNewRequests = 4;
+		for (const NodalNode& node : nodes) {
+			if (newRequests >= maxNewRequests)
+				break;
+			if (node.ext && node.ext->drawMiniView)
+				continue;
+			if (!node.mw || !node.mw->module || !node.mw->model)
+				continue;
+			if (!node.rect.intersects(viewport))
+				continue;
+			plugin::Model* model = node.mw->model;
+			if (!model->plugin)
+				continue;
+			auto it = thumbnails.find(model);
+			if (it == thumbnails.end()) {
+				ThumbTexture t;
+				t.lastUsedFrame = thumbnailFrame;
+				it = thumbnails.insert(std::make_pair(model, t)).first;
+			}
+			ThumbTexture& t = it->second;
+			if (t.handle >= 0 || t.failed || t.requestId != 0)
+				continue;
+			uint64_t id = requestModulePreview(model);
+			if (id == 0)
+				break; // Queue full or unavailable; retry next frame.
+			t.requestId = id;
+			t.lastUsedFrame = thumbnailFrame;
+			newRequests++;
+		}
+
+		// Bound GPU memory: evict least-recently-used textures for offscreen nodes.
+		size_t totalBytes = 0;
+		size_t textureCount = 0;
+		for (const auto& pair : thumbnails) {
+			const ThumbTexture& t = pair.second;
+			if (t.handle >= 0) {
+				totalBytes += static_cast<size_t>(t.width) * static_cast<size_t>(t.height) * 4;
+				textureCount++;
+			}
+		}
+		const size_t maxTextures = 256;
+		const size_t maxBytes = 48ull * 1024ull * 1024ull;
+		if (textureCount > maxTextures || totalBytes > maxBytes) {
+			std::vector<std::pair<uint64_t, plugin::Model*>> candidates;
+			for (const auto& pair : thumbnails) {
+				const ThumbTexture& t = pair.second;
+				if (t.handle < 0)
+					continue;
+				if (visibleModels.count(pair.first))
+					continue;
+				candidates.push_back(std::make_pair(t.lastUsedFrame, pair.first));
+			}
+			std::sort(candidates.begin(), candidates.end());
+			for (size_t i = 0; i < candidates.size() && (textureCount > maxTextures || totalBytes > maxBytes); i++) {
+				auto it = thumbnails.find(candidates[i].second);
+				if (it == thumbnails.end())
+					continue;
+				ThumbTexture& t = it->second;
+				if (t.handle < 0 || t.requestId != 0)
+					continue;
+				if (thumbVg)
+					nvgDeleteImage(thumbVg, t.handle);
+				totalBytes -= static_cast<size_t>(t.width) * static_cast<size_t>(t.height) * 4;
+				textureCount--;
+				thumbnails.erase(it);
+			}
+		}
 	}
 
 	float canvasWidth() const {
@@ -2110,25 +2273,6 @@ struct NodalView : widget::OpaqueWidget {
 	void ensureLayout() {
 		if (layoutNeedsUpdate())
 			updateLayout();
-	}
-
-	void preloadVisibleThumbnails() {
-		if (!APP || !APP->scene || !showMiniViews)
-			return;
-		if (!APP->window || !APP->window->vg)
-			return;
-		math::Vec tl = screenToWorld(math::Vec(0.f, 0.f));
-		math::Vec br = screenToWorld(math::Vec(canvasWidth(), box.size.y));
-		math::Rect viewport = math::Rect::fromCorners(tl, br);
-		for (const NodalNode& node : nodes) {
-			if (node.ext && node.ext->drawMiniView)
-				continue;
-			if (!node.mw || !node.mw->module)
-				continue;
-			if (!node.rect.intersects(viewport))
-				continue;
-			getThumbnail(node.mw->model);
-		}
 	}
 
 	math::Vec screenToWorld(math::Vec p) const {
@@ -2831,7 +2975,6 @@ struct NodalView : widget::OpaqueWidget {
 		languageLayout = settings::language;
 		lastSubpatchRevision = sm.revision;
 		captureLayoutSignature(rack, modules);
-		preloadThumbnailsPending = true;
 	}
 
 	math::Vec portPosition(PortWidget* pw) {
@@ -3524,10 +3667,7 @@ struct NodalView : widget::OpaqueWidget {
 			fitToFocus();
 		}
 		updateInspectorTarget();
-		if (preloadThumbnailsPending) {
-			preloadThumbnailsPending = false;
-			preloadVisibleThumbnails();
-		}
+		updateVisibleThumbnails();
 		if (pendingAddValid && APP && APP->scene && APP->scene->browser && !APP->scene->browser->isVisible())
 			pendingAddValid = false;
 		if (sm.pendingRename) {
@@ -3620,8 +3760,8 @@ struct NodalView : widget::OpaqueWidget {
 		math::Rect r = node.miniRect;
 		if (r.size.x <= 8.f || r.size.y <= 8.f)
 			return;
-		// Prefer the module preview thumbnail
-		ThumbTexture* thumb = getThumbnail(node.mw->model);
+		// Prefer the module preview thumbnail if already uploaded; never block here.
+		ThumbTexture* thumb = (thumbVg == vg) ? findThumbnail(node.mw ? node.mw->model : NULL) : NULL;
 		if (thumb && thumb->handle >= 0 && thumb->width > 0 && thumb->height > 0) {
 			float scale = std::min(r.size.x / thumb->width, r.size.y / thumb->height);
 			float dw = thumb->width * scale;
@@ -4374,7 +4514,7 @@ struct NodalView : widget::OpaqueWidget {
 					pos = math::Vec(0.f, 0.f);
 				dragStartModulePosById[mid] = pos;
 			}
-			dragBeforeSnapshot = subpatch::snapshot(sm);
+			dragBeforeSnapshot = subpatch::snapshotNodalDrag(sm);
 			return;
 		}
 		if (pressedNode) {
@@ -4395,7 +4535,7 @@ struct NodalView : widget::OpaqueWidget {
 				if (rack->getNodalPos(pressedNode, &pos))
 					dragStartPositions[pressedNode] = pos;
 			}
-			dragBeforeSnapshot = subpatch::snapshot(sm);
+			dragBeforeSnapshot = subpatch::snapshotNodalDrag(sm);
 			return;
 		}
 		// Empty canvas: rubber-band selection, like the Eurorack view
@@ -4550,7 +4690,7 @@ struct NodalView : widget::OpaqueWidget {
 				json_t* beforeJ = dragBeforeSnapshot;
 				dragBeforeSnapshot = NULL;
 				if (subpatchDragMoved)
-					subpatch::pushSnapshotAction(string::translate("Subpatch.history.move"), beforeJ);
+					subpatch::pushNodalDragAction(string::translate("Subpatch.history.move"), beforeJ);
 				else
 					json_decref(beforeJ);
 			}
@@ -4589,7 +4729,7 @@ struct NodalView : widget::OpaqueWidget {
 				json_t* beforeJ = dragBeforeSnapshot;
 				dragBeforeSnapshot = NULL;
 				if (changed)
-					subpatch::pushSnapshotAction(string::translate("Subpatch.history.move"), beforeJ);
+					subpatch::pushNodalDragAction(string::translate("Subpatch.history.move"), beforeJ);
 				else
 					json_decref(beforeJ);
 			}

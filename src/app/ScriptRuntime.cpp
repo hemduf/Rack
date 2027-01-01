@@ -2694,14 +2694,14 @@ static bool AudioSnapshot_hasWaveform(const ScriptAudioSnapshot* self) {
 
 
 static int AudioSnapshot_waveformCount(const ScriptAudioSnapshot* self) {
-	return self && self->snapshot ? (int) self->snapshot->waveform.size() : 0;
+	return self && self->snapshot ? (int) self->snapshot->waveformSize() : 0;
 }
 
 
 static double AudioSnapshot_waveformSample(const ScriptAudioSnapshot* self, int i) {
-	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->waveform.size())
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->waveformSize())
 		return 0.0;
-	return (double) self->snapshot->waveform[(size_t) i];
+	return (double) self->snapshot->waveformAt((size_t) i);
 }
 
 
@@ -2831,21 +2831,21 @@ static int AudioSnapshot_fftSize(const ScriptAudioSnapshot* self) {
 
 
 static int AudioSnapshot_binCount(const ScriptAudioSnapshot* self) {
-	return self && self->snapshot ? (int) self->snapshot->spectrumDb.size() : 0;
+	return self && self->snapshot ? (int) self->snapshot->spectrumBinCount() : 0;
 }
 
 
 static double AudioSnapshot_binDb(const ScriptAudioSnapshot* self, int i) {
-	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumDb.size())
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumBinCount())
 		return -120.0;
-	return (double) self->snapshot->spectrumDb[(size_t) i];
+	return (double) self->snapshot->spectrumDbAt((size_t) i);
 }
 
 
 static double AudioSnapshot_binHz(const ScriptAudioSnapshot* self, int i) {
-	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumHz.size())
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->spectrumBinCount())
 		return 0.0;
-	return (double) self->snapshot->spectrumHz[(size_t) i];
+	return (double) self->snapshot->spectrumHzAt((size_t) i);
 }
 
 
@@ -2888,12 +2888,7 @@ static double AudioSnapshot_spectrogramCellDb(const ScriptAudioSnapshot* self, i
 	if (!self || !self->snapshot)
 		return -120.0;
 	const AudioSnapshot& s = *self->snapshot;
-	if (col < 0 || row < 0 || col >= s.spectrogramColumns || row >= s.spectrogramRows)
-		return -120.0;
-	size_t idx = (size_t) (col * s.spectrogramRows + row);
-	if (idx >= s.spectrogramDb.size())
-		return -120.0;
-	return (double) s.spectrogramDb[idx];
+	return (double) s.spectrogramCell(col, row);
 }
 
 
@@ -2923,16 +2918,16 @@ static int AudioSnapshot_stereoPointCount(const ScriptAudioSnapshot* self) {
 
 
 static double AudioSnapshot_pointX(const ScriptAudioSnapshot* self, int i) {
-	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoX.size())
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoPointSize())
 		return 0.0;
-	return (double) self->snapshot->stereoX[(size_t) i];
+	return (double) self->snapshot->stereoXAt((size_t) i);
 }
 
 
 static double AudioSnapshot_pointY(const ScriptAudioSnapshot* self, int i) {
-	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoY.size())
+	if (!self || !self->snapshot || i < 0 || i >= (int) self->snapshot->stereoPointSize())
 		return 0.0;
-	return (double) self->snapshot->stereoY[(size_t) i];
+	return (double) self->snapshot->stereoYAt((size_t) i);
 }
 
 

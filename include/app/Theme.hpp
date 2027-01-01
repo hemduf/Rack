@@ -36,6 +36,15 @@ struct Palette {
 
 
 inline Palette palette() {
+	// Cache the derived palette per UI theme generation so drawing paths can
+	// request it frequently without recomputing color blends every time.
+	static Palette cached;
+	static uint64_t cachedGeneration = 0;
+	static bool cachedValid = false;
+	uint64_t generation = ui::themeGeneration();
+	if (cachedValid && generation == cachedGeneration)
+		return cached;
+
 	const BNDtheme* t = bndGetTheme();
 	NVGcolor bg = t->backgroundColor;
 	NVGcolor fg = t->regularTheme.textColor;
@@ -60,7 +69,11 @@ inline Palette palette() {
 	p.grid = color::alpha(fg, hc ? 0.10f : 0.06f);
 	p.shadow = nvgRGBAf(0.f, 0.f, 0.f, light ? 0.14f : 0.35f);
 	p.overlay = nvgRGBAf(0.f, 0.f, 0.f, light ? 0.25f : 0.50f);
-	return p;
+
+	cached = p;
+	cachedGeneration = generation;
+	cachedValid = true;
+	return cached;
 }
 
 

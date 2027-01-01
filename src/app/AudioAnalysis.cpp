@@ -99,16 +99,18 @@ struct FftState {
 	std::vector<float> output;
 	std::vector<float> smoothDb;
 	std::vector<float> latestDb;
-	std::vector<float> latestHz;
+	std::shared_ptr<std::vector<float>> latestDbShared;
+	std::shared_ptr<std::vector<float>> latestHzShared;
 	double peakHz = 0.0;
 	double peakDb = -120.0;
 	std::string peakNote;
-	// Spectrogram
+	// Spectrogram column tiles (immutable once published; a new column allocates
+	// only rows floats instead of copying the whole matrix on each publish).
 	bool spectrogram = false;
 	int cols = 0;
 	int rows = 0;
 	std::vector<int> rowBins;
-	std::vector<float> specMat;
+	std::vector<std::shared_ptr<std::vector<float>>> specColumnTiles;
 	int writeCol = 0;
 	uint64_t specFrames = 0;
 
@@ -138,16 +140,18 @@ struct FftState {
 		int bins = size / 2 + 1;
 		smoothDb.assign((size_t) bins, -120.f);
 		latestDb.assign((size_t) bins, -120.f);
-		latestHz.assign((size_t) bins, 0.f);
+		latestDbShared.reset();
+		latestHzShared = std::make_shared<std::vector<float>>((size_t) bins, 0.f);
 		double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
 		for (int k = 0; k < bins; k++)
-			latestHz[(size_t) k] = (float) (k * sr / size);
+			(*latestHzShared)[(size_t) k] = (float) (k * sr / size);
 		peakHz = 0.0;
 		peakDb = -120.0;
 		peakNote.clear();
 		rowBins.clear();
+		specColumnTiles.clear();
 		if (spectrogram) {
-			specMat.assign((size_t) std::max(0, cols * rows), -120.f);
+			specColumnTiles.assign((size_t) std::max(0, cols), nullptr);
 			writeCol = 0;
 			specFrames = 0;
 			if (rows > 0 && cols > 0) {
@@ -227,16 +231,27 @@ struct FftState {
 				peakHz = bestHz;
 				peakNote = noteNameFromFrequency(bestHz);
 			}
+			// Copy-on-write immutable shared spectrum buffer: reuse when no
+			// published snapshot still references it, otherwise allocate once.
+			if (!latestDbShared || latestDbShared.use_count() > 1)
+				latestDbShared = std::make_shared<std::vector<float>>(latestDb);
+			else
+				*latestDbShared = latestDb;
 		}
 		if (computeSpectrogram && computeSpectrum && rows > 0 && cols > 0 && (int) rowBins.size() == rows) {
-			// Map log-spaced rows from the smoothed spectrum using precomputed bins
+			// Map log-spaced rows from the smoothed spectrum using precomputed bins.
+			std::shared_ptr<std::vector<float>> tile = std::make_shared<std::vector<float>>((size_t) rows, -120.f);
 			for (int r = 0; r < rows; r++) {
 				int k = rowBins[(size_t) r];
 				float db = latestDb[(size_t) k];
 				if (db < -120.f) db = -120.f;
 				if (db > 12.f) db = 12.f;
-				specMat[(size_t) (writeCol * rows + r)] = db;
+				(*tile)[(size_t) r] = db;
 			}
+			if ((int) specColumnTiles.size() < cols)
+				specColumnTiles.resize((size_t) cols);
+			if (writeCol >= 0 && writeCol < cols)
+				specColumnTiles[(size_t) writeCol] = tile;
 			if (++writeCol >= cols)
 				writeCol = 0;
 			specFrames++;
@@ -1031,12 +1046,12 @@ struct AudioAnalysis::Impl {
 		if (!resolved)
 			snap->error = "Source offline: module or port not found";
 
-		// Waveform
+		// Waveform (immutable shared buffer filled once per publish)
 		if (cfg.waveform && w.waveCount > 0 && !w.waveRing.empty()) {
 			snap->hasWaveform = true;
 			int ringSize = (int) w.waveRing.size();
 			int n = (int) std::min<uint64_t>((uint64_t) std::max(1, cfg.waveformSamples), std::min<uint64_t>(w.waveCount, w.waveRing.size()));
-			snap->waveform.resize((size_t) n);
+			std::shared_ptr<std::vector<float>> wf = std::make_shared<std::vector<float>>((size_t) n);
 			int start = w.wavePos - n;
 			while (start < 0)
 				start += ringSize;
@@ -1050,7 +1065,7 @@ struct AudioAnalysis::Impl {
 				float v = w.waveRing[(size_t) idx];
 				if (++idx >= ringSize)
 					idx = 0;
-				snap->waveform[(size_t) i] = v;
+				(*wf)[(size_t) i] = v;
 				sum += (double) v * v;
 				mn = std::min(mn, (double) v);
 				mx = std::max(mx, (double) v);
@@ -1060,6 +1075,7 @@ struct AudioAnalysis::Impl {
 					prevNeg = false;
 				}
 			}
+			snap->waveform = wf;
 			snap->waveformRms = std::sqrt(sum / std::max(1, n));
 			snap->waveformMin = mn;
 			snap->waveformMax = mx;
@@ -1111,34 +1127,36 @@ struct AudioAnalysis::Impl {
 			snap->lufsClipped = clippedValue;
 		}
 
-		// Spectrum
-		if (cfg.spectrum && w.fft.enabled && w.fft.latestDb.size() >= 2) {
+		// Spectrum (share immutable copy-on-write buffers; no per-publish copy)
+		if (cfg.spectrum && w.fft.enabled && w.fft.latestDbShared && w.fft.latestDbShared->size() >= 2 && w.fft.latestHzShared) {
 			snap->hasSpectrum = true;
 			snap->fftSize = w.fft.size;
-			snap->spectrumDb = w.fft.latestDb;
-			snap->spectrumHz = w.fft.latestHz;
-			snap->peakHz = w.fft.latestHz.empty() ? 0.0 : w.fft.peakHz;
+			snap->spectrumDb = w.fft.latestDbShared;
+			snap->spectrumHz = w.fft.latestHzShared;
+			snap->peakHz = w.fft.latestHzShared->empty() ? 0.0 : w.fft.peakHz;
 			if (snap->peakHz > 0.0) {
 				double b = snap->peakHz * w.fft.size / sr;
 				int k = (int) std::llround(b);
-				if (k >= 0 && k < (int) w.fft.latestDb.size())
-					snap->spectrumPeakDb = w.fft.latestDb[(size_t) k];
+				if (k >= 0 && k < (int) w.fft.latestDbShared->size())
+					snap->spectrumPeakDb = (*w.fft.latestDbShared)[(size_t) k];
 			}
 			snap->peakNote = w.fft.peakNote;
 		}
 
-		// Spectrogram
+		// Spectrogram: share immutable column tiles (publishing copies only pointers)
 		if (cfg.spectrogram && w.specFft.enabled && w.specFft.spectrogram) {
 			snap->hasSpectrogram = true;
 			snap->spectrogramFftSize = w.specFft.size;
 			snap->spectrogramColumns = w.specFft.cols;
 			snap->spectrogramRows = w.specFft.rows;
-			snap->spectrogramDb = w.specFft.specMat;
+			snap->spectrogramColumnTiles.reserve(w.specFft.specColumnTiles.size());
+			for (const auto& tile : w.specFft.specColumnTiles)
+				snap->spectrogramColumnTiles.push_back(tile);
 			snap->spectrogramColumnWrite = (uint32_t) w.specFft.writeCol;
 			snap->spectrogramFrames = w.specFft.specFrames;
 		}
 
-		// Stereo
+		// Stereo (immutable shared buffers)
 		if (cfg.stereo && !w.stL.empty()) {
 			snap->hasStereo = true;
 			snap->stereoAvailable = (src->mode == AudioChannelMode::Stereo) && stereoPort;
@@ -1150,15 +1168,15 @@ struct AudioAnalysis::Impl {
 					start += stSize;
 				if (start >= stSize)
 					start %= stSize;
-				snap->stereoX.resize((size_t) n);
-				snap->stereoY.resize((size_t) n);
+				std::shared_ptr<std::vector<float>> xs = std::make_shared<std::vector<float>>((size_t) n);
+				std::shared_ptr<std::vector<float>> ys = std::make_shared<std::vector<float>>((size_t) n);
 				double mSum = 0.0, sSum = 0.0, lSum = 0.0, rSum = 0.0;
 				int idx = start;
 				for (int i = 0; i < n; i++) {
 					double L = w.stL[(size_t) idx];
 					double R = w.stR[(size_t) idx];
-					snap->stereoX[(size_t) i] = (float) L;
-					snap->stereoY[(size_t) i] = (float) R;
+					(*xs)[(size_t) i] = (float) L;
+					(*ys)[(size_t) i] = (float) R;
 					double M = 0.5 * (L + R);
 					double S = 0.5 * (L - R);
 					mSum += M * M;
@@ -1168,6 +1186,8 @@ struct AudioAnalysis::Impl {
 					if (++idx >= stSize)
 						idx = 0;
 				}
+				snap->stereoX = xs;
+				snap->stereoY = ys;
 				int corrCount = w.stCount > 1024 ? 1024 : (int) w.stCount;
 				snap->correlation = correlationOf(w.stL, w.stR, corrCount, w.stPos);
 				snap->correlationLow = correlationOf(w.lowL, w.lowR, corrCount, w.stPos);

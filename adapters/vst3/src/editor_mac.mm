@@ -284,12 +284,23 @@ public:
 			[parentView addSubview:view_];
 		}
 		[parentView.window setAcceptsMouseMovedEvents:YES];
-		attached_ = true;
 
-		if (!ensureWindow()) {
+		// Creating the persistent Window loads fonts/SVGs (global Rack caches).
+		// Serialize with off-main state tasks that run inline when no editor
+		// is attached yet, then mark the editor attached so future state tasks
+		// are marshaled to the main thread.
+		bool windowReady = false;
+		{
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+			windowReady = ensureWindow();
+			if (windowReady)
+				Runtime::get().editorAttached();
+		}
+		if (!windowReady) {
 			detachView(view);
 			return false;
 		}
+		attached_ = true;
 
 		if (timer_) {
 			[timer_ invalidate];
@@ -317,7 +328,12 @@ public:
 			view_.rackBackend = nullptr;
 			[view_ removeFromSuperview];
 		}
+		bool wasAttached = attached_;
 		attached_ = false;
+		if (wasAttached) {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+			Runtime::get().editorDetached();
+		}
 		rendering_ = false;
 		currentView_ = nullptr;
 		plugView_ = nullptr;
@@ -385,7 +401,13 @@ public:
 			host->editorRefreshParameters();
 		}
 		{
-			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+			// Editor ticks/draws run only on the main thread, so main-thread
+			// serialization protects Rack's process-global UI caches (SVG,
+			// icon, Blendish/theme, translation tables) between editors and
+			// with state/initialize/terminate (which are also marshaled to the
+			// main thread by plugin.cpp). Only the per-instance UI lock is
+			// needed here; globalUiMutex is intentionally not held while
+			// rendering so host parameter/state calls never wait behind a frame.
 			std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
 			ContextGuard guard(instance->context());
 			if (!ensureWindow()) {
@@ -694,7 +716,9 @@ private:
 		RackInstance* instance = host->editorInstance();
 		if (!instance || !instance->context())
 			return false;
-		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+		// Main-thread only (view attach/tick); per-instance lock protects
+		// against host state/parameter calls on other threads. Rack global
+		// font/SVG caches are serialized by the main thread, not globalUiMutex.
 		std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
 		rack::Context* context = instance->context();
 		if (window_) {
@@ -734,6 +758,10 @@ private:
 			context_ = nullptr;
 			return;
 		}
+		// Main-thread only (destroy dispatches to main in editor_mac.mm).
+		// Window destruction touches Rack's global font/panel resource caches;
+		// once the last editor detaches, off-main state tasks run inline under
+		// globalUiMutex, so take it here to stay exclusive with them.
 		std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 		ContextGuard guard(context);
 		makeCurrent();

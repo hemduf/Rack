@@ -137,7 +137,9 @@ struct Window {
 
 	/** Loads and caches a Font from a file path.
 	Do not store this reference across screen frames, as the Window may have changed, invalidating the Font.
-	Automatically adds fallback fonts such as Japanese, Chinese, and emoji.
+	Automatically adds fallback fonts such as Japanese, Chinese, and emoji. In plugin/embedded
+	windows those heavy fallback fonts are loaded lazily (on first use of a non-English language)
+	while standalone windows keep them eagerly loaded; font file data is shared process-wide.
 	*/
 	std::shared_ptr<Font> loadFont(const std::string& filename);
 	/** Loads and caches a Font without adding fallback fonts. */

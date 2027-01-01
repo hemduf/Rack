@@ -3047,11 +3047,11 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 	switch (c->kind) {
 		case ComponentKind::Oscilloscope:
 		case ComponentKind::Waveform: {
-			if (!s->hasWaveform || s->waveform.size() < 2) {
+			if (!s->hasWaveform || !s->waveform || s->waveform->size() < 2) {
 				panelText(vg, "WAVEFORM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 				break;
 			}
-			const std::vector<float>& wf = s->waveform;
+			const std::vector<float>& wf = *s->waveform;
 			int n = (int) wf.size();
 			int start = 0;
 			int count = n;
@@ -3123,11 +3123,11 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 			break;
 		}
 		case ComponentKind::Spectrum: {
-			if (!s->hasSpectrum || s->spectrumDb.empty()) {
+			if (!s->hasSpectrum || !s->spectrumDb || s->spectrumDb->empty()) {
 				panelText(vg, "SPECTRUM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 				break;
 			}
-			const std::vector<float>& db = s->spectrumDb;
+			const std::vector<float>& db = *s->spectrumDb;
 			int bins = (int) db.size();
 			float sr = s->sampleRate > 1.f ? s->sampleRate : 48000.f;
 			float fMax = std::min(20000.f, sr * 0.5f);
@@ -3210,7 +3210,7 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 			break;
 		}
 		case ComponentKind::Spectrogram: {
-			if (!s->hasSpectrogram || s->spectrogramColumns <= 0 || s->spectrogramRows <= 0 || s->spectrogramDb.empty()) {
+			if (!s->hasSpectrogram || s->spectrogramColumns <= 0 || s->spectrogramRows <= 0 || !s->hasSpectrogramData()) {
 				panelText(vg, "SPECTROGRAM OFF", x + w * 0.5f, y + h * 0.5f, 8.5f, false, color::alpha(muted, 0.8f), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 				break;
 			}
@@ -3234,6 +3234,11 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 				double rowFreq = 20.0 * std::pow(1000.0, rowT);
 				rowTilt[ri] = c->tilt * std::log2(std::max(20.0, rowFreq) / 1000.0);
 			}
+			// Batch cells by quantized heat color: one path/fill per bucket
+			// (<=32 draw calls instead of up to 2304 individual rect fills).
+			static const int kHeatBuckets = 32;
+			uint8_t buckets[64 * 36];
+			std::memset(buckets, 0, (size_t) (visCols * boundedRows));
 			for (int ci = 0; ci < visCols; ci++) {
 				int col = (int) s->spectrogramColumnWrite - visCols + ci;
 				col %= cols;
@@ -3241,32 +3246,52 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 				if ((uint64_t) col >= s->spectrogramFrames && s->spectrogramFrames < (uint64_t) cols)
 					continue;
 				for (int ri = 0; ri < boundedRows; ri++) {
-					size_t idx = (size_t) (col * rows + rowIndex[ri]);
-					if (idx >= s->spectrogramDb.size())
-						continue;
-					double db = s->spectrogramDb[idx] + rowTilt[ri];
+					double db = s->spectrogramCell(col, rowIndex[ri]) + rowTilt[ri];
 					double t = (db - minDb) / (maxDb - minDb);
 					if (t <= 0.02)
 						continue;
-					NVGcolor colr = audioHeatColor(t);
-					float rx, ry, rw, rh;
-					if (!vertical) {
-						rx = px + ci * cellW;
-						ry = py + (visRows - 1 - ri) * cellH;
-						rw = cellW + 0.5f;
-						rh = cellH + 0.5f;
-					}
-					else {
-						rx = px + ri * cellW;
-						ry = py + ci * cellH;
-						rw = cellW + 0.5f;
-						rh = cellH + 0.5f;
-					}
-					nvgBeginPath(vg);
-					nvgRect(vg, rx, ry, rw, rh);
-					nvgFillColor(vg, colr);
-					nvgFill(vg);
+					if (t > 1.0)
+						t = 1.0;
+					int bucket = (int) (t * (kHeatBuckets - 1) + 0.5);
+					if (bucket < 0)
+						bucket = 0;
+					if (bucket >= kHeatBuckets)
+						bucket = kHeatBuckets - 1;
+					buckets[ci * boundedRows + ri] = (uint8_t) (bucket + 1);
 				}
+			}
+			for (int bucket = 0; bucket < kHeatBuckets; bucket++) {
+				uint8_t wanted = (uint8_t) (bucket + 1);
+				bool any = false;
+				for (int ci = 0; ci < visCols && !any; ci++) {
+					for (int ri = 0; ri < boundedRows; ri++) {
+						if (buckets[ci * boundedRows + ri] == wanted) {
+							any = true;
+							break;
+						}
+					}
+				}
+				if (!any)
+					continue;
+				nvgBeginPath(vg);
+				for (int ci = 0; ci < visCols; ci++) {
+					for (int ri = 0; ri < boundedRows; ri++) {
+						if (buckets[ci * boundedRows + ri] != wanted)
+							continue;
+						if (!vertical) {
+							float rx = px + ci * cellW;
+							float ry = py + (visRows - 1 - ri) * cellH;
+							nvgRect(vg, rx, ry, cellW + 0.5f, cellH + 0.5f);
+						}
+						else {
+							float rx = px + ri * cellW;
+							float ry = py + ci * cellH;
+							nvgRect(vg, rx, ry, cellW + 0.5f, cellH + 0.5f);
+						}
+					}
+				}
+				nvgFillColor(vg, audioHeatColor((double) bucket / (double) (kHeatBuckets - 1)));
+				nvgFill(vg);
 			}
 			break;
 		}
@@ -3381,8 +3406,8 @@ static void drawAudioComponent(NVGcontext* vg, Panel* panel, Component* c, const
 			if (limit > 0) {
 				nvgBeginPath(vg);
 				for (int i = 0; i < limit; i++) {
-					double L = s->stereoX[(size_t) i];
-					double R = s->stereoY[(size_t) i];
+					double L = s->stereoXAt((size_t) i);
+					double R = s->stereoYAt((size_t) i);
 					float xx = cx + (float) ((R - L) * scale);
 					float yy = cy - (float) ((L + R) * scale);
 					nvgCircle(vg, xx, yy, 1.3f);
@@ -3498,6 +3523,8 @@ struct Manager::Impl {
 		};
 		std::map<std::string, AssetData> assets;
 		std::map<std::string, TextureEntry> textures;
+		// Designer-declared audio source names referenced by this panel instance.
+		std::vector<std::string> audioSourceNames;
 	};
 
 	doc::Document* doc = NULL;
@@ -3513,6 +3540,10 @@ struct Manager::Impl {
 	std::set<int64_t> pendingReload;
 	std::map<int64_t, std::string> pendingViews;
 	std::vector<int64_t> panelIds;
+	// Designer audio source ownership: shared names persist while any panel
+	// instance references them; only panel-created sources are auto-released.
+	std::map<std::string, int> panelAudioSourceRefs;
+	std::set<std::string> panelCreatedAudioSources;
 	uint64_t lastThemeGeneration = 0;
 	float targetPresentationWidth = 320.f;
 	float targetPresentationHeight = 240.f;
@@ -3584,12 +3615,28 @@ struct Manager::Impl {
 		}
 	}
 
+	void releasePanelAudioSources(Instance& inst) {
+		AudioAnalysis* analysis = doc ? doc->audioAnalysis() : NULL;
+		for (const std::string& name : inst.audioSourceNames) {
+			auto it = panelAudioSourceRefs.find(name);
+			if (it == panelAudioSourceRefs.end())
+				continue;
+			if (--it->second <= 0) {
+				panelAudioSourceRefs.erase(it);
+				if (panelCreatedAudioSources.erase(name) > 0 && analysis)
+					analysis->releaseSource(name);
+			}
+		}
+		inst.audioSourceNames.clear();
+	}
+
 	void destroyInstance(Instance& inst) {
 		if (inst.ownTransaction) {
 			inst.ownTransaction = false;
 			if (APP && APP->history && APP->history->isTransactionActive())
 				APP->history->abortTransaction();
 		}
+		releasePanelAudioSources(inst);
 		destroyImages(inst);
 		if (doc && doc->scriptRuntime() && !inst.moduleName.empty())
 			doc->scriptRuntime()->unloadModule(inst.moduleName);
@@ -3925,10 +3972,23 @@ struct Manager::Impl {
 			inst->surfaceHeight = presentationHeight;
 		}
 		inst->source = info.panelSource;
+		std::vector<std::string> designAudioSources;
 		if (!info.panelDesign.empty()) {
 			json_error_t jerr;
 			json_t* designJ = json_loads(info.panelDesign.c_str(), 0, &jerr);
 			if (designJ && json_is_object(designJ)) {
+				json_t* audioSourcesJ = json_object_get(designJ, "audioSources");
+				if (audioSourcesJ && json_is_array(audioSourcesJ)) {
+					size_t si;
+					json_t* sJ;
+					json_array_foreach(audioSourcesJ, si, sJ) {
+						if (!sJ || !json_is_object(sJ))
+							continue;
+						json_t* nameJ = json_object_get(sJ, "name");
+						if (nameJ && json_is_string(nameJ) && json_string_length(nameJ) > 0)
+							designAudioSources.push_back(std::string(json_string_value(nameJ), json_string_length(nameJ)));
+					}
+				}
 				json_t* assetsJ = json_object_get(designJ, "assets");
 				if (assetsJ && json_is_array(assetsJ)) {
 					size_t ai;
@@ -3973,6 +4033,14 @@ struct Manager::Impl {
 			instances[id] = std::move(inst);
 			return;
 		}
+		AudioAnalysis* analysis = doc->audioAnalysis();
+		std::set<std::string> audioSourcesExistedBefore;
+		if (analysis) {
+			for (const std::string& name : designAudioSources) {
+				if (analysis->hasSource(name))
+					audioSourcesExistedBefore.insert(name);
+			}
+		}
 		uint64_t h = panelHashSource(inst->source) ^ ((uint64_t) id * 0x9e3779b97f4a7c15ull);
 		inst->moduleName = "panel_" + std::to_string(id) + "_" + string::f("%llx", (unsigned long long) (h & 0x7fffffffffffffffULL));
 		std::string filename = info.panelName.empty() ? (isPresentation ? "presentation.as" : ("panel_" + std::to_string(id) + ".as")) : info.panelName;
@@ -4010,11 +4078,31 @@ struct Manager::Impl {
 			inst->moduleName.clear();
 			inst->error = err.empty() ? "Panel build failed" : err;
 			inst->built = false;
+			// Do not leak designer-declared audio sources created by a failed build.
+			if (analysis) {
+				for (const std::string& name : designAudioSources) {
+					if (!audioSourcesExistedBefore.count(name) && !panelAudioSourceRefs.count(name) &&
+					    !panelCreatedAudioSources.count(name) && analysis->hasSource(name))
+						analysis->releaseSource(name);
+				}
+			}
 			std::string text = (isPresentation ? std::string("[presentation] ") : ("[panel " + info.name + "] ")) + inst->error;
 			doc->pushEventMessage(text + "\n");
 			WARN("%s", text.c_str());
 			instances[id] = std::move(inst);
 			return;
+		}
+		// Track designer-declared audio sources so retarget/rename/removal and
+		// panel rebuilds release stale sources instead of leaking slots.
+		if (!designAudioSources.empty()) {
+			inst->audioSourceNames = designAudioSources;
+			if (analysis) {
+				for (const std::string& name : designAudioSources) {
+					if (!audioSourcesExistedBefore.count(name) && analysis->hasSource(name))
+						panelCreatedAudioSources.insert(name);
+					panelAudioSourceRefs[name]++;
+				}
+			}
 		}
 		// Restore persisted macro/component values
 		std::vector<Macro*> savedMacros;
@@ -4946,6 +5034,8 @@ void Manager::clear() {
 	for (auto& pair : internal->instances)
 		internal->destroyInstance(*pair.second);
 	internal->instances.clear();
+	internal->panelAudioSourceRefs.clear();
+	internal->panelCreatedAudioSources.clear();
 	internal->pendingReload.clear();
 	internal->pendingViews.clear();
 	internal->focusedPanelId = 0;

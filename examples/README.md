@@ -62,13 +62,17 @@ window surface size, so the panel remains intact down to small windows
 All three example patches pre-render their static panel artwork (backdrop,
 chassis/wood grain, printed labels and logos) into an offscreen `CanvasImage`
 with `p.createImage("panelBg", p.width, p.height, "drawPanelBackdrop")` when
-the surface fits the 4096 px / 4 Mpx per-image limit, and only blit that cached
-texture from `onPanelDraw`; each frame redraws only the dynamic
-knobs/switches. The static layer renders once per panel build/resize
+the surface fits the 4096 px / 4 Mpx per-image limit, cache the `CanvasImage@`
+handle in `gPanelBg`, and only blit that cached texture from `onPanelDraw`;
+each frame redraws only the dynamic knobs/switches. Theme-independent
+`rgba(...)` color strings used by the hot callbacks are formatted once into
+globals during `buildPanel` (`initCachedColors`) instead of allocating per
+frame. The static layer renders once per panel build/resize
 (`image.renderCount` stays at 1 across frames) and is automatically rebuilt at
 the new size by the presentation resize rebuild. Larger surfaces (e.g. 4K
-logical canvases above the cache limit) fall back to direct `drawPanelBackdrop`
-drawing instead of failing `buildPanel`. All three patch presentations also
+logical canvases above the cache limit) or a failed cached framebuffer fall
+back to direct `drawPanelBackdrop` drawing instead of failing `buildPanel`.
+All three patch presentations also
 precompute unit `Path` objects in `buildPanel` and reuse them each frame for
 the expensive per-knob knurling ridges, brushed-metal grain chords and live
 pointer overlays (translated/scaled/rotated via Canvas transform and submitted
@@ -80,9 +84,13 @@ that cached texture and redraws only the pointer/hover overlay. Tracked
 labels use `Canvas.textSpaced`/`textWidthSpaced` (one call with cached widths
 instead of per-character loops). The bundled `custom_panel.as` and
 `presentation.as` examples use the same backdrop cache for their
-theme-independent static scope background/grid, and submit their dynamic
-waveform as one batched `Path` via `strokePath` (flat `array<double>` +
-`addPolyline`). See `docs/agent/performance.md` for measured before/after
+theme-independent static scope background/grid, cache the `CanvasImage@`
+handle and fixed `rgba()` constants, keep `themeColor()` chrome dynamic so
+Appearance changes apply immediately, fall back to direct card drawing if the
+cached image is null/invalid, and submit their dynamic waveform as one batched
+`Path` via `strokePath` (flat `array<double>` + `addPolyline`); scope mode
+labels are rebuilt only when the mode/key changes. See
+`docs/agent/performance.md` for measured before/after
 `Panel.drawMs` results (OB-X 4.32 → 0.94 ms, Model-D 3.93 → 1.61 ms,
 Juno-106 1.76 → 1.24 ms).
 

@@ -793,11 +793,13 @@ static int audioSampleStride(size_t total, int64_t maxPoints) {
 }
 
 
-static json_t* audioFloatArrayJson(const std::vector<float>& values, int64_t maxPoints) {
+static json_t* audioFloatArrayJson(const AudioFloatBuffer& values, int64_t maxPoints) {
 	json_t* arr = json_array();
-	int stride = audioSampleStride(values.size(), maxPoints);
-	for (size_t i = 0; i < values.size(); i += (size_t) stride)
-		json_array_append_new(arr, json_real((double) values[i]));
+	if (!values)
+		return arr;
+	int stride = audioSampleStride(values->size(), maxPoints);
+	for (size_t i = 0; i < values->size(); i += (size_t) stride)
+		json_array_append_new(arr, json_real((double) (*values)[i]));
 	return arr;
 }
 
@@ -824,7 +826,7 @@ static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool 
 
 	json_t* wf = json_object();
 	json_object_set_new(wf, "available", json_boolean(s.hasWaveform));
-	json_object_set_new(wf, "count", json_integer((json_int_t) s.waveform.size()));
+	json_object_set_new(wf, "count", json_integer((json_int_t) s.waveformSize()));
 	json_object_set_new(wf, "rms", json_real(s.waveformRms));
 	json_object_set_new(wf, "min", json_real(s.waveformMin));
 	json_object_set_new(wf, "max", json_real(s.waveformMax));
@@ -864,18 +866,18 @@ static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool 
 	json_t* sp = json_object();
 	json_object_set_new(sp, "available", json_boolean(s.hasSpectrum));
 	json_object_set_new(sp, "fftSize", json_integer(s.fftSize));
-	json_object_set_new(sp, "binCount", json_integer((json_int_t) s.spectrumDb.size()));
+	json_object_set_new(sp, "binCount", json_integer((json_int_t) s.spectrumBinCount()));
 	json_object_set_new(sp, "peakHz", json_real(s.peakHz));
 	json_object_set_new(sp, "peakDb", json_real(s.spectrumPeakDb));
 	json_object_set_new(sp, "peakNote", json_string(s.peakNote.c_str()));
 	if (incSpectrum) {
-		int stride = audioSampleStride(s.spectrumDb.size(), maxPoints);
+		size_t binCount = s.spectrumBinCount();
+		int stride = audioSampleStride(binCount, maxPoints);
 		json_t* hz = json_array();
 		json_t* db = json_array();
-		for (size_t i = 0; i < s.spectrumDb.size(); i += (size_t) stride) {
-			json_array_append_new(db, json_real((double) s.spectrumDb[i]));
-			double h = i < s.spectrumHz.size() ? (double) s.spectrumHz[i] : 0.0;
-			json_array_append_new(hz, json_real(h));
+		for (size_t i = 0; i < binCount; i += (size_t) stride) {
+			json_array_append_new(db, json_real((double) s.spectrumDbAt(i)));
+			json_array_append_new(hz, json_real((double) s.spectrumHzAt(i)));
 		}
 		json_object_set_new(sp, "returned", json_integer((json_int_t) json_array_size(db)));
 		json_object_set_new(sp, "hz", hz);
@@ -903,11 +905,8 @@ static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool 
 		json_t* cells = json_array();
 		for (int col = 0; col < cols; col++) {
 			json_t* colArr = json_array();
-			for (int row = 0; row < rows; row++) {
-				size_t idx = (size_t) col * (size_t) rows + (size_t) row;
-				double v = idx < s.spectrogramDb.size() ? (double) s.spectrogramDb[idx] : -120.0;
-				json_array_append_new(colArr, json_real(v));
-			}
+			for (int row = 0; row < rows; row++)
+				json_array_append_new(colArr, json_real((double) s.spectrogramCell(col, row)));
 			json_array_append_new(cells, colArr);
 		}
 		json_object_set_new(sg, "cells", cells);
@@ -925,13 +924,13 @@ static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool 
 	json_object_set_new(st, "width", json_real(s.stereoWidth));
 	json_object_set_new(st, "balance", json_real(s.stereoBalance));
 	if (incStereo) {
-		int stride = audioSampleStride(s.stereoX.size(), maxPoints);
+		size_t count = s.stereoPointSize();
+		int stride = audioSampleStride(count, maxPoints);
 		json_t* xs = json_array();
 		json_t* ys = json_array();
-		for (size_t i = 0; i < s.stereoX.size(); i += (size_t) stride) {
-			json_array_append_new(xs, json_real((double) s.stereoX[i]));
-			double y = i < s.stereoY.size() ? (double) s.stereoY[i] : 0.0;
-			json_array_append_new(ys, json_real(y));
+		for (size_t i = 0; i < count; i += (size_t) stride) {
+			json_array_append_new(xs, json_real((double) s.stereoXAt(i)));
+			json_array_append_new(ys, json_real((double) s.stereoYAt(i)));
 		}
 		json_object_set_new(st, "returned", json_integer((json_int_t) json_array_size(xs)));
 		json_object_set_new(st, "x", xs);

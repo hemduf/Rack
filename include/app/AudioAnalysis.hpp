@@ -1,6 +1,7 @@
 #pragma once
 #include <app/common.hpp>
 #include <engine/Engine.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -22,6 +23,10 @@ enum class AudioChannelMode {
 };
 
 
+/** Immutable shared float buffer used by published audio snapshots. */
+using AudioFloatBuffer = std::shared_ptr<const std::vector<float>>;
+
+
 /** Immutable snapshot of the latest analysis results for one audio source. */
 struct AudioSnapshot {
 	std::string sourceName;
@@ -38,7 +43,7 @@ struct AudioSnapshot {
 
 	// Waveform
 	bool hasWaveform = false;
-	std::vector<float> waveform;
+	AudioFloatBuffer waveform;
 	double waveformRms = 0.0;
 	double waveformMin = 0.0;
 	double waveformMax = 0.0;
@@ -67,36 +72,59 @@ struct AudioSnapshot {
 	uint64_t integratedGatedBlocks = 0;
 	double integratedDurationMs = 0.0;
 
-	// Spectrum
+	// Spectrum (shared immutable buffers, updated copy-on-write only on new FFT data)
 	bool hasSpectrum = false;
 	int fftSize = 0;
-	std::vector<float> spectrumDb;
-	std::vector<float> spectrumHz;
+	AudioFloatBuffer spectrumDb;
+	AudioFloatBuffer spectrumHz;
 	double peakHz = 0.0;
 	double spectrumPeakDb = -120.0;
 	std::string peakNote;
 
-	// Spectrogram
+	// Spectrogram: immutable column tiles (rows floats per column). Publishing
+	// shares the tile pointers; only the newly written column allocates.
 	bool hasSpectrogram = false;
 	int spectrogramFftSize = 0;
 	int spectrogramColumns = 0;
 	int spectrogramRows = 0;
-	std::vector<float> spectrogramDb;
+	std::vector<AudioFloatBuffer> spectrogramColumnTiles;
 	uint32_t spectrogramColumnWrite = 0;
 	uint64_t spectrogramFrames = 0;
 
-	// Stereo
+	// Stereo (shared immutable buffers)
 	bool hasStereo = false;
 	bool stereoAvailable = false;
 	int stereoPointCount = 0;
-	std::vector<float> stereoX;
-	std::vector<float> stereoY;
+	AudioFloatBuffer stereoX;
+	AudioFloatBuffer stereoY;
 	double correlation = 1.0;
 	double correlationLow = 1.0;
 	double correlationMid = 1.0;
 	double correlationHigh = 1.0;
 	double stereoWidth = 0.0;
 	double stereoBalance = 0.0;
+
+	// Safe accessors (buffers may be null before the first publish).
+	size_t waveformSize() const { return waveform ? waveform->size() : 0; }
+	float waveformAt(size_t i) const { return (waveform && i < waveform->size()) ? (*waveform)[i] : 0.f; }
+	size_t spectrumBinCount() const { return spectrumDb ? spectrumDb->size() : 0; }
+	float spectrumDbAt(size_t i) const { return (spectrumDb && i < spectrumDb->size()) ? (*spectrumDb)[i] : -120.f; }
+	float spectrumHzAt(size_t i) const { return (spectrumHz && i < spectrumHz->size()) ? (*spectrumHz)[i] : 0.f; }
+	size_t spectrogramCellCount() const {
+		return (size_t) std::max(0, spectrogramColumns) * (size_t) std::max(0, spectrogramRows);
+	}
+	bool hasSpectrogramData() const { return !spectrogramColumnTiles.empty(); }
+	float spectrogramCell(int col, int row) const {
+		if (col < 0 || row < 0 || col >= (int) spectrogramColumnTiles.size())
+			return -120.f;
+		const AudioFloatBuffer& tile = spectrogramColumnTiles[(size_t) col];
+		if (!tile || (uint64_t) col >= spectrogramFrames || row >= (int) tile->size())
+			return -120.f;
+		return (*tile)[(size_t) row];
+	}
+	size_t stereoPointSize() const { return stereoX ? stereoX->size() : 0; }
+	float stereoXAt(size_t i) const { return (stereoX && i < stereoX->size()) ? (*stereoX)[i] : 0.f; }
+	float stereoYAt(size_t i) const { return (stereoY && i < stereoY->size()) ? (*stereoY)[i] : 0.f; }
 };
 
 using AudioSnapshotPtr = std::shared_ptr<const AudioSnapshot>;

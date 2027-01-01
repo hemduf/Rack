@@ -139,10 +139,14 @@ void navigateUp(Manager& m);
 json_t* toJson(Manager& m);
 void fromJson(Manager& m, json_t* rootJ);
 json_t* snapshot(Manager& m);
+/** Lightweight snapshot for Nodal drags (positions/parents only, no panel sources/designs). */
+json_t* snapshotNodalDrag(Manager& m);
 void restore(Manager& m, json_t* rootJ);
 void pushSnapshotAction(const std::string& name, json_t* beforeJ);
+void pushNodalDragAction(const std::string& name, json_t* beforeJ);
 /** Creates a SubpatchSnapshot action from beforeJ to the current state, to push into a ComplexAction. */
 history::Action* makeSnapshotAction(const std::string& name, json_t* beforeJ);
+history::Action* makeNodalDragAction(const std::string& name, json_t* beforeJ);
 
 
 // User actions with undo/redo
@@ -155,11 +159,16 @@ void renameSubpatchAction(int64_t subpatchId, const std::string& name);
 void setSubpatchColorAction(int64_t subpatchId, NVGcolor color);
 void setSubpatchCollapsedAction(int64_t subpatchId, bool collapsed);
 void setSubpatchPosAction(int64_t subpatchId, math::Vec pos);
-void addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool isInput);
+VirtualPort* addVirtualPortAction(int64_t subpatchId, int64_t moduleId, int portId, bool isInput,
+                                  const std::string& name = "", const std::string& actionName = "");
 void addVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId);
 void removeVirtualPortTargetAction(int64_t virtualPortId, int64_t moduleId, int portId);
 void removeVirtualPortAction(int64_t virtualPortId);
 void renameVirtualPortAction(int64_t virtualPortId, const std::string& name);
+/** Reparents items with a compact field-level undo action (no full manager snapshot). */
+void moveItemsToSubpatchAction(RackWidget* rack, const std::vector<int64_t>& moduleIds,
+                               const std::vector<int64_t>& subpatchIds, int64_t parentId,
+                               math::Vec nodalDelta, const std::string& actionName);
 void moveSelectionIntoSubpatchAction(RackWidget* rack, int64_t parentId, math::Vec nodalDelta = math::Vec(0.f, 0.f));
 
 

@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <map>
+#include <mutex>
 #include <queue>
 #include <thread>
+#include <vector>
 
 #if defined ARCH_MAC
 	// For CGAssociateMouseAndMouseCursorPosition
@@ -73,6 +75,35 @@ static float getEffectiveFrameRateLimit() {
 }
 
 
+namespace {
+
+/** Immutable font file bytes shared by every Window/NVGcontext in the process.
+ * NanoVG stores the pointer without copying (freeData=0), so the static cache
+ * keeps it alive for the process lifetime. This avoids re-reading and holding
+ * duplicate ~14 MB Noto CJK/emoji buffers per VST3 editor/context while still
+ * giving each context its own font handle/atlas.
+ */
+struct FontFileData {
+	std::vector<uint8_t> bytes;
+};
+
+std::mutex sFontFileDataMutex;
+std::map<std::string, std::shared_ptr<FontFileData>> sFontFileDataCache;
+
+std::shared_ptr<FontFileData> loadSharedFontFileData(const std::string& filename) {
+	std::lock_guard<std::mutex> lock(sFontFileDataMutex);
+	auto it = sFontFileDataCache.find(filename);
+	if (it != sFontFileDataCache.end())
+		return it->second;
+	std::shared_ptr<FontFileData> data = std::make_shared<FontFileData>();
+	data->bytes = system::readFile(filename);
+	sFontFileDataCache[filename] = data;
+	return data;
+}
+
+} // namespace
+
+
 Font::~Font() {
 	// There is no NanoVG deleteFont() function yet, so do nothing
 }
@@ -81,15 +112,13 @@ Font::~Font() {
 void Font::loadFile(const std::string& filename, NVGcontext* vg) {
 	this->vg = vg;
 	std::string name = system::getStem(filename);
-	size_t size;
-	// Transfer ownership of font data to font object
-	uint8_t* data = system::readFile(filename, &size);
+	// Font file bytes are shared process-wide; NanoVG does not take ownership.
+	std::shared_ptr<FontFileData> data = loadSharedFontFileData(filename);
+	uint8_t* bytes = data->bytes.empty() ? NULL : data->bytes.data();
 	// Don't use nvgCreateFont because it doesn't properly handle UTF-8 filenames on Windows.
-	handle = nvgCreateFontMem(vg, name.c_str(), data, size, 0);
-	if (handle < 0) {
-		std::free(data);
+	handle = nvgCreateFontMem(vg, name.c_str(), bytes, (int) data->bytes.size(), 0);
+	if (handle < 0)
 		throw Exception("Failed to load font %s", filename.c_str());
-	}
 	INFO("Loaded font %s", filename.c_str());
 }
 
@@ -145,9 +174,70 @@ struct Window::Internal {
 	std::map<std::string, std::shared_ptr<Font>> fontCache;
 	std::map<std::string, std::shared_ptr<Image>> imageCache;
 
+	// Heavy CJK/emoji fallback fonts are loaded lazily for embedded/plugin
+	// windows. Base fonts loaded via loadFont() are attached once the fallbacks
+	// exist.
+	bool fallbackFontsLoaded = false;
+	std::vector<int> fallbackBaseFontHandles;
+	std::shared_ptr<Font> fallbackJpFont;
+	std::shared_ptr<Font> fallbackScFont;
+	std::shared_ptr<Font> fallbackEmojiFont;
+
 	bool fbDirtyOnSubpixelChange = true;
 	int fbCount = 0;
 };
+
+
+static bool fallbackFontsNeededByLanguage() {
+	// English UI stays on the light Inter + DejaVu symbol fallback path.
+	// Non-English translations may contain CJK/emoji, so load the heavy
+	// fallback fonts when the UI language changes away from English.
+	return settings::language != "en";
+}
+
+
+static bool shouldDeferFallbackFonts(const Window* window) {
+	// VST3/plugin editors (and any Window backed by an embedder) must not parse
+	// ~14 MB of Noto CJK/emoji at startup/editor open unless needed. Standalone
+	// keeps eager fallbacks to preserve existing CJK/emoji rendering behavior.
+	return window->internal->backend != NULL || settings::isPlugin;
+}
+
+
+static void attachFallbackFonts(Window* window, int baseHandle) {
+	if (baseHandle < 0)
+		return;
+	Window::Internal* internal = window->internal;
+	if (internal->fallbackJpFont)
+		nvgAddFallbackFontId(window->vg, baseHandle, internal->fallbackJpFont->handle);
+	if (internal->fallbackScFont)
+		nvgAddFallbackFontId(window->vg, baseHandle, internal->fallbackScFont->handle);
+	if (internal->fallbackEmojiFont)
+		nvgAddFallbackFontId(window->vg, baseHandle, internal->fallbackEmojiFont->handle);
+}
+
+
+static void loadFallbackFonts(Window* window) {
+	Window::Internal* internal = window->internal;
+	if (internal->fallbackFontsLoaded)
+		return;
+	internal->fallbackJpFont = window->loadFontWithoutFallbacks(asset::system("res/fonts/NotoSansJP-Medium.otf"));
+	internal->fallbackScFont = window->loadFontWithoutFallbacks(asset::system("res/fonts/NotoSansSC-Medium.otf"));
+	internal->fallbackEmojiFont = window->loadFontWithoutFallbacks(asset::system("res/fonts/NotoEmoji-Medium.ttf"));
+	internal->fallbackFontsLoaded = true;
+	for (int handle : internal->fallbackBaseFontHandles)
+		attachFallbackFonts(window, handle);
+	internal->fallbackBaseFontHandles.clear();
+}
+
+
+static void maybeLoadFallbackFonts(Window* window) {
+	Window::Internal* internal = window->internal;
+	if (internal->fallbackFontsLoaded)
+		return;
+	if (!shouldDeferFallbackFonts(window) || fallbackFontsNeededByLanguage())
+		loadFallbackFonts(window);
+}
 
 
 static void windowPosCallback(GLFWwindow* win, int x, int y) {
@@ -441,6 +531,10 @@ Window::~Window() {
 	}
 
 	// Fonts and Images in the cache must be deleted before the NanoVG context is deleted
+	internal->fallbackJpFont.reset();
+	internal->fallbackScFont.reset();
+	internal->fallbackEmojiFont.reset();
+	internal->fallbackBaseFontHandles.clear();
 	internal->fontCache.clear();
 	internal->imageCache.clear();
 	// Release panel CanvasImage framebuffers/textures while the old context is still valid.
@@ -507,6 +601,11 @@ void Window::step() {
 	internal->frameTime = frameTime;
 	internal->fbCount = 0;
 	// double t1 = 0.0, t2 = 0.0, t3 = 0.0, t4 = 0.0, t5 = 0.0;
+
+	// Heavy fallback fonts are loaded lazily for plugin/embedded windows; pick
+	// them up here if the UI language changed to one that needs them.
+	if (!internal->fallbackFontsLoaded)
+		maybeLoadFallbackFonts(this);
 
 	// Make event handlers and step() have a clean NanoVG context
 	nvgReset(vg);
@@ -921,15 +1020,15 @@ std::shared_ptr<Font> Window::loadFont(const std::string& filename) {
 	if (!font)
 		return NULL;
 
-	std::shared_ptr<Font> jpFont = loadFontWithoutFallbacks(asset::system("res/fonts/NotoSansJP-Medium.otf"));
-	if (jpFont)
-		nvgAddFallbackFontId(vg, font->handle, jpFont->handle);
-	std::shared_ptr<Font> scFont = loadFontWithoutFallbacks(asset::system("res/fonts/NotoSansSC-Medium.otf"));
-	if (scFont)
-		nvgAddFallbackFontId(vg, font->handle, scFont->handle);
-	std::shared_ptr<Font> emojiFont = loadFontWithoutFallbacks(asset::system("res/fonts/NotoEmoji-Medium.ttf"));
-	if (emojiFont)
-		nvgAddFallbackFontId(vg, font->handle, emojiFont->handle);
+	if (internal->fallbackFontsLoaded) {
+		attachFallbackFonts(this, font->handle);
+	}
+	else {
+		// Remember the base font so fallbacks can be attached later if this
+		// window deferred the heavy Noto CJK/emoji fonts.
+		internal->fallbackBaseFontHandles.push_back(font->handle);
+		maybeLoadFallbackFonts(this);
+	}
 
 	return font;
 }

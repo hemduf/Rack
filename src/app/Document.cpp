@@ -827,24 +827,6 @@ static void presentationFromJson(subpatch::Info& info, json_t* obj) {
 }
 
 
-struct PresentationSnapshotAction : history::Action {
-	Document* doc = NULL;
-	subpatch::Info before;
-	subpatch::Info after;
-
-	void restore(const subpatch::Info& info) {
-		if (!doc)
-			return;
-		if (subpatch::Info* cur = doc->presentationInfo())
-			*cur = info;
-		if (doc->panels())
-			doc->panels()->reloadPanel(0);
-	}
-	void undo() override { restore(before); }
-	void redo() override { restore(after); }
-};
-
-
 /** Panel-only state used by targeted undo actions (avoids full subpatch snapshots). */
 struct PanelFields {
 	std::string name;
@@ -852,6 +834,7 @@ struct PanelFields {
 	std::string design;
 	int hp = 8;
 	std::map<std::string, double> values;
+	bool openOnLoad = false;
 };
 
 
@@ -862,6 +845,7 @@ static PanelFields capturePanelFields(const subpatch::Info& info) {
 	f.design = info.panelDesign;
 	f.hp = info.panelHp;
 	f.values = info.panelValues;
+	f.openOnLoad = info.openOnLoad;
 	return f;
 }
 
@@ -872,12 +856,13 @@ static void applyPanelFields(subpatch::Info& info, const PanelFields& f) {
 	info.panelDesign = f.design;
 	info.panelHp = f.hp;
 	info.panelValues = f.values;
+	info.openOnLoad = f.openOnLoad;
 }
 
 
 static bool panelFieldsEqual(const PanelFields& a, const PanelFields& b) {
 	return a.name == b.name && a.source == b.source && a.design == b.design &&
-	       a.hp == b.hp && a.values == b.values;
+	       a.hp == b.hp && a.values == b.values && a.openOnLoad == b.openOnLoad;
 }
 
 
@@ -927,21 +912,37 @@ static void pushPanelFieldsAction(Document* doc, bool presentation, int64_t subp
 }
 
 
+/** Tiny field action for the root presentation openOnLoad toggle (no Info copies). */
+struct PresentationOpenOnLoadAction : history::Action {
+	Document* doc = NULL;
+	bool before = false;
+	bool after = false;
+
+	void apply(bool enabled) {
+		if (!doc || !doc->internal)
+			return;
+		doc->internal->presentation.openOnLoad = enabled;
+	}
+	void undo() override { apply(before); }
+	void redo() override { apply(after); }
+};
+
+
 bool Document::presentationOpenOnLoad() {
 	return internal->presentation.openOnLoad;
 }
 
 
 void Document::setPresentationOpenOnLoad(bool enabled) {
-	if (internal->presentation.openOnLoad == enabled)
+	bool before = internal->presentation.openOnLoad;
+	if (before == enabled)
 		return;
-	subpatch::Info before = internal->presentation;
 	internal->presentation.openOnLoad = enabled;
 	if (APP && APP->history) {
-		PresentationSnapshotAction* act = new PresentationSnapshotAction;
+		PresentationOpenOnLoadAction* act = new PresentationOpenOnLoadAction;
 		act->doc = this;
 		act->before = before;
-		act->after = internal->presentation;
+		act->after = enabled;
 		act->name = "open presentation on load";
 		APP->history->push(act);
 	}
@@ -2244,10 +2245,8 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		}
 		if (moduleIds.empty())
 			return fail("subpatches.moveModules requires moduleIds");
-		json_t* beforeJ = subpatch::snapshot(sm);
-		subpatch::moveItemsToSubpatch(sm, moduleIds, {}, subId);
-		if (history::Action* snap = subpatch::makeSnapshotAction("move modules to subpatch", beforeJ))
-			APP->history->push(snap);
+		subpatch::moveItemsToSubpatchAction(rack, moduleIds, {}, subId, math::Vec(0.f, 0.f),
+		                                    "move modules to subpatch");
 		return succeed(json_boolean(true));
 	}
 	if (method == "subpatches.setPanel") {
@@ -2461,14 +2460,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		argString(args, "name", &name, false);
 		if (subpatch::findVirtualPort(sm, subId, moduleId, portId, isInput))
 			return fail("A virtual port already exists for this port");
-		json_t* beforeJ = subpatch::snapshot(sm);
-		subpatch::VirtualPort* vp = subpatch::addVirtualPort(sm, subId, moduleId, portId, isInput, name);
-		if (!vp) {
-			json_decref(beforeJ);
+		subpatch::VirtualPort* vp = subpatch::addVirtualPortAction(subId, moduleId, portId, isInput, name,
+		                                                          "add virtual port");
+		if (!vp)
 			return fail("Could not add virtual port");
-		}
-		if (history::Action* snap = subpatch::makeSnapshotAction("add virtual port", beforeJ))
-			APP->history->push(snap);
 		return succeed(virtualPortJson(*vp));
 	}
 	if (method == "virtualPorts.remove") {
@@ -2797,23 +2792,17 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		bool nameChanged = internal->presentation.panelName != name;
 		if (!sourceChanged && !nameChanged)
 			return succeed(json_boolean(true));
-		subpatch::Info before = internal->presentation;
+		PanelFields before = capturePanelFields(internal->presentation);
 		if (sourceChanged) {
 			internal->presentation.panelSource = source;
 			internal->presentation.panelDesign.clear();
 			internal->presentation.panelValues.clear();
 		}
 		internal->presentation.panelName = name;
+		PanelFields after = capturePanelFields(internal->presentation);
 		if (internal->panels && sourceChanged)
 			internal->panels->reloadPanel(0);
-		if (APP && APP->history) {
-			PresentationSnapshotAction* act = new PresentationSnapshotAction;
-			act->doc = this;
-			act->before = before;
-			act->after = internal->presentation;
-			act->name = "set presentation";
-			APP->history->push(act);
-		}
+		pushPanelFieldsAction(this, true, 0, before, after, "set presentation");
 		return succeed(json_boolean(true));
 	}
 	if (method == "presentation.clear") {
@@ -2821,20 +2810,14 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		int64_t dId = 0;
 		if (panelDesignerGetTarget(&dPres, &dId) && dPres)
 			panelDesignerClose();
-		subpatch::Info before = internal->presentation;
 		if (!internal->presentation.panelSource.empty() || !internal->presentation.panelValues.empty()) {
+			PanelFields before = capturePanelFields(internal->presentation);
 			internal->presentation = subpatch::Info();
 			internal->presentation.id = 0;
 			if (internal->panels)
 				internal->panels->reloadPanel(0);
-			if (APP && APP->history) {
-				PresentationSnapshotAction* act = new PresentationSnapshotAction;
-				act->doc = this;
-				act->before = before;
-				act->after = internal->presentation;
-				act->name = "clear presentation";
-				APP->history->push(act);
-			}
+			PanelFields after = capturePanelFields(internal->presentation);
+			pushPanelFieldsAction(this, true, 0, before, after, "clear presentation");
 		}
 		presentationSetActive(false);
 		return succeed(json_boolean(true));

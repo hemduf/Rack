@@ -12,12 +12,20 @@
 // Unlike group panels, buildPanel does NOT set p.hp: p.width and p.height are
 // the current full window surface size, and the panel is rebuilt on resize.
 
+// Fixed theme-independent colors are formatted once during buildPanel instead
+// of allocating a new rgba() string in every frame callback.
+string gScopeRidge;
+CanvasImage@ gScopeBg;
+
 int scopeMode = 0;
 
 void buildPanel(Panel@ p) {
     p.background = "#0b0e14";
     p.accent = "#4f8cff";
     p.title = "Rack Presentation";
+    gScopeRidge = rgba(255, 255, 255, 18);
+    gScopeModeLabel = "";
+    gScopeModeCached = -1;
 
     double W = p.width;
     double H = p.height;
@@ -66,7 +74,7 @@ void buildPanel(Panel@ p) {
     // Offscreen image cache: cache the theme-independent scope card background
     // and grid. The panel rebuilds on resize, which automatically recreates the
     // image at the new size; call p.image("scopeBg").invalidate() to force a redraw.
-    p.createImage("scopeBg", scopeW, scopeH, "drawScopeBackground");
+    @gScopeBg = p.createImage("scopeBg", scopeW, scopeH, "drawScopeBackground");
     @gWavePath = Path();
     @gWavePoints = array<double>(65 * 2);
 
@@ -83,20 +91,34 @@ void onMasterChange(Panel@ p, Component@ w, double value) {
 
 Path@ gWavePath;
 array<double>@ gWavePoints;
+string gScopeModeLabel = "";
+int gScopeModeCached = -1;
 
-void drawScopeBackground(Panel@ p, Canvas@ c) {
+void drawScopeCard(Canvas@ c) {
     c.fillRoundRect(0, 0, c.width, c.height, 6, "#10131a");
-    c.setStroke(rgba(255, 255, 255, 18));
+    c.setStroke(gScopeRidge);
     c.setStrokeWidth(1);
     for (int i = 1; i < 4; i++)
         c.line(0, c.height * i / 4.0, c.width, c.height * i / 4.0);
 }
 
+void drawScopeBackground(Panel@ p, Canvas@ c) {
+    drawScopeCard(c);
+}
+
 void drawScope(Panel@ p, Canvas@ c, Component@ w) {
-    c.save();
     // First frame renders the static card into the framebuffer; later frames
     // only sample the cached texture. Theme-dependent border stays dynamic.
-    c.drawImage("scopeBg", 0, 0, c.width, c.height);
+    CanvasImage@ bg = gScopeBg;
+    if (bg is null)
+        @bg = p.image("scopeBg");
+    bool cached = false;
+    if (bg !is null) {
+        c.drawImage(bg, 0, 0, c.width, c.height);
+        cached = bg.valid;
+    }
+    if (!cached)
+        drawScopeCard(c);
     c.strokeRoundRect(0.5, 0.5, c.width - 1, c.height - 1, 6, themeColor("border"), 1);
     float mid = float(c.height * 0.5);
     float amp = float(c.height * 0.28) * (0.35 + 0.65 * float(w.value));
@@ -114,8 +136,11 @@ void drawScope(Panel@ p, Canvas@ c, Component@ w) {
         gWavePath.addPolyline(gWavePoints, false);
         c.strokePath(gWavePath, w.pressed ? themeColor("accent") : "#36c98f", 1.5);
     }
-    c.text("scope mode " + (scopeMode + 1), 8, 10, 8, themeColor("muted"), 0);
-    c.restore();
+    if (gScopeModeCached != scopeMode) {
+        gScopeModeCached = scopeMode;
+        gScopeModeLabel = "scope mode " + (scopeMode + 1);
+    }
+    c.text(gScopeModeLabel, 8, 10, 8, themeColor("muted"), 0);
 }
 
 bool onScopeWheel(Panel@ p, Component@ w, MouseEvent@ e) {

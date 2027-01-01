@@ -50,9 +50,14 @@ struct SettingsPalette {
 	NVGcolor closeHover;
 };
 
-static SettingsPalette getPalette() {
+static const SettingsPalette& getPalette() {
+	static SettingsPalette p;
+	static uint64_t cachedGeneration = (uint64_t) -1;
+	static bool cachedValid = false;
+	uint64_t generation = ui::themeGeneration();
+	if (cachedValid && cachedGeneration == generation)
+		return p;
 	const theme::Palette t = theme::palette();
-	SettingsPalette p;
 	p.overlay = t.overlay;
 	p.panel = t.panel;
 	p.panelBorder = t.borderStrong;
@@ -69,6 +74,8 @@ static SettingsPalette getPalette() {
 	p.accentText = t.accentText;
 	p.accentSoft = t.accentSoft;
 	p.closeHover = t.controlHover;
+	cachedGeneration = generation;
+	cachedValid = true;
 	return p;
 }
 
@@ -112,6 +119,39 @@ static int fontHandle(int weight) {
 	return gFontRegular;
 }
 
+// Invalidation key for cached text measurements and ellipsized strings.
+// Theme, language, font handles and NanoVG context all invalidate metrics.
+static NVGcontext* gMetricsVg = NULL;
+static int gMetricsFontRegular = -1;
+static int gMetricsFontMedium = -1;
+static int gMetricsFontSemiBold = -1;
+static uint64_t gMetricsThemeGeneration = (uint64_t) -1;
+static std::string gMetricsLanguage;
+static bool gMetricsInitialized = false;
+static uint64_t gMetricsRevision = 0;
+static uint64_t gSettingsStructureRevision = 0;
+
+static uint64_t metricsRevision(NVGcontext* vg) {
+	ensureFonts(vg);
+	if (!gMetricsInitialized ||
+		vg != gMetricsVg ||
+		gFontRegular != gMetricsFontRegular ||
+		gFontMedium != gMetricsFontMedium ||
+		gFontSemiBold != gMetricsFontSemiBold ||
+		ui::themeGeneration() != gMetricsThemeGeneration ||
+		settings::language != gMetricsLanguage) {
+		gMetricsInitialized = true;
+		gMetricsVg = vg;
+		gMetricsFontRegular = gFontRegular;
+		gMetricsFontMedium = gFontMedium;
+		gMetricsFontSemiBold = gFontSemiBold;
+		gMetricsThemeGeneration = ui::themeGeneration();
+		gMetricsLanguage = settings::language;
+		gMetricsRevision++;
+	}
+	return gMetricsRevision;
+}
+
 static void drawText(NVGcontext* vg, const std::string& text, float x, float y, float size, int weight, NVGcolor color,
                      int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
 	if (text.empty())
@@ -128,7 +168,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
 }
 
 static float measureText(NVGcontext* vg, const std::string& text, float size, int weight) {
-	if (text.empty())
+	if (text.empty() || !vg)
 		return 0.f;
 	ensureFonts(vg);
 	int font = fontHandle(weight);
@@ -161,6 +201,40 @@ static std::string ellipsizeToWidth(NVGcontext* vg, const std::string& text, flo
 	return s + ellipsis;
 }
 
+/** Single-entry cached ellipsized text for stable on-screen labels. */
+struct CachedText {
+	uint64_t mRevision = (uint64_t) -1;
+	float mSize = 0.f;
+	int mWeight = -1;
+	float mMaxWidth = 0.f;
+	bool mValid = false;
+	std::string mSource;
+	std::string mResult;
+
+	const std::string& get(NVGcontext* vg, const std::string& text, float size, int weight, float maxWidth) {
+		uint64_t revision = metricsRevision(vg);
+		if (mValid &&
+			mRevision == revision &&
+			mSize == size &&
+			mWeight == weight &&
+			mMaxWidth == maxWidth &&
+			mSource == text)
+			return mResult;
+		mRevision = revision;
+		mSize = size;
+		mWeight = weight;
+		mMaxWidth = maxWidth;
+		mSource = text;
+		mResult = ellipsizeToWidth(vg, text, size, weight, maxWidth);
+		mValid = true;
+		return mResult;
+	}
+
+	void invalidate() {
+		mValid = false;
+	}
+};
+
 static void drawControlBackground(NVGcontext* vg, float w, float h, bool hover, const SettingsPalette& p, float radius = 6.f) {
 	nvgBeginPath(vg);
 	nvgRoundedRect(vg, 0.5f, 0.5f, w - 1.f, h - 1.f, radius);
@@ -186,7 +260,7 @@ struct ToggleSwitch : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		bool on = value && *value;
 		bool hover = APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this;
 		float r = box.size.y * 0.5f;
@@ -229,6 +303,11 @@ struct SettingsSlider : widget::OpaqueWidget {
 	bool logarithmic = false;
 	std::function<std::string(float)> formatter;
 
+	mutable bool mFormattedValid = false;
+	mutable float mFormattedValue = 0.f;
+	mutable std::string mFormattedText;
+	mutable CachedText mValueLabelCache;
+
 	SettingsSlider() {
 		box.size = math::Vec(240.f, 34.f);
 	}
@@ -264,13 +343,17 @@ struct SettingsSlider : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		float v = getter ? getter() : minValue;
 		float norm = getNorm();
 		float trackY = box.size.y - 10.f;
 
-		std::string valueText = formatter ? formatter(v) : string::f("%.0f", v);
-		valueText = ellipsizeToWidth(args.vg, valueText, 11.f, FONT_MEDIUM, box.size.x);
+		if (!mFormattedValid || mFormattedValue != v) {
+			mFormattedValue = v;
+			mFormattedText = formatter ? formatter(v) : string::f("%.0f", v);
+			mFormattedValid = true;
+		}
+		const std::string& valueText = mValueLabelCache.get(args.vg, mFormattedText, 11.f, FONT_MEDIUM, box.size.x);
 		drawText(args.vg, valueText, box.size.x, trackY - 11.f, 11.f, FONT_MEDIUM, p.text, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
 		nvgBeginPath(args.vg);
@@ -317,6 +400,7 @@ struct SettingsChoice : widget::OpaqueWidget {
 	std::vector<std::string> options;
 	std::function<int()> getSelected;
 	std::function<void(int)> onSelect;
+	mutable CachedText mSelectedLabelCache;
 
 	SettingsChoice() {
 		box.size = math::Vec(240.f, 26.f);
@@ -333,13 +417,14 @@ struct SettingsChoice : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		bool hover = APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this;
 		drawControlBackground(args.vg, box.size.x, box.size.y, hover, p);
 
 		int selected = getSelected ? getSelected() : -1;
-		std::string label = (selected >= 0 && selected < (int) options.size()) ? options[selected] : "";
-		label = ellipsizeToWidth(args.vg, label, 12.f, FONT_MEDIUM, box.size.x - 40.f);
+		static const std::string empty;
+		const std::string& rawLabel = (selected >= 0 && selected < (int) options.size()) ? options[selected] : empty;
+		const std::string& label = mSelectedLabelCache.get(args.vg, rawLabel, 12.f, FONT_MEDIUM, box.size.x - 40.f);
 		drawText(args.vg, label, 10.f, box.size.y * 0.5f, 12.f, FONT_MEDIUM, p.text, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 
 		NVGcolor arrowColor = p.muted;
@@ -374,14 +459,41 @@ struct SegmentedControl : widget::OpaqueWidget {
 	std::function<int()> getSelected;
 	std::function<void(int)> onSelect;
 
+	mutable std::vector<std::string> mMeasuredOptions;
+	mutable std::vector<float> mSegmentWidths;
+	mutable std::vector<CachedText> mLabelCaches;
+	mutable float mTotalText = 0.f;
+	mutable uint64_t mMeasureRevision = (uint64_t) -1;
+	mutable bool mMeasureValid = false;
+
 	SegmentedControl() {
 		box.size = math::Vec(300.f, 26.f);
+	}
+
+	void ensureMeasurements(NVGcontext* vg) const {
+		uint64_t revision = metricsRevision(vg);
+		if (mMeasureValid && mMeasureRevision == revision && mMeasuredOptions == options)
+			return;
+		size_t n = options.size();
+		mSegmentWidths.resize(n);
+		mTotalText = 0.f;
+		for (size_t i = 0; i < n; i++) {
+			float textW = measureText(vg, options[i], 11.5f, FONT_MEDIUM);
+			float width = std::max(56.f, textW + 20.f);
+			mSegmentWidths[i] = width;
+			mTotalText += width;
+		}
+		mMeasuredOptions = options;
+		mLabelCaches.resize(n);
+		mMeasureRevision = revision;
+		mMeasureValid = true;
 	}
 
 	/** Sizes segments according to their translated labels. */
 	void fitWidth() {
 		if (!APP || !APP->window)
 			return;
+		mMeasureValid = false;
 		float total = 4.f;
 		for (const std::string& option : options) {
 			float textW = measureText(APP->window->vg, option, 11.5f, FONT_MEDIUM);
@@ -391,11 +503,12 @@ struct SegmentedControl : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		int selected = getSelected ? getSelected() : -1;
 		int n = (int) options.size();
 		if (n <= 0)
 			return;
+		ensureMeasurements(args.vg);
 
 		nvgBeginPath(args.vg);
 		nvgRoundedRect(args.vg, 0.5f, 0.5f, box.size.x - 1.f, box.size.y - 1.f, 4.f);
@@ -406,18 +519,11 @@ struct SegmentedControl : widget::OpaqueWidget {
 		nvgStroke(args.vg);
 
 		// Use per-segment widths fitted to their labels so translations never overflow.
-		std::vector<float> widths(n, 0.f);
-		float totalText = 0.f;
-		for (int i = 0; i < n; i++) {
-			float textW = measureText(args.vg, options[i], 11.5f, FONT_MEDIUM);
-			widths[i] = std::max(56.f, textW + 20.f);
-			totalText += widths[i];
-		}
 		float innerW = box.size.x - 4.f;
-		float extra = std::max(0.f, innerW - totalText) / n;
+		float extra = std::max(0.f, innerW - mTotalText) / n;
 		float x = 2.f;
 		for (int i = 0; i < n; i++) {
-			float segW = widths[i] + extra;
+			float segW = mSegmentWidths[i] + extra;
 			bool isSelected = (i == selected);
 			if (isSelected) {
 				nvgBeginPath(args.vg);
@@ -426,7 +532,7 @@ struct SegmentedControl : widget::OpaqueWidget {
 				nvgFill(args.vg);
 			}
 			NVGcolor color = isSelected ? p.accentText : p.muted;
-			std::string label = ellipsizeToWidth(args.vg, options[i], 11.5f, FONT_MEDIUM, segW - 8.f);
+			const std::string& label = mLabelCaches[i].get(args.vg, options[i], 11.5f, FONT_MEDIUM, segW - 8.f);
 			drawText(args.vg, label, x + segW * 0.5f, box.size.y * 0.5f, 11.5f, FONT_MEDIUM, color, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 			x += segW;
 		}
@@ -438,19 +544,14 @@ struct SegmentedControl : widget::OpaqueWidget {
 		int n = (int) options.size();
 		if (n <= 0)
 			return;
-		std::vector<float> widths(n, 0.f);
-		float totalText = 0.f;
-		for (int i = 0; i < n; i++) {
-			float textW = measureText(APP->window->vg, options[i], 11.5f, FONT_MEDIUM);
-			widths[i] = std::max(56.f, textW + 20.f);
-			totalText += widths[i];
-		}
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		ensureMeasurements(vg);
 		float innerW = box.size.x - 4.f;
-		float extra = std::max(0.f, innerW - totalText) / n;
+		float extra = std::max(0.f, innerW - mTotalText) / n;
 		float x = 2.f;
 		int index = n - 1;
 		for (int i = 0; i < n; i++) {
-			float segW = widths[i] + extra;
+			float segW = mSegmentWidths[i] + extra;
 			if (e.pos.x >= x && e.pos.x < x + segW) {
 				index = i;
 				break;
@@ -472,10 +573,24 @@ struct SettingRow : widget::OpaqueWidget {
 	float controlHeight = 26.f;
 	float rowHeight = 42.f;
 
+	mutable float mPreferredLabelWidth = 0.f;
+	mutable uint64_t mPreferredLabelRevision = (uint64_t) -1;
+	mutable std::string mMeasuredTitle;
+	mutable std::string mMeasuredSubtitle;
+	mutable CachedText mTitleCache;
+	mutable CachedText mSubtitleCache;
+
 	SettingRow(const std::string& title, const std::string& subtitle, widget::Widget* control, float controlWidth, float controlHeight, float rowHeight)
 		: title(title), subtitle(subtitle), control(control), controlWidth(controlWidth), controlHeight(controlHeight), rowHeight(rowHeight) {
 		if (control)
 			addChild(control);
+	}
+
+	void invalidateLayout() {
+		mPreferredLabelRevision = (uint64_t) -1;
+		mTitleCache.invalidate();
+		mSubtitleCache.invalidate();
+		gSettingsStructureRevision++;
 	}
 
 	void step() override {
@@ -487,22 +602,34 @@ struct SettingRow : widget::OpaqueWidget {
 	}
 
 	float preferredLabelWidth(NVGcontext* vg) const {
+		uint64_t revision = metricsRevision(vg);
+		if (mPreferredLabelRevision == revision &&
+			mMeasuredTitle == title &&
+			mMeasuredSubtitle == subtitle)
+			return mPreferredLabelWidth;
 		float w = measureText(vg, title, 13.f, FONT_MEDIUM);
 		if (!subtitle.empty())
 			w = std::max(w, measureText(vg, subtitle, 11.f, FONT_REGULAR));
+		mPreferredLabelWidth = w;
+		mPreferredLabelRevision = revision;
+		mMeasuredTitle = title;
+		mMeasuredSubtitle = subtitle;
 		return w;
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		float h = box.size.y;
 		float maxLabelWidth = std::max(40.f, box.size.x - controlWidth - 24.f);
 		if (subtitle.empty()) {
-			drawText(args.vg, ellipsizeToWidth(args.vg, title, 13.f, FONT_MEDIUM, maxLabelWidth), 0.f, h * 0.5f, 13.f, FONT_MEDIUM, p.text);
+			const std::string& titleText = mTitleCache.get(args.vg, title, 13.f, FONT_MEDIUM, maxLabelWidth);
+			drawText(args.vg, titleText, 0.f, h * 0.5f, 13.f, FONT_MEDIUM, p.text);
 		}
 		else {
-			drawText(args.vg, ellipsizeToWidth(args.vg, title, 13.f, FONT_MEDIUM, maxLabelWidth), 0.f, h * 0.5f - 7.f, 13.f, FONT_MEDIUM, p.text);
-			drawText(args.vg, ellipsizeToWidth(args.vg, subtitle, 11.f, FONT_REGULAR, maxLabelWidth), 0.f, h * 0.5f + 8.f, 11.f, FONT_REGULAR, p.muted);
+			const std::string& titleText = mTitleCache.get(args.vg, title, 13.f, FONT_MEDIUM, maxLabelWidth);
+			const std::string& subtitleText = mSubtitleCache.get(args.vg, subtitle, 11.f, FONT_REGULAR, maxLabelWidth);
+			drawText(args.vg, titleText, 0.f, h * 0.5f - 7.f, 13.f, FONT_MEDIUM, p.text);
+			drawText(args.vg, subtitleText, 0.f, h * 0.5f + 8.f, 11.f, FONT_REGULAR, p.muted);
 		}
 		nvgBeginPath(args.vg);
 		nvgMoveTo(args.vg, 0.f, h - 0.5f);
@@ -520,9 +647,26 @@ struct SettingsPage : widget::Widget {
 	std::string subtitle;
 	std::vector<SettingRow*> rows;
 
+	mutable float mPreferredRowWidth = 0.f;
+	mutable uint64_t mPreferredRowWidthRevision = (uint64_t) -1;
+	mutable uint64_t mPreferredRowWidthStructure = (uint64_t) -1;
+	mutable float mPreferredHeight = 0.f;
+	mutable uint64_t mPreferredHeightStructure = (uint64_t) -1;
+	mutable CachedText mTitleCache;
+	mutable CachedText mSubtitleCache;
+
+	void invalidateLayout() {
+		mPreferredRowWidthRevision = (uint64_t) -1;
+		mPreferredHeightStructure = (uint64_t) -1;
+		mTitleCache.invalidate();
+		mSubtitleCache.invalidate();
+		gSettingsStructureRevision++;
+	}
+
 	void addRow(SettingRow* row) {
 		rows.push_back(row);
 		addChild(row);
+		invalidateLayout();
 	}
 
 	void step() override {
@@ -537,26 +681,40 @@ struct SettingsPage : widget::Widget {
 	}
 
 	float preferredRowWidth(NVGcontext* vg) const {
+		uint64_t revision = metricsRevision(vg);
+		uint64_t structure = gSettingsStructureRevision;
+		if (mPreferredRowWidthRevision == revision && mPreferredRowWidthStructure == structure)
+			return mPreferredRowWidth;
 		float w = 0.f;
 		for (SettingRow* row : rows) {
 			float labelW = row->preferredLabelWidth(vg);
 			w = std::max(w, labelW + 24.f + row->controlWidth);
 		}
+		mPreferredRowWidth = w;
+		mPreferredRowWidthRevision = revision;
+		mPreferredRowWidthStructure = structure;
 		return w;
 	}
 
 	float preferredHeight() const {
+		uint64_t structure = gSettingsStructureRevision;
+		if (mPreferredHeightStructure == structure)
+			return mPreferredHeight;
 		float y = 66.f;
 		for (SettingRow* row : rows)
 			y += row->rowHeight;
-		return y + 12.f;
+		mPreferredHeight = y + 12.f;
+		mPreferredHeightStructure = structure;
+		return mPreferredHeight;
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		float maxTextWidth = std::max(40.f, box.size.x - 56.f);
-		drawText(args.vg, ellipsizeToWidth(args.vg, title, 19.f, FONT_SEMIBOLD, maxTextWidth), 28.f, 30.f, 19.f, FONT_SEMIBOLD, p.text);
-		drawText(args.vg, ellipsizeToWidth(args.vg, subtitle, 11.5f, FONT_REGULAR, maxTextWidth), 28.f, 53.f, 11.5f, FONT_REGULAR, p.muted);
+		const std::string& titleText = mTitleCache.get(args.vg, title, 19.f, FONT_SEMIBOLD, maxTextWidth);
+		const std::string& subtitleText = mSubtitleCache.get(args.vg, subtitle, 11.5f, FONT_REGULAR, maxTextWidth);
+		drawText(args.vg, titleText, 28.f, 30.f, 19.f, FONT_SEMIBOLD, p.text);
+		drawText(args.vg, subtitleText, 28.f, 53.f, 11.5f, FONT_REGULAR, p.muted);
 		nvgSave(args.vg);
 		nvgScissor(args.vg, 0.f, 0.f, box.size.x, box.size.y);
 		Widget::draw(args);
@@ -580,6 +738,17 @@ struct SettingsPanel : widget::OpaqueWidget {
 	float sidebarWidth = 190.f;
 	float headerHeight = 52.f;
 
+	std::string mHeaderTitle;
+	std::string mCategoryLabels[4];
+	uint64_t mCategoryLabelsRevision = (uint64_t) -1;
+	mutable CachedText mSidebarLabelCaches[4];
+
+	bool mMeasureValid = false;
+	uint64_t mMeasureRevision = (uint64_t) -1;
+	uint64_t mMeasureStructure = (uint64_t) -1;
+	float mMaxRowWidth = 0.f;
+	float mMaxPageHeight = 0.f;
+
 	SettingsPanel(int initialPage = 0) : page(initialPage) {
 		pages.resize(4);
 	}
@@ -588,6 +757,17 @@ struct SettingsPanel : widget::OpaqueWidget {
 		pages[index] = p;
 		addChild(p);
 		p->visible = (index == page);
+		gSettingsStructureRevision++;
+	}
+
+	void ensureTranslatedLabels(NVGcontext* vg) {
+		uint64_t revision = metricsRevision(vg);
+		if (mCategoryLabelsRevision == revision)
+			return;
+		mHeaderTitle = string::translate("Settings.title");
+		for (int i = 0; i < 4; i++)
+			mCategoryLabels[i] = string::translate(kPageTitleKeys[i]);
+		mCategoryLabelsRevision = revision;
 	}
 
 	void setPage(int index) {
@@ -635,31 +815,41 @@ struct SettingsPanel : widget::OpaqueWidget {
 
 	void step() override {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		uint64_t revision = metricsRevision(vg);
+		uint64_t structure = gSettingsStructureRevision;
+		if (!mMeasureValid || mMeasureRevision != revision || mMeasureStructure != structure) {
+			ensureTranslatedLabels(vg);
 
-		// Fit sidebar, panel width and height to the current language's labels.
-		float maxCategoryLabel = 0.f;
-		if (vg) {
-			for (int i = 0; i < 4; i++)
-				maxCategoryLabel = std::max(maxCategoryLabel, measureText(vg, string::translate(kPageTitleKeys[i]), 13.f, FONT_SEMIBOLD));
-		}
-		sidebarWidth = math::clamp(maxCategoryLabel + 62.f, 180.f, 280.f);
+			// Fit sidebar, panel width and height to the current language's labels.
+			float maxCategoryLabel = 0.f;
+			if (vg) {
+				for (int i = 0; i < 4; i++)
+					maxCategoryLabel = std::max(maxCategoryLabel, measureText(vg, mCategoryLabels[i], 13.f, FONT_SEMIBOLD));
+			}
+			sidebarWidth = math::clamp(maxCategoryLabel + 62.f, 180.f, 280.f);
 
-		float maxRowWidth = 0.f;
-		float maxPageHeight = 0.f;
-		for (SettingsPage* p : pages) {
-			if (!p)
-				continue;
-			if (vg)
-				maxRowWidth = std::max(maxRowWidth, p->preferredRowWidth(vg));
-			maxPageHeight = std::max(maxPageHeight, p->preferredHeight());
+			float maxRowWidth = 0.f;
+			float maxPageHeight = 0.f;
+			for (SettingsPage* p : pages) {
+				if (!p)
+					continue;
+				if (vg)
+					maxRowWidth = std::max(maxRowWidth, p->preferredRowWidth(vg));
+				maxPageHeight = std::max(maxPageHeight, p->preferredHeight());
+			}
+			mMaxRowWidth = maxRowWidth;
+			mMaxPageHeight = maxPageHeight;
+			mMeasureRevision = revision;
+			mMeasureStructure = structure;
+			mMeasureValid = true;
 		}
 
 		if (parent) {
 			math::Vec parentSize = parent->box.size;
 			float maxW = std::max(480.f, parentSize.x - 48.f);
 			float maxH = std::max(360.f, parentSize.y - 48.f);
-			float desiredW = sidebarWidth + 56.f + maxRowWidth;
-			float desiredH = headerHeight + maxPageHeight;
+			float desiredW = sidebarWidth + 56.f + mMaxRowWidth;
+			float desiredH = headerHeight + mMaxPageHeight;
 			float capW = std::min(980.f, maxW);
 			float capH = std::min(700.f, maxH);
 			float w = std::max(std::min(desiredW, capW), std::min(620.f, capW));
@@ -678,8 +868,9 @@ struct SettingsPanel : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const SettingsPalette p = getPalette();
+		const SettingsPalette& p = getPalette();
 		NVGcontext* vg = args.vg;
+		ensureTranslatedLabels(vg);
 
 		// Panel shadow
 		nvgBeginPath(vg);
@@ -715,7 +906,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 		nvgStroke(vg);
 
 		// Header
-		drawText(vg, string::translate("Settings.title"), 24.f, headerHeight * 0.5f, 17.f, FONT_SEMIBOLD, p.text);
+		drawText(vg, mHeaderTitle, 24.f, headerHeight * 0.5f, 17.f, FONT_SEMIBOLD, p.text);
 		nvgBeginPath(vg);
 		nvgMoveTo(vg, sidebarWidth, headerHeight + 0.5f);
 		nvgLineTo(vg, box.size.x - 16.f, headerHeight + 0.5f);
@@ -758,9 +949,10 @@ struct SettingsPanel : widget::OpaqueWidget {
 				nvgFill(vg);
 			}
 			NVGcolor color = active ? p.text : p.muted;
+			int labelWeight = active ? FONT_SEMIBOLD : FONT_MEDIUM;
 			ui::drawIcon(vg, kPageIcons[i], math::Vec(r.pos.x + 12.f, r.pos.y + (r.size.y - 16.f) * 0.5f), 16.f, color);
-			std::string label = ellipsizeToWidth(vg, string::translate(kPageTitleKeys[i]), 13.f, active ? FONT_SEMIBOLD : FONT_MEDIUM, r.size.x - 48.f);
-			drawText(vg, label, r.pos.x + 38.f, r.pos.y + r.size.y * 0.5f, 13.f, active ? FONT_SEMIBOLD : FONT_MEDIUM, color);
+			const std::string& label = mSidebarLabelCaches[i].get(vg, mCategoryLabels[i], 13.f, labelWeight, r.size.x - 48.f);
+			drawText(vg, label, r.pos.x + 38.f, r.pos.y + r.size.y * 0.5f, 13.f, labelWeight, color);
 		}
 
 		Widget::draw(args);

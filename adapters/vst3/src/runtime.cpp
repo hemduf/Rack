@@ -13,8 +13,14 @@
 	#include <mach-o/dyld.h>
 #endif
 
+#if defined ARCH_MAC
+	#include <dispatch/dispatch.h>
+	#include <pthread.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 
 #include <asset.hpp>
 #include <audio.hpp>
@@ -97,7 +103,43 @@ bool hasOtherRackLibraryLoaded() {
 	return false;
 }
 
+#if defined ARCH_MAC
+void runMainThreadFunction(void* context) {
+	const std::function<void()>* fn = static_cast<const std::function<void()>*>(context);
+	(*fn)();
+}
+#endif
+
 } // namespace
+
+void Runtime::runOnMainThread(const std::function<void()>& fn) {
+	if (!fn)
+		return;
+#if defined ARCH_MAC
+	if (pthread_main_np() != 0) {
+		fn();
+		return;
+	}
+	dispatch_sync_f(dispatch_get_main_queue(), const_cast<std::function<void()>*>(&fn),
+	                &runMainThreadFunction);
+#else
+	fn();
+#endif
+}
+
+void Runtime::editorAttached() {
+	attachedEditors_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void Runtime::editorDetached() {
+	int previous = attachedEditors_.fetch_sub(1, std::memory_order_acq_rel);
+	if (previous <= 0)
+		attachedEditors_.store(0, std::memory_order_release);
+}
+
+bool Runtime::hasAttachedEditors() const {
+	return attachedEditors_.load(std::memory_order_acquire) > 0;
+}
 
 Runtime& Runtime::get() {
 	static Runtime runtime;

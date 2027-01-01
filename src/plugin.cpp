@@ -2,11 +2,13 @@
 
 #include <thread>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #include <atomic>
 #include <stdexcept>
 #include <tuple>
 #include <regex>
+#include <cstdio>
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -56,6 +58,10 @@ static std::recursive_mutex pluginMutex;
  */
 static std::mutex pluginLoadMutex;
 static std::vector<Plugin*> stagedPlugins;
+/** Fast slug -> Plugin lookup, protected by pluginMutex. Kept in sync with the
+ * public `plugins` vector below.
+ */
+static std::unordered_map<std::string, Plugin*> pluginsBySlug;
 static std::thread userPluginLoaderThread;
 static std::mutex loaderLifecycleMutex;
 static std::atomic<bool> userPluginLoaderStop{false};
@@ -80,12 +86,20 @@ static bool hasStagedPluginLocked(const std::string& slug) {
 	return false;
 }
 
+/** Appends to the public `plugins` vector and updates the slug lookup cache.
+ * Caller must hold pluginMutex.
+ */
+static void addPluginLocked(Plugin* plugin) {
+	plugins.push_back(plugin);
+	pluginsBySlug[plugin->slug] = plugin;
+}
+
 static bool promoteStagedPluginLocked(const std::string& slug) {
 	for (auto it = stagedPlugins.begin(); it != stagedPlugins.end(); ++it) {
 		if ((*it)->slug == slug) {
 			Plugin* plugin = *it;
 			stagedPlugins.erase(it);
-			plugins.push_back(plugin);
+			addPluginLocked(plugin);
 			pluginsRevision.fetch_add(1, std::memory_order_release);
 			return true;
 		}
@@ -105,6 +119,51 @@ static void* getSymbol(void* handle, const char* name) {
 #endif
 }
 
+#if !defined ARCH_WIN
+static bool symlinkPointsTo(const std::string& linkPath, const std::string& target) {
+	char buffer[MAXPATHLEN];
+	ssize_t len = ::readlink(linkPath.c_str(), buffer, sizeof(buffer) - 1);
+	if (len <= 0)
+		return false;
+	buffer[len] = '\0';
+	return target == buffer;
+}
+
+/** Atomically ensures `/tmp/Rack2` points at `target`.
+ *
+ * Plugins on Linux/Mac have a literal DT_NEEDED/dependency path
+ * `/tmp/Rack2/libRack.<ext>`, so the link path itself cannot be randomized.
+ * The original code removed and recreated the link around every dlopen, which
+ * left a window where concurrent plugin loads (background loader, another
+ * process, another VST3 instance) resolved libRack through a missing link.
+ * Create the link via a unique temporary symlink in /tmp and rename it over
+ * the destination atomically; if it already points at `target`, do nothing.
+ * The link is intentionally left in place (removing it is never safe while
+ * another process might dlopen a plugin).
+ */
+static bool ensureRackDependencySymlink(const std::string& linkPath, const std::string& target) {
+	if (symlinkPointsTo(linkPath, target))
+		return true;
+
+	static std::mutex linkMutex;
+	static std::atomic<unsigned> linkCounter{0};
+	std::lock_guard<std::mutex> lock(linkMutex);
+	if (symlinkPointsTo(linkPath, target))
+		return true;
+
+	std::string tempLink = linkPath + ".tmp." + std::to_string((long long) ::getpid()) +
+		"." + std::to_string(linkCounter.fetch_add(1, std::memory_order_relaxed));
+	::unlink(tempLink.c_str());
+	if (::symlink(target.c_str(), tempLink.c_str()) != 0)
+		return false;
+	if (std::rename(tempLink.c_str(), linkPath.c_str()) != 0) {
+		::unlink(tempLink.c_str());
+		return false;
+	}
+	return true;
+}
+#endif
+
 /** Returns library handle */
 static void* loadLibrary(std::string libraryPath) {
 #if defined ARCH_WIN
@@ -118,14 +177,11 @@ static void* loadLibrary(std::string libraryPath) {
 	}
 #else
 	// Since Rack 2, plugins on Linux/Mac link to the absolute path /tmp/Rack2/libRack.<ext>
-	// Create a symlink at /tmp/Rack2 to the system dir containting libRack.
+	// Ensure the dependency symlink exists once/atomically instead of churning
+	// it around every dlopen.
 	std::string systemDir = system::getAbsolute(asset::systemDir);
-	std::string linkPath = "/tmp/Rack2";
-	if (!settings::devMode) {
-		// Clean up old symbolic link in case a different edition was run earlier
-		system::remove(linkPath);
-		system::createSymbolicLink(systemDir, linkPath);
-	}
+	if (!settings::devMode)
+		ensureRackDependencySymlink("/tmp/Rack2", systemDir);
 	// Load library with dlopen
 	void* handle = NULL;
 	#if defined ARCH_LIN
@@ -133,9 +189,6 @@ static void* loadLibrary(std::string libraryPath) {
 	#elif defined ARCH_MAC
 	handle = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
 	#endif
-	if (!settings::devMode) {
-		system::remove(linkPath);
-	}
 	if (!handle)
 		throw Exception("Failed to load library %s: %s", libraryPath.c_str(), dlerror());
 #endif
@@ -273,7 +326,7 @@ static Plugin* loadPlugin(std::string path) {
 	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
 	Plugin* plugin = loadPluginInternal(path);
 	if (plugin) {
-		plugins.push_back(plugin);
+		addPluginLocked(plugin);
 		pluginsRevision.fetch_add(1, std::memory_order_release);
 	}
 	return plugin;
@@ -513,7 +566,7 @@ int commitStagedPlugins() {
 	int count = 0;
 	for (Plugin* plugin : stagedPlugins) {
 		if (!getPlugin(plugin->slug)) {
-			plugins.push_back(plugin);
+			addPluginLocked(plugin);
 			count++;
 		}
 		else {
@@ -575,7 +628,7 @@ bool loadPluginBySlug(const std::string& pluginSlug) {
 		return false;
 	{
 		std::lock_guard<std::recursive_mutex> lock(pluginMutex);
-		plugins.push_back(plugin);
+		addPluginLocked(plugin);
 		pluginsRevision.fetch_add(1, std::memory_order_release);
 	}
 	return true;
@@ -628,6 +681,7 @@ void destroy() {
 		destroyPlugin(plugin);
 		plugins.pop_back();
 	}
+	pluginsBySlug.clear();
 	assert(plugins.empty());
 }
 
@@ -666,11 +720,9 @@ Plugin* getPlugin(const std::string& pluginSlug) {
 		return NULL;
 	std::lock_guard<std::recursive_mutex> lock(pluginMutex);
 
-	auto it = std::find_if(plugins.begin(), plugins.end(), [=](Plugin* p) {
-		return p->slug == pluginSlug;
-	});
-	if (it != plugins.end())
-		return *it;
+	auto it = pluginsBySlug.find(pluginSlug);
+	if (it != pluginsBySlug.end())
+		return it->second;
 	return NULL;
 }
 

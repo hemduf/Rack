@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -162,6 +163,41 @@ size_t eventToMidiBytes(const Event& event, uint8_t* out, size_t capacity) {
 		}
 		default:
 			return 0;
+	}
+}
+
+/** Runs a host operation that mutates Rack's process-global UI state.
+ *
+ * If a native editor is attached, marshal the operation to the main thread so
+ * it serializes with main-thread editor ticks/draws (editor_mac.mm's
+ * attach/detach also synchronize on globalUiMutex). If no editor is attached,
+ * run inline while holding globalUiMutex across the hasAttachedEditors check
+ * and the whole operation, so an editor attach cannot start rendering in the
+ * middle of a background host call. This also avoids dispatching to a main
+ * thread that may not be pumping a run loop in headless hosts.
+ */
+void runGlobalUiTask(const std::function<void()>& task) {
+	if (!task)
+		return;
+	bool marshalToMain = false;
+	{
+		// Hold globalUiMutex across the attached-editor check and the inline
+		// operation so attach/detach (which also take it) cannot interleave.
+		std::lock_guard<std::recursive_mutex> checkLock(Runtime::get().globalUiMutex());
+		if (Runtime::get().hasAttachedEditors())
+			marshalToMain = true;
+		else
+			task();
+	}
+	if (marshalToMain) {
+		// Acquire globalUiMutex outside the inner locks on the main thread so
+		// the lock order is always globalUiMutex -> task locks. This avoids a
+		// lock-order inversion with an inline task that already holds the
+		// global lock while waiting for controlLock_.
+		Runtime::runOnMainThread([task]() {
+			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+			task();
+		});
 	}
 }
 
@@ -424,15 +460,26 @@ public:
 			}
 		}
 
-		{
+		// Scene/ModuleWidget construction touches Rack's process-global UI
+		// caches (SVG/icon tables, fonts). Marshal it to the main thread so it
+		// is serialized with editor rendering without holding a global lock
+		// across the frame. globalUiMutex is retained for non-macOS hosts (no
+		// native editor) and as a guard for any off-main paths.
+		bool initialized = false;
+		auto initializeTask = [&]() {
 			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			instance_ = std::make_unique<RackInstance>(Runtime::get().allocateInstanceId());
-			if (!instance_->initialize()) {
-				instance_.reset();
-				return kResultFalse;
+			if (instance_->initialize()) {
+				initialized = true;
 			}
-		}
+			else {
+				instance_.reset();
+			}
+		};
+		runGlobalUiTask(initializeTask);
+		if (!initialized)
+			return kResultFalse;
 		stateLoaded_ = false;
 		syncParametersFromRack(false, true);
 		notifyParameterMetadataChanged(false);
@@ -456,18 +503,21 @@ public:
 		if (instance_)
 			destroyEditorResources(instance_.get());
 		bool hadInstance = false;
-		{
+		auto shutdownTask = [&]() {
 			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 			if (instance_) {
 				ExclusiveAudioGuard gate(this);
 				{
+					// Scene/widget destruction mutates global icon/SVG caches;
+					// on macOS runOnMainThread serializes it with editor draws.
 					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 					hadInstance = true;
 					instance_->shutdown();
 					instance_.reset();
 				}
 			}
-		}
+		};
+		runGlobalUiTask(shutdownTask);
 		if (hadInstance)
 			Runtime::get().releaseInstance();
 		return SingleComponentEffect::terminate();
@@ -741,7 +791,11 @@ public:
 			return kResultOk;
 
 		{
-			std::lock_guard<std::mutex> stateLock(stateMutex_);
+			// Serialize concurrent setState calls (staging uses the shared
+			// per-instance restore-stage dir) without holding stateMutex_ across
+			// the main-thread dispatch below (getState on the main thread also
+			// takes stateMutex_).
+			std::lock_guard<std::mutex> stageLock(stateStageMutex_);
 			StagedRackState staged;
 			{
 				// Stage disk extraction, JSON parse and plugin loading while
@@ -752,10 +806,18 @@ public:
 				if (!instance_->stageState(data, &staged))
 					return kResultFalse;
 			}
-			{
+			// Patch clear/build creates and destroys ModuleWidgets, which touches
+			// Rack's process-global SVG/icon caches. Run the commit and parameter
+			// sync on the main thread so they serialize with editor draws; do not
+			// hold syncMutex_ while dispatching to avoid deadlocking the main tick.
+			bool commitOk = false;
+			auto commitTask = [&]() {
+				// Match getState's lock order (stateMutex_ then controlLock_) so
+				// an off-main state save cannot deadlock with this commit.
+				std::lock_guard<std::mutex> stateLock(stateMutex_);
 				std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 				if (!instance_)
-					return kResultFalse;
+					return;
 				RackInstance* instance = instance_.get();
 				std::lock_guard<std::recursive_mutex> syncLock(syncMutex_);
 				{
@@ -763,7 +825,7 @@ public:
 					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
 					if (!instance->commitStagedState(&staged))
-						return kResultFalse;
+						return;
 					stateLoaded_ = true;
 				}
 				// Parameter object sync outside audio/global locks, but under
@@ -772,7 +834,11 @@ public:
 					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
 					syncParametersFromRack(false, true);
 				}
-			}
+				commitOk = true;
+			};
+			runGlobalUiTask(commitTask);
+			if (!commitOk)
+				return kResultFalse;
 		}
 		// Host callbacks outside all locks (including stateMutex_).
 		flushPendingHostActions();
@@ -1199,6 +1265,9 @@ private:
 			pluginsRevision_.store(revision, std::memory_order_release);
 			browserDirty_.store(true, std::memory_order_release);
 		}
+		// browserInit rebuilds Rack's process-global model database; keep the
+		// narrow global lock (called from the main-thread editor tick / state
+		// commit, so it is uncontended in normal operation).
 		if (notifyHost && browserDirty_.exchange(false, std::memory_order_acq_rel)) {
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			rack::app::browserInit();
@@ -1320,6 +1389,7 @@ private:
 	// Control-plane lifecycle lock (never taken on the audio thread).
 	mutable std::shared_mutex controlLock_;
 	std::mutex stateMutex_;
+	std::mutex stateStageMutex_;
 	std::recursive_mutex syncMutex_;
 	std::mutex notifyMutex_;
 	std::mutex hostCallbackMutex_;

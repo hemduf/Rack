@@ -152,3 +152,42 @@ MCP/streaming/browser preview work, VST3 real-time/editor work) were validated w
 dominated by per-frame button/switch cells (~1.5 ms of ~1.9 ms at 1728×998),
 not by binding resolution, image cache lookups or script callback dispatch
 (now cached/zero-copy).
+
+
+### Follow-up completion (remaining review items)
+
+- **Audio snapshots**: `AudioSnapshot` now stores immutable shared buffers
+  (`AudioFloatBuffer`): spectrum uses copy-on-write shared buffers, spectrogram
+  uses immutable per-column tiles (a new column allocates only `rows` floats,
+  publishing shares tile pointers), waveform/stereo are owned shared buffers.
+  Consumers use safe accessors; idle/config publishes avoid full vector copies.
+- **Audio monitor UI**: spectrogram cells are batched by quantized heat color
+  (at most 32 path/fill calls instead of up to 2304), stereometer points are one
+  batched path; rows log-tilt frequencies are precomputed per draw.
+- **Designer audio sources (M7)**: panel instances track designer-declared
+  sources with shared references; panel-created sources are released on
+  destroy/rebuild/failed build, so retarget/rename/removal no longer leaks slots
+  or fails reloads.
+- **Nodal previews**: `PreviewService` handles async cache loads, coalescing,
+  1/frame cache-miss renders, bounded pending/ready queues and LRU buffers;
+  NodalView requests/uploads at most 4/frame only for visible viewport nodes.
+- **Theme/Settings**: `theme::palette()` and Settings row/label/choice/slider
+  measurements are cached by theme generation + language/font/context revision.
+- **Examples**: fixed `rgba()` colors and backdrop/scope `CanvasImage` handles
+  are cached in the 3 `.vcv` presentations and both `.as` examples, with direct
+  draw fallback; themeColor remains dynamic and archives were repacked intact.
+- **Targeted history**: subpatch rename/color/collapse/pos/ports/targets,
+  move/reparent, Nodal drags and presentation `openOnLoad` use compact
+  field-level actions; full snapshots remain only for structural group/paste/
+  ungroup/delete.
+- **VST3**: editor render/input/state commit no longer holds globalUiMutex for
+  whole frames (main-thread marshaling + per-instance locks), fallback fonts are
+  lazy in plugin/embedded windows and font file bytes are shared process-wide,
+  and `/tmp/Rack2` symlink updates are atomic/retained with O(1) plugin lookup.
+
+Final validation after these changes: `make test`, `make bench-editor`
+(LineCache.build 9.88 ms, collectSymbols 19.24 ms, format 12.83 ms), MCP smoke
+(104 tools/634 entries), all 3 examples built/active, audio shared snapshot +
+tile/reset/release test, Designer audio source add/retarget/rename/remove test,
+targeted history rename/undo/redo and openOnLoad undo, Nodal view switch, and
+VST3 `smoke_host` + `editor_smoke` all pass.
