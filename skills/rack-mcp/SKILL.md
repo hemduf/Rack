@@ -149,13 +149,18 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    `presentation`, `presentation-split`, `designer`, `browser`, `script`,
    `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
    (Script console/editor/library/api), `view` (presentation page), `page`
-   (Settings) and `subpatchId`/`designerTarget` (Panel Designer).
+   (Settings) and `subpatchId`/`designerTarget` (Panel Designer);
+   `interface`, `name` and `target` are interface keys. `designer` on a
+   script-authored panel falls back to the Script editor (`fallback:true`,
+   `interface:"script"`).
    `rack_screenshot` captures only the VCV Rack window framebuffer as PNG
    (never the OS desktop) at window pixel size, max 24 Mpx; response carries
    metadata text, MCP image content (when `includeData`, default true) and
    `structuredContent`; optional `path` saves the PNG. Warm captures take
    ~0.5 s. Script equivalents: `rack.get_interface()`/`rack.currentInterface`,
-   `rack.interfaces()`, `rack.navigate(target)`, `rack.screenshot([path])`;
+   `rack.interfaces()`,
+   `rack.navigate(target, tab="", view="", page=-1, subpatchId=0, designerTarget="")`,
+   `rack.setInterface(target)`, `rack.screenshot([path])`;
    panel callbacks refuse navigation and screenshots.
 
 Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`

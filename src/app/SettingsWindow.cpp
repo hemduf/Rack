@@ -1283,16 +1283,20 @@ static void buildModulesPage(SettingsPage* page) {
 ////////////////////
 
 
-bool settingsWindowIsOpen() {
+static SettingsOverlay* findSettingsOverlay() {
 	if (!APP || !APP->scene)
-		return false;
+		return NULL;
 	for (widget::Widget* child : APP->scene->children) {
-		if (SettingsOverlay* overlay = dynamic_cast<SettingsOverlay*>(child)) {
-			if (overlay->isVisible())
-				return true;
-		}
+		if (SettingsOverlay* overlay = dynamic_cast<SettingsOverlay*>(child))
+			return overlay;
 	}
-	return false;
+	return NULL;
+}
+
+
+bool settingsWindowIsOpen() {
+	SettingsOverlay* overlay = findSettingsOverlay();
+	return overlay && overlay->isVisible();
 }
 
 

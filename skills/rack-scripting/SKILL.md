@@ -90,12 +90,15 @@ math add-ons (`format`, `formatInt`, `parseInt`, `parseFloat`, `join`,
 `focusRoot()`, `fitView()`, `patchPath`, `dirty`, `moduleCount`,
 `cableCount`, `savePatch([path])` (privileged), `connect(outPort,inPort)`.
 UI/navigation & screenshots: `get_interface()` / `currentInterface`,
-`interfaces()`, `navigate(target)` / `setInterface` / `interface`,
-`nextInterface()`, `prevInterface()` (targets: `rack`, `nodal`, `split`,
-`presentation`, `presentation-split`, `designer`, `browser`, `script`,
-`settings`, `tips`; `next`/`prev` cycle), `screenshot([path])` (Rack window
-PNG only as base64; saving `path` requires privileged runs; navigation and
-screenshots are refused inside panel callbacks).
+`interfaces()`, `navigate(target, tab="", view="", page=-1, subpatchId=0, designerTarget="")`,
+`setInterface(target)`, `nextInterface()`, `prevInterface()` (targets:
+`rack`, `nodal`, `split`, `presentation`, `presentation-split`, `designer`,
+`browser`, `script`, `settings`, `tips`; `next`/`prev` cycle; optional tab,
+presentation view, settings page, designer subpatch/designerTarget),
+`screenshot([path])` (Rack window PNG only as base64; saving `path` requires
+privileged runs; navigation and screenshots are refused inside panel
+callbacks; `designer` on a script-authored panel falls back to the Script
+editor).
 Presentation/design: `hasPresentation`, `presentationName`,
 `presentationActive`, `presentationError`, `setPresentation(name)`,
 `setPresentationSource(name, source)`, `clearPresentation()`,

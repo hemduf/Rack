@@ -168,7 +168,7 @@ Canonical interface ids: `rack`, `nodal`, `split`, `presentation`,
 | --- | --- | --- |
 | `rack_get_interface` | *(none)* | Return current top-level interface, view mode, presentation state/view, designer/browser/Script/Settings/Tips visibility and available interfaces. |
 | `rack_list_interfaces` | *(none)* | List all top-level interfaces with id, label, description, availability, aliases and active state. |
-| `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `tab` selects Script tabs (`console`/`editor`/`library`/`api`), `view` a presentation page, `page` Settings pages, `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state. |
+| `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `interface`, `name` and `target` are accepted interface keys, `tab` selects Script tabs (`console`/`editor`/`library`/`api`), `view` a presentation page, `page` Settings pages (`appearance`/`interface`/`engine`/`audio`/`modules`), `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state (`target`, `fallback`). Navigating to `designer` on a script-authored panel falls back to the Script editor with `fallback:true` and `interface:"script"`. |
 | `rack_screenshot` | `path? includeData:bool?` | Capture only the VCV Rack window framebuffer as PNG (never the OS desktop), up to 24 megapixels. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`; `path` saves the PNG. |
 
 ### Models and modules
@@ -387,13 +387,17 @@ same named sources.
 - UI navigation/screenshots: `rack_navigate` switches between all interfaces
   (canonical ids above) or cycles with `next`/`prev`; optional `tab` (Script
   console/editor/library/api), `view` (presentation page), `page` (Settings)
-  and `subpatchId`/`designerTarget` (Panel Designer) refine the target.
+  and `subpatchId`/`designerTarget` (Panel Designer) refine the target;
+  `interface`, `name` and `target` are accepted interface keys. Navigating to
+  `designer` on a script-authored panel falls back to the Script editor and
+  reports `fallback:true` with the actual `interface`.
   `rack_screenshot` renders the live `Scene` into a private offscreen
   framebuffer with Rack's NanoVG context, encodes PNG at the window
   framebuffer size (max 24 megapixels) and never captures the OS desktop;
   warm captures take about 0.5 s. Script equivalents:
   `rack.get_interface()`/`rack.currentInterface`, `rack.interfaces()`,
-  `rack.navigate(target)`, `rack.nextInterface()`/`rack.prevInterface()`,
+  `rack.navigate(target, tab="", view="", page=-1, subpatchId=0, designerTarget="")`,
+  `rack.setInterface(target)`, `rack.nextInterface()`/`rack.prevInterface()`,
   `rack.screenshot([path])`. Navigation and screenshots are refused inside
   panel callbacks; `rack.screenshot(path)` requires a privileged script run.
 - `rack_load_patch` and `rack_clear_panel`/`rack_remove_module`/script

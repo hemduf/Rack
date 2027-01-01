@@ -108,8 +108,9 @@ struct Window {
 	/** Takes a screenshot of the screen and saves it to a PNG file. */
 	PRIVATE void screenshot(const std::string& screenshotPath);
 	/** Captures only this Rack window's framebuffer (never the OS desktop)
-	as a top-down RGBA PNG in `out`. Works for standalone and embedded/plugin
-	windows when the window is visible and its OpenGL context is current.
+	as a top-down PNG in `out`. Works for visible standalone and embedded/plugin
+	windows; the standalone window context is made current defensively and the
+	previous context/FBO/viewport state is restored.
 	*/
 	bool capturePNG(std::vector<uint8_t>* out, int* width = NULL, int* height = NULL, std::string* error = NULL);
 	/** Saves a PNG image of all modules to `screenshotsDir/<plugin slug>/<module slug>.png`.

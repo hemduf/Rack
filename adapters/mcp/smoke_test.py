@@ -2,14 +2,16 @@
 """Reproducible smoke test for the Rack MCP server and stdio bridge.
 
 Requires a running Rack standalone/VST3 instance with MCP enabled (default).
-Performs read-only checks plus a side-effect-free AngelScript run, first over
-direct authenticated TCP and then through `rack-mcp` stdio.
+Performs read-only checks, a UI navigation round-trip (restoring the initial
+interface), an app-window screenshot check and a side-effect-free AngelScript
+run, first over direct authenticated TCP and then through `rack-mcp` stdio.
 
 Usage:
   python3 adapters/mcp/smoke_test.py [--discovery PATH] [--bridge PATH]
                                      [--wait SECONDS] [--skip-bridge]
 """
 import argparse
+import base64
 import json
 import os
 import socket
@@ -116,7 +118,7 @@ def test_direct(discovery, wait):
     denied.close()
     check('"denied"' in reply, "bad token is rejected")
 
-    client = DirectClient(disc["host"], disc["port"], disc["token"])
+    client = DirectClient(disc["host"], disc["port"], disc["token"], timeout=30)
     try:
         init = client.rpc("initialize", {
             "protocolVersion": "2025-06-18",
@@ -194,6 +196,50 @@ def test_direct(discovery, wait):
               {"rack", "nodal", "split", "presentation", "presentation-split",
                "designer", "browser", "script", "settings", "tips"} <= interface_ids,
               "rack_list_interfaces lists all canonical interfaces")
+
+        initial_interface = interface_state
+        target_interface = "nodal" if initial_interface.get("interface") == "rack" else "rack"
+        _, text = client.call("rack_navigate", {"target": target_interface})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == target_interface and nav.get("fallback") is False,
+              f"rack_navigate switches to {target_interface} via the target alias")
+
+        _, text = client.call("rack_run_script", {
+            "source": 'void main() { println(rack.navigate("script", "api")); println(rack.get_interface()); println(rack.navigate("rack")); }',
+        })
+        nav_script = json.loads(text)
+        nav_lines = nav_script.get("output", "").strip().splitlines()
+        check(nav_script.get("ok") is True and nav_lines == ["true", "script", "true"],
+              "script rack.navigate supports interface and tab options")
+
+        restore_args = {"interface": initial_interface.get("interface")}
+        if initial_interface.get("interface") in ("script", "presentation-split"):
+            restore_args["tab"] = initial_interface.get("scriptTab", "editor")
+        if initial_interface.get("interface") in ("presentation", "presentation-split") and initial_interface.get("presentationView"):
+            restore_args["view"] = initial_interface["presentationView"]
+        if initial_interface.get("interface") == "designer":
+            restore_args["designerTarget"] = initial_interface.get("designerTarget") or "presentation"
+            if initial_interface.get("designerSubpatchId"):
+                restore_args["subpatchId"] = initial_interface["designerSubpatchId"]
+        _, text = client.call("rack_navigate", restore_args)
+        restored = json.loads(text)
+        check(restored.get("ok") is True and restored.get("interface") == initial_interface.get("interface"),
+              "rack_navigate restores the initial interface")
+
+        result, text = client.call("rack_screenshot")
+        shot = json.loads(text)
+        content = result.get("content", [])
+        image = next((item for item in content if item.get("type") == "image"), None)
+        png = base64.b64decode(image["data"]) if image and image.get("data") else b""
+        check(shot.get("ok") is True and shot.get("source") == "rack-window" and
+              shot.get("mimeType") == "image/png" and
+              [item.get("type") for item in content[:2]] == ["text", "image"] and
+              image is not None and image.get("mimeType") == "image/png" and
+              png[:8] == b"\x89PNG\r\n\x1a\n" and
+              shot.get("width", 0) > 0 and shot.get("height", 0) > 0 and
+              shot.get("interface") == restored.get("interface") and
+              isinstance(result.get("structuredContent"), dict),
+              "rack_screenshot returns Rack-window PNG image content and metadata")
         check(any(e.get("name") == "getPanelDesign" and e.get("category") == "Rack" for e in api),
               "api manifest exposes designer methods")
         _, text = client.call("rack_list_script_api", {"query": "addModule", "limit": 5})

@@ -806,6 +806,10 @@ bool Window::capturePNG(std::vector<uint8_t>* out, int* widthOut, int* heightOut
 		if (prevContext != win)
 			glfwMakeContextCurrent(win);
 	}
+	auto restoreContext = [&]() {
+		if (!internal->backend && prevContext != win)
+			glfwMakeContextCurrent(prevContext);
+	};
 
 	// Save GL state we modify so the regular frame drawn after this function
 	// (or the surrounding UI callback) sees a clean context.
@@ -823,8 +827,7 @@ bool Window::capturePNG(std::vector<uint8_t>* out, int* widthOut, int* heightOut
 	// and reflects the state just after navigation without waiting a frame.
 	NVGLUframebuffer* fb = nvgluCreateFramebuffer(vg, width, height, 0);
 	if (!fb) {
-		if (!internal->backend && prevContext != win)
-			glfwMakeContextCurrent(prevContext);
+		restoreContext();
 		return fail("Could not create screenshot framebuffer");
 	}
 
@@ -855,8 +858,7 @@ bool Window::capturePNG(std::vector<uint8_t>* out, int* widthOut, int* heightOut
 	glClearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
 	nvgluDeleteFramebuffer(fb);
 
-	if (!internal->backend && prevContext != win)
-		glfwMakeContextCurrent(prevContext);
+	restoreContext();
 
 	if (glErr != GL_NO_ERROR)
 		return fail("Could not read Rack screenshot framebuffer (OpenGL error " + std::to_string((int) glErr) + ")");

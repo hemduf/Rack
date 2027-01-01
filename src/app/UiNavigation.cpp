@@ -38,9 +38,9 @@ struct InterfaceDef {
 
 
 static const InterfaceDef kInterfaces[] = {
-	{"rack", "Eurorack rack", "eurorack,workspace,patch,0", "Main Eurorack rack workspace."},
-	{"nodal", "Nodal view", "node,graph,1", "Nodal module/subpatch graph workspace."},
-	{"split", "Split rack/nodal", "split-view,2", "Split Eurorack and Nodal workspace."},
+	{"rack", "Eurorack rack", "eurorack,workspace,patch", "Main Eurorack rack workspace."},
+	{"nodal", "Nodal view", "node,graph", "Nodal module/subpatch graph workspace."},
+	{"split", "Split rack/nodal", "split-view", "Split Eurorack and Nodal workspace."},
 	{"presentation", "Presentation interface", "present,presentation-mode,interface,root", "Full-surface root patch presentation interface."},
 	{"presentation-split", "Presentation + script split", "presentation-console,presentation-script", "Presentation interface split with the Script panel."},
 	{"designer", "Panel Designer", "panel-designer,panels,design", "WYSIWYG Panel Designer overlay."},
@@ -133,21 +133,29 @@ static std::string currentInterface(doc::Document* doc) {
 }
 
 
-static json_t* aliasesArray(const char* aliases) {
-	json_t* arr = json_array();
-	if (!aliases)
-		return arr;
-	std::string text = aliases;
+static std::vector<std::string> splitCommaList(const char* csv) {
+	std::vector<std::string> items;
+	if (!csv)
+		return items;
+	std::string text = csv;
 	size_t start = 0;
 	while (start <= text.size()) {
 		size_t comma = text.find(',', start);
 		std::string item = (comma == std::string::npos) ? text.substr(start) : text.substr(start, comma - start);
 		if (!item.empty())
-			json_array_append_new(arr, json_string(item.c_str()));
+			items.push_back(item);
 		if (comma == std::string::npos)
 			break;
 		start = comma + 1;
 	}
+	return items;
+}
+
+
+static json_t* aliasesArray(const char* aliases) {
+	json_t* arr = json_array();
+	for (const std::string& alias : splitCommaList(aliases))
+		json_array_append_new(arr, json_string(alias.c_str()));
 	return arr;
 }
 
@@ -166,6 +174,31 @@ static json_t* buildInterfacesJson(doc::Document* doc) {
 		json_array_append_new(arr, obj);
 	}
 	return arr;
+}
+
+
+struct ScriptTabName {
+	const char* name;
+	int index;
+};
+
+
+static const ScriptTabName kScriptTabs[] = {
+	{"console", 0},
+	{"editor", 1},
+	{"library", 2},
+	{"api", 3},
+};
+
+
+static int parseScriptTabName(const std::string& name) {
+	for (size_t i = 0; i < sizeof(kScriptTabs) / sizeof(kScriptTabs[0]); i++) {
+		const ScriptTabName& tab = kScriptTabs[i];
+		if (name == tab.name) {
+			return tab.index;
+		}
+	}
+	return -1;
 }
 
 
@@ -188,16 +221,16 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 	}
 	if (json_is_string(tabJ)) {
 		std::string name = trimLower(argString(args, "tab"));
-		if (name == "0" || name == "console") *tabOut = 0;
-		else if (name == "1" || name == "editor") *tabOut = 1;
-		else if (name == "2" || name == "library") *tabOut = 2;
-		else if (name == "3" || name == "api") *tabOut = 3;
-		else {
+		int tab = parseScriptTabName(name);
+		if (tab < 0 && name.size() == 1 && name[0] >= '0' && name[0] <= '3')
+			tab = name[0] - '0';
+		if (tab < 0) {
 			if (error)
 				*error = "Unknown script tab '" + name + "' (use console/editor/library/api or 0..3)";
 			return false;
 		}
 		*hasTab = true;
+		*tabOut = tab;
 		return true;
 	}
 	if (error)
@@ -251,29 +284,14 @@ static bool resolveTarget(const std::string& rawTarget, std::string* targetOut, 
 	*hasTab = false;
 	*tabOut = 0;
 	// Script tab aliases navigate to the Script panel with a specific tab.
-	if (raw == "script-console" || raw == "console") {
-		*targetOut = "script";
-		*hasTab = true;
-		*tabOut = 0;
-		return true;
-	}
-	if (raw == "script-editor" || raw == "editor") {
-		*targetOut = "script";
-		*hasTab = true;
-		*tabOut = 1;
-		return true;
-	}
-	if (raw == "script-library" || raw == "library") {
-		*targetOut = "script";
-		*hasTab = true;
-		*tabOut = 2;
-		return true;
-	}
-	if (raw == "script-api" || raw == "api") {
-		*targetOut = "script";
-		*hasTab = true;
-		*tabOut = 3;
-		return true;
+	for (size_t i = 0; i < sizeof(kScriptTabs) / sizeof(kScriptTabs[0]); i++) {
+		const ScriptTabName& tab = kScriptTabs[i];
+		if (raw == tab.name || raw == std::string("script-") + tab.name) {
+			*targetOut = "script";
+			*hasTab = true;
+			*tabOut = tab.index;
+			return true;
+		}
 	}
 	for (const InterfaceDef& def : kInterfaces) {
 		if (raw == def.id) {
@@ -282,18 +300,11 @@ static bool resolveTarget(const std::string& rawTarget, std::string* targetOut, 
 		}
 	}
 	for (const InterfaceDef& def : kInterfaces) {
-		std::string aliases = def.aliases ? def.aliases : "";
-		size_t start = 0;
-		while (start <= aliases.size()) {
-			size_t comma = aliases.find(',', start);
-			std::string alias = (comma == std::string::npos) ? aliases.substr(start) : aliases.substr(start, comma - start);
+		for (const std::string& alias : splitCommaList(def.aliases)) {
 			if (raw == alias) {
 				*targetOut = def.id;
 				return true;
 			}
-			if (comma == std::string::npos)
-				break;
-			start = comma + 1;
 		}
 	}
 	if (error)
@@ -426,12 +437,13 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 	if (!APP || !APP->scene || !APP->scene->document || APP->scene->document != document)
 		return fail("No Rack scene available");
 
-	std::string raw = argString(args, "interface", argString(args, "name", ""));
-	if (raw.empty()) {
-		std::string t = argString(args, "target", "");
-		if (t != "presentation" && t != "panel" && t != "subpatch" && t != "group")
-			raw = t;
-	}
+	// `interface`, `name` and `target` are accepted interface keys (in that
+	// priority order). The Panel Designer target uses `designerTarget`.
+	std::string raw = argString(args, "interface", "");
+	if (raw.empty())
+		raw = argString(args, "name", "");
+	if (raw.empty())
+		raw = argString(args, "target", "");
 	std::string rawNorm = trimLower(raw);
 	bool isNext = (rawNorm == "next");
 	bool isPrev = (rawNorm == "prev" || rawNorm == "previous");
@@ -499,8 +511,8 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 	bool designerPresentation = true;
 	int64_t designerSubpatchId = 0;
 	if (target == "designer") {
-		std::string dt = trimLower(argString(args, "designerTarget", argString(args, "target", "")));
-		int64_t sid = argInt(args, "subpatchId", argInt(args, "id", 0));
+		std::string dt = trimLower(argString(args, "designerTarget", ""));
+		int64_t sid = argInt(args, "subpatchId", 0);
 		if (dt == "panel" || dt == "subpatch" || dt == "group" || (dt.empty() && sid > 0)) {
 			if (sid <= 0)
 				return fail("designer panel target requires subpatchId");
@@ -586,8 +598,11 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 
 	if (resultJ) {
 		json_t* out = stateJson(document);
+		std::string actual = currentInterface(document);
 		json_object_set_new(out, "ok", json_true());
 		json_object_set_new(out, "requested", json_string(raw.c_str()));
+		json_object_set_new(out, "target", json_string(target.c_str()));
+		json_object_set_new(out, "fallback", json_boolean(actual != target));
 		*resultJ = out;
 	}
 	return true;

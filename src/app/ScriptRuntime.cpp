@@ -2162,30 +2162,48 @@ static CScriptArray* Rack_interfaces(const ScriptRack* self) {
 	if (res) json_decref(res);
 	return arr;
 }
-static bool Rack_navigate(const ScriptRack* self, const std::string& target) {
+static bool rejectPanelCallback(const char* message) {
 	if (gRt && (gRt->panelHandle || gRt->canvasHandle)) {
-		raiseScriptError("Interface navigation is not allowed in panel callbacks");
-		return false;
+		raiseScriptError(message);
+		return true;
 	}
+	return false;
+}
+static bool Rack_navigate(const ScriptRack* self, const std::string& target, const std::string& tab,
+                          const std::string& view, int page, int64_t subpatchId,
+                          const std::string& designerTarget) {
+	if (rejectPanelCallback("Interface navigation is not allowed in panel callbacks"))
+		return false;
 	json_t* args = makeArgs();
 	json_object_set_new(args, "interface", json_stringn(target.data(), target.size()));
+	if (!tab.empty())
+		json_object_set_new(args, "tab", json_stringn(tab.data(), tab.size()));
+	if (!view.empty())
+		json_object_set_new(args, "view", json_stringn(view.data(), view.size()));
+	if (page >= 0)
+		json_object_set_new(args, "page", json_integer(page));
+	if (subpatchId > 0)
+		json_object_set_new(args, "subpatchId", json_integer((json_int_t) subpatchId));
+	if (!designerTarget.empty())
+		json_object_set_new(args, "designerTarget", json_stringn(designerTarget.data(), designerTarget.size()));
 	json_t* res = rpcCall("ui.navigate", args);
 	json_decref(args);
 	bool ok = res != NULL;
 	if (res) json_decref(res);
 	return ok;
 }
+static bool Rack_setInterface(const ScriptRack* self, const std::string& target) {
+	return Rack_navigate(self, target, "", "", -1, 0, "");
+}
 static bool Rack_nextInterface(const ScriptRack* self) {
-	return Rack_navigate(self, "next");
+	return Rack_navigate(self, "next", "", "", -1, 0, "");
 }
 static bool Rack_prevInterface(const ScriptRack* self) {
-	return Rack_navigate(self, "prev");
+	return Rack_navigate(self, "prev", "", "", -1, 0, "");
 }
 static std::string Rack_screenshot(const ScriptRack* self, const std::string& path) {
-	if (gRt && (gRt->panelHandle || gRt->canvasHandle)) {
-		raiseScriptError("Screenshots are not allowed in panel callbacks");
+	if (rejectPanelCallback("Screenshots are not allowed in panel callbacks"))
 		return "";
-	}
 	bool hasPath = !path.empty();
 	json_t* args = makeArgs();
 	if (hasPath)
@@ -3339,8 +3357,8 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "string get_interface() const", Rack_interface);
 	REG_METHOD("Rack", "string get_currentInterface() const", Rack_interface);
 	REG_METHOD("Rack", "array<string>@ interfaces() const", Rack_interfaces);
-	REG_METHOD("Rack", "bool navigate(const string &in target) const", Rack_navigate);
-	REG_METHOD("Rack", "bool setInterface(const string &in target) const", Rack_navigate);
+	REG_METHOD("Rack", "bool navigate(const string &in target, const string &in tab = \"\", const string &in view = \"\", int page = -1, int64 subpatchId = 0, const string &in designerTarget = \"\") const", Rack_navigate);
+	REG_METHOD("Rack", "bool setInterface(const string &in target) const", Rack_setInterface);
 	REG_METHOD("Rack", "bool nextInterface() const", Rack_nextInterface);
 	REG_METHOD("Rack", "bool prevInterface() const", Rack_prevInterface);
 	REG_METHOD("Rack", "string screenshot(const string &in path = \"\") const", Rack_screenshot);
@@ -3494,8 +3512,8 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.interface", "Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips)."},
 		{"rack.currentInterface", "Current top-level interface id (property form, because 'interface' is an AngelScript keyword)."},
 		{"rack.interfaces", "List available top-level interface ids for navigation."},
-		{"rack.navigate", "Navigate to an interface id/alias, or \"next\"/\"prev\", and return true on success."},
-		{"rack.setInterface", "Alias for navigate(): switch to an interface id/alias."},
+		{"rack.navigate", "Navigate to an interface id/alias, or \"next\"/\"prev\", with optional script tab, presentation view, settings page, designer subpatch and designerTarget; returns true on success."},
+		{"rack.setInterface", "Alias for navigate(target): switch to an interface id/alias."},
 		{"rack.nextInterface", "Switch to the next available interface in the cycle."},
 		{"rack.prevInterface", "Switch to the previous available interface in the cycle."},
 		{"rack.screenshot", "Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path."},

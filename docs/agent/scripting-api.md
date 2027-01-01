@@ -129,8 +129,8 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `get_interface` | `string Rack::get_interface() const` | Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips). |
 | method | `get_currentInterface` | `string Rack::get_currentInterface() const` | Current top-level interface id (property form, because 'interface' is an AngelScript keyword). |
 | method | `interfaces` | `string[]@ Rack::interfaces() const` | List available top-level interface ids for navigation. |
-| method | `navigate` | `bool Rack::navigate(const string&in target) const` | Navigate to an interface id/alias, or "next"/"prev", and return true on success. |
-| method | `setInterface` | `bool Rack::setInterface(const string&in target) const` | Alias for navigate(): switch to an interface id/alias. |
+| method | `navigate` | `bool Rack::navigate(const string&in target, const string&in tab = "", const string&in view = "", int page = -1, int64 subpatchId = 0, const string&in designerTarget = "") const` | Navigate to an interface id/alias, or "next"/"prev", with optional script tab, presentation view, settings page, designer subpatch and designerTarget; returns true on success. |
+| method | `setInterface` | `bool Rack::setInterface(const string&in target) const` | Alias for navigate(target): switch to an interface id/alias. |
 | method | `nextInterface` | `bool Rack::nextInterface() const` | Switch to the next available interface in the cycle. |
 | method | `prevInterface` | `bool Rack::prevInterface() const` | Switch to the previous available interface in the cycle. |
 | method | `screenshot` | `string Rack::screenshot(const string&in path = "") const` | Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path. |
@@ -799,5 +799,5 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 - Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M reserved command slots total; callbacks/draw shape limits apply.
 - `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.
-- UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|"next"|"prev")`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run.
+- UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|"next"|"prev"[, tab, view, page, subpatchId, designerTarget])`, `rack.setInterface(target)`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run. Navigating to `designer` on a script-authored panel falls back to the Script editor.
 

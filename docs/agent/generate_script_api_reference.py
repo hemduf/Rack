@@ -88,8 +88,8 @@ SUPPLEMENT = {
         "get_interface": "Current top-level interface id (rack, nodal, split, presentation, presentation-split, designer, browser, script, settings, tips).",
         "get_currentInterface": "Alias for get_interface() exposed as the `currentInterface` property (because `interface` is an AngelScript keyword).",
         "interfaces": "Return the ids of all top-level interfaces available in the running app.",
-        "navigate": "Switch the live UI to an interface id/alias, or cycle with next/prev; returns true on success.",
-        "setInterface": "Alias for navigate(target), exposed as the `interface` property.",
+        "navigate": "Switch the live UI to an interface id/alias, or cycle with next/prev, with optional script tab, presentation view, settings page, designer subpatch and designerTarget; returns true on success.",
+        "setInterface": "Alias for navigate(target): switch to an interface id/alias.",
         "nextInterface": "Switch to the next interface in the cycle; returns true on success.",
         "prevInterface": "Switch to the previous interface in the cycle; returns true on success.",
         "screenshot": "Capture only the VCV Rack window framebuffer as PNG base64 (empty string on error); optional path saves the PNG when privileged. Refused inside panel callbacks.",
@@ -691,7 +691,7 @@ def main():
     lines.append("- Reusable `Path` objects (`Path()`, `path.addPolyline/addLines(...)`, `c.fillPath/strokePath/drawPath`) batch path geometry and submit it to NanoVG in one call: max 32768 commands per Path, 4096 live Path objects and 1M reserved command slots total; callbacks/draw shape limits apply.")
     lines.append("- `rack.audio` exposes real-time audio analysis snapshots; `AudioSource` is a value handle, `AudioSnapshot` is a refcounted handle. See `audio-analysis.md`.")
     lines.append("- Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, basic names, or `transparent`; `rgba(r,g,b,a)` and `themeColor(name)` help build them.")
-    lines.append("- UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|\"next\"|\"prev\")`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run.")
+    lines.append("- UI navigation and screenshots: `rack.get_interface()` / `rack.currentInterface`, `rack.interfaces()`, `rack.navigate(id|\"next\"|\"prev\"[, tab, view, page, subpatchId, designerTarget])`, `rack.setInterface(target)`, `rack.nextInterface()`/`rack.prevInterface()` and `rack.screenshot([path])`; screenshots capture only the Rack window as PNG and are refused inside panel callbacks; saving to `path` requires a privileged run. Navigating to `designer` on a script-authored panel falls back to the Script editor.")
     lines.append("")
     OUT.write_text("\n".join(lines) + "\n")
     missing = [e for e in api if not describe(e, {}) and e["name"] not in ("opAssign",)]

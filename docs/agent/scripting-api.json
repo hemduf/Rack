@@ -2194,15 +2194,15 @@
     "kind": "method",
     "category": "Rack",
     "name": "navigate",
-    "signature": "bool Rack::navigate(const string&in target) const",
-    "description": "Navigate to an interface id/alias, or \"next\"/\"prev\", and return true on success."
+    "signature": "bool Rack::navigate(const string&in target, const string&in tab = \"\", const string&in view = \"\", int page = -1, int64 subpatchId = 0, const string&in designerTarget = \"\") const",
+    "description": "Navigate to an interface id/alias, or \"next\"/\"prev\", with optional script tab, presentation view, settings page, designer subpatch and designerTarget; returns true on success."
   },
   {
     "kind": "method",
     "category": "Rack",
     "name": "setInterface",
     "signature": "bool Rack::setInterface(const string&in target) const",
-    "description": "Alias for navigate(): switch to an interface id/alias."
+    "description": "Alias for navigate(target): switch to an interface id/alias."
   },
   {
     "kind": "method",
