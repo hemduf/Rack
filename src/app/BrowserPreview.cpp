@@ -1316,7 +1316,8 @@ static bool syncPluginPreviewCacheLocked(bool* changedOut, std::vector<std::stri
 	bool changedAny = false;
 	std::string cacheRoot = system::join(asset::user("browser-cache"), "v1");
 	std::string markersDir = pluginCacheMarkersDir();
-	if (!system::createDirectories(markersDir))
+	system::createDirectories(markersDir);
+	if (!system::isDirectory(markersDir))
 		return false;
 
 	struct PluginMarker {
