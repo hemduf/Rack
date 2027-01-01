@@ -1,5 +1,6 @@
 #pragma once
 #include <app/common.hpp>
+#include <app/Navigation.hpp>
 #include <color.hpp>
 #include <library.hpp>
 #include <settings.hpp>
@@ -69,6 +70,8 @@ public:
 	virtual void setPixelRatio(float value) = 0;
 	virtual bool getMouseWheelZoom() const = 0;
 	virtual void setMouseWheelZoom(bool value) = 0;
+	virtual nav::Settings getNavigation() const = 0;
+	virtual void setNavigation(const nav::Settings& value) = 0;
 	virtual settings::KnobMode getKnobMode() const = 0;
 	virtual void setKnobMode(settings::KnobMode value) = 0;
 	virtual bool getKnobScroll() const = 0;
@@ -168,6 +171,8 @@ public:
 	void setPixelRatio(float value) override;
 	bool getMouseWheelZoom() const override;
 	void setMouseWheelZoom(bool value) override;
+	nav::Settings getNavigation() const override;
+	void setNavigation(const nav::Settings& value) override;
 	settings::KnobMode getKnobMode() const override;
 	void setKnobMode(settings::KnobMode value) override;
 	bool getKnobScroll() const override;

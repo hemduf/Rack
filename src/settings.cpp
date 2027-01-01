@@ -3,6 +3,8 @@
 #include <algorithm>
 
 #include <settings.hpp>
+#include <app/Navigation.hpp>
+#include "app/NavigationStore.hpp"
 #include <library.hpp>
 #include <window/Window.hpp>
 #include <plugin.hpp>
@@ -227,9 +229,25 @@ json_t* toJson() {
 	json_t* windowPosJ = json_pack("[f, f]", windowPos.x, windowPos.y);
 	json_object_set_new(rootJ, "windowPos", windowPosJ);
 
-	json_object_set_new(rootJ, "invertZoom", json_boolean(invertZoom));
+	app::nav::Settings navSettings = app::nav::getSettings();
+	json_t* navigationJ = json_object();
+	json_object_set_new(navigationJ, "preset", json_integer(navSettings.preset));
+	json_object_set_new(navigationJ, "wheelMode", json_integer(navSettings.wheelMode));
+	json_object_set_new(navigationJ, "invertZoom", json_boolean(navSettings.invertZoom));
+	json_object_set_new(navigationJ, "zoomPivot", json_integer(navSettings.zoomPivot));
+	json_object_set_new(navigationJ, "panMiddleDrag", json_boolean(navSettings.panMiddleDrag));
+	json_object_set_new(navigationJ, "panRightDrag", json_boolean(navSettings.panRightDrag));
+	json_object_set_new(navigationJ, "panSpaceDrag", json_boolean(navSettings.panSpaceDrag));
+	json_object_set_new(navigationJ, "handTool", json_boolean(navSettings.handTool));
+	json_object_set_new(navigationJ, "arrowPan", json_boolean(navSettings.arrowPan));
+	json_object_set_new(navigationJ, "shortcutsRack", json_boolean(navSettings.shortcutsRack));
+	json_object_set_new(navigationJ, "shortcutsDesign", json_boolean(navSettings.shortcutsDesign));
+	json_object_set_new(navigationJ, "zoomRangeWide", json_boolean(navSettings.zoomRangeWide));
+	json_object_set_new(rootJ, "navigation", navigationJ);
 
-	json_object_set_new(rootJ, "mouseWheelZoom", json_boolean(mouseWheelZoom));
+	// Legacy keys kept in sync for older builds.
+	json_object_set_new(rootJ, "invertZoom", json_boolean(navSettings.invertZoom));
+	json_object_set_new(rootJ, "mouseWheelZoom", json_boolean(navSettings.wheelMode == app::nav::WHEEL_ZOOM));
 
 	json_object_set_new(rootJ, "pixelRatio", json_real(pixelRatio));
 
@@ -484,13 +502,67 @@ void fromJson(json_t* rootJ) {
 		windowPos = math::Vec(x, y);
 	}
 
-	json_t* invertZoomJ = json_object_get(rootJ, "invertZoom");
-	if (invertZoomJ)
-		invertZoom = json_boolean_value(invertZoomJ);
-
-	json_t* mouseWheelZoomJ = json_object_get(rootJ, "mouseWheelZoom");
-	if (mouseWheelZoomJ)
-		mouseWheelZoom = json_boolean_value(mouseWheelZoomJ);
+	app::nav::Settings navigation = app::nav::presetSettings(app::nav::PRESET_RACK);
+	json_t* navigationJ = json_object_get(rootJ, "navigation");
+	if (navigationJ && json_is_object(navigationJ)) {
+		json_t* v;
+		v = json_object_get(navigationJ, "preset");
+		if (v && json_is_integer(v))
+			navigation.preset = (int) math::clamp((float) json_integer_value(v), 0.f, 2.f);
+		v = json_object_get(navigationJ, "wheelMode");
+		if (v && json_is_integer(v))
+			navigation.wheelMode = json_integer_value(v) == app::nav::WHEEL_ZOOM ? app::nav::WHEEL_ZOOM : app::nav::WHEEL_PAN;
+		v = json_object_get(navigationJ, "invertZoom");
+		if (v)
+			navigation.invertZoom = json_boolean_value(v);
+		v = json_object_get(navigationJ, "zoomPivot");
+		if (v && json_is_integer(v))
+			navigation.zoomPivot = json_integer_value(v) == app::nav::PIVOT_CENTER ? app::nav::PIVOT_CENTER : app::nav::PIVOT_POINTER;
+		v = json_object_get(navigationJ, "panMiddleDrag");
+		if (v)
+			navigation.panMiddleDrag = json_boolean_value(v);
+		v = json_object_get(navigationJ, "panRightDrag");
+		if (v)
+			navigation.panRightDrag = json_boolean_value(v);
+		v = json_object_get(navigationJ, "panSpaceDrag");
+		if (v)
+			navigation.panSpaceDrag = json_boolean_value(v);
+		v = json_object_get(navigationJ, "handTool");
+		if (v)
+			navigation.handTool = json_boolean_value(v);
+		v = json_object_get(navigationJ, "arrowPan");
+		if (v)
+			navigation.arrowPan = json_boolean_value(v);
+		v = json_object_get(navigationJ, "shortcutsRack");
+		if (v)
+			navigation.shortcutsRack = json_boolean_value(v);
+		v = json_object_get(navigationJ, "shortcutsDesign");
+		if (!v)
+			v = json_object_get(navigationJ, "shortcutsModern"); // migration from early builds
+		if (!v)
+			v = json_object_get(navigationJ, "shortcutsFigma");
+		if (v)
+			navigation.shortcutsDesign = json_boolean_value(v);
+		v = json_object_get(navigationJ, "zoomRangeWide");
+		if (v)
+			navigation.zoomRangeWide = json_boolean_value(v);
+	}
+	else {
+		// Migrate legacy flat keys.
+		json_t* invertZoomJ = json_object_get(rootJ, "invertZoom");
+		if (invertZoomJ)
+			navigation.invertZoom = json_boolean_value(invertZoomJ);
+		json_t* mouseWheelZoomJ = json_object_get(rootJ, "mouseWheelZoom");
+		if (mouseWheelZoomJ && json_boolean_value(mouseWheelZoomJ))
+			navigation.wheelMode = app::nav::WHEEL_ZOOM;
+		if (navigation.invertZoom || navigation.wheelMode != app::nav::WHEEL_PAN)
+			navigation.preset = app::nav::PRESET_CUSTOM;
+	}
+	app::nav::setDefaultSettings(navigation);
+	if (APP)
+		app::nav::setSettings(navigation);
+	invertZoom = navigation.invertZoom;
+	mouseWheelZoom = navigation.wheelMode == app::nav::WHEEL_ZOOM;
 
 	json_t* pixelRatioJ = json_object_get(rootJ, "pixelRatio");
 	if (pixelRatioJ)

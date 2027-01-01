@@ -332,6 +332,19 @@ static void cursorEnterCallback(GLFWwindow* win, int entered) {
 	contextSet((Context*) glfwGetWindowUserPointer(win));
 	if (!entered) {
 		APP->event->handleLeave();
+		if (APP->scene)
+			APP->scene->clearHeldNavigationKeys();
+	}
+}
+
+
+static void windowFocusCallback(GLFWwindow* win, int focused) {
+	contextSet((Context*) glfwGetWindowUserPointer(win));
+	if (!focused) {
+		// Releases of held navigation keys may never arrive once focus is lost.
+		APP->event->handleLeave();
+		if (APP->scene)
+			APP->scene->clearHeldNavigationKeys();
 	}
 }
 
@@ -513,6 +526,7 @@ Window::Window() {
 	// Call this ourselves, but on every frame instead of only when the mouse moves
 	// glfwSetCursorPosCallback(win, cursorPosCallback);
 	glfwSetCursorEnterCallback(win, cursorEnterCallback);
+	glfwSetWindowFocusCallback(win, windowFocusCallback);
 	glfwSetScrollCallback(win, scrollCallback);
 	glfwSetCharCallback(win, charCallback);
 	glfwSetKeyCallback(win, keyCallback);

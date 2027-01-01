@@ -1,4 +1,5 @@
 #include <context.hpp>
+#include "app/NavigationStore.hpp"
 #include <window/Window.hpp>
 #include <patch.hpp>
 #include <engine/Engine.hpp>
@@ -42,6 +43,9 @@ Context::~Context() {
 	INFO("Deleting MIDI loopback");
 	delete midiLoopbackContext;
 	midiLoopbackContext = NULL;
+
+	// Release per-context navigation preferences last so teardown saves can read them.
+	app::nav::releaseContext(this);
 }
 
 

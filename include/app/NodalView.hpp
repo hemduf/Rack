@@ -18,6 +18,10 @@ PRIVATE bool isNodalViewActive();
 PRIVATE void setNodalViewActive(bool active);
 PRIVATE void toggleNodalView();
 PRIVATE void nodalViewZoomFit();
+PRIVATE void nodalViewFitSelection();
+PRIVATE void nodalViewPanBy(math::Vec viewDelta);
+PRIVATE void nodalViewZoomStep(int direction);
+PRIVATE void nodalViewResetZoom();
 PRIVATE void nodalViewPrepareAdd();
 PRIVATE void focusModuleInRack(ModuleWidget* mw);
 

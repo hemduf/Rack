@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <thread>
 #include <cmath>
 #include <utility>
@@ -574,7 +576,7 @@ static void buildEngineMenu(MenuSink& menu) {
 	menu.addSeparator();
 	{
 		Command cmd = makeMenuItem("engine.settings", "Settings.engine", "settings", "", []() {
-			openSettingsWindow(2);
+			openSettingsWindow(3);
 		});
 		menu.addCommand(cmd);
 	}
@@ -679,7 +681,7 @@ static void buildHelpMenu(MenuSink& menu) {
 	menu.addLabel(string::translate("MenuBar.help.updates"));
 	{
 		Command cmd = makeMenuItem("help.libraryUpdates", "MenuBar.help.libraryUpdates", "library", "", []() {
-			openSettingsWindow(4);
+			openSettingsWindow(5);
 		});
 		cmd.detail = string::translate("MenuBar.help.libraryUpdates");
 		cmd.dynamicTitle = []() {
@@ -778,10 +780,10 @@ struct ZoomQuantity : Quantity {
 		return std::log2(APP->scene->rackScroll->getZoom());
 	}
 	float getMinValue() override {
-		return -2.f;
+		return std::log2(nav::minZoom(nav::getSettings()));
 	}
 	float getMaxValue() override {
-		return 2.f;
+		return std::log2(nav::maxZoom(nav::getSettings()));
 	}
 	float getDefaultValue() override {
 		return 0.0;

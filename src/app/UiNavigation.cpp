@@ -257,9 +257,9 @@ static bool resolvePage(json_t* args, int* pageOut, std::string* error) {
 		return true;
 	if (json_is_integer(pageJ)) {
 		int64_t v = json_integer_value(pageJ);
-		if (v < 0 || v > 4) {
+		if (v < 0 || v > 5) {
 			if (error)
-				*error = "page must be 0..4";
+				*error = "page must be 0..5";
 			return false;
 		}
 		*pageOut = (int) v;
@@ -269,18 +269,19 @@ static bool resolvePage(json_t* args, int* pageOut, std::string* error) {
 		std::string name = trimLower(argString(args, "page"));
 		if (name == "0" || name == "appearance") *pageOut = 0;
 		else if (name == "1" || name == "interface") *pageOut = 1;
-		else if (name == "2" || name == "engine" || name == "audio" || name == "audio-engine") *pageOut = 2;
-		else if (name == "3" || name == "modules") *pageOut = 3;
-		else if (name == "4" || name == "library" || name == "libraries" || name == "providers" || name == "provider" || name == "plugins" || name == "updates") *pageOut = 4;
+		else if (name == "2" || name == "navigation" || name == "nav" || name == "camera") *pageOut = 2;
+		else if (name == "3" || name == "engine" || name == "audio" || name == "audio-engine") *pageOut = 3;
+		else if (name == "4" || name == "modules") *pageOut = 4;
+		else if (name == "5" || name == "library" || name == "libraries" || name == "providers" || name == "provider" || name == "plugins" || name == "updates") *pageOut = 5;
 		else {
 			if (error)
-				*error = "Unknown settings page '" + name + "' (use appearance/interface/engine/modules/library or 0..4)";
+				*error = "Unknown settings page '" + name + "' (use appearance/interface/navigation/engine/modules/library or 0..5)";
 			return false;
 		}
 		return true;
 	}
 	if (error)
-		*error = "page must be an integer 0..4 or a page name";
+		*error = "page must be an integer 0..5 or a page name";
 	return false;
 }
 
@@ -429,7 +430,7 @@ json_t* stateJson(doc::Document* document) {
 
 	json_object_set_new(obj, "settingsVisible", json_boolean(settingsWindowIsOpen()));
 	int settingsPage = settingsWindowPage();
-	static const char* settingsPageNames[] = {"appearance", "interface", "engine", "modules", "library"};
+	static const char* settingsPageNames[] = {"appearance", "interface", "navigation", "engine", "modules", "library"};
 	json_object_set_new(obj, "settingsPageIndex", json_integer(settingsPage));
 	if (settingsPage >= 0 && settingsPage < (int) (sizeof(settingsPageNames) / sizeof(settingsPageNames[0])))
 		json_object_set_new(obj, "settingsPage", json_string(settingsPageNames[settingsPage]));

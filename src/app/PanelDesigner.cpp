@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <app/PanelDesigner.hpp>
 #include <ui/Style.hpp>
 #include <app/PresentationView.hpp>
@@ -230,8 +232,8 @@ static NVGcolor alpha(NVGcolor c, float a) {
 }
 
 
-// Local Figma-like dark chrome palette: neutral greys, blue accent, white text.
-// Independent from the Rack theme so the editor keeps its Figma look everywhere.
+// Local Design-like dark chrome palette: neutral greys, blue accent, white text.
+// Independent from the Rack theme so the editor keeps its Design look everywhere.
 namespace figma {
 static const NVGcolor canvas = nvgRGB(0x1e, 0x1e, 0x1e);
 static const NVGcolor panel = nvgRGB(0x2c, 0x2c, 0x2c);
@@ -1040,6 +1042,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 	double targetW = 1024.0, targetH = 720.0;
 	double ds = 1.0, dox = 0.0, doy = 0.0, designW = 1024.0, designH = 720.0;
 	double viewScale = 1.0, viewOffX = 0.0, viewOffY = 0.0;
+	// User camera layered on top of the auto-fit canvas mapping.
+	double viewBaseScale = 1.0;
+	double viewUserZoom = 1.0;
+	double viewUserPanX = 0.0, viewUserPanY = 0.0;
+	bool panningCanvas = false;
+	int panButton = 0;
+	bool panRightPending = false;
+	bool panRightMoved = false;
+	math::Vec panRightAccum;
 
 	std::vector<DesignField*> fields;
 	std::vector<UiButton> buttons;
@@ -1651,11 +1662,22 @@ struct DesignerWidget : widget::OpaqueWidget {
 			viewOffX = viewOffY = 0.0;
 			return;
 		}
-		viewScale = std::min((double) viewportRect.size.x / std::max(1.0, targetW),
-		                     (double) viewportRect.size.y / std::max(1.0, targetH));
-		viewScale = std::max(0.05, viewScale);
-		viewOffX = viewportRect.pos.x + ((double) viewportRect.size.x - targetW * viewScale) * 0.5;
-		viewOffY = viewportRect.pos.y + ((double) viewportRect.size.y - targetH * viewScale) * 0.5;
+		viewBaseScale = std::min((double) viewportRect.size.x / std::max(1.0, targetW),
+		                         (double) viewportRect.size.y / std::max(1.0, targetH));
+		viewBaseScale = std::max(0.05, viewBaseScale);
+		double minZ = (double) nav::minZoom(nav::getSettings());
+		double maxZ = (double) nav::maxZoom(nav::getSettings());
+		// Fit is always allowed, even outside the configured manual zoom range.
+		double baseDesign = ds * viewBaseScale;
+		double minDesign = std::min(minZ, baseDesign);
+		double maxDesign = std::max(maxZ, baseDesign);
+		double minTarget = (ds > 0.0) ? (minDesign / ds) : minZ;
+		double maxTarget = (ds > 0.0) ? (maxDesign / ds) : maxZ;
+		viewScale = std::max(minTarget, std::min(maxTarget, viewBaseScale * viewUserZoom));
+		double cx = viewportRect.pos.x + viewportRect.size.x * 0.5;
+		double cy = viewportRect.pos.y + viewportRect.size.y * 0.5;
+		viewOffX = cx + viewUserPanX - targetW * viewScale * 0.5;
+		viewOffY = cy + viewUserPanY - targetH * viewScale * 0.5;
 	}
 
 	math::Vec logicalToLocal(double x, double y) const {
@@ -1674,6 +1696,132 @@ struct DesignerWidget : widget::OpaqueWidget {
 		math::Vec a = logicalToLocal(x, y);
 		math::Vec b = logicalToLocal(x + w, y + h);
 		return math::Rect(a.x, a.y, std::max(1.f, b.x - a.x), std::max(1.f, b.y - a.y));
+	}
+
+	// ---- user canvas camera (pan / zoom on top of auto-fit) ----
+	double currentDesignScale() const {
+		return ds * viewScale;
+	}
+
+	void canvasDesignScaleRange(double* minOut, double* maxOut) const {
+		double baseDesign = ds * viewBaseScale;
+		double minZ = (double) nav::minZoom(nav::getSettings());
+		double maxZ = (double) nav::maxZoom(nav::getSettings());
+		*minOut = std::min(minZ, baseDesign);
+		*maxOut = std::max(maxZ, baseDesign);
+	}
+
+	void panCanvasBy(math::Vec contentDelta) {
+		viewUserPanX += contentDelta.x;
+		viewUserPanY += contentDelta.y;
+		updateMapping();
+	}
+
+	void panCanvasViewDelta(math::Vec viewDelta) {
+		viewUserPanX -= viewDelta.x;
+		viewUserPanY -= viewDelta.y;
+		updateMapping();
+	}
+
+	void resetCanvasView() {
+		viewUserZoom = 1.0;
+		viewUserPanX = 0.0;
+		viewUserPanY = 0.0;
+		updateMapping();
+	}
+
+	void zoomCanvasToDesignScale(double newDesignScale, math::Vec pivot) {
+		updateMapping();
+		if (!(viewScale > 0.0) || !(viewBaseScale > 0.0) || !(ds > 0.0))
+			return;
+		double minD, maxD;
+		canvasDesignScaleRange(&minD, &maxD);
+		newDesignScale = std::max(minD, std::min(maxD, newDesignScale));
+		double newTargetScale = newDesignScale / ds;
+		double tx = ((double) pivot.x - viewOffX) / viewScale;
+		double ty = ((double) pivot.y - viewOffY) / viewScale;
+		double cx = viewportRect.pos.x + viewportRect.size.x * 0.5;
+		double cy = viewportRect.pos.y + viewportRect.size.y * 0.5;
+		viewUserPanX = (double) pivot.x - cx - (tx - targetW * 0.5) * newTargetScale;
+		viewUserPanY = (double) pivot.y - cy - (ty - targetH * 0.5) * newTargetScale;
+		viewUserZoom = newTargetScale / viewBaseScale;
+		updateMapping();
+	}
+
+	void zoomCanvasBy(double factor, math::Vec pivot) {
+		updateMapping();
+		if (!(factor > 0.0) || !std::isfinite(factor))
+			return;
+		zoomCanvasToDesignScale(currentDesignScale() * factor, pivot);
+	}
+
+	void zoomCanvasStep(int direction, math::Vec pivot) {
+		updateMapping();
+		zoomCanvasToDesignScale(nav::steppedZoom((float) currentDesignScale(), direction), pivot);
+	}
+
+	void zoomCanvas100() {
+		updateMapping();
+		zoomCanvasToDesignScale(1.0, viewportRect.getCenter());
+	}
+
+	void fitCanvasAll() {
+		resetCanvasView();
+	}
+
+	void fitCanvasSelection() {
+		double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+		if (!selectionBounds(&x, &y, &w, &h)) {
+			fitCanvasAll();
+			return;
+		}
+		updateMapping();
+		if (!(ds > 0.0) || !(viewScale > 0.0))
+			return;
+		double minD, maxD;
+		canvasDesignScaleRange(&minD, &maxD);
+		// Leave a constant 24 screen px margin around the selection.
+		math::Rect inner = viewportRect;
+		if (inner.size.x > 96.f && inner.size.y > 96.f) {
+			inner.pos.x += 24.f;
+			inner.pos.y += 24.f;
+			inner.size.x -= 48.f;
+			inner.size.y -= 48.f;
+		}
+		nav::Camera cam;
+		cam.zoom = (float) currentDesignScale();
+		cam.pan = math::Vec((float) (viewOffX + dox * viewScale), (float) (viewOffY + doy * viewScale));
+		math::Rect designBounds((float) x, (float) y, (float) w, (float) h);
+		cam.fitBounds(designBounds, inner, 0.f, (float) minD, (float) maxD);
+		double newTargetScale = (double) cam.zoom / ds;
+		double offX = (double) cam.pan.x - dox * newTargetScale;
+		double offY = (double) cam.pan.y - doy * newTargetScale;
+		double cx = viewportRect.pos.x + viewportRect.size.x * 0.5;
+		double cy = viewportRect.pos.y + viewportRect.size.y * 0.5;
+		viewUserPanX = offX - cx + targetW * newTargetScale * 0.5;
+		viewUserPanY = offY - cy + targetH * newTargetScale * 0.5;
+		viewUserZoom = newTargetScale / viewBaseScale;
+		updateMapping();
+	}
+
+	math::Vec canvasZoomPivot(math::Vec pointer) const {
+		if (nav::getSettings().zoomPivot == nav::PIVOT_CENTER)
+			return viewportRect.getCenter();
+		return pointer;
+	}
+
+	bool canvasHoveredAt(math::Vec pos) const {
+		if (!design || scriptAuthored || promptReplace || overviewMode || !viewportRect.contains(pos))
+			return false;
+		if (toolbarRect.size.x > 0.f && toolbarRect.size.y > 0.f && toolbarRect.contains(pos))
+			return false;
+		return true;
+	}
+
+	bool canvasSpacePanActive() const {
+		if (!APP || !APP->scene)
+			return false;
+		return APP->scene->isHandMode() || (nav::getSettings().panSpaceDrag && APP->scene->isSpaceHeld());
 	}
 
 	void componentBounds(json_t* c, double* x, double* y, double* w, double* h) {
@@ -3823,7 +3971,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		openImportImageMenu(fileName, bytes, format, width, height);
 	}
 
-	// Compact Figma-like value field with −/+ segments (no free typing of numbers).
+	// Compact Design-like value field with −/+ segments (no free typing of numbers).
 	void addStepField(float x, float y, float w, float h, const std::string& prefix, double value,
 	                  double step, double minV, double maxV, std::function<void(double)> onSet, bool stepper = true,
 	                  const std::string& display = "") {
@@ -4336,7 +4484,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 		float W = box.size.x, H = box.size.y;
 		lastBoxW = W;
 		lastBoxH = H;
-		// Figma-like chrome: full-height left sidebar (Pages + Layers/Patch), full-height right inspector, center canvas.
+		// Design-like chrome: full-height left sidebar (Pages + Layers/Patch), full-height right inspector, center canvas.
 		paletteRect = math::Rect(0.f, topH, paletteW, std::max(60.f, H - topH));
 		inspectorRect = math::Rect(W - inspectorW, topH, inspectorW, std::max(60.f, H - topH));
 		float centerX = paletteW;
@@ -4440,7 +4588,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		}
 
-		// Pages panel (top of left sidebar, Figma-style)
+		// Pages panel (top of left sidebar, Design-style)
 		json_t* viewsJ = design ? json_object_get(design, "views") : NULL;
 		int viewCount = viewsJ && json_is_array(viewsJ) ? (int) json_array_size(viewsJ) : 0;
 		float pagesMax = std::max(86.f, std::min(340.f, H * 0.38f));
@@ -5700,7 +5848,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			fg = b.enabled ? figma::danger : alpha(figma::danger, 0.45f);
 		}
 		else if (b.style == 4) {
-			// Underline tab (Figma style)
+			// Underline tab (Design style)
 			fg = b.active ? figma::text : (hovered ? figma::text : figma::secondary);
 			if (hovered && !b.active)
 				drawRoundRect(vg, x + 2.f, y + 2.f, w - 4.f, h - 4.f, 4.f, alpha(figma::field, 0.55f));
@@ -5911,7 +6059,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void drawViewsStrip(NVGcontext* vg) {
-		// Pages panel in the left sidebar (Figma-style page list with thumbnails)
+		// Pages panel in the left sidebar (Design-style page list with thumbnails)
 		drawText(vg, tr("Designer.pages"), 12.f, viewsRect.pos.y + 17.f, 10.5f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 2);
 		nvgBeginPath(vg);
 		nvgMoveTo(vg, 0.f, viewsRect.pos.y + viewsRect.size.y + 1.f);
@@ -6152,7 +6300,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 					pm->setView(presentation ? 0 : subpatchId, viewName);
 			}
 		}
-		// Soft Figma-like drop shadow behind the artboard
+		// Soft Design-like drop shadow behind the artboard
 		if (design) {
 			math::Vec a = logicalToLocal(0.0, 0.0);
 			math::Vec b = logicalToLocal(designW, designH);
@@ -6359,7 +6507,7 @@ struct DesignerWidget : widget::OpaqueWidget {
 			drawRoundRect(vg, tx, 10.f, tw + 18.f, 20.f, 5.f, figma::field);
 			drawText(vg, tgt, tx + 9.f, topH * 0.5f + 0.5f, 10.f, figma::secondary, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 		}
-		// Left sidebar + right inspector (full height, neutral Figma chrome)
+		// Left sidebar + right inspector (full height, neutral Design chrome)
 		drawRoundRect(vg, 0.f, topH, paletteW, H - topH, 0.f, figma::panel);
 		drawRoundRect(vg, paletteW - 1.f, topH, 1.f, H - topH, 0.f, figma::separator);
 		drawRoundRect(vg, W - inspectorW, topH, inspectorW, H - topH, 0.f, figma::panel);
@@ -6926,7 +7074,31 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_RIGHT && panRightPending) {
+			bool moved = panRightMoved;
+			panRightPending = false;
+			panRightMoved = false;
+			panningCanvas = false;
+			panButton = 0;
+			e.consume(this);
+			if (!moved)
+				openContextMenu(e.pos);
+			return;
+		}
+		if (e.action == GLFW_PRESS && panningCanvas && e.button != panButton) {
+			e.consume(this);
+			return;
+		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+			if (nav::getSettings().panRightDrag && canvasHoveredAt(e.pos)) {
+				panningCanvas = true;
+				panButton = GLFW_MOUSE_BUTTON_RIGHT;
+				panRightPending = true;
+				panRightMoved = false;
+				panRightAccum = math::Vec(0.f, 0.f);
+				e.consume(this);
+				return;
+			}
 			if (!promptReplace && !scriptAuthored && design) {
 				bool overField = false;
 				for (DesignField* f : fields) {
@@ -6941,6 +7113,32 @@ struct DesignerWidget : widget::OpaqueWidget {
 					return;
 				}
 			}
+		}
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			if (nav::getSettings().panMiddleDrag && canvasHoveredAt(e.pos)) {
+				panningCanvas = true;
+				panButton = GLFW_MOUSE_BUTTON_MIDDLE;
+				panRightPending = false;
+				panRightMoved = false;
+			}
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_PRESS && (e.button == GLFW_MOUSE_BUTTON_4 || e.button == GLFW_MOUSE_BUTTON_5)) {
+			if (nav::getSettings().shortcutsRack && canvasHoveredAt(e.pos)) {
+				float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
+				zoomCanvasBy(factor, canvasZoomPivot(e.pos));
+			}
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_RELEASE && e.button == GLFW_MOUSE_BUTTON_LEFT && panningCanvas && panButton != GLFW_MOUSE_BUTTON_LEFT) {
+			e.consume(this);
+			return;
 		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			if (APP && APP->event)
@@ -7006,6 +7204,21 @@ struct DesignerWidget : widget::OpaqueWidget {
 				return;
 			}
 			if (viewportRect.contains(e.pos)) {
+				if (nav::getSettings().shortcutsDesign && APP && APP->scene && APP->scene->isZoomToolHeld()) {
+					int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
+					updateMapping();
+					zoomCanvasStep(dir, e.pos);
+					e.consume(this);
+					return;
+				}
+				if (canvasSpacePanActive()) {
+					panningCanvas = true;
+					panButton = GLFW_MOUSE_BUTTON_LEFT;
+					panRightPending = false;
+					panRightMoved = false;
+					e.consume(this);
+					return;
+				}
 				math::Vec logical = localToLogical(e.pos);
 				normalizeSelection();
 				int mods = (APP && APP->window) ? APP->window->getMods() : 0;
@@ -7157,6 +7370,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 				e.consume(this);
 				return;
 			}
+			if (panningCanvas && panButton == GLFW_MOUSE_BUTTON_LEFT) {
+				panningCanvas = false;
+				panButton = 0;
+				panRightPending = false;
+				panRightMoved = false;
+				e.consume(this);
+				return;
+			}
 			if (dragging)
 				finishDrag();
 			if (marqueeCandidate || marqueeActive)
@@ -7183,15 +7404,61 @@ struct DesignerWidget : widget::OpaqueWidget {
 			e.consume(this);
 			return;
 		}
+		if (canvasHoveredAt(pos)) {
+			if (dragging || marqueeCandidate || marqueeActive || sourceDragCandidate || sourceDragActive || toolbarDragging || panningCanvas) {
+				// Do not move the camera while a drag/marquee owns screen-space coordinates.
+				e.consume(this);
+				return;
+			}
+			int mods = APP->window->getMods();
+			bool doZoom = nav::wheelZooms(nav::getSettings(), (mods & RACK_MOD_CTRL) != 0);
+			if (doZoom) {
+				float factor = nav::scrollZoomFactor(nav::getSettings(), e.scrollDelta.y);
+				zoomCanvasBy(factor, canvasZoomPivot(pos));
+			}
+			else {
+				math::Vec delta = e.scrollDelta;
+#if !defined ARCH_MAC
+				if ((mods & RACK_MOD_MASK) & GLFW_MOD_SHIFT)
+					delta = delta.flip();
+#endif
+				panCanvasBy(delta);
+			}
+			e.consume(this);
+			return;
+		}
 		e.consume(this);
 	}
 
 	void onDragStart(const DragStartEvent& e) override {
-		if (dragging || sourceDragCandidate || sourceDragActive || marqueeCandidate || marqueeActive)
+		if (panningCanvas || dragging || sourceDragCandidate || sourceDragActive || marqueeCandidate || marqueeActive)
 			e.consume(this);
 	}
 
 	void onDragHover(const DragHoverEvent& e) override {
+		if (panningCanvas) {
+			if (panRightPending) {
+				if (!panRightMoved) {
+					panRightAccum = panRightAccum.plus(e.mouseDelta);
+					if (panRightAccum.norm() <= 4.f) {
+						e.consume(this);
+						return;
+					}
+					panRightMoved = true;
+					math::Vec delta = panRightAccum;
+					panRightAccum = math::Vec(0.f, 0.f);
+					panCanvasBy(delta);
+				}
+				else {
+					panCanvasBy(e.mouseDelta);
+				}
+			}
+			else {
+				panCanvasBy(e.mouseDelta);
+			}
+			e.consume(this);
+			return;
+		}
 		if (marqueeCandidate) {
 			marqueeCurrent = e.pos;
 			float dx = e.pos.x - marqueeStart.x;
@@ -7228,6 +7495,14 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
+		if (panningCanvas) {
+			panningCanvas = false;
+			panButton = 0;
+			panRightPending = false;
+			panRightMoved = false;
+			e.consume(this);
+			return;
+		}
 		if (marqueeCandidate || marqueeActive) {
 			finishMarquee();
 			e.consume(this);
@@ -7291,6 +7566,63 @@ struct DesignerWidget : widget::OpaqueWidget {
 		if (promptReplace || scriptAuthored || !design) {
 			e.consume(this);
 			return;
+		}
+		if (pressed && nav::getSettings().handTool && e.isKeyCommand(GLFW_KEY_H, 0)) {
+			if (APP && APP->scene)
+				APP->scene->toggleHandMode();
+			e.consume(this);
+			return;
+		}
+		// Canvas navigation shortcuts (shared Rack/Design profiles)
+		{
+			bool navRack = nav::getSettings().shortcutsRack;
+			bool navDesign = nav::getSettings().shortcutsDesign;
+			bool navZoomOut = false;
+			bool navZoomIn = false;
+			bool navZoom100 = false;
+			bool navFitAll = false;
+			bool navFitSelection = false;
+			if (navRack) {
+				navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, RACK_MOD_CTRL);
+				navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL)
+					|| e.isKeyCommand(GLFW_KEY_EQUAL, RACK_MOD_CTRL | GLFW_MOD_SHIFT)
+					|| e.isKeyCommand(GLFW_KEY_KP_ADD, RACK_MOD_CTRL)
+					|| e.isKeyCommand('+', RACK_MOD_CTRL);
+				navZoom100 |= e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL);
+				navFitAll |= e.isKeyCommand(GLFW_KEY_F4);
+			}
+			if (navDesign) {
+				navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_SHIFT);
+				navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, GLFW_MOD_SHIFT) || e.isKeyCommand('+', GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_ADD, GLFW_MOD_SHIFT);
+				navZoom100 |= e.isKeyCommand(GLFW_KEY_0, GLFW_MOD_SHIFT);
+				navFitAll |= e.isKeyCommand(GLFW_KEY_1, GLFW_MOD_SHIFT);
+				navFitSelection |= e.isKeyCommand(GLFW_KEY_2, GLFW_MOD_SHIFT);
+			}
+			if (navZoomOut) {
+				zoomCanvasStep(-1, viewportRect.getCenter());
+				e.consume(this);
+				return;
+			}
+			if (navZoomIn) {
+				zoomCanvasStep(1, viewportRect.getCenter());
+				e.consume(this);
+				return;
+			}
+			if (navZoom100) {
+				zoomCanvas100();
+				e.consume(this);
+				return;
+			}
+			if (navFitAll) {
+				fitCanvasAll();
+				e.consume(this);
+				return;
+			}
+			if (navFitSelection) {
+				fitCanvasSelection();
+				e.consume(this);
+				return;
+			}
 		}
 		if (pressed && e.isKeyCommand(GLFW_KEY_F5)) {
 			// Preview directly instead of forwarding a fake event
@@ -7358,12 +7690,29 @@ struct DesignerWidget : widget::OpaqueWidget {
 				return 8.0;
 			return 1.0;
 		};
+		bool arrowsAllowed = (e.mods & GLFW_MOD_ALT) == 0;
+		if (selectedComps.empty() && nav::getSettings().arrowPan && arrowsAllowed) {
+			float step = 32.f;
+			if (e.mods & GLFW_MOD_SHIFT)
+				step *= 4.f;
+			if (e.mods & RACK_MOD_CTRL)
+				step /= 4.f;
+			if (e.key == GLFW_KEY_LEFT) { panCanvasViewDelta(math::Vec(-step, 0.f)); e.consume(this); return; }
+			if (e.key == GLFW_KEY_RIGHT) { panCanvasViewDelta(math::Vec(step, 0.f)); e.consume(this); return; }
+			if (e.key == GLFW_KEY_UP) { panCanvasViewDelta(math::Vec(0.f, -step)); e.consume(this); return; }
+			if (e.key == GLFW_KEY_DOWN) { panCanvasViewDelta(math::Vec(0.f, step)); e.consume(this); return; }
+		}
 		double ns = nudgeStep();
 		if (e.isKeyCommand(GLFW_KEY_LEFT)) { nudgeSelected(-ns, 0.0); e.consume(this); return; }
 		if (e.isKeyCommand(GLFW_KEY_RIGHT)) { nudgeSelected(ns, 0.0); e.consume(this); return; }
 		if (e.isKeyCommand(GLFW_KEY_UP)) { nudgeSelected(0.0, -ns); e.consume(this); return; }
 		if (e.isKeyCommand(GLFW_KEY_DOWN)) { nudgeSelected(0.0, ns); e.consume(this); return; }
 		if (pressed && e.isKeyCommand(GLFW_KEY_ESCAPE)) {
+			if (APP && APP->scene && APP->scene->isHandMode()) {
+				APP->scene->toggleHandMode();
+				e.consume(this);
+				return;
+			}
 			if (!selectedComps.empty()) {
 				clearSelection();
 				pendingRebuild = true;
@@ -7465,6 +7814,13 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 	w->toolbarDx = 0.f;
 	w->toolbarDy = 0.f;
 	w->toolbarDragging = false;
+	w->viewUserZoom = 1.0;
+	w->viewUserPanX = 0.0;
+	w->viewUserPanY = 0.0;
+	w->panningCanvas = false;
+	w->panButton = 0;
+	w->panRightPending = false;
+	w->panRightMoved = false;
 	w->inspectorScroll = 0.f;
 	w->patchScroll = 0;
 	w->lastError.clear();

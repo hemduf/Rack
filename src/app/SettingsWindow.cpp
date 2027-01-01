@@ -1,3 +1,4 @@
+#include <app/Navigation.hpp>
 #include <app/SettingsWindow.hpp>
 #include <app/SettingsAdapter.hpp>
 #include <ui/Style.hpp>
@@ -1022,9 +1023,9 @@ struct SettingsPage : widget::Widget {
 ////////////////////
 
 
-static const int kPageCount = 5;
-static const char* kPageIcons[kPageCount] = {"palette", "sliders-horizontal", "cpu", "settings", "library"};
-static const char* kPageTitleKeys[kPageCount] = {"MenuBar.view.appearance", "Settings.interface", "Settings.engine", "MenuBar.view.modules", "Settings.library"};
+static const int kPageCount = 6;
+static const char* kPageIcons[kPageCount] = {"palette", "sliders-horizontal", "crosshair", "cpu", "settings", "library"};
+static const char* kPageTitleKeys[kPageCount] = {"MenuBar.view.appearance", "Settings.interface", "MenuBar.view.navigation", "Settings.engine", "MenuBar.view.modules", "Settings.library"};
 
 
 struct SettingsPanel : widget::OpaqueWidget {
@@ -1772,17 +1773,6 @@ static void buildInterfacePage(SettingsPage* page, SettingsAdapter* adapter) {
 	};
 	page->addRow(row("MenuBar.view.pixelRatio", "Settings.pixelRatio.desc", pixelRatio, pixelRatio->box.size.x, 26.f, 42.f));
 
-	// Mouse wheel mode
-	SegmentedControl* wheel = new SegmentedControl;
-	wheel->options = {
-		string::f(string::translate("MenuBar.view.mouseWheelZoom.scroll"), RACK_MOD_CTRL_NAME),
-		string::f(string::translate("MenuBar.view.mouseWheelZoom.zoom"), RACK_MOD_CTRL_NAME),
-	};
-	wheel->getSelected = [adapter]() -> int { return adapter->getMouseWheelZoom() ? 1 : 0; };
-	wheel->onSelect = [adapter](int i) { adapter->setMouseWheelZoom(i == 1); };
-	wheel->fitWidth();
-	page->addRow(row("MenuBar.view.mouseWheelZoom", "Settings.mouseWheelZoom.desc", wheel, wheel->box.size.x, 26.f, 42.f));
-
 	// Knob mode
 	SegmentedControl* knob = new SegmentedControl;
 	std::vector<int> knobModes = {0, 2, 3};
@@ -1822,6 +1812,107 @@ static void buildInterfacePage(SettingsPage* page, SettingsAdapter* adapter) {
 
 	page->addRow(row("MenuBar.view.lockCursor", "Settings.cursorLock.desc",
 		makeToggle(adapter, &SettingsAdapter::getAllowCursorLock, &SettingsAdapter::setAllowCursorLock), 42.f, 22.f, 42.f));
+}
+
+static void buildNavigationPage(SettingsPage* page, SettingsAdapter* adapter) {
+	page->title = string::translate("MenuBar.view.navigation");
+	page->subtitle = string::translate("Settings.navigation.desc");
+
+	auto navToggle = [adapter](bool nav::Settings::*field) -> ToggleSwitch* {
+		ToggleSwitch* t = new ToggleSwitch;
+		t->getter = [adapter, field]() {
+			nav::Settings s = adapter->getNavigation();
+			return s.*field;
+		};
+		t->setter = [adapter, field](bool v) {
+			nav::Settings s = adapter->getNavigation();
+			s.*field = v;
+			nav::markCustom(s);
+			adapter->setNavigation(s);
+		};
+		return t;
+	};
+
+	// Profile
+	SegmentedControl* profile = new SegmentedControl;
+	profile->options = {
+		string::translate("Settings.navigation.profile.rack"),
+		string::translate("Settings.navigation.profile.design"),
+		string::translate("Settings.navigation.profile.custom"),
+	};
+	profile->getSelected = [adapter]() -> int { return (int) adapter->getNavigation().preset; };
+	profile->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		nav::applyPreset(s, i);
+		adapter->setNavigation(s);
+	};
+	profile->fitWidth();
+	page->addRow(row("Settings.navigation.profile", "Settings.navigation.profile.desc", profile, profile->box.size.x, 26.f, 48.f));
+
+	// Mouse wheel mode
+	SegmentedControl* wheel = new SegmentedControl;
+	wheel->options = {
+		string::f(string::translate("MenuBar.view.mouseWheelZoom.scroll"), RACK_MOD_CTRL_NAME),
+		string::f(string::translate("MenuBar.view.mouseWheelZoom.zoom"), RACK_MOD_CTRL_NAME),
+	};
+	wheel->getSelected = [adapter]() -> int {
+		return adapter->getNavigation().wheelMode == nav::WHEEL_ZOOM ? 1 : 0;
+	};
+	wheel->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.wheelMode = (i == 1) ? nav::WHEEL_ZOOM : nav::WHEEL_PAN;
+		nav::markCustom(s);
+		adapter->setNavigation(s);
+	};
+	wheel->fitWidth();
+	page->addRow(row("MenuBar.view.mouseWheelZoom", "Settings.mouseWheelZoom.desc", wheel, wheel->box.size.x, 26.f, 42.f));
+
+	page->addRow(row("MenuBar.view.invertZoom", "Settings.navigation.invertZoom.desc", navToggle(&nav::Settings::invertZoom), 42.f, 22.f, 34.f));
+
+	// Zoom pivot
+	SegmentedControl* pivot = new SegmentedControl;
+	pivot->options = {
+		string::translate("Settings.navigation.zoomPivot.pointer"),
+		string::translate("Settings.navigation.zoomPivot.center"),
+	};
+	pivot->getSelected = [adapter]() -> int {
+		return adapter->getNavigation().zoomPivot == nav::PIVOT_CENTER ? 1 : 0;
+	};
+	pivot->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.zoomPivot = (i == 1) ? nav::PIVOT_CENTER : nav::PIVOT_POINTER;
+		nav::markCustom(s);
+		adapter->setNavigation(s);
+	};
+	pivot->fitWidth();
+	page->addRow(row("Settings.navigation.zoomPivot", "Settings.navigation.zoomPivot.desc", pivot, pivot->box.size.x, 26.f, 42.f));
+
+	// Pan gestures
+	page->addRow(row("Settings.navigation.panMiddle", "Settings.navigation.panMiddle.desc", navToggle(&nav::Settings::panMiddleDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.panRight", "Settings.navigation.panRight.desc", navToggle(&nav::Settings::panRightDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.panSpace", "Settings.navigation.panSpace.desc", navToggle(&nav::Settings::panSpaceDrag), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.handTool", "Settings.navigation.handTool.desc", navToggle(&nav::Settings::handTool), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.arrowPan", "Settings.navigation.arrowPan.desc", navToggle(&nav::Settings::arrowPan), 42.f, 22.f, 34.f));
+
+	// Keyboard shortcuts
+	page->addRow(row("Settings.navigation.shortcutsRack", "Settings.navigation.shortcutsRack.desc", navToggle(&nav::Settings::shortcutsRack), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.shortcutsDesign", "Settings.navigation.shortcutsDesign.desc", navToggle(&nav::Settings::shortcutsDesign), 42.f, 22.f, 34.f));
+
+	// Zoom range
+	SegmentedControl* range = new SegmentedControl;
+	range->options = {
+		string::translate("Settings.navigation.zoomRange.standard"),
+		string::translate("Settings.navigation.zoomRange.wide"),
+	};
+	range->getSelected = [adapter]() -> int { return adapter->getNavigation().zoomRangeWide ? 1 : 0; };
+	range->onSelect = [adapter](int i) {
+		nav::Settings s = adapter->getNavigation();
+		s.zoomRangeWide = (i == 1);
+		nav::markCustom(s);
+		adapter->setNavigation(s);
+	};
+	range->fitWidth();
+	page->addRow(row("Settings.navigation.zoomRange", "Settings.navigation.zoomRange.desc", range, range->box.size.x, 26.f, 42.f));
 }
 
 static void buildEnginePage(SettingsPage* page, SettingsAdapter* adapter) {
@@ -3386,16 +3477,20 @@ void openSettingsWindow(int page, SettingsAdapter* adapter) {
 	buildInterfacePage(interfacePage, data);
 	panel->addPage(1, interfacePage);
 
+	SettingsPage* navigationPage = new SettingsPage;
+	buildNavigationPage(navigationPage, data);
+	panel->addPage(2, navigationPage);
+
 	SettingsPage* enginePage = new SettingsPage;
 	buildEnginePage(enginePage, data);
-	panel->addPage(2, enginePage);
+	panel->addPage(3, enginePage);
 
 	SettingsPage* modulesPage = new SettingsPage;
 	buildModulesPage(modulesPage, data);
-	panel->addPage(3, modulesPage);
+	panel->addPage(4, modulesPage);
 
 	LibraryPage* libraryPage = new LibraryPage(data);
-	panel->addPage(4, libraryPage);
+	panel->addPage(5, libraryPage);
 
 	panel->setPage(page);
 	APP->scene->addChild(overlay);

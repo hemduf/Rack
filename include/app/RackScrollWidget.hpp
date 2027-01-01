@@ -31,8 +31,12 @@ struct RackScrollWidget : ui::ScrollWidget {
 	void setZoom(float zoom, math::Vec pivot);
 	/** Sets offset and zoom to fit module bounding box to view. */
 	void zoomToModules();
+	/** Fits the selected modules, or all modules when nothing is selected. */
+	void zoomToSelection();
 	/** Sets offset and zoom to fit given bound (in module coordinates) to view. */
 	void zoomToBound(math::Rect bound);
+	/** Pans the view by a screen-space delta (positive moves the view right/down). */
+	void panViewBy(math::Vec viewDelta);
 
 	void step() override;
 	void draw(const DrawArgs& args) override;
@@ -40,6 +44,9 @@ struct RackScrollWidget : ui::ScrollWidget {
 	void onHoverScroll(const HoverScrollEvent& e) override;
 	void onHover(const HoverEvent& e) override;
 	void onButton(const ButtonEvent& e) override;
+	void onDragStart(const DragStartEvent& e) override;
+	void onDragMove(const DragMoveEvent& e) override;
+	void onDragEnd(const DragEndEvent& e) override;
 };
 
 
