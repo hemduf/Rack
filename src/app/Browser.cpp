@@ -511,15 +511,6 @@ struct CountLabel : widget::OpaqueWidget {
 };
 
 
-/** Preview cache progress chip shown in the header. */
-struct CacheStatusWidget : widget::OpaqueWidget {
-	Browser* browser = NULL;
-	bool compact = false;
-
-	void draw(const DrawArgs& args) override;
-};
-
-
 /** Choice button styled like the rest of the browser chrome. */
 struct HeaderChoiceButton : ui::ChoiceButton {
 	void step() override {
@@ -544,8 +535,6 @@ struct FavoriteButton : ui::Button {
 	Browser* browser = NULL;
 	ui::Tooltip* tooltip = NULL;
 
-	std::string label();
-	float preferredWidth(NVGcontext* vg);
 	void draw(const DrawArgs& args) override;
 	void onAction(const ActionEvent& e) override;
 	void onEnter(const EnterEvent& e) override;
@@ -680,31 +669,10 @@ struct SortButton : HeaderChoiceButton {
 };
 
 
-struct ZoomButton : HeaderChoiceButton {
+struct MoreButton : AutoButton {
 	Browser* browser = NULL;
-	bool compact = false;
 
 	void onAction(const ActionEvent& e) override;
-
-	void step() override {
-		float zoom = std::pow(2.f, settings::browserZoom);
-		if (compact) {
-			text = string::f("%.0f%%", zoom * 100.f);
-		}
-		else {
-			text = string::translate("Browser.zoom");
-			text += string::f("%.0f%%", zoom * 100.f);
-		}
-		HeaderChoiceButton::step();
-	}
-};
-
-
-struct UrlButton : AutoButton {
-	std::string url;
-	void onAction(const ActionEvent& e) override {
-		system::openBrowser(url);
-	}
 };
 
 
@@ -757,20 +725,20 @@ struct ModelContainer : ui::SequentialLayout {
 
 struct Browser : widget::OpaqueWidget {
 	widget::OpaqueWidget* headerLayout;
+	widget::OpaqueWidget* footerLayout;
 	BrowserSearchField* searchField;
 	int modelDbGeneration_ = -1;
 	BrandButton* brandButton;
 	TagButton* tagButton;
 	SortButton* sortButton;
-	ZoomButton* zoomButton;
-	UrlButton* libraryButton;
+	MoreButton* moreButton;
 	FavoriteButton* favoriteButton;
 	PinButton* pinButton;
 	CloseButton* closeButton;
 	ClearButton* clearButton;
 	CountLabel* countLabel;
-	CacheStatusWidget* cacheWidget;
 	float headerHeight = 0.f;
+	float footerHeight = 30.f;
 	bool headerCompact = true;
 
 	// Persistent preview cache scan state (coverage + real module widths).
@@ -808,8 +776,6 @@ struct Browser : widget::OpaqueWidget {
 	int favoriteCount = 0;
 	ModelBox* selectedBox = NULL;
 	float modelFitWidth = 0.f;
-	int visiblePreviewTotal = 0;
-	int visiblePreviewReady = 0;
 
 	// Preview cache: only keep textures near the viewport to bound GPU memory.
 	std::vector<ModelBox*> activePreviews;
@@ -827,7 +793,7 @@ struct Browser : widget::OpaqueWidget {
 	Browser() {
 		const float margin = 10;
 
-		// Header (laid out manually in layoutHeader() for responsive rows).
+		// Header: search + favorites/pin/close, then brand/tags (+ contextual reset).
 		headerLayout = new widget::OpaqueWidget;
 		headerLayout->box.pos = math::Vec(0, 0);
 		headerLayout->box.size = math::Vec(0, 0);
@@ -859,33 +825,12 @@ struct Browser : widget::OpaqueWidget {
 		tagButton->browser = this;
 		headerLayout->addChild(tagButton);
 
-		sortButton = new SortButton;
-		ui::setIcon(sortButton, "arrow-up-down");
-		sortButton->browser = this;
-		headerLayout->addChild(sortButton);
-
 		clearButton = new ClearButton;
 		ui::setIcon(clearButton, "rotate-ccw");
 		clearButton->browser = this;
+		clearButton->tooltipText = string::translate("Browser.resetFilters");
+		clearButton->hide();
 		headerLayout->addChild(clearButton);
-
-		countLabel = new CountLabel;
-		countLabel->browser = this;
-		headerLayout->addChild(countLabel);
-
-		zoomButton = new ZoomButton;
-		ui::setIcon(zoomButton, "zoom-in");
-		zoomButton->browser = this;
-		headerLayout->addChild(zoomButton);
-
-		libraryButton = new UrlButton;
-		ui::setIcon(libraryButton, "external-link");
-		libraryButton->url = "https://library.vcvrack.com/";
-		headerLayout->addChild(libraryButton);
-
-		cacheWidget = new CacheStatusWidget;
-		cacheWidget->browser = this;
-		headerLayout->addChild(cacheWidget);
 
 		// Model container
 		modelScroll = new ui::ScrollWidget;
@@ -900,6 +845,27 @@ struct Browser : widget::OpaqueWidget {
 		modelContainer->margin = math::Vec(margin, 4);
 		modelContainer->spacing = math::Vec(12, 12);
 		modelMargin->addChild(modelContainer);
+
+		// Footer: count + sort + overflow actions.
+		footerLayout = new widget::OpaqueWidget;
+		footerLayout->box.pos = math::Vec(0, 0);
+		footerLayout->box.size = math::Vec(0, footerHeight);
+		addChild(footerLayout);
+
+		countLabel = new CountLabel;
+		countLabel->browser = this;
+		footerLayout->addChild(countLabel);
+
+		sortButton = new SortButton;
+		ui::setIcon(sortButton, "arrow-up-down");
+		sortButton->browser = this;
+		footerLayout->addChild(sortButton);
+
+		moreButton = new MoreButton;
+		ui::setIcon(moreButton, "more-horizontal");
+		moreButton->browser = this;
+		moreButton->tooltipText = string::translate("Browser.moreActions");
+		footerLayout->addChild(moreButton);
 
 		resetModelBoxes();
 		clear();
@@ -1092,8 +1058,6 @@ struct Browser : widget::OpaqueWidget {
 					mb->releasePreview();
 			}
 			activePreviews.clear();
-			visiblePreviewTotal = 0;
-			visiblePreviewReady = 0;
 			return;
 		}
 		float margin = 10.f;
@@ -1113,8 +1077,6 @@ struct Browser : widget::OpaqueWidget {
 				else
 					hi = mid;
 			}
-			int previewTotal = 0;
-			int previewReady = 0;
 			for (size_t i = lo; i < boxes.size(); i++) {
 				ModelBox* mb = boxes[i];
 				if (mb->box.pos.y > viewBottom)
@@ -1127,12 +1089,7 @@ struct Browser : widget::OpaqueWidget {
 				mb->preparePreview(true);
 				if (mb->box.size.x != oldSize.x || mb->box.size.y != oldSize.y)
 					layoutChanged = true;
-				previewTotal++;
-				if (mb->imageHandle >= 0 || mb->previewFailed)
-					previewReady++;
 			}
-			visiblePreviewTotal = previewTotal;
-			visiblePreviewReady = previewReady;
 
 			// Release textures far outside the viewport to bound GPU memory.
 			size_t out = 0;
@@ -1156,17 +1113,6 @@ struct Browser : widget::OpaqueWidget {
 		}
 	}
 
-	bool shouldShowCacheChip() const {
-		if (visiblePreviewTotal <= 0 || visiblePreviewReady >= visiblePreviewTotal)
-			return false;
-		bool pinned = settings::browserPinned;
-		float contentW = std::max(0.f, box.size.x - (pinned ? kResizeGutter : 0.f));
-		bool tight = contentW < 340.f;
-		float margin = tight ? 8.f : 10.f;
-		float innerW = std::max(0.f, contentW - margin * 2.f);
-		return innerW >= 200.f;
-	}
-
 	void layoutHeader() {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		bool pinned = settings::browserPinned;
@@ -1180,96 +1126,76 @@ struct Browser : widget::OpaqueWidget {
 		float x0 = margin;
 		float y = margin;
 
-		// Row 1: search + favorites + pin + close
+		// Row 1: search (flex) + favorites + pin + close.
 		const float row1H = 30.f;
 		float iconBtnW = tight ? 28.f : 30.f;
-		favoriteButton->box.size.y = row1H;
-		pinButton->box.size.y = row1H;
-		closeButton->box.size.y = row1H;
-		pinButton->box.size.x = iconBtnW;
-		closeButton->box.size.x = iconBtnW;
-
-		float favW = favoriteButton->preferredWidth(vg);
-		favW = math::clamp(favW, 64.f, headerCompact ? 126.f : 160.f);
-		if (tight)
-			favW = math::clamp(innerW * 0.34f, 56.f, 96.f);
-		else if (innerW < 360.f)
-			favW = math::clamp(innerW * 0.40f, 58.f, 110.f);
-		float maxFavW = std::max(48.f, innerW - 60.f - iconBtnW * 2.f - gapX * 3.f);
-		favW = std::min(favW, maxFavW);
-		float searchW = std::max(60.f, innerW - favW - iconBtnW * 2.f - gapX * 3.f);
-		float x = x0;
-		searchField->box.pos = math::Vec(x, y);
+		favoriteButton->box.size = math::Vec(iconBtnW, row1H);
+		pinButton->box.size = math::Vec(iconBtnW, row1H);
+		closeButton->box.size = math::Vec(iconBtnW, row1H);
+		float searchW = std::max(80.f, innerW - iconBtnW * 3.f - gapX * 3.f);
+		searchField->box.pos = math::Vec(x0, y);
 		searchField->box.size = math::Vec(searchW, row1H);
-		x += searchW + gapX;
+		float x = x0 + searchW + gapX;
 		favoriteButton->box.pos = math::Vec(x, y);
-		favoriteButton->box.size = math::Vec(favW, row1H);
-		x += favW + gapX;
+		x += iconBtnW + gapX;
 		pinButton->box.pos = math::Vec(x, y);
 		x += iconBtnW + gapX;
 		closeButton->box.pos = math::Vec(x, y);
 		y += row1H + gapY;
 
-		// Row 2: brand + tags + sort
+		// Row 2: brand + tags (+ contextual reset when a filter is active).
 		const float row2H = 28.f;
-		float choiceW = std::floor((innerW - gapX * 2.f) / 3.f);
+		brandButton->compact = headerCompact;
+		tagButton->compact = headerCompact;
+		bool showClear = !brand.empty() || !tagIds.empty() || favorite || favoriteQuery;
+		if (clearButton->isVisible() != showClear)
+			clearButton->setVisible(showClear);
+		float clearW = showClear ? iconBtnW : 0.f;
+		float gapCount = showClear ? 2.f : 1.f;
+		float choiceW = std::floor(std::max(0.f, innerW - clearW - gapX * gapCount) / 2.f);
 		if (!headerCompact)
 			choiceW = std::min(choiceW, 300.f);
 		brandButton->box = math::Rect(x0, y, choiceW, row2H);
 		tagButton->box = math::Rect(x0 + choiceW + gapX, y, choiceW, row2H);
-		sortButton->box = math::Rect(x0 + (choiceW + gapX) * 2.f, y, choiceW, row2H);
-		y += row2H + gapY;
-
-		// Row 3: count + secondary actions + cache status
-		const float row3H = 28.f;
-		clearButton->text = headerCompact ? "" : string::translate("Browser.resetFilters");
-		clearButton->tooltipText = string::translate("Browser.resetFilters");
-		libraryButton->text = headerCompact ? "" : string::translate("Browser.browseLibrary");
-		libraryButton->tooltipText = string::translate("Browser.browseLibrary");
-		zoomButton->compact = headerCompact;
-		brandButton->compact = headerCompact;
-		tagButton->compact = headerCompact;
-		sortButton->compact = headerCompact;
-
-		bool showCache = shouldShowCacheChip();
-		cacheWidget->compact = headerCompact;
-
-		float wClear = headerCompact ? iconBtnW : (browserMeasure(vg, clearButton->text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f);
-		float wLibrary = headerCompact ? iconBtnW : (browserMeasure(vg, libraryButton->text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f);
-		float wZoom;
-		if (headerCompact) {
-			wZoom = tight ? 78.f : 88.f;
-		}
-		else {
-			std::string zoomLabel = string::translate("Browser.zoom") + string::f("%.0f%%", std::pow(2.f, settings::browserZoom) * 100.f);
-			wZoom = std::max(96.f, browserMeasure(vg, zoomLabel, 11.5f, B_FONT_MEDIUM) + 64.f);
-		}
-		float wCache = headerCompact ? (tight ? 50.f : 56.f) : 136.f;
-		if (showCache && innerW < 200.f)
-			showCache = false;
-		if (cacheWidget->isVisible() != showCache)
-			cacheWidget->setVisible(showCache);
-
-		float rx = x0 + innerW;
-		auto placeRight = [&](widget::Widget* w, float width) {
-			rx -= width;
-			w->box.pos = math::Vec(std::max(x0, rx), y);
-			w->box.size = math::Vec(width, row3H);
-			rx -= gapX;
-		};
-		if (showCache)
-			placeRight(cacheWidget, wCache);
-		placeRight(libraryButton, wLibrary);
-		placeRight(zoomButton, wZoom);
-		placeRight(clearButton, wClear);
-		float countW = std::max(0.f, rx + gapX - x0);
-		countLabel->box.pos = math::Vec(x0, y);
-		countLabel->box.size = math::Vec(countW, row3H);
-		y += row3H + margin;
+		if (showClear)
+			clearButton->box = math::Rect(x0 + (choiceW + gapX) * 2.f, y, clearW, row2H);
+		y += row2H + margin;
 
 		headerHeight = y;
 		headerLayout->box.pos = math::Vec(0, 0);
 		headerLayout->box.size = math::Vec(contentW, headerHeight);
+		(void) vg;
+	}
+
+	void layoutFooter(float contentW) {
+		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+		bool pinned = settings::browserPinned;
+		bool compact = pinned || contentW < 760.f;
+		bool tight = contentW < 340.f;
+		float margin = tight ? 8.f : 10.f;
+		float gapX = tight ? 4.f : 6.f;
+		float innerW = std::max(0.f, contentW - margin * 2.f);
+		footerLayout->box.pos = math::Vec(0.f, std::max(0.f, box.size.y - footerHeight));
+		footerLayout->box.size = math::Vec(contentW, footerHeight);
+
+		const float btnH = 24.f;
+		float y = (footerHeight - btnH) * 0.5f;
+		float moreW = tight ? 26.f : 28.f;
+		moreButton->box.pos = math::Vec(margin + innerW - moreW, y);
+		moreButton->box.size = math::Vec(moreW, btnH);
+
+		sortButton->compact = compact;
+		int sortId = math::clamp((int) settings::browserSort, 0, (int) settings::BROWSER_SORT_RANDOM);
+		std::string sortLabel = compact ? getSortNames()[sortId] : (string::translate("Browser.sort") + getSortNames()[sortId]);
+		float sortNeeded = browserMeasure(vg, sortLabel, 11.5f, B_FONT_MEDIUM) + (compact ? 46.f : 66.f);
+		float sortMax = std::max(60.f, innerW - moreW - gapX - 44.f);
+		float sortW = math::clamp(sortNeeded, 60.f, sortMax);
+		sortButton->box.pos = math::Vec(margin + innerW - moreW - gapX - sortW, y);
+		sortButton->box.size = math::Vec(sortW, btnH);
+
+		float countW = std::max(0.f, innerW - moreW - gapX - sortW - gapX);
+		countLabel->box.pos = math::Vec(margin, 0.f);
+		countLabel->box.size = math::Vec(countW, footerHeight);
 	}
 
 	void removeActivePreview(ModelBox* mb) {
@@ -1284,8 +1210,6 @@ struct Browser : widget::OpaqueWidget {
 				mb->releasePreview();
 		}
 		activePreviews.clear();
-		visiblePreviewTotal = 0;
-		visiblePreviewReady = 0;
 	}
 
 	void clearTooltips() {
@@ -1293,7 +1217,7 @@ struct Browser : widget::OpaqueWidget {
 		hideBrowserTooltip(&pinButton->tooltip);
 		hideBrowserTooltip(&closeButton->tooltip);
 		hideBrowserTooltip(&clearButton->tooltip);
-		hideBrowserTooltip(&libraryButton->tooltip);
+		hideBrowserTooltip(&moreButton->tooltip);
 		if (modelContainer) {
 			for (Widget* w : modelContainer->children) {
 				ModelBox* mb = reinterpret_cast<ModelBox*>(w);
@@ -1301,6 +1225,10 @@ struct Browser : widget::OpaqueWidget {
 					mb->setTooltip(NULL);
 			}
 		}
+	}
+
+	bool hasActiveFilters() const {
+		return !brand.empty() || !tagIds.empty() || favorite || favoriteQuery || !search.empty();
 	}
 
 	void clearSearch() {
@@ -1395,16 +1323,28 @@ struct Browser : widget::OpaqueWidget {
 		if (searchDebounceActive && system::getTime() >= searchDebounceDeadline)
 			flushPendingSearch();
 
-		if (parent)
-			box = pinned ? parent->box.zeroPos() : parent->box.zeroPos().grow(math::Vec(-40, -40));
+		if (parent) {
+			if (pinned) {
+				box = parent->box.zeroPos();
+			}
+			else {
+				// Keep the modal browser inside the visible workspace so the script
+				// console/footer never clip its panel or hide its footer.
+				math::Rect workspace = (APP && APP->scene) ? APP->scene->getContentBox() : parent->box.zeroPos();
+				float margin = std::min(24.f, std::max(8.f, std::min(workspace.size.x, workspace.size.y) * 0.04f));
+				box = workspace.grow(math::Vec(-margin, -margin));
+				box.size = math::Vec(std::max(0.f, box.size.x), std::max(0.f, box.size.y));
+			}
+		}
 
 		updateCacheWarmup();
 		layoutHeader();
 
 		const float margin = 10.f;
 		float contentW = std::max(0.f, box.size.x - (pinned ? kResizeGutter : 0.f));
+		layoutFooter(contentW);
 		modelScroll->box.pos = math::Vec(0.f, headerHeight);
-		modelScroll->box.size = math::Vec(contentW, std::max(0.f, box.size.y - headerHeight));
+		modelScroll->box.size = math::Vec(contentW, std::max(0.f, box.size.y - headerHeight - footerHeight));
 		float scrollbarW = modelScroll->verticalScrollbar->box.size.x;
 		float containerWidth = std::max(0.f, modelScroll->box.size.x - scrollbarW);
 		modelMargin->box.size.x = containerWidth + margin;
@@ -1443,9 +1383,6 @@ struct Browser : widget::OpaqueWidget {
 		// Poll worker cache loads and render at most one cache miss this frame.
 		previewStep(1);
 		prepareVisiblePreviews();
-		bool desiredCacheChip = shouldShowCacheChip();
-		if (cacheWidget && cacheWidget->isVisible() != desiredCacheChip)
-			layoutHeader();
 		OpaqueWidget::step();
 	}
 
@@ -1508,6 +1445,15 @@ struct Browser : widget::OpaqueWidget {
 			nvgBeginPath(args.vg);
 			nvgMoveTo(args.vg, radius > 0.f ? 1.f : 0.f, headerHeight - 0.5f);
 			nvgLineTo(args.vg, contentW, headerHeight - 0.5f);
+			nvgStrokeWidth(args.vg, 1.f);
+			nvgStrokeColor(args.vg, p.separator);
+			nvgStroke(args.vg);
+		}
+		if (footerHeight > 0.f && box.size.y > footerHeight) {
+			float footerTop = box.size.y - footerHeight;
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, pinned ? 0.f : 1.f, footerTop + 0.5f);
+			nvgLineTo(args.vg, contentW, footerTop + 0.5f);
 			nvgStrokeWidth(args.vg, 1.f);
 			nvgStrokeColor(args.vg, p.separator);
 			nvgStroke(args.vg);
@@ -2144,55 +2090,11 @@ inline void CountLabel::draw(const DrawArgs& args) {
 }
 
 
-inline void CacheStatusWidget::draw(const DrawArgs& args) {
-	if (!browser)
-		return;
-	int total = browser->visiblePreviewTotal;
-	int ready = browser->visiblePreviewReady;
-	if (total <= 0 || ready >= total)
-		return;
-	const theme::Palette& p = theme::palette();
-	float pct = math::clamp(static_cast<float>(ready) / static_cast<float>(total), 0.f, 1.f);
-	int percentInt = (int) std::lround(pct * 100.f);
-	std::string text = compact ? string::f("%d%%", percentInt) : string::f(string::translate("Browser.cachePercent"), percentInt);
-	NVGcolor textColor = color::alpha(p.muted, 0.95f);
-	float cy = box.size.y * 0.5f - 2.f;
-	ui::drawIcon(args.vg, "database", math::Vec(0.f, cy - 6.5f), 13.f, textColor);
-	float x = 17.f;
-	std::string label = browserEllipsize(args.vg, text, 10.8f, B_FONT_MEDIUM, std::max(0.f, box.size.x - x));
-	browserText(args.vg, label, x, cy, 10.8f, B_FONT_MEDIUM, textColor);
-	float barY = box.size.y - 5.f;
-	float barW = box.size.x;
-	nvgBeginPath(args.vg);
-	nvgRoundedRect(args.vg, 0.f, barY, barW, 3.f, 1.5f);
-	nvgFillColor(args.vg, color::alpha(p.text, 0.12f));
-	nvgFill(args.vg);
-	nvgBeginPath(args.vg);
-	nvgRoundedRect(args.vg, 0.f, barY, std::max(3.f, barW * pct), 3.f, 1.5f);
-	nvgFillColor(args.vg, color::alpha(p.accent, 0.85f));
-	nvgFill(args.vg);
-}
-
-inline std::string FavoriteButton::label() {
-	std::string label = string::translate("Browser.favorites");
-	if (browser && browser->favoriteCount > 0)
-		label += string::f(" (%d)", browser->favoriteCount);
-	return label;
-}
-
-
-inline float FavoriteButton::preferredWidth(NVGcontext* vg) {
-	std::string text = label();
-	float w = browserMeasure(vg, text, 11.5f, B_FONT_MEDIUM) + 20.f + 14.f + 6.f;
-	return std::max(72.f, w);
-}
-
-
 inline void FavoriteButton::draw(const DrawArgs& args) {
 	bool active = browser && (browser->favorite || browser->favoriteQuery);
 	bool hover = APP->event->getHoveredWidget() == this;
 	bool pressed = APP->event->getDraggedWidget() == this;
-	drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), label(), active ? "star-filled" : "star",
+	drawBrowserControl(args.vg, math::Rect(math::Vec(), box.size), "", active ? "star-filled" : "star",
 		hover, pressed, active, false, false, componentlibrary::SCHEME_YELLOW);
 }
 
@@ -2600,22 +2502,34 @@ inline void SortButton::onAction(const ActionEvent& e) {
 	}
 }
 
-inline void ZoomButton::onAction(const ActionEvent& e) {
+inline void MoreButton::onAction(const ActionEvent& e) {
+	if (!browser)
+		return;
 	ui::Menu* menu = createMenu();
-	menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
-	menu->box.size.x = box.size.x;
+	menu->box.pos = getAbsoluteOffset(math::Vec(0.f, 0.f));
+	Browser* b = browser;
 
-	for (float zoom = 1.f; zoom >= -2.f; zoom -= 0.5f) {
-		menu->addChild(createCheckMenuItem(string::f("%.0f%%", std::pow(2.f, zoom) * 100.f), "",
-			[=]() {return settings::browserZoom == zoom;},
-			[=]() {
-				if (zoom == settings::browserZoom)
-					return;
-				settings::browserZoom = zoom;
-				browser->updateZoom();
-			}
-		));
-	}
+	std::string zoomLabel = string::translate("Browser.zoom") + string::f("%.0f%%", std::pow(2.f, settings::browserZoom) * 100.f);
+	menu->addChild(createSubmenuItem(zoomLabel, "", [b](ui::Menu* sub) {
+		for (float zoom = 1.f; zoom >= -2.f; zoom -= 0.5f) {
+			sub->addChild(createCheckMenuItem(string::f("%.0f%%", std::pow(2.f, zoom) * 100.f), "",
+				[=]() { return settings::browserZoom == zoom; },
+				[=]() {
+					if (zoom == settings::browserZoom)
+						return;
+					settings::browserZoom = zoom;
+					b->updateZoom();
+				}
+			));
+		}
+	}));
+	menu->addChild(createMenuItem(string::translate("Browser.browseLibrary"), "", []() {
+		system::openBrowser("https://library.vcvrack.com/");
+	}));
+	menu->addChild(new ui::MenuSeparator);
+	menu->addChild(createMenuItem(string::translate("Browser.resetFilters"), "", [b]() {
+		b->clear();
+	}, !browser->hasActiveFilters()));
 }
 
 

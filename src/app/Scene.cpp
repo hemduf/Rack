@@ -117,6 +117,7 @@ struct Scene::Internal {
 	widget::Widget* designerView;
 	ViewSplitter* splitter;
 	float splitRatio = 0.5f;
+	math::Rect contentBox;
 
 	double lastAutosaveTime = 0.0;
 
@@ -185,6 +186,13 @@ Scene::~Scene() {
 	delete document;
 	document = NULL;
 	delete internal;
+}
+
+
+math::Rect Scene::getContentBox() {
+	if (internal)
+		return internal->contentBox;
+	return box.zeroPos();
 }
 
 
@@ -298,6 +306,8 @@ void Scene::updateLayout() {
 		internal->nodalView->hide();
 		internal->splitter->hide();
 	}
+
+	internal->contentBox = math::Rect(contentX, contentTop, contentWidth, contentHeight);
 
 	// Presentation mode fills the window unless split view with the Script
 	// panel is active, in which case the presentation occupies the top area.
