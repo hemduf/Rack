@@ -7,9 +7,11 @@ AngelScript `Panel` / `Component` / `Macro` / `Canvas` foundations as
 rather than to a group, and fills the entire Rack viewport.
 
 - One presentation interface per root patch (stored in the patch JSON as
-  `"presentation": {name, source, values, design?}`). The optional `design`
-  string holds the WYSIWYG designer model; see
-  [`panel-designer.md`](panel-designer.md).
+  `"presentation": {name, source, values, design?, openOnLoad}`). The optional
+  `design` string holds the WYSIWYG designer model; see
+  [`panel-designer.md`](panel-designer.md). `openOnLoad` (boolean, default
+  `false`) saves the toolbar checkbox that reopens presentation mode
+  automatically when the patch loads.
 - Full surface: `p.width` and `p.height` are the live window surface size
   (including menu/toolbar area); `p.isPresentation == true`.
 - Responsive: the panel script is rebuilt with the new `p.width`/`p.height`
@@ -18,7 +20,10 @@ rather than to a group, and fills the entire Rack viewport.
 - Same runtime limits, callbacks, Canvas drawing, event handling, bindings
   and undo/rollback rules as group panels.
 - Presentation **active** state is a view toggle (not saved in the patch);
-  F5 or the floating exit button returns to the normal Rack view.
+  F5 or the floating exit button returns to the normal Rack view. The
+  `Open in presentation mode` checkbox in the top-right toolbar is saved per
+  patch (`openOnLoad`); when checked, loading that patch enters presentation
+  mode directly.
 - Named views/pages are supported through `p.addView`/`p.setView`,
   `Component.view`/`viewTarget` and `rack.setPresentationView(name)`; see
   [Views and pages](#views-and-pages).
@@ -35,6 +40,10 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
 - **Menu**: **View → Presentation mode**.
 - **Floating exit button**: drawn at the top-right of the presentation
   surface (`Exit (F5)`); clicking it leaves presentation mode.
+- **Open in presentation mode checkbox**: left of the `Console` pill in the
+  top-right toolbar; toggles `openOnLoad` (saved in the patch file, undoable).
+  If checked when a patch is loaded, Rack enters presentation mode
+  automatically after the patch finishes loading.
 - **Edit pill**: next to the exit button (`Edit`), leaves presentation mode
   and opens the WYSIWYG Panel Designer (`panelDesignerOpen(true, 0)`).
 - **Console pill**: next to the Edit pill (`Console`), toggles a **split view**
@@ -57,7 +66,9 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
 If no presentation script is attached, presentation mode shows an empty
 state with instructions; if the script fails to build, the build error and
 `[presentation]` console message are shown. Loading another patch exits
-presentation mode; clearing the presentation also exits it.
+presentation mode, unless that patch has `openOnLoad: true` and a
+presentation panel attached — then presentation mode opens automatically.
+Clearing the presentation also exits it.
 
 ## Creating and attaching a presentation
 
@@ -161,9 +172,9 @@ void buildPanel(Panel@ p) {
   persist via `panelValues`; script globals reset on rebuild (keep persistent
   data in macros/components or the `state` dictionary).
 - Component coordinates are surface-local pixels with origin top-left.
-  The floating `Console` / `Edit` / `Exit` pills occupy roughly the top-right
-  ~260 px (`y = 12 .. 36`); keep critical controls clear of that corner or
-  offset your layout accordingly.
+  The floating `Open in presentation mode` checkbox plus `Console` / `Edit` /
+  `Exit` pills occupy roughly the top-right ~470 px (`y = 12 .. 36`); keep
+  critical controls clear of that corner or offset your layout accordingly.
 - All `Panel.add*` / `addMacro` calls are only valid inside `buildPanel`.
   Same limits: 256 components, 64 macros, 32 bindings each, names 1..64.
   Build timeout 500 ms; draw 10 ms panel / 12 ms component; input callbacks
@@ -205,7 +216,7 @@ void buildPanel(Panel@ p) {
 
 | | Group custom panel | Root presentation panel |
 | --- | --- | --- |
-| Stored in | group `subpatch` (`panelSource`, `panelHp`, `panelValues`, `panelDesign?`) | patch root JSON `presentation` (`name`, `source`, `values`, `design?`) |
+| Stored in | group `subpatch` (`panelSource`, `panelHp`, `panelValues`, `panelDesign?`) | patch root JSON `presentation` (`name`, `source`, `values`, `design?`, `openOnLoad`) |
 | Target | collapsed group proxy in Eurorack view | full Rack window surface |
 | Dimensions | fixed `hp * 15` x `340`, `p.hp` required (1..128) | dynamic `p.width` x `p.height`, `p.hp` ignored |
 | Rebuilds on | source/name change or reload | source/name change, reload, **window resize** |
@@ -226,7 +237,8 @@ void buildPanel(Panel@ p) {
       "name": "presentation.as",
       "source": "// AngelScript ...",
       "values": { "Master": 0.25 },
-      "design": "{\"version\":1,...}"
+      "design": "{\"version\":1,...}",
+      "openOnLoad": true
     }
   }
   ```
@@ -239,15 +251,18 @@ void buildPanel(Panel@ p) {
   updates use the same snapshot action (`update presentation design`).
 - Control changes are `PanelValueAction` entries (undoable via console,
   Cmd+Z / `rack_undo`), same as group panels.
-- Loading a patch or clearing the presentation exits presentation mode.
+- Loading a patch exits presentation mode unless the loaded patch has
+  `openOnLoad: true` (and a presentation panel), in which case presentation
+  mode reopens automatically. Toggling the toolbar checkbox is undoable and
+  marks the patch dirty. Clearing the presentation exits presentation mode.
 
 ## Debugging
 
 - Console shows `[presentation] <error>` messages and event errors.
 - `rack.presentationError`, `rack.hasPresentation`, `rack.presentationName`,
   `rack.presentationActive`; MCP `rack_get_presentation` returns `has`,
-  `built`, `active`, `name`, `source`, `values`, `design?`, `width`, `height`,
-  `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
+  `built`, `active`, `name`, `source`, `values`, `design?`, `openOnLoad`,
+  `width`, `height`, `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
   returns `hasDesign`, `design`, `source`, `synced`, `built`,
   `designerActive`, `error`; `rack.setPanelDesign` / `getPanelDesign`,
   `rack.openPanelDesigner` / `closePanelDesigner` (`rack.designerActive`).

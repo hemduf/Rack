@@ -220,7 +220,7 @@ index.
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
+| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, `openOnLoad` flag, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
 | `rack_set_presentation` | `script? source? name?` | Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines `buildPanel(Panel@ p)` and can use `p.width`/`p.height`; `p.hp` is not required. |
 | `rack_clear_presentation` | *(none)* | Remove the root patch presentation interface and exit presentation mode. |
 | `rack_set_presentation_value` | `name value:num` | Set a root presentation panel macro/component value (0..1) by name. |

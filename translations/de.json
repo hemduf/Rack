@@ -562,6 +562,7 @@
 	"Script.paste": "Einfügen",
 	"Script.clear": "Leeren",
 	"Presentation.mode": "Präsentationsmodus",
+	"Presentation.openOnLoad": "Im Präsentationsmodus öffnen",
 	"Presentation.exit": "Beenden (F5)",
 	"Presentation.noPanelTitle": "Keine Präsentationsoberfläche für diesen Patch",
 	"Presentation.noPanelBody": "Hängen Sie ein AngelScript-Panel-Skript mit buildPanel(Panel@ p)\nüber rack.setPresentation(...), MCP rack_set_presentation oder die Konsole (:presentation use) an\nund drücken Sie dann F5.",

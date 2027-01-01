@@ -562,6 +562,7 @@
 	"Script.paste": "粘贴",
 	"Script.clear": "清除",
 	"Presentation.mode": "演示模式",
+	"Presentation.openOnLoad": "以演示模式打开",
 	"Presentation.exit": "退出 (F5)",
 	"Presentation.noPanelTitle": "此补丁没有演示界面",
 	"Presentation.noPanelBody": "通过 rack.setPresentation(...)、MCP rack_set_presentation 或控制台 (:presentation use)\n附加包含 buildPanel(Panel@ p) 的 AngelScript 面板脚本，\n然后按 F5。",

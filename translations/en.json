@@ -562,6 +562,7 @@
 	"Script.paste": "Paste",
 	"Script.clear": "Clear",
 	"Presentation.mode": "Presentation mode",
+	"Presentation.openOnLoad": "Open in presentation mode",
 	"Presentation.exit": "Exit (F5)",
 	"Presentation.noPanelTitle": "No presentation interface for this patch",
 	"Presentation.noPanelBody": "Attach an AngelScript panel script with buildPanel(Panel@ p)\nusing rack.setPresentation(...), MCP rack_set_presentation, or the Script panel (:presentation use),\nthen press F5.",

@@ -1,6 +1,7 @@
 #include <app/PresentationView.hpp>
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
+#include <app/Subpatch.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/PanelDesigner.hpp>
 #include <app/ScriptPanel.hpp>
@@ -123,10 +124,12 @@ struct PresentationWidget : widget::OpaqueWidget {
 	math::Rect exitRect;
 	math::Rect editRect;
 	math::Rect splitRect;
+	math::Rect openRect;
 	bool exitHovered = false;
 	bool editHovered = false;
 	bool splitHovered = false;
-	int pressedPill = 0; // 0 none, 1 edit, 2 exit, 3 split console
+	bool openHovered = false;
+	int pressedPill = 0; // 0 none, 1 edit, 2 exit, 3 split console, 4 open on load
 
 	static panel::Manager* panelManager() {
 		if (!APP || !APP->scene || !APP->scene->document)
@@ -182,22 +185,66 @@ struct PresentationWidget : widget::OpaqueWidget {
 		drawText(vg, label, r.pos.x + 26.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
 	}
 
+	void drawOpenToggle(NVGcontext* argsVg, math::Rect r, const std::string& label, bool checked, bool hovered) {
+		const theme::Palette pal = theme::palette();
+		nvgBeginPath(argsVg);
+		nvgRoundedRect(argsVg, r.pos.x, r.pos.y, r.size.x, r.size.y, 6.f);
+		nvgFillColor(argsVg, nvgRGBAf(0.f, 0.f, 0.f, hovered ? 0.72f : 0.52f));
+		nvgFill(argsVg);
+		nvgStrokeWidth(argsVg, 1.f);
+		nvgStrokeColor(argsVg, nvgRGBAf(1.f, 1.f, 1.f, hovered ? 0.35f : 0.18f));
+		nvgStroke(argsVg);
+		float boxSize = 12.f;
+		float bx = r.pos.x + 9.f;
+		float by = r.pos.y + (r.size.y - boxSize) * 0.5f;
+		nvgBeginPath(argsVg);
+		nvgRoundedRect(argsVg, bx, by, boxSize, boxSize, 2.5f);
+		if (checked) {
+			nvgFillColor(argsVg, pal.accent);
+			nvgFill(argsVg);
+			nvgBeginPath(argsVg);
+			nvgMoveTo(argsVg, bx + 2.6f, by + 6.2f);
+			nvgLineTo(argsVg, bx + 5.1f, by + 8.7f);
+			nvgLineTo(argsVg, bx + 9.4f, by + 3.6f);
+			nvgStrokeWidth(argsVg, 1.6f);
+			nvgStrokeColor(argsVg, pal.accentText);
+			nvgLineCap(argsVg, NVG_ROUND);
+			nvgLineJoin(argsVg, NVG_ROUND);
+			nvgStroke(argsVg);
+		}
+		else {
+			nvgStrokeWidth(argsVg, 1.f);
+			nvgStrokeColor(argsVg, nvgRGBAf(1.f, 1.f, 1.f, hovered ? 0.78f : 0.5f));
+			nvgStroke(argsVg);
+		}
+		NVGcolor fg = hovered ? nvgRGB(0xff, 0xff, 0xff) : nvgRGBAf(1.f, 1.f, 1.f, 0.86f);
+		drawText(argsVg, label, bx + boxSize + 8.f, r.pos.y + r.size.y * 0.5f + 0.5f, 10.5f, fg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, 1);
+	}
+
 	void drawExitButton(NVGcontext* argsVg) {
 		ensureFonts(argsVg);
 		std::string exitLabel = string::translate("Presentation.exit");
 		std::string editLabel = string::translate("Designer.edit");
 		std::string consoleLabel = string::translate("Script.tab.console");
+		std::string openLabel = string::translate("Presentation.openOnLoad");
 		float h = 24.f;
 		float ew = measureText(argsVg, exitLabel, 10.5f, 1) + 36.f;
 		float edw = measureText(argsVg, editLabel, 10.5f, 1) + 36.f;
 		float cw = measureText(argsVg, consoleLabel, 10.5f, 1) + 36.f;
+		float ow = measureText(argsVg, openLabel, 10.5f, 1) + 39.f;
 		exitRect = math::Rect(box.size.x - ew - 12.f, 12.f, ew, h);
 		editRect = math::Rect(exitRect.pos.x - edw - 6.f, 12.f, edw, h);
 		splitRect = math::Rect(editRect.pos.x - cw - 6.f, 12.f, cw, h);
+		openRect = math::Rect(splitRect.pos.x - ow - 6.f, 12.f, ow, h);
 		math::Vec mouse = (APP && APP->scene) ? APP->scene->getMousePos() : math::Vec(-1.f, -1.f);
 		exitHovered = exitRect.contains(mouse);
 		editHovered = editRect.contains(mouse);
 		splitHovered = splitRect.contains(mouse);
+		openHovered = openRect.contains(mouse);
+		bool openOnLoad = false;
+		if (APP && APP->scene && APP->scene->document)
+			openOnLoad = APP->scene->document->presentationOpenOnLoad();
+		drawOpenToggle(argsVg, openRect, openLabel, openOnLoad, openHovered);
 		drawPill(argsVg, splitRect, "terminal", consoleLabel, splitHovered, presentationSplitActive());
 		drawPill(argsVg, editRect, "pencil", editLabel, editHovered);
 		drawPill(argsVg, exitRect, "x", exitLabel, exitHovered);
@@ -250,6 +297,11 @@ struct PresentationWidget : widget::OpaqueWidget {
 				e.consume(this);
 				return;
 			}
+			if (e.action == GLFW_PRESS && openRect.contains(e.pos)) {
+				pressedPill = 4;
+				e.consume(this);
+				return;
+			}
 			if (e.action == GLFW_RELEASE && pressedPill != 0) {
 				int pill = pressedPill;
 				pressedPill = 0;
@@ -262,6 +314,10 @@ struct PresentationWidget : widget::OpaqueWidget {
 				}
 				else if (pill == 3) {
 					presentationSplitSetActive(!presentationSplitActive());
+				}
+				else if (pill == 4) {
+					if (APP && APP->scene && APP->scene->document)
+						APP->scene->document->setPresentationOpenOnLoad(!APP->scene->document->presentationOpenOnLoad());
 				}
 				e.consume(this);
 				return;

@@ -562,6 +562,7 @@
 	"Script.paste": "Pegar",
 	"Script.clear": "Borrar",
 	"Presentation.mode": "Modo presentación",
+	"Presentation.openOnLoad": "Abrir en modo presentación",
 	"Presentation.exit": "Salir (F5)",
 	"Presentation.noPanelTitle": "No hay interfaz de presentación para este patch",
 	"Presentation.noPanelBody": "Adjunta un script de panel AngelScript con buildPanel(Panel@ p)\nmediante rack.setPresentation(...), MCP rack_set_presentation o la consola (:presentation use),\ny luego pulsa F5.",

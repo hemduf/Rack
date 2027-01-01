@@ -562,6 +562,7 @@
 	"Script.paste": "貼り付け",
 	"Script.clear": "クリア",
 	"Presentation.mode": "プレゼンテーションモード",
+	"Presentation.openOnLoad": "プレゼンテーションモードで開く",
 	"Presentation.exit": "終了 (F5)",
 	"Presentation.noPanelTitle": "このパッチにはプレゼンテーションインターフェースがありません",
 	"Presentation.noPanelBody": "buildPanel(Panel@ p) を含む AngelScript パネルスクリプトを\nrack.setPresentation(...)、MCP rack_set_presentation、またはコンソール (:presentation use) で添付し、\nF5 を押してください。",

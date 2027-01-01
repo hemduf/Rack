@@ -637,6 +637,7 @@ static json_t* presentationToJson(const subpatch::Info& info) {
 	json_t* obj = json_object();
 	json_object_set_new(obj, "name", json_string(info.panelName.c_str()));
 	json_object_set_new(obj, "source", json_stringn(info.panelSource.data(), info.panelSource.size()));
+	json_object_set_new(obj, "openOnLoad", json_boolean(info.openOnLoad));
 	if (!info.panelDesign.empty())
 		json_object_set_new(obj, "design", json_stringn(info.panelDesign.data(), info.panelDesign.size()));
 	json_t* valsJ = json_object();
@@ -666,6 +667,7 @@ static void presentationFromJson(subpatch::Info& info, json_t* obj) {
 		if (len > 0 && len <= 256u * 1024u)
 			info.panelSource.assign(json_string_value(sourceJ), len);
 	}
+	info.openOnLoad = getBool(obj, "openOnLoad", false);
 	json_t* designJ = json_object_get(obj, "design");
 	if (designJ && json_is_string(designJ)) {
 		size_t len = json_string_length(designJ);
@@ -708,6 +710,27 @@ struct PresentationSnapshotAction : history::Action {
 };
 
 
+bool Document::presentationOpenOnLoad() {
+	return internal->presentation.openOnLoad;
+}
+
+
+void Document::setPresentationOpenOnLoad(bool enabled) {
+	if (internal->presentation.openOnLoad == enabled)
+		return;
+	subpatch::Info before = internal->presentation;
+	internal->presentation.openOnLoad = enabled;
+	if (APP && APP->history) {
+		PresentationSnapshotAction* act = new PresentationSnapshotAction;
+		act->doc = this;
+		act->before = before;
+		act->after = internal->presentation;
+		act->name = "open presentation on load";
+		APP->history->push(act);
+	}
+}
+
+
 void Document::patchToJson(json_t* rootJ) {
 	if (!rootJ)
 		return;
@@ -721,7 +744,7 @@ void Document::patchToJson(json_t* rootJ) {
 	}
 	json_object_set_new(rootJ, "scripts", arr);
 	const subpatch::Info& pres = internal->presentation;
-	if (!pres.panelSource.empty() || !pres.panelValues.empty())
+	if (!pres.panelSource.empty() || !pres.panelValues.empty() || pres.openOnLoad)
 		json_object_set_new(rootJ, "presentation", presentationToJson(pres));
 }
 
@@ -759,6 +782,8 @@ void Document::patchFromJson(json_t* rootJ) {
 			internal->attached.push_back(s);
 		}
 	}
+	if (internal->presentation.openOnLoad && !internal->presentation.panelSource.empty())
+		presentationSetActive(true);
 }
 
 
@@ -819,6 +844,20 @@ static bool argBool(json_t* args, const char* key, bool* out, bool required = fa
 		return true;
 	}
 	*out = json_is_true(v);
+	return true;
+}
+
+
+/** Eurorack module coordinates are world positions in the Rack canvas.
+Negative values fall outside the scrollable/zoomable rack area, so the model
+must reject them instead of storing unreachable modules.
+*/
+static bool validateModuleCoordinate(const char* method, const char* axis, double value, std::string* error) {
+	if (!std::isfinite(value) || value < 0.0) {
+		if (error)
+			*error = string::f("%s requires finite non-negative %s coordinate", method, axis);
+		return false;
+	}
 	return true;
 }
 
@@ -1460,6 +1499,23 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return fail("modules.add requires model or plugin+slug");
 		if (!model)
 			return fail(err);
+		// Validate Eurorack coordinates before creating or mutating anything.
+		double x = 0.0, y = 0.0;
+		json_t* xJ = args ? json_object_get(args, "x") : NULL;
+		json_t* yJ = args ? json_object_get(args, "y") : NULL;
+		bool hasPos = xJ && json_is_number(xJ);
+		bool hasPosY = yJ && json_is_number(yJ);
+		std::string coordErr;
+		if (hasPos) {
+			x = json_number_value(xJ);
+			if (!validateModuleCoordinate("modules.add", "x", x, &coordErr))
+				return fail(coordErr);
+		}
+		if (hasPosY) {
+			y = json_number_value(yJ);
+			if (!validateModuleCoordinate("modules.add", "y", y, &coordErr))
+				return fail(coordErr);
+		}
 		engine::Module* module = model->createModule();
 		if (!module)
 			return fail("Model failed to create module: " + model->getFullName());
@@ -1496,9 +1552,6 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			}
 
 			// Position in rack (pixels) or default to the right of existing modules
-			double x = 0.0, y = 0.0;
-			bool hasPos = argNumber(args, "x", &x, false) && args && json_object_get(args, "x");
-			bool hasPosY = argNumber(args, "y", &y, false) && args && json_object_get(args, "y");
 			if (hasPos && hasPosY) {
 				rack->setModulePosNearest(mw, math::Vec(x, y));
 			}
@@ -1658,6 +1711,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		double x = 0, y = 0;
 		if (!argNumber(args, "x", &x, true) || !argNumber(args, "y", &y, true))
 			return fail("modules.setPos requires x and y");
+		std::string coordErr;
+		if (!validateModuleCoordinate("modules.setPos", "x", x, &coordErr) ||
+		    !validateModuleCoordinate("modules.setPos", "y", y, &coordErr))
+			return fail(coordErr);
 		ModuleWidget* mw = rack->getModule(id);
 		if (!mw)
 			return fail(string::f("Module %lld not found", (long long) id));

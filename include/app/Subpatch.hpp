@@ -35,6 +35,8 @@ struct Info {
 	std::map<std::string, double> panelValues;
 	/** JSON layout model for the WYSIWYG panel designer (generated panelSource). */
 	std::string panelDesign;
+	/** Root presentation only: enter presentation mode automatically when the patch loads. */
+	bool openOnLoad = false;
 };
 
 

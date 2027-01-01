@@ -97,6 +97,9 @@ struct Document {
 	AudioAnalysis* audioAnalysis();
 	/** Root patch presentation panel state (id 0). Owned by this Document. */
 	subpatch::Info* presentationInfo();
+	/** Whether the root patch presentation opens automatically on patch load. */
+	bool presentationOpenOnLoad();
+	void setPresentationOpenOnLoad(bool enabled);
 	void pushEventMessage(const std::string& message);
 
 	// In-process MCP (Model Context Protocol) server
