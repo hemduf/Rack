@@ -24,6 +24,8 @@
 #include <library.hpp>
 #include <network.hpp>
 
+#include <cstdlib>
+#include <cstring>
 #include <getopt.h>
 #include <unistd.h> // for getopt
 #include <signal.h> // for signal
@@ -54,15 +56,22 @@ static void fatalSignalHandler(int sig) {
 
 
 int main(int argc, char* argv[]) {
+	bool previewWorker = false;
+	{
+		const char* env = std::getenv("RACK_PREVIEW_WORKER");
+		previewWorker = env && *env && std::strcmp(env, "0") != 0;
+	}
 #if defined ARCH_WIN
 	// Windows global mutex to prevent multiple instances
 	// Handle will be closed by Windows when the process ends
-	HANDLE instanceMutex = CreateMutexW(NULL, true, string::UTF8toUTF16(APP_NAME).c_str());
-	if (GetLastError() == ERROR_ALREADY_EXISTS) {
-		osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "VCV Rack is already running. Multiple Rack instances are not supported.");
-		exit(1);
+	HANDLE instanceMutex = NULL;
+	if (!previewWorker) {
+		instanceMutex = CreateMutexW(NULL, true, string::UTF8toUTF16(APP_NAME).c_str());
+		if (GetLastError() == ERROR_ALREADY_EXISTS) {
+			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "VCV Rack is already running. Multiple Rack instances are not supported.");
+			exit(1);
+		}
 	}
-	(void) instanceMutex;
 
 	// Don't display "Assertion failed!" dialog message.
 	_set_error_mode(_OUT_TO_STDERR);
@@ -131,7 +140,7 @@ int main(int argc, char* argv[]) {
 	system::init();
 	system::resetFpuFlags();
 	asset::init();
-	if (!settings::devMode) {
+	if (!settings::devMode && !previewWorker) {
 		logger::logPath = asset::user("log.txt");
 	}
 	logger::init();
@@ -253,7 +262,10 @@ int main(int argc, char* argv[]) {
 #endif
 
 	// Initialize patch
-	if (logger::wasTruncated() && osdialog_message(OSDIALOG_INFO, OSDIALOG_YES_NO, string::translate("standalone.crashed").c_str())) {
+	if (previewWorker) {
+		// Background preview workers never load patches or touch autosave.
+	}
+	else if (logger::wasTruncated() && osdialog_message(OSDIALOG_INFO, OSDIALOG_YES_NO, string::translate("standalone.crashed").c_str())) {
 		// Do nothing, which leaves a blank patch
 	}
 	else {
@@ -263,7 +275,10 @@ int main(int argc, char* argv[]) {
 	APP->engine->startFallbackThread();
 
 	// Run context
-	if (settings::headless) {
+	if (previewWorker) {
+		app::browserPreviewWorkerRun();
+	}
+	else if (settings::headless) {
 		printf("Press enter to exit.\n");
 		getchar();
 	}
@@ -284,11 +299,14 @@ int main(int argc, char* argv[]) {
 		// APP->window->run();
 	}
 
+	if (!previewWorker)
+		app::browserPreviewShutdown();
+
 	// Destroy context
 	INFO("Deleting context");
 	delete APP;
 	contextSet(NULL);
-	if (!settings::headless) {
+	if (!settings::headless && !previewWorker) {
 		settings::save();
 	}
 

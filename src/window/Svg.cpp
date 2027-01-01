@@ -97,6 +97,11 @@ void Svg::draw(NVGcontext* vg) {
 static std::map<std::string, std::shared_ptr<Svg>> svgCache;
 
 
+void clearSvgCache() {
+	svgCache.clear();
+}
+
+
 std::shared_ptr<Svg> Svg::load(const std::string& filename) {
 	const auto& pair = svgCache.find(filename);
 	if (pair != svgCache.end())

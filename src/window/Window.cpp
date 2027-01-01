@@ -487,7 +487,9 @@ Window::Window() {
 	if (settings::windowMaximized) {
 		glfwMaximizeWindow(win);
 	}
-	glfwShowWindow(win);
+	const char* previewWorkerEnv = getenv("RACK_PREVIEW_WORKER");
+	if (!(previewWorkerEnv && *previewWorkerEnv && strcmp(previewWorkerEnv, "0") != 0))
+		glfwShowWindow(win);
 
 	glfwSetWindowUserPointer(win, contextGet());
 	glfwSetInputMode(win, GLFW_LOCK_KEY_MODS, 1);

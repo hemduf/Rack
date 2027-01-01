@@ -370,6 +370,8 @@ void Scene::step() {
 	if (document)
 		document->step();
 
+	browserPreviewWarmTick();
+
 	// Popup when library updates finish downloading.
 	if (library::consumeRestartRequested()) {
 		if (settings::isPlugin) {

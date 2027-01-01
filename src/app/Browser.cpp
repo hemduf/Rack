@@ -870,6 +870,8 @@ struct Browser : widget::OpaqueWidget {
 	bool searchFocusRequested = false;
 	bool wasVisible = false;
 	bool wasPinned = false;
+	uint64_t warmClientId = 0;
+	std::vector<plugin::Model*> warmPriorityModels;
 
 	std::string countText;
 	int resultCount = 0;
@@ -991,6 +993,9 @@ struct Browser : widget::OpaqueWidget {
 		searchTrace = traceEnv && *traceEnv && std::strcmp(traceEnv, "0") != 0;
 		const char* scrollTraceEnv = std::getenv("RACK_BROWSER_SCROLL_TRACE");
 		scrollTrace = scrollTraceEnv && *scrollTraceEnv && std::strcmp(scrollTraceEnv, "0") != 0;
+		warmClientId = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)) ^
+		               static_cast<uint64_t>(system::getTime() * 1000000.0);
+		warmPriorityModels.reserve(128);
 		const float margin = 10;
 
 		// Header: search + favorites/pin/close, then brand/tags (+ contextual reset).
@@ -1080,6 +1085,7 @@ struct Browser : widget::OpaqueWidget {
 			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
+		previewWarmServiceUnregister(warmClientId);
 		previewSetRenderPaused(false);
 		clearPreviewTextureCache();
 	}
@@ -1777,6 +1783,34 @@ struct Browser : widget::OpaqueWidget {
 		}
 		if (!typingSuspended)
 			prepareVisiblePreviews(!scrollActive);
+
+		// Feed the background cache indexing service with the models currently
+		// near the viewport so it prioritizes them over the rest of the library.
+		if (visibleNow) {
+			warmPriorityModels.clear();
+			if (modelScroll && !visibleOrder.empty() && modelScroll->box.size.y > 0.f) {
+				float viewTop = modelScroll->offset.y;
+				const std::vector<ModelBox*>& boxes = visibleOrder;
+				size_t lo = 0, hi = boxes.size();
+				while (lo < hi) {
+					size_t mid = lo + (hi - lo) / 2;
+					if (boxes[mid]->box.getBottom() < viewTop)
+						lo = mid + 1;
+					else
+						hi = mid;
+				}
+				size_t end = std::min(boxes.size(), lo + 96);
+				for (size_t i = lo; i < end; i++) {
+					ModelBox* mb = boxes[i];
+					if (mb && mb->model)
+						warmPriorityModels.push_back(mb->model);
+				}
+			}
+			previewWarmServiceUpdate(warmClientId, true, warmPriorityModels);
+		}
+		else {
+			previewWarmServiceUpdate(warmClientId, false, warmPriorityModels);
+		}
 		prevScrollMoved = offsetMoved;
 		OpaqueWidget::step();
 		if (searchInputTime > 0.0) {
@@ -2970,10 +3004,26 @@ void stepModulePreviews(int maxRenders) {
 }
 
 
+bool browserPreviewWorkerRun() {
+	return browser::previewWorkerRun();
+}
+
+
+void browserPreviewWarmTick() {
+	browser::previewWarmServiceTick();
+}
+
+
+void browserPreviewShutdown() {
+	browser::previewWarmServiceShutdown();
+}
+
+
 void browserInit() {
 	browser::modelDbInit();
 	browser::modelDbGeneration++;
 	browser::modelDbRevision++;
+	browser::pluginsChanged();
 }
 
 

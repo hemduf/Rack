@@ -1,16 +1,21 @@
+#include <arch.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fstream>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -23,7 +28,18 @@
 #if defined ARCH_WIN
 	#include <process.h>
 #else
+	#include <fcntl.h>
+	#include <signal.h>
+	#include <spawn.h>
+	#include <sys/file.h>
+	#include <sys/resource.h>
+	#include <sys/stat.h>
+	#include <sys/wait.h>
 	#include <unistd.h>
+	extern char** environ;
+#endif
+#if defined ARCH_MAC
+	#include <mach-o/dyld.h>
 #endif
 #include <window/Window.hpp>
 #include <asset.hpp>
@@ -32,6 +48,7 @@
 #include <app/ModuleWidget.hpp>
 #include <context.hpp>
 #include <helpers.hpp>
+#include <plugin.hpp>
 #include <plugin/Model.hpp>
 #include <settings.hpp>
 #include <string.hpp>
@@ -88,6 +105,26 @@ public:
 	static PreviewCache& get() {
 		static PreviewCache cache;
 		return cache;
+	}
+
+	/** Synchronously writes one preview cache file. Used by background workers. */
+	static void saveFileNow(const std::string& path, int width, int height,
+		const std::shared_ptr<std::vector<uint8_t>>& pixels) {
+		if (path.empty() || width <= 0 || height <= 0 || !pixels)
+			return;
+		ZSTD_CCtx* cctx = ZSTD_createCCtx();
+		if (!cctx)
+			return;
+		static std::atomic<uint64_t> jobCounter{1};
+		PreviewCacheJob job;
+		job.type = PreviewCacheJob::SAVE;
+		job.id = jobCounter.fetch_add(1, std::memory_order_relaxed);
+		job.path = path;
+		job.width = width;
+		job.height = height;
+		job.pixels = pixels;
+		saveFile(job, cctx);
+		ZSTD_freeCCtx(cctx);
 	}
 
 	struct ThreadDctx {
@@ -945,6 +982,764 @@ bool previewStep(int maxRenders) {
 void previewSetRenderPaused(bool paused) {
 	PreviewService::get().setRenderPaused(paused);
 }
+
+
+////////////////////
+// Background preview cache indexing service
+////////////////////
+
+static bool previewWorkerProcess() {
+	const char* env = std::getenv("RACK_PREVIEW_WORKER");
+	return env && *env && std::strcmp(env, "0") != 0;
+}
+
+
+static std::string previewWarmDir() {
+	return system::join(asset::user("browser-cache"), "worker");
+}
+
+
+static std::string previewClientsDir() {
+	return system::join(previewWarmDir(), "clients");
+}
+
+
+static bool writeTextFileAtomic(const std::string& path, const std::string& content) {
+#if defined ARCH_WIN
+	int pid = _getpid();
+#else
+	int pid = static_cast<int>(getpid());
+#endif
+	static std::atomic<uint64_t> tmpCounter{1};
+	uint64_t n = tmpCounter.fetch_add(1, std::memory_order_relaxed);
+	std::string tmp = path + string::f(".tmp-%d-%llu", pid, static_cast<unsigned long long>(n));
+	{
+		std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+		if (!out)
+			return false;
+		out.write(content.data(), static_cast<std::streamsize>(content.size()));
+		out.close();
+		if (!out) {
+			std::remove(tmp.c_str());
+			return false;
+		}
+	}
+	if (!system::rename(tmp, path)) {
+		std::remove(tmp.c_str());
+		return false;
+	}
+	return true;
+}
+
+
+#if !defined ARCH_WIN
+
+struct PreviewFileLock {
+	int fd = -1;
+
+	bool acquire(const std::string& path, bool blocking) {
+		system::createDirectories(system::getDirectory(path));
+		// Keep the fd inheritable: the background worker keeps the owner lock
+		// alive if the parent exits before it does.
+		fd = open(path.c_str(), O_CREAT | O_RDWR, 0666);
+		if (fd < 0)
+			return false;
+		int flags = LOCK_EX | (blocking ? 0 : LOCK_NB);
+		if (flock(fd, flags) != 0) {
+			close(fd);
+			fd = -1;
+			return false;
+		}
+		return true;
+	}
+
+	void release() {
+		if (fd >= 0) {
+			close(fd);
+			fd = -1;
+		}
+	}
+
+	~PreviewFileLock() {
+		release();
+	}
+};
+
+
+static std::string selfExecutablePath() {
+#if defined ARCH_MAC
+	uint32_t size = 0;
+	_NSGetExecutablePath(NULL, &size);
+	if (size == 0)
+		return "";
+	std::string buffer(size, '\0');
+	if (_NSGetExecutablePath(&buffer[0], &size) != 0)
+		return "";
+	size_t nul = buffer.find('\0');
+	if (nul != std::string::npos)
+		buffer.resize(nul);
+	return buffer;
+#elif defined ARCH_LIN
+	char buffer[4096];
+	ssize_t n = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+	if (n <= 0)
+		return "";
+	buffer[n] = '\0';
+	return std::string(buffer);
+#else
+	return "";
+#endif
+}
+
+
+static bool previewWarmSupported() {
+	static int supported = -1;
+	if (supported >= 0)
+		return supported == 1;
+	if (previewWorkerProcess() || settings::safeMode || asset::bundlePath.find(".vst3") != std::string::npos) {
+		supported = 0;
+		return false;
+	}
+	supported = selfExecutablePath().empty() ? 0 : 1;
+	return supported == 1;
+}
+
+
+static std::string pluginCacheMarkersDir() {
+	return system::join(asset::user("browser-cache"), "v1", ".plugin-markers");
+}
+
+
+/** Invalidates only the cache directory of plugins whose version/timestamp
+changed, or whose marker is missing (migration keeps existing cache files).
+Must be called with the cross-process plugin cache lock held.
+*/
+static bool syncPluginPreviewCacheLocked() {
+	if (settings::safeMode)
+		return false;
+	bool changedAny = false;
+	std::string cacheRoot = system::join(asset::user("browser-cache"), "v1");
+	std::string markersDir = pluginCacheMarkersDir();
+	system::createDirectories(markersDir);
+
+	struct PluginMarker {
+		std::string slug;
+		std::string marker;
+	};
+	std::vector<PluginMarker> current;
+	{
+		plugin::PluginLock pluginLock;
+		for (plugin::Plugin* plugin : plugin::plugins) {
+			if (!plugin || plugin->slug.empty())
+				continue;
+			PluginMarker pm;
+			pm.slug = plugin->slug;
+			pm.marker = string::f("%s|%s|%.6f", plugin->slug.c_str(), plugin->version.c_str(), plugin->modifiedTimestamp);
+			current.push_back(std::move(pm));
+		}
+	}
+	for (const PluginMarker& pm : current) {
+		std::string markerPath = system::join(markersDir, pm.slug + ".marker");
+		std::string existing;
+		{
+			std::ifstream in(markerPath);
+			if (in)
+				std::getline(in, existing);
+		}
+		bool changed = !existing.empty() && existing != pm.marker;
+		if (changed) {
+			std::string pluginDir = system::join(cacheRoot, pm.slug);
+			if (system::isDirectory(pluginDir))
+				system::removeRecursively(pluginDir);
+			INFO("Invalidated preview cache for plugin %s", pm.slug.c_str());
+			changedAny = true;
+		}
+		if (existing != pm.marker) {
+			writeTextFileAtomic(markerPath, pm.marker + "\n");
+			// A missing marker is a first sighting (new plugin or migration);
+			// notify the cache indexing service as well.
+			changedAny = true;
+		}
+	}
+	return changedAny;
+}
+
+
+void pluginsChanged() {
+	// The worker process only renders previews; it must never write markers or
+	// notifications (which would trigger a restart loop).
+	if (previewWorkerProcess())
+		return;
+	std::string lockPath = system::join(asset::user("browser-cache"), "v1", ".plugin-sync.lock");
+	PreviewFileLock lock;
+	lock.acquire(lockPath, true);
+	bool changed = syncPluginPreviewCacheLocked();
+	if (changed) {
+		std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
+		system::createDirectories(previewWarmDir());
+		writeTextFileAtomic(notifyPath, string::f("%.6f\n", system::getUnixTime()));
+	}
+}
+
+
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels);
+
+
+struct PreviewWarmService {
+	struct Client {
+		std::string path;
+		std::string body;
+		uint64_t priorityHash = 0;
+		bool bodyDirty = false;
+		bool active = false;
+		double lastWrite = 0.0;
+	};
+	std::map<uint64_t, Client> clients;
+	int lockFd = -1;
+	pid_t workerPid = 0;
+	double lastSpawnAttempt = -100.0;
+	double spawnBlockedUntil = 0.0;
+	double notificationSeen = -1.0;
+	double restartAt = 0.0;
+	bool notificationSeeded = false;
+	bool initialized = false;
+	double lastCleanup = 0.0;
+};
+
+
+static PreviewWarmService& warmService() {
+	static PreviewWarmService service;
+	return service;
+}
+
+
+static std::string warmClientPath(uint64_t clientId) {
+	return system::join(previewClientsDir(),
+		string::f("%d-%016llx.req", static_cast<int>(getpid()), static_cast<unsigned long long>(clientId)));
+}
+
+
+static std::string warmClientBody(bool withPriority, const std::vector<plugin::Model*>* priorityModels) {
+	std::ostringstream out;
+	out << "Z " << string::f("%.6f", settings::browserZoom) << "\n";
+	out << "D " << (settings::preferDarkPanels ? 1 : 0) << "\n";
+	float pixelRatio = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
+	out << "P " << string::f("%.6f", pixelRatio) << "\n";
+	if (withPriority && priorityModels) {
+		for (plugin::Model* model : *priorityModels) {
+			if (!model || !model->plugin || model->slug.empty())
+				continue;
+			out << model->plugin->slug << "\t" << model->slug << "\n";
+		}
+	}
+	return out.str();
+}
+
+
+static uint64_t warmPriorityHash(const std::vector<plugin::Model*>& priorityModels) {
+	uint64_t hash = 1469598103934665603ull;
+	for (plugin::Model* model : priorityModels) {
+		uint64_t v = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(model));
+		hash ^= v;
+		hash *= 1099511628211ull;
+	}
+	hash ^= static_cast<uint64_t>(priorityModels.size()) * 0x9e3779b97f4a7c15ull;
+	return hash;
+}
+
+
+static void warmWriteClient(PreviewWarmService::Client& client, double now) {
+	if (!client.bodyDirty && now - client.lastWrite < 0.25)
+		return;
+	if (client.bodyDirty && now - client.lastWrite < 0.10)
+		return;
+	std::string content = string::f("T %.6f\n", system::getUnixTime()) + client.body;
+	if (writeTextFileAtomic(client.path, content)) {
+		client.lastWrite = now;
+		client.bodyDirty = false;
+	}
+}
+
+
+static uint64_t warmConfigHash() {
+	float pixelRatio = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
+	uint64_t hash = 1469598103934665603ull;
+	auto mix = [&hash](uint64_t v) {
+		hash ^= v;
+		hash *= 1099511628211ull;
+	};
+	mix(static_cast<uint64_t>(static_cast<int64_t>(settings::browserZoom * 100000.0)));
+	mix(settings::preferDarkPanels ? 1ull : 0ull);
+	mix(static_cast<uint64_t>(static_cast<int64_t>(pixelRatio * 100000.0)));
+	return hash;
+}
+
+
+static void warmStopWorker(PreviewWarmService& service) {
+	if (service.workerPid > 0) {
+		kill(service.workerPid, SIGKILL);
+		int status = 0;
+		waitpid(service.workerPid, &status, 0);
+		service.workerPid = 0;
+	}
+}
+
+
+static void warmSpawnWorker(PreviewWarmService& service) {
+	if (!previewWarmSupported() || service.workerPid > 0)
+		return;
+	double now = system::getTime();
+	if (now < service.spawnBlockedUntil || now - service.lastSpawnAttempt < 1.0)
+		return;
+	service.lastSpawnAttempt = now;
+
+	if (service.lockFd < 0) {
+		std::string lockPath = system::join(previewWarmDir(), "worker.lock");
+		system::createDirectories(previewWarmDir());
+		int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0666);
+		if (fd < 0)
+			return;
+		if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+			// Another Rack instance already owns the shared worker.
+			close(fd);
+			return;
+		}
+		service.lockFd = fd;
+	}
+
+	std::string exePath = selfExecutablePath();
+	if (exePath.empty())
+		return;
+	std::string userDir = asset::userDir;
+	std::string systemDir = asset::systemDir;
+	std::map<std::string, std::string> overrides;
+	overrides["RACK_PREVIEW_WORKER"] = "1";
+	overrides["RACK_PREVIEW_PARENT_PID"] = string::f("%d", static_cast<int>(getpid()));
+	overrides["RACK_USER_DIR"] = userDir;
+	overrides["RACK_SYSTEM_DIR"] = systemDir;
+
+	std::vector<std::string> envStrings;
+	if (environ) {
+		for (char** e = environ; *e; e++) {
+			std::string entry(*e);
+			size_t eq = entry.find('=');
+			std::string key = eq == std::string::npos ? entry : entry.substr(0, eq);
+			if (overrides.count(key))
+				continue;
+			envStrings.push_back(std::move(entry));
+		}
+	}
+	for (const auto& kv : overrides)
+		envStrings.push_back(kv.first + "=" + kv.second);
+	std::vector<char*> envp;
+	envp.reserve(envStrings.size() + 1);
+	for (std::string& s : envStrings)
+		envp.push_back(&s[0]);
+	envp.push_back(NULL);
+
+	std::string exeCopy = exePath;
+	std::vector<char*> argv;
+	argv.push_back(&exeCopy[0]);
+	argv.push_back(NULL);
+
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+	posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+	pid_t pid = 0;
+	int err = posix_spawn(&pid, exePath.c_str(), &actions, NULL, &argv[0], &envp[0]);
+	posix_spawn_file_actions_destroy(&actions);
+	if (err == 0) {
+		service.workerPid = pid;
+	}
+	else {
+		WARN("Could not spawn preview cache worker: error %d", err);
+	}
+}
+
+
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels) {
+	if (previewWorkerProcess() || !previewWarmSupported())
+		return;
+	PreviewWarmService& service = warmService();
+	if (!service.initialized) {
+		service.initialized = true;
+		system::createDirectories(previewClientsDir());
+	}
+	auto it = service.clients.find(clientId);
+	if (it == service.clients.end()) {
+		PreviewWarmService::Client client;
+		client.path = warmClientPath(clientId);
+		it = service.clients.emplace(clientId, std::move(client)).first;
+	}
+	PreviewWarmService::Client& client = it->second;
+	uint64_t hash = 0;
+	if (active) {
+		hash = warmPriorityHash(priorityModels);
+		hash ^= warmConfigHash();
+	}
+	if (client.body.empty() || hash != client.priorityHash || active != client.active) {
+		client.priorityHash = hash;
+		client.active = active;
+		client.body = warmClientBody(active, &priorityModels);
+		client.bodyDirty = true;
+	}
+	double now = system::getTime();
+	warmWriteClient(client, now);
+	service.initialized = true;
+}
+
+
+void previewWarmServiceTick() {
+	if (previewWorkerProcess() || !previewWarmSupported())
+		return;
+	PreviewWarmService& service = warmService();
+	if (!service.initialized || service.clients.empty())
+		return;
+	double now = system::getTime();
+	double wallNow = system::getUnixTime();
+
+	// Clean up request files left behind by instances that crashed.
+	if (now - service.lastCleanup > 5.0) {
+		service.lastCleanup = now;
+		std::vector<std::string> files = system::getEntries(previewClientsDir());
+		for (const std::string& path : files) {
+			if (system::getExtension(path) != ".req")
+				continue;
+			std::ifstream in(path);
+			std::string first;
+			if (!in || !std::getline(in, first))
+				continue;
+			double stamp = 0.0;
+			if (first.size() > 2 && first[0] == 'T' && first[1] == ' ')
+				stamp = std::atof(first.c_str() + 2);
+			if (stamp > 0.0 && wallNow - stamp > 30.0)
+				std::remove(path.c_str());
+		}
+	}
+
+	// Notifications are written by any Rack instance (including VST3) after a
+	// plugin install/update. Restart the worker so it reloads the new plugin set.
+	std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
+	double notification = 0.0;
+	{
+		std::ifstream in(notifyPath);
+		if (in)
+			in >> notification;
+	}
+	if (!service.notificationSeeded) {
+		service.notificationSeeded = true;
+		service.notificationSeen = notification;
+	}
+	else if (notification > service.notificationSeen + 1e-6) {
+		service.notificationSeen = notification;
+		// Debounce bursts from multiple instances committing plugins together.
+		service.restartAt = now + 0.75;
+	}
+	if (service.restartAt > 0.0 && now >= service.restartAt) {
+		service.restartAt = 0.0;
+		warmStopWorker(service);
+		service.spawnBlockedUntil = 0.0;
+		// Drop priority hashes so clients rewrite their requests with fresh
+		// configuration for the new plugin set.
+		for (auto& kv : service.clients) {
+			kv.second.lastWrite = 0.0;
+			kv.second.bodyDirty = true;
+		}
+		INFO("Preview cache service notified of plugin changes");
+	}
+
+	for (auto& kv : service.clients)
+		warmWriteClient(kv.second, now);
+
+	if (service.workerPid > 0) {
+		int status = 0;
+		pid_t r = waitpid(service.workerPid, &status, WNOHANG);
+		if (r == service.workerPid) {
+			service.workerPid = 0;
+			if (status != 0)
+				service.spawnBlockedUntil = now + 20.0;
+		}
+	}
+	if (service.workerPid == 0)
+		warmSpawnWorker(service);
+}
+
+
+void previewWarmServiceUnregister(uint64_t clientId) {
+	if (previewWorkerProcess() || !previewWarmSupported())
+		return;
+	PreviewWarmService& service = warmService();
+	auto it = service.clients.find(clientId);
+	if (it == service.clients.end())
+		return;
+	std::remove(it->second.path.c_str());
+	service.clients.erase(it);
+}
+
+
+void previewWarmServiceShutdown() {
+	if (previewWorkerProcess() || !previewWarmSupported())
+		return;
+	PreviewWarmService& service = warmService();
+	for (auto& kv : service.clients)
+		std::remove(kv.second.path.c_str());
+	service.clients.clear();
+	warmStopWorker(service);
+	if (service.lockFd >= 0) {
+		close(service.lockFd);
+		service.lockFd = -1;
+	}
+	service.initialized = false;
+	service.notificationSeeded = false;
+	service.spawnBlockedUntil = 0.0;
+	service.restartAt = 0.0;
+	service.lastCleanup = 0.0;
+}
+
+
+#endif // !ARCH_WIN
+
+
+#if defined ARCH_WIN
+void pluginsChanged() {}
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels) {
+	(void) clientId;
+	(void) active;
+	(void) priorityModels;
+}
+void previewWarmServiceTick() {}
+void previewWarmServiceUnregister(uint64_t clientId) {
+	(void) clientId;
+}
+void previewWarmServiceShutdown() {}
+bool previewWorkerRun() {
+	return false;
+}
+#else
+static bool previewWorkerRenderModel(plugin::Model* model) {
+	if (!model || !model->plugin)
+		return false;
+	std::string path = previewCachePathForModel(model);
+	if (path.empty())
+		return false;
+	try {
+		RenderedPreview rendered;
+		if (!renderPreviewPixels(model, &rendered) || !rendered.pixels || rendered.width <= 0 || rendered.height <= 0)
+			return false;
+		PreviewCache::saveFileNow(path, rendered.width, rendered.height, rendered.pixels);
+		return true;
+	}
+	catch (...) {
+		return false;
+	}
+}
+
+
+bool previewWorkerRun() {
+	setpriority(PRIO_PROCESS, 0, 10);
+
+	struct WorkerConfig {
+		double zoom = 0.0;
+		bool dark = false;
+		float dpr = 1.f;
+	};
+	auto configKey = [](const WorkerConfig& cfg) {
+		return string::f("%.6f|%d|%.6f", cfg.zoom, cfg.dark ? 1 : 0, cfg.dpr);
+	};
+	double appliedZoom = std::nan("");
+	bool appliedDark = false;
+	float appliedDpr = -1.f;
+	auto applyConfig = [&](const WorkerConfig& cfg) {
+		if (appliedZoom == cfg.zoom && appliedDark == cfg.dark && appliedDpr == cfg.dpr)
+			return;
+		settings::browserZoom = static_cast<float>(cfg.zoom);
+		settings::preferDarkPanels = cfg.dark;
+		if (APP && APP->window)
+			APP->window->pixelRatio = cfg.dpr;
+		appliedZoom = cfg.zoom;
+		appliedDark = cfg.dark;
+		appliedDpr = cfg.dpr;
+	};
+
+	std::vector<plugin::Model*> allModels;
+	std::unordered_map<std::string, plugin::Model*> modelByKey;
+	{
+		plugin::PluginLock pluginLock;
+		for (plugin::Plugin* plugin : plugin::plugins) {
+			if (!plugin)
+				continue;
+			for (plugin::Model* model : plugin->models) {
+				if (!model || model->hidden)
+					continue;
+				allModels.push_back(model);
+				modelByKey[plugin->slug + "/" + model->slug] = model;
+			}
+		}
+	}
+
+	struct ConfigState {
+		size_t scanCursor = 0;
+		std::unordered_set<std::string> failed;
+	};
+	std::map<std::string, ConfigState> states;
+	std::string clientsDir = previewClientsDir();
+	size_t configRotate = 0;
+	unsigned int parentPid = 0;
+	{
+		const char* env = std::getenv("RACK_PREVIEW_PARENT_PID");
+		if (env)
+			parentPid = static_cast<unsigned int>(std::atoi(env));
+	}
+	std::unordered_map<std::string, WorkerConfig> configsByKey;
+	size_t renderedCount = 0;
+
+	while (true) {
+		double wallNow = system::getUnixTime();
+		if (parentPid > 1 && static_cast<unsigned int>(getppid()) != parentPid)
+			break;
+		struct ActiveClient {
+			WorkerConfig config;
+			std::vector<std::string> priorityKeys;
+		};
+		std::vector<ActiveClient> activeClients;
+		std::unordered_map<std::string, WorkerConfig> fileConfigsByKey;
+		std::vector<std::string> entries;
+		if (system::isDirectory(clientsDir))
+			entries = system::getEntries(clientsDir);
+		for (const std::string& path : entries) {
+			if (system::getExtension(path) != ".req")
+				continue;
+			std::ifstream in(path);
+			if (!in)
+				continue;
+			std::string line;
+			double stamp = 0.0;
+			WorkerConfig cfg;
+			ActiveClient client;
+			bool haveStamp = false;
+			while (std::getline(in, line)) {
+				if (line.size() < 2)
+					continue;
+				if (line[0] == 'T' && line[1] == ' ') {
+					stamp = std::atof(line.c_str() + 2);
+					haveStamp = true;
+				}
+				else if (line[0] == 'Z' && line[1] == ' ') {
+					cfg.zoom = std::atof(line.c_str() + 2);
+				}
+				else if (line[0] == 'D' && line[1] == ' ') {
+					cfg.dark = std::atoi(line.c_str() + 2) != 0;
+				}
+				else if (line[0] == 'P' && line[1] == ' ') {
+					cfg.dpr = static_cast<float>(std::atof(line.c_str() + 2));
+				}
+				else {
+					size_t tab = line.find('\t');
+					if (tab != std::string::npos)
+						client.priorityKeys.push_back(line.substr(0, tab) + "/" + line.substr(tab + 1));
+				}
+			}
+			if (!haveStamp || wallNow - stamp > 6.0)
+				continue;
+			client.config = cfg;
+			fileConfigsByKey[configKey(cfg)] = cfg;
+			activeClients.push_back(std::move(client));
+		}
+
+		if (!activeClients.empty())
+			configsByKey = fileConfigsByKey;
+		if (activeClients.empty() && configsByKey.empty()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			continue;
+		}
+
+		bool didWork = false;
+
+		// Priority requests (currently visible browser rows) first.
+		for (const ActiveClient& client : activeClients) {
+			applyConfig(client.config);
+			std::string key = configKey(client.config);
+			ConfigState& state = states[key];
+			for (const std::string& modelKey : client.priorityKeys) {
+				auto it = modelByKey.find(modelKey);
+				if (it == modelByKey.end() || !it->second)
+					continue;
+				plugin::Model* model = it->second;
+				std::string path = previewCachePathForModel(model);
+				if (path.empty() || system::isFile(path) || state.failed.count(path))
+					continue;
+				if (previewWorkerRenderModel(model)) {
+					didWork = true;
+				}
+				else {
+					state.failed.insert(path);
+				}
+				break;
+			}
+			if (didWork)
+				break;
+		}
+
+		// Drop states for configurations no instance requested anymore.
+		for (auto it = states.begin(); it != states.end();) {
+			if (!configsByKey.count(it->first))
+				it = states.erase(it);
+			else
+				++it;
+		}
+
+		// Full background scan: eventually warms every model for every active
+		// configuration (zoom/dark/DPI) requested by any Rack instance.
+		if (!didWork && !states.empty() && !allModels.empty()) {
+			size_t stateCount = states.size();
+			for (size_t step = 0; step < stateCount && !didWork; step++) {
+				size_t target = (configRotate + step) % stateCount;
+				auto stateIt = states.begin();
+				std::advance(stateIt, target);
+				std::string key = stateIt->first;
+				auto cfgIt = configsByKey.find(key);
+				if (cfgIt == configsByKey.end())
+					continue;
+				applyConfig(cfgIt->second);
+				ConfigState& state = stateIt->second;
+				size_t count = allModels.size();
+				for (size_t tries = 0; tries < count; tries++) {
+					plugin::Model* model = allModels[state.scanCursor % count];
+					state.scanCursor++;
+					if (!model || !model->plugin)
+						continue;
+					std::string path = previewCachePathForModel(model);
+					if (path.empty() || system::isFile(path) || state.failed.count(path))
+						continue;
+					if (previewWorkerRenderModel(model)) {
+						didWork = true;
+					}
+					else {
+						state.failed.insert(path);
+					}
+					break;
+				}
+			}
+			configRotate++;
+		}
+
+		if (didWork) {
+			renderedCount++;
+			if ((renderedCount % 128) == 0)
+				window::clearSvgCache();
+			std::this_thread::sleep_for(std::chrono::milliseconds(12));
+		}
+		else {
+			// Nothing missing for the active configurations; idle cheaply while
+			// still reacting to freshly written priority requests.
+			std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		}
+	}
+	return true;
+}
+#endif // !ARCH_WIN
 
 
 } // namespace browser

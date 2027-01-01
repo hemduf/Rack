@@ -93,6 +93,14 @@ bool previewStep(int maxRenders);
 void previewSetRenderPaused(bool paused);
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels);
 
+// Background preview cache indexing service and per-plugin invalidation.
+void pluginsChanged();
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels);
+void previewWarmServiceTick();
+void previewWarmServiceUnregister(uint64_t clientId);
+void previewWarmServiceShutdown();
+bool previewWorkerRun();
+
 
 ////////////////////
 // Brand menu (BrowserBrandMenu.cpp)

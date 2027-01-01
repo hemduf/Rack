@@ -61,6 +61,9 @@ DEPRECATED typedef Svg SVG;
 
 void svgDraw(NVGcontext* vg, NSVGimage* svg);
 
+/** Drops all cached parsed SVGs. Used by the background preview worker to bound memory. */
+PRIVATE void clearSvgCache();
+
 
 } // namespace window
 } // namespace rack

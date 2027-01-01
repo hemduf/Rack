@@ -59,6 +59,12 @@ PRIVATE void cancelModulePreview(uint64_t requestId);
 cache misses on the UI thread for the current frame. Call once per frame while
 previews are visible. */
 PRIVATE void stepModulePreviews(int maxRenders = 1);
+/** Runs the background preview cache indexing worker process. Standalone internal mode. */
+PRIVATE bool browserPreviewWorkerRun();
+/** Keeps the background preview cache service alive and processes plugin update notifications. */
+PRIVATE void browserPreviewWarmTick();
+/** Stops the background preview cache worker owned by this process. */
+PRIVATE void browserPreviewShutdown();
 
 
 } // namespace app
