@@ -45,7 +45,7 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
 
 ## Entering and leaving presentation mode
 
-- **Keyboard**: `F5` or `Ctrl/Cmd+Shift+P` toggles presentation mode in the
+- **Keyboard**: `F5` toggles presentation mode in the
   Rack window. `Esc` exits when the panel does not consume the key.
 - **Toolbar**: the `Presentation mode` button (`layout-template` icon).
 - **Menu**: **View → Presentation mode**.

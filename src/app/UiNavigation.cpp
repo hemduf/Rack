@@ -6,6 +6,7 @@
 #include <app/PanelDesigner.hpp>
 #include <app/PresentationView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/ToolsUI.hpp>
 #include <app/SettingsWindow.hpp>
 #include <app/TipWindow.hpp>
 #include <app/PanelAssets.hpp>
@@ -46,7 +47,9 @@ static const InterfaceDef kInterfaces[] = {
 	{"presentation-split", "Presentation + script split", "presentation-console,presentation-script", "Presentation interface split with the Script panel."},
 	{"designer", "Panel Designer", "panel-designer,panels,design", "WYSIWYG Panel Designer overlay."},
 	{"browser", "Module Browser", "modules,module-browser,add-module", "Module browser overlay."},
-	{"script", "Scripts & tools", "console,editor,tools,patch,this-patch,library,script-console,script-editor,script-tools,script-patch", "Scripts & tools panel (Console / Editor / Tools / This patch tabs)."},
+	{"script", "Scripting", "console,editor,script-console,script-editor", "Scripting panel (Console / Editor tabs)."},
+	{"tools", "Tools manager", "extensions,tools-manager,manage-tools", "Tools manager overlay (My Tools / Examples / In This Patch)."},
+	{"launcher", "Tool launcher", "tool-launcher,command-palette,run-tool", "Global tool and command launcher."},
 	{"settings", "Settings", "preferences,options", "Settings overlay."},
 	{"tips", "Welcome tips", "welcome,tip", "Welcome tips overlay."},
 };
@@ -113,6 +116,10 @@ static bool interfaceAvailable(doc::Document* doc, const std::string& id) {
 static std::string currentInterface(doc::Document* doc) {
 	if (!APP || !APP->scene)
 		return "rack";
+	if (toolLauncherIsOpen())
+		return "launcher";
+	if (toolsManagerIsOpen())
+		return "tools";
 	if (settingsWindowIsOpen())
 		return "settings";
 	if (panelDesignerIsActive())
@@ -187,11 +194,6 @@ struct ScriptTabName {
 static const ScriptTabName kScriptTabs[] = {
 	{"console", 0},
 	{"editor", 1},
-	{"tools", 2},
-	{"library", 2},
-	{"patch", 3},
-	{"this-patch", 3},
-	{"thispatch", 3},
 };
 
 
@@ -216,7 +218,7 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 		int64_t v = json_integer_value(tabJ);
 		if (v < 0 || v > 3) {
 			if (error)
-				*error = "tab must be 0..3 or console/editor/tools/patch";
+				*error = "tab must be 0..1 for Scripting tabs (0=console, 1=editor); legacy 2/3 open the Tools manager";
 			return false;
 		}
 		*hasTab = true;
@@ -226,11 +228,16 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 	if (json_is_string(tabJ)) {
 		std::string name = trimLower(argString(args, "tab"));
 		int tab = parseScriptTabName(name);
+		// Legacy tab aliases from the old Scripting panel.
+		if (tab < 0 && (name == "tools" || name == "library"))
+			tab = 2;
+		if (tab < 0 && (name == "patch" || name == "this-patch" || name == "thispatch"))
+			tab = 3;
 		if (tab < 0 && name.size() == 1 && name[0] >= '0' && name[0] <= '3')
 			tab = name[0] - '0';
 		if (tab < 0) {
 			if (error)
-				*error = "Unknown script tab '" + name + "' (use console/editor/tools/patch or 0..3)";
+				*error = "Unknown script tab '" + name + "' (use console/editor or 0..1; legacy 2/3 map to Tools)";
 			return false;
 		}
 		*hasTab = true;
@@ -238,7 +245,7 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 		return true;
 	}
 	if (error)
-		*error = "tab must be an integer 0..3 or a tab name";
+		*error = "tab must be an integer 0..1 or console/editor";
 	return false;
 }
 
@@ -288,7 +295,20 @@ static bool resolveTarget(const std::string& rawTarget, std::string* targetOut, 
 	}
 	*hasTab = false;
 	*tabOut = 0;
-	// Script tab aliases navigate to the Script panel with a specific tab.
+	// Legacy Tools aliases open the dedicated Tools manager sections.
+	if (raw == "patch" || raw == "this-patch" || raw == "thispatch" || raw == "script-patch") {
+		*targetOut = "tools";
+		*hasTab = true;
+		*tabOut = 3;
+		return true;
+	}
+	if (raw == "tools" || raw == "library" || raw == "script-tools" || raw == "script-library") {
+		*targetOut = "tools";
+		*hasTab = true;
+		*tabOut = 2;
+		return true;
+	}
+	// Script tab aliases navigate to the Scripting panel with a specific tab.
 	for (size_t i = 0; i < sizeof(kScriptTabs) / sizeof(kScriptTabs[0]); i++) {
 		const ScriptTabName& tab = kScriptTabs[i];
 		if (raw == tab.name || raw == std::string("script-") + tab.name) {
@@ -403,6 +423,9 @@ json_t* stateJson(doc::Document* document) {
 	json_object_set_new(obj, "scriptVisible", json_boolean(scriptVisible));
 	json_object_set_new(obj, "scriptTab", json_string(scriptPanelTabName(sTab).c_str()));
 	json_object_set_new(obj, "scriptTabIndex", json_integer(sTab));
+	json_object_set_new(obj, "toolsManagerOpen", json_boolean(toolsManagerIsOpen()));
+	json_object_set_new(obj, "toolsManagerPage", json_integer(toolsManagerPage()));
+	json_object_set_new(obj, "toolLauncherOpen", json_boolean(toolLauncherIsOpen()));
 
 	json_object_set_new(obj, "settingsVisible", json_boolean(settingsWindowIsOpen()));
 	int settingsPage = settingsWindowPage();
@@ -490,6 +513,17 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 		}
 	}
 
+	int toolsPage = 0;
+	if (target == "script" && hasTab && tab >= 2) {
+		target = "tools";
+		toolsPage = (tab == 3) ? 2 : 0;
+		hasTab = false;
+	}
+	else if (target == "tools" && hasTab) {
+		toolsPage = (tab == 3) ? 2 : 0;
+		hasTab = false;
+	}
+
 	if (!interfaceAvailable(document, target)) {
 		if (target == "presentation" || target == "presentation-split")
 			return fail("Presentation interface is not available: attach a root presentation panel first");
@@ -551,6 +585,10 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 		tipWindowClose();
 	if (target != "designer" && panelDesignerIsActive())
 		panelDesignerClose();
+	if (target != "tools" && toolsManagerIsOpen())
+		toolsManagerClose();
+	if (target != "launcher" && toolLauncherIsOpen())
+		toolLauncherClose();
 	if (target != "presentation" && target != "presentation-split" && presentationIsActive())
 		presentationSetActive(false);
 	if (target != "browser" && APP->scene->browser && APP->scene->browser->isVisible() && !settings::browserPinned)
@@ -585,6 +623,12 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 		scriptPanelShow();
 		if (hasTab)
 			scriptPanelShowTab(tab);
+	}
+	else if (target == "tools") {
+		toolsManagerOpen(toolsPage);
+	}
+	else if (target == "launcher") {
+		toolLauncherOpen();
 	}
 	else if (target == "designer") {
 		panelDesignerOpen(designerPresentation, designerSubpatchId);

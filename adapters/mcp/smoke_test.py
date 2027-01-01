@@ -219,21 +219,33 @@ def test_direct(discovery, wait):
               f"rack_navigate switches to {target_interface} via the target alias")
 
         _, text = client.call("rack_run_script", {
-            "source": 'void main() { println(rack.navigate("script", "tools")); println(rack.get_interface()); println(rack.navigate("rack")); }',
+            "source": 'void main() { println(rack.navigate("script", "editor")); println(rack.get_interface()); println(rack.navigate("rack")); }',
         })
         nav_script = json.loads(text)
         nav_lines = nav_script.get("output", "").strip().splitlines()
         check(nav_script.get("ok") is True and nav_lines == ["true", "script", "true"],
               "script rack.navigate supports interface and tab options")
 
+        _, text = client.call("rack_navigate", {"interface": "tools"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "tools" and
+              nav.get("toolsManagerOpen") is True and nav.get("toolsManagerPage") == 0,
+              "rack_navigate opens the Tools manager")
+        _, text = client.call("rack_navigate", {"interface": "launcher"})
+        nav = json.loads(text)
+        check(nav.get("ok") is True and nav.get("interface") == "launcher" and
+              nav.get("toolLauncherOpen") is True and nav.get("toolsManagerOpen") is False,
+              "rack_navigate opens the Tool launcher")
         _, text = client.call("rack_navigate", {"interface": "script", "tab": "patch"})
         nav = json.loads(text)
-        check(nav.get("ok") is True and nav.get("scriptTab") == "patch",
-              "rack_navigate opens the This patch tab")
+        check(nav.get("ok") is True and nav.get("interface") == "tools" and
+              nav.get("toolsManagerOpen") is True and nav.get("toolsManagerPage") == 2,
+              "legacy patch tab alias opens In This Patch")
         _, text = client.call("rack_navigate", {"interface": "script", "tab": "library"})
         nav = json.loads(text)
-        check(nav.get("ok") is True and nav.get("scriptTab") == "tools",
-              "legacy library tab alias resolves to Tools")
+        check(nav.get("ok") is True and nav.get("interface") == "tools" and
+              nav.get("toolsManagerOpen") is True,
+              "legacy library tab alias opens Tools manager")
 
         _, text = client.call("rack_editor_state")
         editor_state = json.loads(text)

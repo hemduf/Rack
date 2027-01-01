@@ -8,6 +8,8 @@
 #include <app/SettingsWindow.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/ToolsUI.hpp>
+#include <app/ScriptRepository.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
 #include <app/Theme.hpp>
@@ -576,6 +578,93 @@ struct ViewButton : MenuButton {
 };
 
 
+struct ToolsButton : MenuButton {
+	void onAction(const ActionEvent& e) override {
+		ui::Menu* menu = createBarMenu(this);
+		menu->cornerFlags = BND_CORNER_TOP;
+		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y + 4.f));
+
+		std::string launcherShortcut = widget::getKeyCommandName(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.launcher"), launcherShortcut, []() {
+			toolLauncherOpen();
+		}), "search"));
+
+		std::string manageShortcut = widget::getKeyCommandName(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
+		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.manage"), manageShortcut, []() {
+			toolsManagerOpen(0);
+		}), "boxes"));
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Tools.sidebar.patch"), "", []() {
+			toolsManagerOpen(2);
+		}), "workflow"));
+
+		menu->addChild(new ui::MenuSeparator);
+
+		std::vector<toolsui::ToolSummary> all = toolsui::listTools();
+		std::vector<std::string> favorites;
+		for (const toolsui::ToolSummary& t : all) {
+			if (!t.builtin && t.favorite)
+				favorites.push_back(t.name);
+		}
+		std::sort(favorites.begin(), favorites.end());
+		menu->addChild(withIcon(createSubmenuItem(string::translate("Tools.menu.favorites"), "", [favorites](ui::Menu* menu) {
+			if (favorites.empty()) {
+				menu->addChild(createMenuLabel(string::translate("Tools.menu.noFavorites")));
+				return;
+			}
+			for (int i = 0; i < (int) favorites.size(); i++) {
+				std::string right = i < 9 ? widget::getKeyCommandName(GLFW_KEY_1 + i, RACK_MOD_CTRL | GLFW_MOD_ALT) : "";
+				menu->addChild(createMenuItem(favorites[i], right, [i]() {
+					toolRunFavorite(i);
+				}));
+			}
+		}), "star"));
+
+		std::vector<std::string> recent = toolsui::recentTools();
+		std::vector<std::string> existingRecent;
+		for (const std::string& name : recent) {
+			for (const toolsui::ToolSummary& t : all) {
+				if (!t.builtin && t.name == name) {
+					existingRecent.push_back(name);
+					break;
+				}
+			}
+			if (existingRecent.size() >= 8)
+				break;
+		}
+		menu->addChild(withIcon(createSubmenuItem(string::translate("Tools.menu.recent"), "", [existingRecent](ui::Menu* menu) {
+			if (existingRecent.empty()) {
+				menu->addChild(createMenuLabel(string::translate("Tools.menu.noRecent")));
+				return;
+			}
+			for (const std::string& name : existingRecent) {
+				menu->addChild(createMenuItem(name, "", [name]() {
+					toolRunByName(name, false);
+				}));
+			}
+		}), "rotate-ccw"));
+
+		menu->addChild(new ui::MenuSeparator);
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Script.toolsNew"), "", []() {
+			scriptPanelNewTool();
+		}), "file-plus"));
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Script.toolsImport"), "", []() {
+			toolsImportDialog();
+		}), "download"));
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Tools.action.browseExamples"), "", []() {
+			toolsManagerOpen(1);
+		}), "file-text"));
+
+		menu->addChild(withIcon(createMenuItem(string::translate("Tools.menu.folder"), "", []() {
+			system::openDirectory(scriptrepo::userDir());
+		}), "folder-open"));
+	}
+};
+
+
 ////////////////////
 // Engine
 ////////////////////
@@ -903,6 +992,7 @@ struct MenuBar : widget::OpaqueWidget {
 		addButton(new FileButton, "MenuBar.file");
 		addButton(new EditButton, "MenuBar.edit");
 		addButton(new ViewButton, "MenuBar.view");
+		addButton(new ToolsButton, "MenuBar.tools");
 		addButton(new EngineButton, "MenuBar.engine");
 		addButton(new HelpButton, "MenuBar.help");
 	}

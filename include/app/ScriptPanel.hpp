@@ -105,6 +105,12 @@ PRIVATE float scriptPanelHeight();
 PRIVATE void scriptPanelSetHeight(float height);
 PRIVATE void scriptPanelToggleSplitConsole();
 PRIVATE void scriptPanelOpenScript(const std::string& name);
+/** Opens the Scripting panel on a fresh untitled tool in the editor. */
+PRIVATE void scriptPanelNewTool();
+/** Appends a line to the Scripting console without forcing it open. */
+PRIVATE void scriptPanelLogMessage(const std::string& text, bool error = false);
+/** Updates open editor buffers after a tool file was renamed from the Tools manager. */
+PRIVATE void scriptPanelToolRenamed(const std::string& oldName, const std::string& newName);
 /** Runs the Nth favorite tool (0-based) as configured in Tools. */
 PRIVATE bool scriptPanelRunFavorite(int index);
 /** Opens the script editor on a script-authored panel/presentation source. */

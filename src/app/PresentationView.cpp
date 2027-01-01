@@ -440,7 +440,7 @@ struct PresentationWidget : widget::OpaqueWidget {
 	template <typename KeyEventT>
 	bool forwardKey(const KeyEventT& e) {
 		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
-			if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			if (e.isKeyCommand(GLFW_KEY_F5)) {
 				if (e.action == GLFW_PRESS)
 					presentationSetActive(false);
 				e.consume(this);

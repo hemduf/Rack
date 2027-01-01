@@ -11,6 +11,7 @@
 #include <app/Toolbar.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/ToolsUI.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
 #include <app/Document.hpp>
@@ -421,7 +422,23 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
-		if (e.action == GLFW_PRESS && (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT))) {
+		if (e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			if (toolLauncherIsOpen())
+				toolLauncherClose();
+			else
+				toolLauncherOpen();
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			if (toolsManagerIsOpen())
+				toolsManagerClose();
+			else
+				toolsManagerOpen(0);
+			e.consume(this);
+			return;
+		}
+		if (e.action == GLFW_PRESS && e.isKeyCommand(GLFW_KEY_F5)) {
 			if (panelDesignerIsActive())
 				panelDesignerClose();
 			presentationToggle();
@@ -438,7 +455,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
-		if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_F6)) {
+		if (e.isKeyCommand(GLFW_KEY_P, RACK_MOD_CTRL | GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_T, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_F5) || e.isKeyCommand(GLFW_KEY_F6)) {
 			e.consume(this);
 			return;
 		}
@@ -458,7 +479,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 		}
 		for (int i = 0; i < 9; i++) {
 			if (e.isKeyCommand(GLFW_KEY_1 + i, RACK_MOD_CTRL | GLFW_MOD_ALT)) {
-				if (scriptPanelRunFavorite(i)) {
+				if (toolRunFavorite(i)) {
 					e.consume(this);
 					return;
 				}
@@ -468,8 +489,6 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			if (e.isKeyCommand(GLFW_KEY_GRAVE_ACCENT, RACK_MOD_CTRL)) { scriptPanelToggleSplitConsole(); e.consume(this); return; }
 			if (e.isKeyCommand(GLFW_KEY_1, RACK_MOD_CTRL)) { scriptPanelShowTab(0); e.consume(this); return; }
 			if (e.isKeyCommand(GLFW_KEY_2, RACK_MOD_CTRL)) { scriptPanelShowTab(1); e.consume(this); return; }
-			if (e.isKeyCommand(GLFW_KEY_3, RACK_MOD_CTRL)) { scriptPanelShowTab(2); e.consume(this); return; }
-			if (e.isKeyCommand(GLFW_KEY_4, RACK_MOD_CTRL)) { scriptPanelShowTab(3); e.consume(this); return; }
 		}
 		if (e.isKeyCommand(GLFW_KEY_N, RACK_MOD_CTRL)) {
 			APP->patch->loadTemplateDialog();
