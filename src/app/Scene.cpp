@@ -67,14 +67,12 @@ struct ViewSplitter : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		const BNDtheme* theme = bndGetTheme();
-		NVGcolor bg = theme->menuTheme.innerColor;
-		NVGcolor fg = theme->menuItemTheme.textColor;
+		const theme::Palette p = theme::palette();
 		bool active = APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this;
 
 		nvgBeginPath(args.vg);
 		nvgRect(args.vg, 0.f, 0.f, box.size.x, box.size.y);
-		nvgFillColor(args.vg, bg);
+		nvgFillColor(args.vg, p.bg);
 		nvgFill(args.vg);
 
 		nvgBeginPath(args.vg);
@@ -83,12 +81,12 @@ struct ViewSplitter : widget::OpaqueWidget {
 		nvgMoveTo(args.vg, 0.f, box.size.y - 0.5f);
 		nvgLineTo(args.vg, box.size.x, box.size.y - 0.5f);
 		nvgStrokeWidth(args.vg, 1.f);
-		nvgStrokeColor(args.vg, color::alpha(fg, 0.10f));
+		nvgStrokeColor(args.vg, p.separator);
 		nvgStroke(args.vg);
 
-		NVGcolor handle = active ? theme::palette().accent : color::alpha(fg, 0.28f);
+		NVGcolor handle = active ? p.accent : color::alpha(p.muted, 0.45f);
 		nvgBeginPath(args.vg);
-		nvgRoundedRect(args.vg, box.size.x * 0.5f - 28.f, box.size.y * 0.5f - 2.f, 56.f, 4.f, 2.f);
+		nvgRoundedRect(args.vg, box.size.x * 0.5f - 24.f, box.size.y * 0.5f - 2.f, 48.f, 4.f, 2.f);
 		nvgFillColor(args.vg, handle);
 		nvgFill(args.vg);
 	}
@@ -458,10 +456,10 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			return;
 		}
 		if (scriptPanelIsVisible()) {
+			if (e.isKeyCommand(GLFW_KEY_GRAVE_ACCENT, RACK_MOD_CTRL)) { scriptPanelToggleSplitConsole(); e.consume(this); return; }
 			if (e.isKeyCommand(GLFW_KEY_1, RACK_MOD_CTRL)) { scriptPanelShowTab(0); e.consume(this); return; }
 			if (e.isKeyCommand(GLFW_KEY_2, RACK_MOD_CTRL)) { scriptPanelShowTab(1); e.consume(this); return; }
 			if (e.isKeyCommand(GLFW_KEY_3, RACK_MOD_CTRL)) { scriptPanelShowTab(2); e.consume(this); return; }
-			if (e.isKeyCommand(GLFW_KEY_4, RACK_MOD_CTRL)) { scriptPanelShowTab(3); e.consume(this); return; }
 		}
 		if (e.isKeyCommand(GLFW_KEY_N, RACK_MOD_CTRL)) {
 			APP->patch->loadTemplateDialog();

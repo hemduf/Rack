@@ -76,10 +76,7 @@ struct ScriptPanel : widget::OpaqueWidget {
 	void runEditor();
 	void saveEditor(const std::string& name = "");
 	void refreshLibrary();
-	void refreshApi();
-	void reloadApi();
 	bool handleListKey(const SelectKeyEvent& e);
-	void insertApiSelection();
 	bool copyConsoleOutput(bool all, bool fallbackToAll);
 	bool consolePosFromMouse(const math::Vec& pos, int* line, int* col);
 };
@@ -95,6 +92,7 @@ PRIVATE int scriptPanelTab();
 PRIVATE std::string scriptPanelTabName(int tab);
 PRIVATE float scriptPanelHeight();
 PRIVATE void scriptPanelSetHeight(float height);
+PRIVATE void scriptPanelToggleSplitConsole();
 PRIVATE void scriptPanelOpenScript(const std::string& name);
 /** Opens the script editor on a script-authored panel/presentation source. */
 PRIVATE void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId);

@@ -480,11 +480,10 @@
 	"Script.tab.console": "Console",
 	"Script.tab.editor": "Editor",
 	"Script.tab.library": "Libreria",
-	"Script.tab.api": "API",
 	"Script.placeholder": "AngelScript — digita un comando o :help",
 	"Script.ready": "Console script pronta. Digita :help per i comandi, help() per l'API AngelScript.",
 	"Script.consoleHint": "Invio: esegui · ↑/↓: cronologia · PagSu/PagGiù: scorri · Tab: completamento · :help",
-	"Script.helpText": "Comandi della console:\n  :help                 mostra questa guida\n  :clear                cancella l'output della console\n  :models [query]       cerca i modelli disponibili (es. :models tag:oscillator)\n  :modules [query]      elenca i moduli della patch\n  :inspect <id>         ispeziona un modulo\n  :scripts              elenca gli script e gli script allegati\n  :examples             elenca gli script di esempio\n  :load <name>          apri uno script nell'editor\n  :save [name]          salva l'editor nella cartella degli script utente\n  :run [name]           esegui uno script (o il contenuto dell'editor)\n  :reload               ricarica l'editor dal disco\n  :attach <name>        allega uno script alla patch corrente\n  :detach <name>        scollega uno script dalla patch corrente\n  :api [query]          apri il riferimento API con un filtro opzionale\n  :undo / :redo         annulla / ripristina l'ultima azione del documento\n  :patch info|save|load\n  :mcp [on|off|restart] mostra lo stato del server MCP o controllalo\n  :limits               mostra i limiti degli script\n  :presentation [on|off|set <name>|use|clear|reload] controlla l'interfaccia di presentazione radice\n  :designer [presentation|<id>|close] apri il designer WYSIWYG dei pannelli\nSchede: Ctrl/Cmd+1..4 passa a Console / Editor / Libreria / API.\nListe: frecce/PagSu/PagGiù selezionano, Invio apre o inserisce, doppio clic idem.\n\nAPI di script: digita help() o help(\"addModule\") in AngelScript.\nScorciatoie: Ctrl/Cmd+Invio esegue l'editor, Ctrl/Cmd+S salva, Ctrl/Cmd+C/V copiano/incollano in campi e selezione console.",
+	"Script.helpText": "Comandi della console:\n  :help                 mostra questa guida\n  :clear                cancella l'output della console\n  :models [query]       cerca i modelli disponibili (es. :models tag:oscillator)\n  :modules [query]      elenca i moduli della patch\n  :inspect <id>         ispeziona un modulo\n  :scripts              elenca gli script e gli script allegati\n  :examples             elenca gli script di esempio\n  :load <name>          apri uno script nell'editor\n  :save [name]          salva l'editor nella cartella degli script utente\n  :run [name]           esegui uno script (o il contenuto dell'editor)\n  :reload               ricarica l'editor dal disco\n  :attach <name>        allega uno script alla patch corrente\n  :detach <name>        scollega uno script dalla patch corrente\n  :undo / :redo         annulla / ripristina l'ultima azione del documento\n  :patch info|save|load\n  :mcp [on|off|restart] mostra lo stato del server MCP o controllalo\n  :limits               mostra i limiti degli script\n  :presentation [on|off|set <name>|use|clear|reload] controlla l'interfaccia di presentazione radice\n  :designer [presentation|<id>|close] apri il designer WYSIWYG dei pannelli\nSchede: Ctrl/Cmd+1..3 passa a Console / Editor / Libreria.\nListe: frecce/PagSu/PagGiù selezionano, Invio apre o inserisce, doppio clic idem.\n\nAPI di script: digita help() o help(\"addModule\") in AngelScript.\nScorciatoie: Ctrl/Cmd+Invio esegue l'editor, Ctrl/Cmd+S salva, Ctrl/Cmd+C/V copiano/incollano in campi e selezione console.",
 	"Script.moreModels": "... altri %d modelli",
 	"Script.noModel": "Nessun modello trovato.",
 	"Script.noModule": "Nessun modulo.",
@@ -821,5 +820,11 @@
 	"Toolbar.manageCableColors": "Modifica colori cavi…",
 	"Toolbar.unbypass": "Riattiva",
 	"MenuBar.help.resources": "Risorse",
-	"MenuBar.help.updates": "Aggiornamenti"
+	"MenuBar.help.updates": "Aggiornamenti",
+	"Script.splitConsole": "Console affiancata",
+	"Script.all": "Tutto",
+	"Script.errors": "Errori (%d)",
+	"Script.noErrors": "Nessun errore",
+	"Script.errorStrip": "%d errore/i — apri Console",
+	"Script.splitUnavailable": "Console affiancata non disponibile — apri Console"
 }

@@ -480,11 +480,10 @@
 	"Script.tab.console": "Console",
 	"Script.tab.editor": "Editor",
 	"Script.tab.library": "Library",
-	"Script.tab.api": "API",
 	"Script.placeholder": "AngelScript — type a command or :help",
 	"Script.ready": "Script console ready. Type :help for commands, help() for the AngelScript API.",
 	"Script.consoleHint": "Enter: run · ↑/↓: history · PgUp/PgDn: scroll · Tab: completion · :help",
-	"Script.helpText": "Console commands:\n  :help                 show this help\n  :clear                clear console output\n  :models [query]       search available models (e.g. :models tag:oscillator)\n  :modules [query]      list patch modules\n  :inspect <id>         inspect a module\n  :scripts              list scripts and attached scripts\n  :examples             list example scripts\n  :load <name>          open a script in the editor\n  :save [name]          save the editor to the user scripts folder\n  :run [name]           run a script (or the editor content)\n  :reload               reload the editor from disk\n  :attach <name>        attach a script to the current patch\n  :detach <name>        detach a script from the current patch\n  :api [query]          open the API reference with an optional filter\n  :undo / :redo         undo / redo the last document action\n  :patch info|save|load\n  :mcp [on|off|restart] show MCP server status or control it\n  :limits               show script limits\n  :presentation [on|off|set <name>|use|clear|reload] control the root presentation interface\n  :designer [presentation|<id>|close] open the WYSIWYG panel designer\nTabs: Ctrl/Cmd+1..4 switch Console / Editor / Library / API.\nLists: arrows/PgUp/PgDn select, Enter opens or inserts, double-click opens or inserts.\n\nScript API: type help() or help(\"addModule\") inside AngelScript.\nShortcuts: Ctrl/Cmd+Enter runs the editor, Ctrl/Cmd+S saves, Ctrl/Cmd+C/V copy/paste in fields and console selection.",
+	"Script.helpText": "Console commands:\n  :help                 show this help\n  :clear                clear console output\n  :models [query]       search available models (e.g. :models tag:oscillator)\n  :modules [query]      list patch modules\n  :inspect <id>         inspect a module\n  :scripts              list scripts and attached scripts\n  :examples             list example scripts\n  :load <name>          open a script in the editor\n  :save [name]          save the editor to the user scripts folder\n  :run [name]           run a script (or the editor content)\n  :reload               reload the editor from disk\n  :attach <name>        attach a script to the current patch\n  :detach <name>        detach a script from the current patch\n  :undo / :redo         undo / redo the last document action\n  :patch info|save|load\n  :mcp [on|off|restart] show MCP server status or control it\n  :limits               show script limits\n  :presentation [on|off|set <name>|use|clear|reload] control the root presentation interface\n  :designer [presentation|<id>|close] open the WYSIWYG panel designer\nTabs: Ctrl/Cmd+1..3 switch Console / Editor / Library.\nLists: arrows/PgUp/PgDn select, Enter opens or inserts, double-click opens or inserts.\n\nScript API: type help() or help(\"addModule\") inside AngelScript.\nShortcuts: Ctrl/Cmd+Enter runs the editor, Ctrl/Cmd+S saves, Ctrl/Cmd+C/V copy/paste in fields and console selection.",
 	"Script.moreModels": "... %d more models",
 	"Script.noModel": "No model found.",
 	"Script.noModule": "No module.",
@@ -821,5 +820,11 @@
 	"Toolbar.manageCableColors": "Edit cable colors…",
 	"Toolbar.unbypass": "Unbypass",
 	"MenuBar.help.resources": "Resources",
-	"MenuBar.help.updates": "Updates"
+	"MenuBar.help.updates": "Updates",
+	"Script.splitConsole": "Split console",
+	"Script.all": "All",
+	"Script.errors": "Errors (%d)",
+	"Script.noErrors": "No errors",
+	"Script.errorStrip": "%d error(s) — open Console",
+	"Script.splitUnavailable": "Split console unavailable at this size — open Console"
 }

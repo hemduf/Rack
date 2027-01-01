@@ -480,11 +480,10 @@
 	"Script.tab.console": "Console",
 	"Script.tab.editor": "Éditeur",
 	"Script.tab.library": "Bibliothèque",
-	"Script.tab.api": "API",
 	"Script.placeholder": "AngelScript — tapez une commande ou :help",
 	"Script.ready": "Console de script prête. Tapez :help pour les commandes, help() pour l'API AngelScript.",
 	"Script.consoleHint": "Entrée : exécuter · ↑/↓ : historique · PgUp/PgDn : défilement · Tab : complétion · :help",
-	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :api [query]          ouvrir la référence API avec un filtre optionnel\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\n  :presentation [on|off|set <name>|use|clear|reload] contrôler l'interface de présentation racine\n  :designer [presentation|<id>|close] ouvrir l'éditeur WYSIWYG de panneau\nOnglets : Ctrl/Cmd+1..4 bascule Console / Éditeur / Bibliothèque / API.\nListes : flèches/PgUp/PgDn sélectionnent, Entrée ouvre ou insère, double-clic idem.\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre, Ctrl/Cmd+C/V copient/colle dans les champs et la sélection de la console.",
+	"Script.helpText": "Commandes de la console :\n  :help                 afficher cette aide\n  :clear                effacer la sortie de la console\n  :models [query]       rechercher les modèles disponibles (ex. :models tag:oscillator)\n  :modules [query]      lister les modules du patch\n  :inspect <id>         inspecter un module\n  :scripts              lister les scripts et les scripts attachés\n  :examples             lister les scripts d'exemple\n  :load <name>          ouvrir un script dans l'éditeur\n  :save [name]          enregistrer l'éditeur dans le dossier des scripts utilisateur\n  :run [name]           exécuter un script (ou le contenu de l'éditeur)\n  :reload               recharger l'éditeur depuis le disque\n  :attach <name>        attacher un script au patch courant\n  :detach <name>        détacher un script du patch courant\n  :undo / :redo         annuler / rétablir la dernière action du document\n  :patch info|save|load\n  :mcp [on|off|restart] afficher l'état du serveur MCP ou le contrôler\n  :limits               afficher les limites de script\n  :presentation [on|off|set <name>|use|clear|reload] contrôler l'interface de présentation racine\n  :designer [presentation|<id>|close] ouvrir l'éditeur WYSIWYG de panneau\nOnglets : Ctrl/Cmd+1..3 bascule Console / Éditeur / Bibliothèque.\nListes : flèches/PgUp/PgDn sélectionnent, Entrée ouvre ou insère, double-clic idem.\n\nAPI de script : tapez help() ou help(\"addModule\") dans AngelScript.\nRaccourcis : Ctrl/Cmd+Entrée exécute l'éditeur, Ctrl/Cmd+S enregistre, Ctrl/Cmd+C/V copient/colle dans les champs et la sélection de la console.",
 	"Script.moreModels": "... %d modèles de plus",
 	"Script.noModel": "Aucun modèle trouvé.",
 	"Script.noModule": "Aucun module.",
@@ -821,5 +820,11 @@
 	"Toolbar.manageCableColors": "Modifier les couleurs des câbles…",
 	"Toolbar.unbypass": "Réactiver",
 	"MenuBar.help.resources": "Ressources",
-	"MenuBar.help.updates": "Mises à jour"
+	"MenuBar.help.updates": "Mises à jour",
+	"Script.splitConsole": "Console côte à côte",
+	"Script.all": "Tout",
+	"Script.errors": "Erreurs (%d)",
+	"Script.noErrors": "Aucune erreur",
+	"Script.errorStrip": "%d erreur(s) — ouvrir la Console",
+	"Script.splitUnavailable": "Split indisponible à cette taille — ouvrir la Console"
 }

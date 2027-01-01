@@ -480,11 +480,10 @@
 	"Script.tab.console": "Konsole",
 	"Script.tab.editor": "Editor",
 	"Script.tab.library": "Bibliothek",
-	"Script.tab.api": "API",
 	"Script.placeholder": "AngelScript — Befehl oder :help eingeben",
 	"Script.ready": "Script-Konsole bereit. :help für Befehle, help() für die AngelScript-API.",
 	"Script.consoleHint": "Enter: ausführen · ↑/↓: Verlauf · PgUp/PgDn: blättern · Tab: Vervollständigung · :help",
-	"Script.helpText": "Konsolenbefehle:\n  :help                 diese Hilfe anzeigen\n  :clear                Konsolenausgabe löschen\n  :models [query]       verfügbare Modelle suchen (z. B. :models tag:oscillator)\n  :modules [query]      Module des Patches auflisten\n  :inspect <id>         ein Modul prüfen\n  :scripts              Skripte und angehängte Skripte auflisten\n  :examples             Beispielskripte auflisten\n  :load <name>          ein Skript im Editor öffnen\n  :save [name]          den Editor im Benutzerskript-Ordner speichern\n  :run [name]           ein Skript (oder den Editorinhalt) ausführen\n  :reload               den Editor von der Festplatte neu laden\n  :attach <name>        ein Skript an den aktuellen Patch anhängen\n  :detach <name>        ein Skript vom aktuellen Patch trennen\n  :api [query]          die API-Referenz mit optionalem Filter öffnen\n  :undo / :redo         letzte Dokumentaktion rückgängig / wiederholen\n  :patch info|save|load\n  :mcp [on|off|restart] MCP-Serverstatus anzeigen oder steuern\n  :limits               Skriptlimits anzeigen\n  :presentation [on|off|set <name>|use|clear|reload] Wurzel-Präsentationsoberfläche steuern\n  :designer [presentation|<id>|close] WYSIWYG-Panel-Designer öffnen\nTabs: Ctrl/Cmd+1..4 wechselt Konsole / Editor / Bibliothek / API.\nListen: Pfeile/PgUp/PgDn wählen, Enter öffnet oder fügt ein, Doppelklick ebenso.\n\nScript-API: help() oder help(\"addModule\") in AngelScript eingeben.\nTastenkürzel: Ctrl/Cmd+Enter führt den Editor aus, Ctrl/Cmd+S speichert, Ctrl/Cmd+C/V kopieren/einfügen in Feldern und Konsolenauswahl.",
+	"Script.helpText": "Konsolenbefehle:\n  :help                 diese Hilfe anzeigen\n  :clear                Konsolenausgabe löschen\n  :models [query]       verfügbare Modelle suchen (z. B. :models tag:oscillator)\n  :modules [query]      Module des Patches auflisten\n  :inspect <id>         ein Modul prüfen\n  :scripts              Skripte und angehängte Skripte auflisten\n  :examples             Beispielskripte auflisten\n  :load <name>          ein Skript im Editor öffnen\n  :save [name]          den Editor im Benutzerskript-Ordner speichern\n  :run [name]           ein Skript (oder den Editorinhalt) ausführen\n  :reload               den Editor von der Festplatte neu laden\n  :attach <name>        ein Skript an den aktuellen Patch anhängen\n  :detach <name>        ein Skript vom aktuellen Patch trennen\n  :undo / :redo         letzte Dokumentaktion rückgängig / wiederholen\n  :patch info|save|load\n  :mcp [on|off|restart] MCP-Serverstatus anzeigen oder steuern\n  :limits               Skriptlimits anzeigen\n  :presentation [on|off|set <name>|use|clear|reload] Wurzel-Präsentationsoberfläche steuern\n  :designer [presentation|<id>|close] WYSIWYG-Panel-Designer öffnen\nTabs: Ctrl/Cmd+1..3 wechselt Konsole / Editor / Bibliothek.\nListen: Pfeile/PgUp/PgDn wählen, Enter öffnet oder fügt ein, Doppelklick ebenso.\n\nScript-API: help() oder help(\"addModule\") in AngelScript eingeben.\nTastenkürzel: Ctrl/Cmd+Enter führt den Editor aus, Ctrl/Cmd+S speichert, Ctrl/Cmd+C/V kopieren/einfügen in Feldern und Konsolenauswahl.",
 	"Script.moreModels": "... %d weitere Modelle",
 	"Script.noModel": "Kein Modell gefunden.",
 	"Script.noModule": "Kein Modul.",
@@ -821,5 +820,11 @@
 	"Toolbar.manageCableColors": "Kabelfarben bearbeiten…",
 	"Toolbar.unbypass": "Bypass aufheben",
 	"MenuBar.help.resources": "Ressourcen",
-	"MenuBar.help.updates": "Updates"
+	"MenuBar.help.updates": "Updates",
+	"Script.splitConsole": "Konsole geteilt",
+	"Script.all": "Alle",
+	"Script.errors": "Fehler (%d)",
+	"Script.noErrors": "Keine Fehler",
+	"Script.errorStrip": "%d Fehler — Konsole öffnen",
+	"Script.splitUnavailable": "Geteilte Konsole hier nicht verfügbar — Konsole öffnen"
 }

@@ -46,7 +46,7 @@ static const InterfaceDef kInterfaces[] = {
 	{"presentation-split", "Presentation + script split", "presentation-console,presentation-script", "Presentation interface split with the Script panel."},
 	{"designer", "Panel Designer", "panel-designer,panels,design", "WYSIWYG Panel Designer overlay."},
 	{"browser", "Module Browser", "modules,module-browser,add-module", "Module browser overlay."},
-	{"script", "Script panel", "console,editor,library,api,script-console,script-editor,script-library,script-api", "Script panel (console/editor/library/API tabs)."},
+	{"script", "Script panel", "console,editor,library,script-console,script-editor,script-library", "Script panel (console/editor/library tabs)."},
 	{"settings", "Settings", "preferences,options", "Settings overlay."},
 	{"tips", "Welcome tips", "welcome,tip", "Welcome tips overlay."},
 };
@@ -188,7 +188,6 @@ static const ScriptTabName kScriptTabs[] = {
 	{"console", 0},
 	{"editor", 1},
 	{"library", 2},
-	{"api", 3},
 };
 
 
@@ -211,9 +210,9 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 		return true;
 	if (json_is_integer(tabJ)) {
 		int64_t v = json_integer_value(tabJ);
-		if (v < 0 || v > 3) {
+		if (v < 0 || v > 2) {
 			if (error)
-				*error = "tab must be 0..3 or console/editor/library/api";
+				*error = "tab must be 0..2 or console/editor/library";
 			return false;
 		}
 		*hasTab = true;
@@ -223,11 +222,11 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 	if (json_is_string(tabJ)) {
 		std::string name = trimLower(argString(args, "tab"));
 		int tab = parseScriptTabName(name);
-		if (tab < 0 && name.size() == 1 && name[0] >= '0' && name[0] <= '3')
+		if (tab < 0 && name.size() == 1 && name[0] >= '0' && name[0] <= '2')
 			tab = name[0] - '0';
 		if (tab < 0) {
 			if (error)
-				*error = "Unknown script tab '" + name + "' (use console/editor/library/api or 0..3)";
+				*error = "Unknown script tab '" + name + "' (use console/editor/library or 0..2)";
 			return false;
 		}
 		*hasTab = true;
@@ -235,7 +234,7 @@ static bool resolveTab(json_t* args, bool* hasTab, int* tabOut, std::string* err
 		return true;
 	}
 	if (error)
-		*error = "tab must be an integer 0..3 or a tab name";
+		*error = "tab must be an integer 0..2 or a tab name";
 	return false;
 }
 
