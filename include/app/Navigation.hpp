@@ -10,7 +10,7 @@ namespace nav {
 /** User-facing navigation profiles. */
 enum Preset {
 	PRESET_RACK = 0,
-	PRESET_MODERN = 1,
+	PRESET_DESIGN = 1,
 	PRESET_CUSTOM = 2,
 };
 
@@ -43,7 +43,7 @@ struct Settings {
 	bool handTool = false;
 	bool arrowPan = true;
 	bool shortcutsRack = true;
-	bool shortcutsModern = false;
+	bool shortcutsDesign = false;
 	bool zoomRangeWide = false;
 };
 

@@ -35,20 +35,20 @@ int main() {
 	check(rack.preset == PRESET_RACK, "rack preset id");
 	check(rack.wheelMode == WHEEL_PAN, "rack wheel pans");
 	check(rack.panMiddleDrag && !rack.panRightDrag && !rack.panSpaceDrag, "rack pan gestures");
-	check(!rack.handTool && !rack.shortcutsModern && rack.shortcutsRack, "rack shortcuts");
+	check(!rack.handTool && !rack.shortcutsDesign && rack.shortcutsRack, "rack shortcuts");
 	check(rack.arrowPan, "rack arrows pan");
 
-	Settings figma = presetSettings(PRESET_MODERN);
-	check(figma.preset == PRESET_MODERN, "figma preset id");
-	check(figma.panSpaceDrag && figma.handTool && figma.shortcutsModern, "figma features");
-	check(figma.wheelMode == WHEEL_PAN, "figma wheel pans by default");
+	Settings design = presetSettings(PRESET_DESIGN);
+	check(design.preset == PRESET_DESIGN, "design preset id");
+	check(design.panSpaceDrag && design.handTool && design.shortcutsDesign, "design features");
+	check(design.wheelMode == WHEEL_PAN, "design wheel pans by default");
 
 	Settings custom = presetSettings(PRESET_RACK);
 	custom.panRightDrag = true;
 	markCustom(custom);
 	check(custom.preset == PRESET_CUSTOM && custom.panRightDrag, "mark custom keeps fields");
-	applyPreset(custom, PRESET_MODERN);
-	check(custom.preset == PRESET_MODERN && custom.panSpaceDrag, "apply figma preset");
+	applyPreset(custom, PRESET_DESIGN);
+	check(custom.preset == PRESET_DESIGN && custom.panSpaceDrag, "apply design preset");
 	applyPreset(custom, PRESET_CUSTOM);
 	check(custom.preset == PRESET_CUSTOM && custom.panSpaceDrag, "apply custom only marks");
 

@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <thread>
 
 #include <osdialog.h>
@@ -221,7 +223,7 @@ bool Scene::isSpaceHeld() const {
 
 
 bool Scene::isHandMode() const {
-	return settings::navigation.handTool && internal->handMode;
+	return nav::getSettings().handTool && internal->handMode;
 }
 
 
@@ -418,7 +420,7 @@ void Scene::step() {
 	updateLayout();
 
 	// Drop the persistent hand mode when the setting that enables it is disabled.
-	if (!settings::navigation.handTool)
+	if (!nav::getSettings().handTool)
 		internal->handMode = false;
 
 	// Autosave periodically
@@ -446,7 +448,7 @@ void Scene::step() {
 		arrowDelta.y += 1;
 	}
 
-	if (!arrowDelta.isZero() && settings::navigation.arrowPan && !panelDesignerIsActive() && !presentationIsActive()) {
+	if (!arrowDelta.isZero() && nav::getSettings().arrowPan && !panelDesignerIsActive() && !presentationIsActive()) {
 		int mods = APP->window->getMods();
 		float arrowSpeed = 32.f;
 		if ((mods & RACK_MOD_MASK) == RACK_MOD_CTRL)
@@ -563,7 +565,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			e.consume(this);
 			return;
 		}
-		if (settings::navigation.handTool && e.isKeyCommand(GLFW_KEY_H, 0)) {
+		if (nav::getSettings().handTool && e.isKeyCommand(GLFW_KEY_H, 0)) {
 			toggleHandMode();
 			e.consume(this);
 			return;
@@ -661,8 +663,8 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 				e.consume(this);
 			}
 		}
-		bool navRack = settings::navigation.shortcutsRack;
-		bool navModern = settings::navigation.shortcutsModern;
+		bool navRack = nav::getSettings().shortcutsRack;
+		bool navDesign = nav::getSettings().shortcutsDesign;
 		bool navZoomOut = false;
 		bool navZoomIn = false;
 		bool navZoom100 = false;
@@ -680,7 +682,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, RACK_MOD_CTRL) || e.isKeyCommand(GLFW_KEY_KP_0, RACK_MOD_CTRL);
 			navFitAll |= e.isKeyCommand(GLFW_KEY_F4);
 		}
-		if (navModern) {
+		if (navDesign) {
 			navZoomOut |= e.isKeyCommand(GLFW_KEY_MINUS, GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_SUBTRACT, GLFW_MOD_SHIFT);
 			navZoomIn |= e.isKeyCommand(GLFW_KEY_EQUAL, GLFW_MOD_SHIFT) || e.isKeyCommand('+', GLFW_MOD_SHIFT) || e.isKeyCommand(GLFW_KEY_KP_ADD, GLFW_MOD_SHIFT);
 			navZoom100 |= e.isKeyCommand(GLFW_KEY_0, GLFW_MOD_SHIFT);

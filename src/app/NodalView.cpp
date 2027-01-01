@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <app/NodalView.hpp>
 #include <ui/Style.hpp>
 #include <app/Subpatch.hpp>
@@ -2085,7 +2087,7 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void zoomAt(float newZoom, math::Vec pivot) {
-		newZoom = math::clamp(newZoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
+		newZoom = math::clamp(newZoom, nav::minZoom(nav::getSettings()), nav::maxZoom(nav::getSettings()));
 		math::Vec world = screenToWorld(pivot);
 		zoom = newZoom;
 		pan = pivot.minus(world.mult(zoom));
@@ -2102,7 +2104,7 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	math::Vec zoomPivotAt(math::Vec pointer) const {
-		if (settings::navigation.zoomPivot == nav::PIVOT_CENTER)
+		if (nav::getSettings().zoomPivot == nav::PIVOT_CENTER)
 			return math::Vec(canvasWidth() * 0.5f, box.size.y * 0.5f);
 		return pointer;
 	}
@@ -3160,7 +3162,7 @@ struct NodalView : widget::OpaqueWidget {
 		const float bottomInset = 56.f;
 		float availW = std::max(40.f, cw - sideInset * 2.f);
 		float availH = std::max(40.f, ch - topInset - bottomInset);
-		float z = math::clamp(std::min(availW / bounds.size.x, availH / bounds.size.y), nav::minZoom(settings::navigation), std::min(1.5f, nav::maxZoom(settings::navigation)));
+		float z = math::clamp(std::min(availW / bounds.size.x, availH / bounds.size.y), nav::minZoom(nav::getSettings()), std::min(1.5f, nav::maxZoom(nav::getSettings())));
 		zoom = z;
 		math::Vec center(cw * 0.5f, topInset + availH * 0.5f);
 		pan = center.minus(bounds.getCenter().mult(z));
@@ -4288,11 +4290,11 @@ struct NodalView : widget::OpaqueWidget {
 			return;
 		}
 		int mods = APP->window->getMods();
-		bool doZoom = nav::wheelZooms(settings::navigation, (mods & RACK_MOD_CTRL) != 0);
+		bool doZoom = nav::wheelZooms(nav::getSettings(), (mods & RACK_MOD_CTRL) != 0);
 		if (doZoom) {
-			float factor = nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
+			float factor = nav::scrollZoomFactor(nav::getSettings(), e.scrollDelta.y);
 			math::Vec pivot = zoomPivotAt(e.pos);
-			float newZoom = math::clamp(zoom * factor, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
+			float newZoom = math::clamp(zoom * factor, nav::minZoom(nav::getSettings()), nav::maxZoom(nav::getSettings()));
 			math::Vec world = screenToWorld(pivot);
 			zoom = newZoom;
 			pan = pivot.minus(world.mult(zoom));
@@ -4396,7 +4398,7 @@ struct NodalView : widget::OpaqueWidget {
 		subpatch::Manager& sm = subpatch::get();
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
-			if (!settings::navigation.panMiddleDrag) {
+			if (!nav::getSettings().panMiddleDrag) {
 				// Still swallow the middle click so nothing else reacts to it.
 			}
 			e.consume(this);
@@ -4417,7 +4419,7 @@ struct NodalView : widget::OpaqueWidget {
 			return;
 		}
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
-			if (settings::navigation.panRightDrag) {
+			if (nav::getSettings().panRightDrag) {
 				rightPanPending = true;
 				rightPanMoved = false;
 				panStart = e.pos;
@@ -4431,7 +4433,7 @@ struct NodalView : widget::OpaqueWidget {
 		}
 
 		if (e.action == GLFW_PRESS && (e.button == GLFW_MOUSE_BUTTON_4 || e.button == GLFW_MOUSE_BUTTON_5)) {
-			if (settings::navigation.shortcutsRack) {
+			if (nav::getSettings().shortcutsRack) {
 				float factor = (e.button == GLFW_MOUSE_BUTTON_4) ? std::pow(2.f, -0.5f) : std::pow(2.f, 0.5f);
 				zoomAt(zoom * factor, zoomPivotAt(e.pos));
 			}
@@ -4440,7 +4442,7 @@ struct NodalView : widget::OpaqueWidget {
 		}
 
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			if (settings::navigation.shortcutsModern && APP->scene && APP->scene->isZoomToolHeld()) {
+			if (nav::getSettings().shortcutsDesign && APP->scene && APP->scene->isZoomToolHeld()) {
 				int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
 				zoomAt(nav::steppedZoom(zoom, dir), e.pos);
 				pressedPort = NULL;
@@ -4453,7 +4455,7 @@ struct NodalView : widget::OpaqueWidget {
 				return;
 			}
 			// Hand tool / Space-drag intercepts before node/port interaction
-			bool spacePan = APP->scene && (APP->scene->isHandMode() || (settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld()));
+			bool spacePan = APP->scene && (APP->scene->isHandMode() || (nav::getSettings().panSpaceDrag && APP->scene->isSpaceHeld()));
 			if (spacePan) {
 				e.consume(this);
 				return;
@@ -4551,7 +4553,7 @@ struct NodalView : widget::OpaqueWidget {
 	}
 
 	void onDragStart(const DragStartEvent& e) override {
-		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && settings::navigation.panRightDrag) {
+		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && nav::getSettings().panRightDrag) {
 			dragMode = DRAG_PAN;
 			rightPanPending = true;
 			rightPanMoved = false;
@@ -4575,7 +4577,7 @@ struct NodalView : widget::OpaqueWidget {
 			dragBeforeSnapshot = NULL;
 		}
 		if (e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
-			if (!settings::navigation.panMiddleDrag) {
+			if (!nav::getSettings().panMiddleDrag) {
 				dragMode = DRAG_NONE;
 				return;
 			}
@@ -4585,7 +4587,7 @@ struct NodalView : widget::OpaqueWidget {
 			panOrigin = pan;
 			return;
 		}
-		bool spacePan = APP->scene && (APP->scene->isHandMode() || (settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld()));
+		bool spacePan = APP->scene && (APP->scene->isHandMode() || (nav::getSettings().panSpaceDrag && APP->scene->isSpaceHeld()));
 		if (spacePan) {
 			dragMode = DRAG_PAN;
 			rightPanPending = false;

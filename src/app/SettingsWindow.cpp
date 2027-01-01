@@ -1,3 +1,4 @@
+#include <app/Navigation.hpp>
 #include <app/SettingsWindow.hpp>
 #include <app/SettingsAdapter.hpp>
 #include <ui/Style.hpp>
@@ -1836,7 +1837,7 @@ static void buildNavigationPage(SettingsPage* page, SettingsAdapter* adapter) {
 	SegmentedControl* profile = new SegmentedControl;
 	profile->options = {
 		string::translate("Settings.navigation.profile.rack"),
-		string::translate("Settings.navigation.profile.modern"),
+		string::translate("Settings.navigation.profile.design"),
 		string::translate("Settings.navigation.profile.custom"),
 	};
 	profile->getSelected = [adapter]() -> int { return (int) adapter->getNavigation().preset; };
@@ -1895,7 +1896,7 @@ static void buildNavigationPage(SettingsPage* page, SettingsAdapter* adapter) {
 
 	// Keyboard shortcuts
 	page->addRow(row("Settings.navigation.shortcutsRack", "Settings.navigation.shortcutsRack.desc", navToggle(&nav::Settings::shortcutsRack), 42.f, 22.f, 34.f));
-	page->addRow(row("Settings.navigation.shortcutsModern", "Settings.navigation.shortcutsModern.desc", navToggle(&nav::Settings::shortcutsModern), 42.f, 22.f, 34.f));
+	page->addRow(row("Settings.navigation.shortcutsDesign", "Settings.navigation.shortcutsDesign.desc", navToggle(&nav::Settings::shortcutsDesign), 42.f, 22.f, 34.f));
 
 	// Zoom range
 	SegmentedControl* range = new SegmentedControl;

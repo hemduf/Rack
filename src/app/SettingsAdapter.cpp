@@ -1,4 +1,5 @@
 #include <app/SettingsAdapter.hpp>
+#include "NavigationStore.hpp"
 #include <settings.hpp>
 #include <library.hpp>
 #include <string.hpp>
@@ -199,22 +200,29 @@ void GlobalSettingsAdapter::setPixelRatio(float value) {
 
 
 bool GlobalSettingsAdapter::getMouseWheelZoom() const {
-	return settings::navigation.wheelMode == nav::WHEEL_ZOOM;
+	return nav::getSettings().wheelMode == nav::WHEEL_ZOOM;
 }
 
 
 void GlobalSettingsAdapter::setMouseWheelZoom(bool value) {
-	settings::navigation.wheelMode = value ? nav::WHEEL_ZOOM : nav::WHEEL_PAN;
+	nav::Settings s = nav::getSettings();
+	s.wheelMode = value ? nav::WHEEL_ZOOM : nav::WHEEL_PAN;
+	nav::markCustom(s);
+	nav::setSettings(s);
+	settings::invertZoom = s.invertZoom;
+	settings::mouseWheelZoom = value;
 }
 
 
 nav::Settings GlobalSettingsAdapter::getNavigation() const {
-	return settings::navigation;
+	return nav::getSettings();
 }
 
 
 void GlobalSettingsAdapter::setNavigation(const nav::Settings& value) {
-	settings::navigation = value;
+	nav::setSettings(value);
+	settings::invertZoom = value.invertZoom;
+	settings::mouseWheelZoom = value.wheelMode == nav::WHEEL_ZOOM;
 }
 
 

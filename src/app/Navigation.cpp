@@ -10,10 +10,10 @@ namespace nav {
 
 
 Settings presetSettings(int preset) {
-	int normalized = (preset == PRESET_MODERN) ? PRESET_MODERN : ((preset == PRESET_CUSTOM) ? PRESET_CUSTOM : PRESET_RACK);
+	int normalized = (preset == PRESET_DESIGN) ? PRESET_DESIGN : ((preset == PRESET_CUSTOM) ? PRESET_CUSTOM : PRESET_RACK);
 	Settings s;
 	s.preset = normalized;
-	if (normalized == PRESET_MODERN) {
+	if (normalized == PRESET_DESIGN) {
 		s.wheelMode = WHEEL_PAN;
 		s.invertZoom = false;
 		s.zoomPivot = PIVOT_POINTER;
@@ -23,7 +23,7 @@ Settings presetSettings(int preset) {
 		s.handTool = true;
 		s.arrowPan = true;
 		s.shortcutsRack = true;
-		s.shortcutsModern = true;
+		s.shortcutsDesign = true;
 		s.zoomRangeWide = false;
 	}
 	else {
@@ -36,7 +36,7 @@ Settings presetSettings(int preset) {
 		s.handTool = false;
 		s.arrowPan = true;
 		s.shortcutsRack = true;
-		s.shortcutsModern = false;
+		s.shortcutsDesign = false;
 		s.zoomRangeWide = false;
 	}
 	return s;
@@ -44,7 +44,7 @@ Settings presetSettings(int preset) {
 
 
 void applyPreset(Settings& settings, int preset) {
-	if (preset == PRESET_RACK || preset == PRESET_MODERN) {
+	if (preset == PRESET_RACK || preset == PRESET_DESIGN) {
 		settings = presetSettings(preset);
 	}
 	else {

@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <app/RackScrollWidget.hpp>
 #include <app/Scene.hpp>
 #include <app/Subpatch.hpp>
@@ -28,7 +30,7 @@ struct RackScrollWidget::Internal {
 
 
 static math::Vec rackScrollPivot(RackScrollWidget* widget, math::Vec pointer) {
-	if (settings::navigation.zoomPivot == nav::PIVOT_CENTER)
+	if (nav::getSettings().zoomPivot == nav::PIVOT_CENTER)
 		return widget->getSize().div(2.f);
 	return pointer;
 }
@@ -39,7 +41,7 @@ static bool rackScrollSpacePanActive() {
 		return false;
 	if (APP->scene->isHandMode())
 		return true;
-	return settings::navigation.panSpaceDrag && APP->scene->isSpaceHeld();
+	return nav::getSettings().panSpaceDrag && APP->scene->isSpaceHeld();
 }
 
 
@@ -118,7 +120,7 @@ void RackScrollWidget::setZoom(float zoom) {
 
 
 void RackScrollWidget::setZoom(float zoom, math::Vec pivot) {
-	zoom = math::clamp(zoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
+	zoom = math::clamp(zoom, nav::minZoom(nav::getSettings()), nav::maxZoom(nav::getSettings()));
 
 	offset = (offset + pivot) * (zoom / zoomWidget->getZoom()) - pivot;
 	zoomWidget->setZoom(zoom);
@@ -138,7 +140,7 @@ void RackScrollWidget::zoomToBound(math::Rect bound) {
 	bound = bound.grow(math::Vec(24, 24));
 	math::Vec size = getSize();
 	float zoom = std::min(size.x / bound.size.x, size.y / bound.size.y);
-	zoom = math::clamp(zoom, nav::minZoom(settings::navigation), nav::maxZoom(settings::navigation));
+	zoom = math::clamp(zoom, nav::minZoom(nav::getSettings()), nav::maxZoom(nav::getSettings()));
 	offset = bound.getCenter() * zoom - size / 2;
 	zoomWidget->setZoom(zoom);
 }
@@ -213,7 +215,7 @@ void RackScrollWidget::onHoverKey(const HoverKeyEvent& e) {
 
 void RackScrollWidget::onHoverScroll(const HoverScrollEvent& e) {
 	int mods = APP->window->getMods();
-	bool doZoom = nav::wheelZooms(settings::navigation, (mods & RACK_MOD_CTRL) != 0);
+	bool doZoom = nav::wheelZooms(nav::getSettings(), (mods & RACK_MOD_CTRL) != 0);
 
 	if (doZoom) {
 		// Dispatch to children first and zoom only if they don't consume
@@ -221,7 +223,7 @@ void RackScrollWidget::onHoverScroll(const HoverScrollEvent& e) {
 		if (e.isConsumed())
 			return;
 		// Increase zoom
-		float zoom = getZoom() * nav::scrollZoomFactor(settings::navigation, e.scrollDelta.y);
+		float zoom = getZoom() * nav::scrollZoomFactor(nav::getSettings(), e.scrollDelta.y);
 		setZoom(zoom, rackScrollPivot(this, e.pos));
 		e.consume(this);
 		return;
@@ -248,8 +250,8 @@ void RackScrollWidget::onButton(const ButtonEvent& e) {
 	}
 
 	if (e.action == GLFW_PRESS) {
-		// Modern Z+click zoom tool
-		if (settings::navigation.shortcutsModern && APP->scene && APP->scene->isZoomToolHeld() && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+		// Design Z+click zoom tool
+		if (nav::getSettings().shortcutsDesign && APP->scene && APP->scene->isZoomToolHeld() && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			int dir = (e.mods & GLFW_MOD_ALT) ? -1 : 1;
 			setZoom(nav::steppedZoom(getZoom(), dir), e.pos);
 			e.consume(this);
@@ -263,14 +265,14 @@ void RackScrollWidget::onButton(const ButtonEvent& e) {
 		}
 		// Middle-drag pan
 		if (e.button == GLFW_MOUSE_BUTTON_MIDDLE) {
-			if (settings::navigation.panMiddleDrag) {
+			if (nav::getSettings().panMiddleDrag) {
 				internal->panGesture = true;
 			}
 			e.consume(this);
 			return;
 		}
 		// Right-drag pan, synthesized right click when not dragged
-		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && settings::navigation.panRightDrag) {
+		if (e.button == GLFW_MOUSE_BUTTON_RIGHT && nav::getSettings().panRightDrag) {
 			internal->panGesture = true;
 			internal->rightPanPending = true;
 			internal->rightPanMoved = false;
@@ -279,13 +281,13 @@ void RackScrollWidget::onButton(const ButtonEvent& e) {
 			return;
 		}
 		// Zoom in/out with extra mouse buttons
-		if (settings::navigation.shortcutsRack && e.button == GLFW_MOUSE_BUTTON_4) {
+		if (nav::getSettings().shortcutsRack && e.button == GLFW_MOUSE_BUTTON_4) {
 			float zoom = getZoom() * std::pow(2.f, -0.5f);
 			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);
 			return;
 		}
-		if (settings::navigation.shortcutsRack && e.button == GLFW_MOUSE_BUTTON_5) {
+		if (nav::getSettings().shortcutsRack && e.button == GLFW_MOUSE_BUTTON_5) {
 			float zoom = getZoom() * std::pow(2.f, 0.5f);
 			setZoom(zoom, rackScrollPivot(this, e.pos));
 			e.consume(this);

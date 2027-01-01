@@ -1,3 +1,5 @@
+#include <app/Navigation.hpp>
+#include "NavigationStore.hpp"
 #include <thread>
 #include <cmath>
 #include <utility>
@@ -778,10 +780,10 @@ struct ZoomQuantity : Quantity {
 		return std::log2(APP->scene->rackScroll->getZoom());
 	}
 	float getMinValue() override {
-		return std::log2(nav::minZoom(settings::navigation));
+		return std::log2(nav::minZoom(nav::getSettings()));
 	}
 	float getMaxValue() override {
-		return std::log2(nav::maxZoom(settings::navigation));
+		return std::log2(nav::maxZoom(nav::getSettings()));
 	}
 	float getDefaultValue() override {
 		return 0.0;

@@ -161,12 +161,26 @@ $(NAV_TEST): tests/navigation_test.cpp src/app/Navigation.cpp include/app/Naviga
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -Idep/include -o $@ tests/navigation_test.cpp src/app/Navigation.cpp
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST)
+NAV_STORE_TEST := build/tests/navigation_store_test
+$(NAV_STORE_TEST): tests/navigation_store_test.cpp src/app/NavigationStore.cpp src/app/NavigationStore.hpp src/app/Navigation.cpp include/app/Navigation.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Iinclude -Idep/include -Isrc/app -o $@ tests/navigation_store_test.cpp src/app/NavigationStore.cpp src/app/Navigation.cpp
+
+ABI_SETTINGS_TEST := build/tests/abi_settings_symbols_test
+$(ABI_SETTINGS_TEST): tests/abi_settings_symbols_test.cpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/abi_settings_symbols_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST)
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
 	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv
 	./$(NAV_TEST)
+	./$(NAV_STORE_TEST)
+
+test-abi: $(ABI_SETTINGS_TEST)
+	./$(ABI_SETTINGS_TEST)
 
 bench-browser: $(BROWSER_SEARCH_BENCH)
 	./$(BROWSER_SEARCH_BENCH) tests/data/browser_models.tsv

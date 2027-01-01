@@ -1,5 +1,6 @@
 #pragma once
 #include <app/common.hpp>
+#include <app/Navigation.hpp>
 #include <color.hpp>
 #include <library.hpp>
 #include <settings.hpp>
