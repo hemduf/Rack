@@ -300,7 +300,7 @@ the plain proxy.
   document snapshot (`rack_get_patch` / `rack://patch`) lists subpatches with
   `hasPanel`, `panelHp`, `panelName`, `panelError` when a panel is attached.
 - MCP: `rack_get_panel({subpatchId})` returns metadata, source, values, build
-  state (`built`, `hp`, `error`); `rack_set_panel_value` / `rack_get_panel_value`;
+  state (`built`, `hp`, `activeView`, `error`); `rack_set_panel_value` / `rack_get_panel_value`;
   `rack_reload_panels` after editing source. WYSIWYG:
   `rack_get_panel_design({target:"panel", subpatchId})` returns `hasDesign`,
   `design`, `source`, `synced`, `built`, `designerActive`, `error`;

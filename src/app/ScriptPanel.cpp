@@ -6376,8 +6376,18 @@ json_t* scriptPanelEditorStateJson() {
 	json_object_set_new(out, "text", json_stringn(in->editor->text.data(), in->editor->text.size()));
 	json_object_set_new(out, "status", json_string(in->status.c_str()));
 	json_object_set_new(out, "statusError", json_boolean(in->statusError));
-	json_object_set_new(out, "debugActive", json_boolean(in->debugActive));
-	json_object_set_new(out, "debugLine", json_integer(in->debugLine));
+	bool dbgActive = in->debugActive;
+	int dbgLine = in->debugLine;
+	if (APP && APP->scene && APP->scene->document) {
+		dbgActive = APP->scene->document->debugActive();
+		dbgLine = dbgActive ? APP->scene->document->debugLine() : 0;
+	}
+	json_object_set_new(out, "debugActive", json_boolean(dbgActive));
+	json_object_set_new(out, "debugLine", json_integer(dbgLine));
+	json_t* bps = json_array();
+	for (int bp : in->editor->breakpoints)
+		json_array_append_new(bps, json_integer(bp));
+	json_object_set_new(out, "breakpoints", bps);
 	json_t* diags = json_array();
 	for (const editor::Diagnostic& d : in->diagnostics) {
 		json_t* dj = json_object();
@@ -6436,6 +6446,29 @@ bool scriptPanelEditorApplyText(const std::string& source) {
 	panel->snapshotActiveBuffer();
 	panel->syncDraft();
 	return true;
+}
+
+
+bool scriptPanelEditorSave(const std::string& name, std::string* statusOut, bool* errorOut) {
+	if (!APP || !APP->scene)
+		return false;
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	if (!panel || !panel->internal || !panel->internal->editor)
+		return false;
+	ScriptPanel::Internal* in = panel->internal;
+	bool ok = false;
+	if (in->panelEditKind != 0) {
+		ok = panel->applyPanelScript();
+	}
+	else {
+		panel->saveEditor(name);
+		ok = !in->statusError;
+	}
+	if (statusOut)
+		*statusOut = in->status;
+	if (errorOut)
+		*errorOut = !ok;
+	return ok;
 }
 
 

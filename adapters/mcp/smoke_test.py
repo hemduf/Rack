@@ -130,14 +130,18 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 88, f"tools/list returns 88 tools (got {len(tools)})")
+        check(len(tools) == 104, f"tools/list returns 104 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
                "rack_design_add_macro", "rack_design_add_binding", "rack_design_add_view",
                "rack_set_panel_view", "rack_open_panel_designer", "rack_close_panel_designer",
-               "rack_design_add_asset", "rack_design_move_layer", "rack_design_duplicate_view"} <= names,
-              "expected core and panel designer tools are present")
+               "rack_design_add_asset", "rack_design_move_layer", "rack_design_duplicate_view",
+               "rack_select_all", "rack_set_presentation_open_on_load", "rack_update_attached_script",
+               "rack_editor_debug", "rack_editor_save", "rack_list_audio_sources", "rack_audio_source", "rack_audio_snapshot",
+               "rack_design_add_audio_source", "rack_design_update_audio_source",
+               "rack_design_remove_audio_source"} <= names,
+              "expected core, audio, debug and panel designer tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
         check({"rack://patch", "rack://api", "rack://scripts", "rack://guide", "rack://status"} <= resources, "resources/list exposes expected URIs")
@@ -225,7 +229,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 88, "bridge tools/list returns 88 tools")
+        check(len(tools) == 104, "bridge tools/list returns 104 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

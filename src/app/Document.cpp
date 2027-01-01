@@ -2109,6 +2109,8 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (!perr.empty())
 				json_object_set_new(obj, "error", json_string(perr.c_str()));
 			json_object_set_new(obj, "built", json_boolean(internal->panels->hasPanel(id)));
+			if (panel::Panel* p = internal->panels->panel(id))
+				json_object_set_new(obj, "activeView", json_string(p->activeView.c_str()));
 		}
 		return succeed(obj);
 	}
@@ -2415,8 +2417,52 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return fail("scripts.detach requires name");
 		bool ok = detachScript(name);
 		if (!ok)
+			ok = detachScript(scriptrepo::normalizeName(name));
+		if (!ok)
 			return fail("Attached script not found: " + name);
 		return succeed(json_boolean(true));
+	}
+	if (method == "scripts.updateAttached") {
+		if (!privileged)
+			return fail("This script is not allowed to update attached scripts");
+		std::string name;
+		if (!argString(args, "name", &name, true) || name.empty())
+			return fail("scripts.updateAttached requires name");
+		ScriptAttachment* s = findAttachedScript(name);
+		if (!s)
+			s = findAttachedScript(scriptrepo::normalizeName(name));
+		if (!s)
+			return fail("Attached script not found: " + name);
+		std::string runOut;
+		json_t* enJ = args ? json_object_get(args, "enabled") : NULL;
+		if (enJ && json_is_boolean(enJ)) {
+			bool en = json_is_true(enJ);
+			if (en && !s->enabled) {
+				std::string runErr;
+				bool ok = runScript(s->source, s->name, "script", false, &runOut, &runErr, 1500);
+				if (!ok) {
+					std::string msg = runErr.empty() ? "Attached script failed to enable" : runErr;
+					if (!runOut.empty())
+						msg += "\n" + runOut;
+					return fail(msg);
+				}
+				s->enabled = true;
+				internal->eventErrors.erase(s->name);
+			}
+			else if (!en) {
+				s->enabled = false;
+			}
+		}
+		json_t* auJ = args ? json_object_get(args, "autorun") : NULL;
+		if (auJ && json_is_boolean(auJ))
+			s->autorun = json_is_true(auJ);
+		json_t* obj = json_object();
+		json_object_set_new(obj, "name", json_string(s->name.c_str()));
+		json_object_set_new(obj, "enabled", json_boolean(s->enabled));
+		json_object_set_new(obj, "autorun", json_boolean(s->autorun));
+		json_object_set_new(obj, "builtin", json_boolean(s->builtin));
+		json_object_set_new(obj, "output", json_stringn(runOut.data(), runOut.size()));
+		return succeed(obj);
 	}
 	if (method == "presentation.get") {
 		json_t* obj = presentationToJson(internal->presentation);
@@ -2431,6 +2477,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (panel::Panel* p = internal->panels->panel(0)) {
 				json_object_set_new(obj, "width", json_real(p->presentationWidth));
 				json_object_set_new(obj, "height", json_real(p->presentationHeight));
+				json_object_set_new(obj, "activeView", json_string(p->activeView.c_str()));
 			}
 		}
 		json_object_set_new(obj, "active", json_boolean(presentationIsActive()));
@@ -2539,6 +2586,13 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		presentationSetActive(active);
 		return succeed(json_boolean(presentationIsActive()));
 	}
+	if (method == "presentation.setOpenOnLoad") {
+		bool openOnLoad = false;
+		if (!argBool(args, "openOnLoad", &openOnLoad) && !argBool(args, "enabled", &openOnLoad))
+			return fail("presentation.setOpenOnLoad requires openOnLoad boolean");
+		setPresentationOpenOnLoad(openOnLoad);
+		return succeed(json_boolean(internal->presentation.openOnLoad));
+	}
 	if (method == "presentation.reload") {
 		if (internal->panels)
 			internal->panels->reloadPanel(0);
@@ -2618,6 +2672,10 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		bool built = internal->panels && internal->panels->hasPanel(presentation ? 0 : id);
 		json_object_set_new(obj, "built", json_boolean(built));
 		json_object_set_new(obj, "designerActive", json_boolean(panelDesignerIsActive()));
+		if (internal->panels) {
+			if (panel::Panel* p = internal->panels->panel(presentation ? 0 : id))
+				json_object_set_new(obj, "activeView", json_string(p->activeView.c_str()));
+		}
 		if (internal->panels) {
 			std::string perr = internal->panels->panelError(presentation ? 0 : id);
 			if (!perr.empty())

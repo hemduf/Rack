@@ -5,7 +5,7 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 88 tools, resources, prompts, security, troubleshooting |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 104 tools, resources, prompts, security, troubleshooting |
 | [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (590 entries, 21 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, events, persistence, debug |
@@ -14,7 +14,11 @@ MCP, the in-process AngelScript API, and custom group panels.
 | [`panel-designer.md`](panel-designer.md) | Panel Designer / Layout Builder: design JSON v2 model, drag & drop bindings/macros/views, grid/snap, images/filmstrips, layers, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 
-Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
+Example synth patches in [`examples/`](../../examples/README.md) (embedded
+AngelScript presentations, `openOnLoad: true` so they open directly in
+presentation mode): `model-d.vcv`, `juno-106.vcv`, `oberheim-obx.vcv`.
+
+Script examples in [`res/scripts/examples/`](../../res/scripts/examples/):
 
 - `hello.as` — model search and printing.
 - `inspect_patch.as` — list modules/parameters.
@@ -60,7 +64,9 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
 6. **Presentation mode**: attach a root patch interface with
    `rack_set_presentation` (same `buildPanel(Panel@ p)`, use `p.width`/
    `p.height`, no `p.hp`), inspect with `rack_get_presentation`, toggle with
-   `rack_set_presentation_active` or F5; see [`presentation.md`](presentation.md).
+   `rack_set_presentation_active` or F5, and save automatic opening on patch
+   load with `rack_set_presentation_open_on_load` (toolbar checkbox /
+   `openOnLoad`); see [`presentation.md`](presentation.md).
 7. **WYSIWYG panel designer**: design group panels or the root presentation
    without writing AngelScript — open with F6 / presentation Edit pill / `:designer` /
    `rack_open_panel_designer`, or build incrementally with
@@ -68,12 +74,18 @@ Examples in [`res/scripts/examples/`](../../res/scripts/examples/):
    `rack_design_add_macro` / `rack_design_add_binding` / `rack_design_add_view`
    → `rack_get_panel_design` (`built:true`, `synced:true`); switch pages with
    `rack_set_panel_view`; see [`panel-designer.md`](panel-designer.md).
-8. **Audio monitors**: `rack.audio.source(name, moduleId, portId, channelMode)`
+8. **Audio monitors & analysis**: `rack.audio.source(name, moduleId, portId, channelMode)`
    exposes real-time waveform, levels, LUFS, spectrum, spectrogram and stereo
    snapshots to scripts; the same data powers the built-in
    `oscilloscope`/`waveform`/`spectrum`/`spectrogram`/`loudness`/`vu`/
-   `stereometer` components in the designer and presentations. See
+   `stereometer` components in the designer and presentations. Over MCP use
+   `rack_audio_source`, `rack_list_audio_sources` and `rack_audio_snapshot`
+   (and the `rack_design_*_audio_source` tools for design tap tables). See
    [`audio-analysis.md`](audio-analysis.md).
+9. **Scripts, editor & debugger**: `rack_editor_state`, `rack_editor_apply_edit`,
+   `rack_editor_save`, `rack_editor_check`, `rack_editor_debug` (breakpoints,
+   step/continue, stack/locals) and `rack_update_attached_script`; see
+   [`code-editor.md`](code-editor.md) and [`mcp.md`](mcp.md).
 
 ## Enabling / controlling the MCP server
 

@@ -138,7 +138,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (88)
+## Tools (104)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -156,6 +156,7 @@ index.
 | `rack_fit_view` | *(none)* | Zoom/fit the current view to the modules. |
 | `rack_select_modules` | `moduleIds:ids[]` | Replace selection with the given module ids. |
 | `rack_deselect_all` | *(none)* | Clear module and subpatch selection. |
+| `rack_select_all` | *(none)* | Select all root modules in the current view. |
 
 ### Models and modules
 
@@ -220,12 +221,13 @@ index.
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, `openOnLoad` flag, build state, error and active view state (`has`, `built`, `active`, `name`, `width`, `height`). |
+| `rack_get_presentation` | *(none)* | Return the root patch presentation panel metadata, source, values, optional `design` model string, `openOnLoad` flag, build state, error, active view state and active view (`has`, `built`, `active`, `openOnLoad`, `name`, `width`, `height`, `activeView`). |
 | `rack_set_presentation` | `script? source? name?` | Attach or update the full-surface root patch presentation interface from a repository script name or inline source. The script defines `buildPanel(Panel@ p)` and can use `p.width`/`p.height`; `p.hp` is not required. |
 | `rack_clear_presentation` | *(none)* | Remove the root patch presentation interface and exit presentation mode. |
 | `rack_set_presentation_value` | `name value:num` | Set a root presentation panel macro/component value (0..1) by name. |
 | `rack_get_presentation_value` | `name` | Get a root presentation panel macro/component value by name. |
 | `rack_set_presentation_active` | `active:bool` | Show or hide presentation mode for the current root patch (same as F5). |
+| `rack_set_presentation_open_on_load` | `openOnLoad:bool` | Set the saved `openOnLoad` checkbox flag on the root presentation (undoable); when true, loading the patch enters presentation mode automatically. |
 ### Panel designer (WYSIWYG)
 
 All tools accept `target` (`"presentation"` default, or `"panel"` with
@@ -236,7 +238,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 
 | Tool | Arguments | Description |
 | --- | --- | --- |
-| `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `error`. |
+| `rack_get_panel_design` | `target? subpatchId?` | Read design model, source, `synced`, `built`, `designerActive`, `activeView`, `error`. |
 | `rack_set_panel_design` | `design:object\|string name?` | Replace the full design JSON model (validates/generates script/undoable). |
 | `rack_create_panel_design` | `name?` | Create a new empty editable design for the target. |
 | `rack_design_add_component` | `kind view? name? label? x? y? w? h? radius? fontSize? value? color? background? macro? viewTarget? horizontal? visible? enabled?` + audio `source? moduleId? portId? channelMode? fftSize? scale? smoothing? displayMode? trigger? cycles? colorMode? orientation? tilt? historyColumns? calDb? overlay? peakHistory? waveformLoop? waveformSpeed?` | Add a component to the active design view (kinds: knob, slider, button, toggle, label, led, meter, display, custom, image, filmstrip, oscilloscope, waveform, spectrum, spectrogram, loudness, vu, stereometer). Audio kinds auto-create/reuse an `audioSources[]` tap from `source` + `moduleId`/`portId`/`channelMode`. |
@@ -259,6 +261,9 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_design_duplicate_component` | `name newName? view? x? y?` | Duplicate a component with a unique name. |
 | `rack_design_duplicate_view` | `name newName?` | Duplicate a view and its components. |
 | `rack_design_move_view` | `name index` | Reorder a view in the list. |
+| `rack_design_add_audio_source` | `target? subpatchId? name? label? moduleId? portId? portName? channelMode?` | Add a named entry to `audioSources[]` (max 16) for audio monitor components. |
+| `rack_design_update_audio_source` | `name newName? label? moduleId? portId? portName? channelMode?` | Update/rename an `audioSources[]` entry (renaming updates component `source` references). |
+| `rack_design_remove_audio_source` | `name` | Remove an `audioSources[]` entry. |
 | `rack_set_panel_view` | `target? subpatchId? name` | Switch the active view/page of the presentation or group panel. |
 | `rack_open_panel_designer` | `target? subpatchId?` | Open the WYSIWYG Panel Designer overlay for the target. Script-authored panels without a design open in the script editor (`scriptEditor:true`). |
 | `rack_close_panel_designer` | *(none)* | Close the Panel Designer overlay. |
@@ -276,13 +281,28 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 | `rack_list_attached_scripts` | *(none)* | List scripts attached to the current patch. |
 | `rack_attach_script` | `name autorun:bool? builtin:bool?` | Attach a repository script (or bundled example with `builtin:true`) to the current patch (disabled until enabled). |
 | `rack_detach_script` | `name` | Detach a script from the current patch. |
+| `rack_update_attached_script` | `name enabled? autorun?` | Enable/disable or toggle autorun on an attached script. Enabling validates and runs the script once (stays disabled on error). |
 | `rack_list_script_api` | `query? category? limit:num?` | Return the AngelScript API manifest (types, methods, functions) with optional filter. |
-| `rack_editor_state` | *(none)* | Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs, dirty/debug state). |
+| `rack_editor_state` | *(none)* | Return the active Script Panel editor buffer (text, cursor, selection, diagnostics, tabs, dirty/debug state, debug line and breakpoints). |
 | `rack_editor_diagnostics` | *(none)* | Return the last diagnostics shown by the Script Panel editor for the active buffer. |
 | `rack_editor_check` | `source? filename? mode?` | Compile the active buffer (or provided source) without executing it and return structured diagnostics (`script` or `panel` mode). |
 | `rack_editor_open` | `name` | Open a user script or bundled example in a Script Panel editor tab. |
 | `rack_editor_apply_edit` | `source? start? length? text?` | Replace the active editor buffer text, or replace a `[start, length)` byte range with `text`. The edit is undoable. |
+| `rack_editor_save` | `name?` | Save the active editor buffer to the script library (optional `name`), or apply it when editing a panel/presentation source. |
+| `rack_editor_debug` | `action source? filename? breakpoints?:int[] privileged?` | Control the AngelScript debugger: `start`, `continue`, `stepOver`, `stepInto`, `stepOut`, `stop`, or `state`. Start defaults to the active editor buffer (not panel scripts); returns paused line, stack, variables and output. |
 | `rack_run_script` | `source filename? mode? privileged:bool? timeoutMs:num?` | Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error. |
+
+### Audio analysis
+
+Direct wrappers for the `rack.audio` analysis engine (see
+[`audio-analysis.md`](audio-analysis.md)); scripts and panels can share the
+same named sources.
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_list_audio_sources` | *(none)* | List active audio taps (`name`, `moduleId`, `portId`, `channelMode`, `active`, `resolved`, `droppedSamples`, `discontinuity`). |
+| `rack_audio_source` | `action:create|configure|release|reset name moduleId? portId? channelMode? waveformSamples? levels? loudness? spectrumFftSize? spectrumSmoothing? spectrogramFftSize? spectrogramColumns? spectrogramRows? spectrogramSmoothing? stereo?` | Create/configure/release audio sources or reset integrated loudness. `create` requires `moduleId`+`portId` (`channelMode` default `mono`); analysis options can be applied during create or with `configure`. |
+| `rack_audio_snapshot` | `name includeWaveform? includeSpectrum? includeSpectrogram? includeStereo? maxPoints?` | Return the latest snapshot: validity/age/scope, levels, loudness, waveform/spectrum/spectrogram/stereo summaries; `include*` adds downsampled arrays capped by `maxPoints` (default 2048, max 131072). |
 
 ### Patch persistence and history
 
@@ -297,7 +317,7 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 ### Tool behavior notes
 
 - `rack_get_patch` returns `info`, `view`, `modules`, `cables`, `subpatches`,
-  `virtualPorts`, `attachedScripts`.
+  `virtualPorts`, `attachedScripts` and `audioSources`.
 - `rack_list_models` queries support words plus `plugin:`, `tag:`, `slug:`,
   `name:` filters. `rack_resolve_model` resolves one query; use
   `plugin:slug` (e.g. `Core:Notes`) for exact matches.
@@ -309,13 +329,15 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
 - Custom panels: `rack_set_panel` takes `script` (repository/example name) or
   `source` (inline AngelScript), optional `name` and `hp`. The script itself
   must set `p.hp` in `buildPanel(Panel@ p)`. Builds happen on the next UI
-  step; check `rack_get_panel` (`built`, `hp`, `error`) afterwards.
+  step; check `rack_get_panel` (`built`, `hp`, `activeView`, `error`) afterwards.
 - Root presentation: `rack_set_presentation` uses the same `buildPanel` but no
   `p.hp`; `p.isPresentation` is true and `p.width`/`p.height` are the live
   presentation surface size (window size, or the reduced top area when split
   view with the Script panel is active). It rebuilds on window or split-view
   resize; check `rack_get_presentation` (`has`, `built`, `active`, `width`,
-  `height`, `error`).
+  `height`, `activeView`, `openOnLoad`, `error`). Use
+  `rack_set_presentation_open_on_load` to save the auto-open flag; it is
+  persisted in the patch file and takes effect on the next load.
 - Panel designer: `rack_get_panel_design` reports `hasDesign`, `design`,
   `source`, `synced`, `built`, `designerActive`, `error`. `rack_set_panel_design`
   accepts an object or JSON string; the `rack_design_*` tools apply one
@@ -329,9 +351,16 @@ source/build state). See [`panel-designer.md`](panel-designer.md).
   Audio monitor components use named `audioSources[]` taps (`source` field);
   `moduleId`/`portId`/`channelMode` on `rack_design_add_component` create or
   update that tap. Group panels may tap any output port of the patch.
-- Audio analysis: `rack_run_script` can use `rack.audio.source(...)` and
-  `AudioSnapshot@ s = src.snapshot()` for real-time levels, LUFS, FFT spectrum,
-  spectrogram and stereo data; see [`audio-analysis.md`](audio-analysis.md).
+- Audio analysis: use `rack_list_audio_sources`, `rack_audio_source` and
+  `rack_audio_snapshot` directly, or use `rack.audio.source(...)` /
+  `AudioSnapshot@ s = src.snapshot()` inside `rack_run_script` and panel
+  scripts; see [`audio-analysis.md`](audio-analysis.md).
+- Attached scripts: `rack_attach_script` attaches disabled; use
+  `rack_update_attached_script` to enable/disable and toggle `autorun`
+  (enabling runs the script once and keeps it disabled on error).
+- Debugger: `rack_editor_debug` drives the interactive debugger on the
+  active editor buffer or an inline source; `rack_editor_state` reports
+  `debugActive`, `debugLine` and `breakpoints`.
 - `rack_run_script`: `source` is AngelScript; `mode:"console"` runs bare
   statements or `main()`/`onLoad()`, `mode:"script"` compiles a script file
   and runs `main()`/`onLoad()`. `privileged:false` (default) blocks
@@ -447,7 +476,7 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (88), `resources/read`
+- Direct TCP: auth, `initialize`, `tools/list` (104), `resources/read`
   `rack://api` (590), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel designer get/create/component/
   macro/binding/view/switch/open/close.

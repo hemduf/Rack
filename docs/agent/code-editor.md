@@ -46,5 +46,10 @@ clickable Problems strip and can be clicked in the Console to jump to the source
 ## MCP
 
 `rack_editor_state`, `rack_editor_diagnostics`, `rack_editor_check`,
-`rack_editor_open` and `rack_editor_apply_edit` expose the active buffer and
-diagnostics to MCP clients.
+`rack_editor_open`, `rack_editor_apply_edit`, `rack_editor_save` and
+`rack_editor_debug` expose the active buffer, diagnostics, breakpoints,
+saving/applying and debugger control to MCP clients.
+`rack_editor_state` includes `debugActive`, `debugLine` and `breakpoints`;
+`rack_editor_debug` supports `start`, `continue`, `stepOver`, `stepInto`,
+`stepOut`, `stop` and `state`, returning paused line, call stack, local
+variables and output.

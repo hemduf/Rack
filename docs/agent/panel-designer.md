@@ -487,7 +487,7 @@ rack.setPanelView(id, "Alt");
 
 `Rack.getPanelDesign` returns only the design JSON object string; for the full
 wrapper (`{target, subpatchId, hasDesign, design, source, name, hp, synced,
-built, designerActive, error?}`) use MCP `rack_get_panel_design` or document
+built, designerActive, activeView, error?}`) use MCP `rack_get_panel_design` or document
 dispatch `design.get`. Inside panel scripts: `Panel.addView`, `Panel.setView`,
 `Panel.view`, `Panel.viewCount`, `Panel.viewAt`, `Panel.hasView`,
 `Component.view`, `Component.viewTarget`. Events, macros, bindings and Canvas
@@ -498,12 +498,12 @@ through document dispatch methods `design.get`, `design.create`, `design.set`,
 `panels.setView`, `presentation.setView` (used by MCP and console;
 `design.op` creates an empty design automatically when the target has none).
 
-## MCP tools (26)
+## MCP tools (29)
 
 All design/designer tools accept `target` (`"presentation"` default, or
 `"panel"` with `subpatchId`). Mutating design tools return
 `{target, subpatchId, hasDesign, design, name, hp, synced, built,
-designerActive, result?}` (no `source` for compactness; use
+designerActive, activeView, result?}` (no `source` for compactness; use
 `rack_get_panel_design` for full source). `result` carries the changed
 component/macro/binding/view or `true`.
 
@@ -527,6 +527,9 @@ component/macro/binding/view or `true`.
 | `rack_design_update` | `title? background? accent? hp? canvasWidth? canvasHeight?` | Update panel metadata (presentation canvas size; group HP). |
 | `rack_design_add_asset` | `id? name? format? width height data` | Embed a base64 image asset in the design. |
 | `rack_design_remove_asset` | `id` | Remove an unused asset. |
+| `rack_design_add_audio_source` | `name? label? moduleId? portId? portName? channelMode?` | Add an `audioSources[]` tap entry (max 16; unique name; channelMode mono/left/right/mid/side/stereo). |
+| `rack_design_update_audio_source` | `name newName? label? moduleId? portId? portName? channelMode?` | Update/rename a tap entry; renaming updates component `source` references. |
+| `rack_design_remove_audio_source` | `name` | Remove a tap entry from `audioSources[]`. |
 | `rack_design_move_layer` | `name view? index?` | Reorder a layer/component in a view or move it to another view. |
 | `rack_design_move_component` | `name view` | Move a component to another view. |
 | `rack_design_duplicate_component` | `name newName? view? x? y?` | Duplicate a component with a unique name. |
@@ -572,7 +575,8 @@ first when you want explicit canvas size/HP initialization or a named script).
 3. **Lay out**: drag/resize or set numeric fields; use canvas dimensions
    (presentation) for responsive design — the generated script scales the
    canvas uniformly to the live surface. Avoid the top-right exit/edit pill
-   area (`width-~200 .. width-12`, `y 12..36`).
+   area (`width-~470 .. width-12`, `y 12..36`, including the
+   `Open in presentation mode` checkbox).
 4. **Pages**: add views, assign components to the active view, set
    `viewTarget` on navigation buttons; test with `F5` preview or
    `rack_set_panel_view`.
@@ -611,13 +615,15 @@ MCP images/filmstrips: `rack_design_add_asset` → `rack_design_add_component`
   `Rack.openPanelDesigner`, `Rack.closePanelDesigner`, `Rack.designerActive`,
   `Rack.setPresentationView`, `Rack.setPanelView`; document dispatch methods
   `design.*`/`designer.*`.
-- MCP smoke test expects **88 tools** and **590 API entries**; after edits
+- MCP smoke test expects **104 tools** and **590 API entries**; after edits
   verify with `rack_get_panel_design` (`built:true`, `synced:true`) and a
   preview (`rack_set_presentation_active` or clicking the group proxy).
   For audio monitors, check the Source picker or `audioSources[]` when a
   component shows `NO SIGNAL` / offline.
-- Internal design operations also include `addAudioSource`,
-  `updateAudioSource` and `removeAudioSource` for patching tap metadata.
+- Audio tap metadata can be patched directly with
+  `rack_design_add_audio_source`, `rack_design_update_audio_source` and
+  `rack_design_remove_audio_source` (internal ops `addAudioSource`,
+  `updateAudioSource`, `removeAudioSource`).
 - UI checks are localized in all 7 languages (`Designer.*` keys); the
   designer uses Inter/Lucide/theme palette like the rest of the Rack UI.
 

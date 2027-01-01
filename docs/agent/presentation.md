@@ -61,7 +61,9 @@ Complete API reference: [`scripting-api.md`](scripting-api.md).
   **New** detaches the editor to a blank untitled script.
 - **Console**: `:presentation on`, `:presentation off`.
 - **AngelScript**: `rack.presentationActive = true/false`.
-- **MCP**: `rack_set_presentation_active({active: true|false})`.
+- **MCP**: `rack_set_presentation_active({active: true|false})` and
+  `rack_set_presentation_open_on_load({openOnLoad: true|false})` (persists
+  the checkbox; patches reopen presentation mode automatically on load).
 
 If no presentation script is attached, presentation mode shows an empty
 state with instructions; if the script fails to build, the build error and
@@ -134,7 +136,9 @@ with the Panel Designer:
 - Presentation designs use `canvasWidth`/`canvasHeight` as a reference canvas;
   the generated `buildPanel` scales the layout uniformly to fit the live
   `p.width`/`p.height` and centers it (letterboxed if aspect ratios differ).
-  Place controls away from the top-right `Console`/`Edit`/`Exit` pill area.
+  Place controls away from the top-right toolbar area (the `Open in
+  presentation mode` checkbox plus `Console`/`Edit`/`Exit` pills occupy about
+  470 px, `y = 12..36`).
 - `panelValues`/`values` are preserved across design updates for names that
   remain; design edits are undoable snapshot actions.
 - Existing script-authored presentations (source without `design`) are kept
@@ -262,7 +266,7 @@ void buildPanel(Panel@ p) {
 - `rack.presentationError`, `rack.hasPresentation`, `rack.presentationName`,
   `rack.presentationActive`; MCP `rack_get_presentation` returns `has`,
   `built`, `active`, `name`, `source`, `values`, `design?`, `openOnLoad`,
-  `width`, `height`, `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
+  `width`, `height`, `activeView`, `error`. WYSIWYG state: `rack_get_panel_design({target:"presentation"})`
   returns `hasDesign`, `design`, `source`, `synced`, `built`,
   `designerActive`, `error`; `rack.setPanelDesign` / `getPanelDesign`,
   `rack.openPanelDesigner` / `closePanelDesigner` (`rack.designerActive`).
@@ -280,7 +284,7 @@ void buildPanel(Panel@ p) {
   - Component overlap/positioning — read `p.width`/`p.height` and clamp.
   - `[presentation]` panel disabled after errors — fix script, then
     `:presentation reload` / MCP `rack_reload_panels`.
-- MCP smoke test expects **88 tools** and **590 API entries**; use
+- MCP smoke test expects **104 tools** and **590 API entries**; use
   `python3 adapters/mcp/smoke_test.py` and direct presentation tests:
   `rack_set_presentation` → wait one frame → `rack_get_presentation`
   (`built: true`, `error` absent) → `rack_set_presentation_value` →

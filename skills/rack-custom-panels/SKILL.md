@@ -32,7 +32,10 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   resize; toggle with F5 / toolbar / menu / `rack.presentationActive` /
   `:presentation on|off`; attach via `:presentation use|set <name>`,
   `rack.setPresentation("presentation.as")` / `rack.setPresentationSource`,
-  or MCP `rack_set_presentation`.
+  or MCP `rack_set_presentation`. A built presentation shows the top-right
+  toolbar checkbox `Open in presentation mode`; its saved `openOnLoad` flag
+  reopens presentation mode automatically when the patch loads (MCP
+  `rack_set_presentation_open_on_load`, `rack_get_presentation.openOnLoad`).
 - WYSIWYG Panel Designer: open with `F6` / presentation Edit pill / **View → Panel
   designer** / `:designer [presentation|<id>|close]` / presentation **Edit**
   pill / group right-click **Edit in panel designer** / AngelScript
@@ -60,15 +63,20 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `rack_reload_panels`; presentation: `rack_get_presentation`,
   `rack_set_presentation`, `rack_clear_presentation`,
   `rack_set_presentation_value`, `rack_get_presentation_value`,
-  `rack_set_presentation_active`; designer: `rack_get_panel_design`,
+  `rack_set_presentation_active`, `rack_set_presentation_open_on_load`; designer:
+  `rack_get_panel_design`,
   `rack_set_panel_design`, `rack_create_panel_design`,
   `rack_design_add_component`/`_update_component`/`_remove_component`,
   `rack_design_add_macro`/`_update_macro`/`_remove_macro`,
   `rack_design_add_binding`/`_update_binding`/`_remove_binding`,
   `rack_design_add_view`/`_rename_view`/`_remove_view`, `rack_design_update`,
+  `rack_design_add_asset`/`_remove_asset`, `rack_design_move_layer`/
+  `_move_component`/`_duplicate_component`/`_duplicate_view`/`_move_view`,
+  `rack_design_add_audio_source`/`_update_audio_source`/`_remove_audio_source`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (88 tools total; API manifest 590 entries);
-  resources `rack://api` and guide `rack://guide`.
+  `rack_close_panel_designer` (104 tools total; API manifest 590 entries);
+  resources `rack://api` and guide `rack://guide`. `rack_get_panel`,
+  `rack_get_presentation` and `rack_get_panel_design` report `activeView`.
 
 ## Contract
 
@@ -253,7 +261,7 @@ void onToneChange(Panel@ p, double value) {}                // macro.onChange
   `rack_undo`/`rack_redo`).
 - Patch stores `panelSource`, `panelName`, `panelHp`, `panelValues`, and
   optional `panelDesign` (compact design JSON string for WYSIWYG panels;
-  presentation uses `"presentation": {name, source, values, design?}`); on
+  presentation uses `"presentation": {name, source, values, design?, openOnLoad}`); on
   load/rebuild the source recompiles, values restore and macros apply to their
   bindings. Build failure leaves the group usable with a plain proxy and
   reports the error; it does not corrupt the patch. Copy/paste and patch

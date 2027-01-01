@@ -1,6 +1,6 @@
 ---
 name: rack-mcp
-description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode, scripts), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
+description: "Drive a live VCV Rack 2.6.6 patch through the Rack MCP server and `rack-mcp` stdio bridge: connect MCP clients (Claude Code, Codex, Orca), inspect/edit the Document model (modules, params, cables, subpatches, virtual ports, custom panels, WYSIWYG panel designer layouts/views, root presentation mode with open-on-load, scripts, editor, debugger, audio analysis), run AngelScript, and undo/redo safely. Use when the user asks to build, inspect, debug or automate a Rack patch via MCP, when MCP tools named rack_* are available, or when configuring the Rack MCP server/bridge."
 ---
 
 # Rack MCP
@@ -24,7 +24,7 @@ For full documentation read `docs/agent/mcp.md` (repository root
 `docs/agent/scripting-api.md` (590 entries, 21 categories), panel guide
 `docs/agent/custom-panels.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
-`docs/agent/panel-designer.md`. The server exposes 88 tools.
+`docs/agent/panel-designer.md`. The server exposes 104 tools.
 Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 `rack://status`.
 
@@ -59,8 +59,9 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
 ## Tool workflow
 
 1. **Inspect first**: `rack_get_patch` (info, view, modules, cables,
-   subpatches, virtual ports, attached scripts). Use `rack_get_module` for
-   parameters/ports, `rack_get_view` for selection/focus.
+   subpatches, virtual ports, attached scripts, audioSources). Use
+   `rack_get_module` for parameters/ports, `rack_get_view` for selection/focus
+   (`rack_select_modules`, `rack_select_all`, `rack_deselect_all`).
 2. **Find models**: `rack_list_models` (queries support words plus `plugin:`,
    `tag:`, `slug:`, `name:`) or `rack_resolve_model` (e.g. `Core:Notes`).
 3. **Edit in small steps**: `rack_add_module` (`model` or `plugin`+`slug`,
@@ -87,25 +88,45 @@ Live resources: `rack://guide`, `rack://patch`, `rack://api`, `rack://scripts`,
    (`has`/`built`/`active`/`width`/`height`/`error`), values with
    `rack_set_presentation_value` / `rack_get_presentation_value`, toggle view
    with `rack_set_presentation_active` (or F5 in Rack); `rack_reload_panels`
-   rebuilds presentation too; see `docs/agent/presentation.md`.
+   rebuilds presentation too. `rack_set_presentation_open_on_load` persists
+   the toolbar checkbox (`openOnLoad`) so the patch opens directly in
+   presentation mode; `rack_get_presentation` reports `activeView`, `width`,
+   `height`, `openOnLoad`, `built`/`error`; see `docs/agent/presentation.md`.
 8. **WYSIWYG panel designer**: `rack_get_panel_design` /
    `rack_create_panel_design` / `rack_set_panel_design` (full JSON object or
    string), then granular `rack_design_add_component` / `_update_component` /
    `_remove_component`, `rack_design_add_macro` / `_update_macro` /
    `_remove_macro`, `rack_design_add_binding` / `_update_binding` /
    `_remove_binding`, `rack_design_add_view` / `_rename_view` / `_remove_view`,
-   `rack_design_update` (panel metadata/HP/canvas). Target defaults to root
-   `presentation`; pass `target:"panel", subpatchId` for group panels. Verify
-   with `rack_get_panel_design` (`built:true`, `synced:true`, `error` absent),
-   switch pages with `rack_set_panel_view`, open/close the overlay with
-   `rack_open_panel_designer` / `rack_close_panel_designer`; see
+   `rack_design_update` (panel metadata/HP/canvas), plus assets/layers
+   (`rack_design_add_asset`/`_remove_asset`, `rack_design_move_layer`,
+   `rack_design_duplicate_component`/`_duplicate_view`/`_move_view`) and
+   audio taps (`rack_design_add_audio_source`/`_update_audio_source`/
+   `_remove_audio_source`). Target defaults to root `presentation`; pass
+   `target:"panel", subpatchId` for group panels. Verify with
+   `rack_get_panel_design` (`built:true`, `synced:true`, `activeView`, `error`
+   absent), switch pages with `rack_set_panel_view`, open/close the overlay
+   with `rack_open_panel_designer` / `rack_close_panel_designer`; see
    `docs/agent/panel-designer.md`.
 9. **Persistence/history**: `rack_save_patch` (current or given path),
    `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
 10. **Script library**: `rack_list_scripts`, `rack_read_script` (with
    `builtin:true` for examples), `rack_write_script`, `rack_copy_example_script`,
    `rack_rename_script`, `rack_delete_script`, `rack_attach_script` (`autorun`),
-   `rack_detach_script`.
+   `rack_detach_script`, `rack_update_attached_script` (enable/disable/autorun,
+   validates on enable). Editor buffers: `rack_editor_state`/`_diagnostics`/
+   `_check`/`_open`/`_apply_edit`/`_save`; debugger: `rack_editor_debug`
+   (`start` with breakpoints, `continue`, `stepOver`, `stepInto`, `stepOut`,
+   `stop`, `state`) — `rack_editor_state` reports `debugActive`, `debugLine`
+   and `breakpoints`.
+11. **Audio analysis**: `rack_list_audio_sources`, `rack_audio_source`
+   (`create`/`configure`/`release`/`reset` for waveform, levels, loudness,
+   spectrum, spectrogram, stereo) and `rack_audio_snapshot` (summaries plus
+   optional downsampled arrays capped by `maxPoints`); see
+   `docs/agent/audio-analysis.md`.
+12. **Example patches**: repository `examples/model-d.vcv`, `juno-106.vcv`,
+   `oberheim-obx.vcv` embed presentations with `openOnLoad:true`; load with
+   `rack_load_patch({path:".../examples/oberheim-obx.vcv"})`.
 
 Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
 (`problem`).
@@ -117,9 +138,12 @@ Useful prompts: `rack_build_patch` (`goal`) and `rack_debug_patch`
   `rack_disconnect_port`, `rack_ungroup_subpatch`,
   `rack_remove_virtual_port`, `rack_clear_panel`, `rack_clear_presentation`,
   `rack_delete_script`, `rack_detach_script`, `rack_load_patch`,
-  `rack_design_remove_component`/`_remove_macro`/`_remove_view`,
+  `rack_design_remove_component`/`_remove_macro`/`_remove_view`/`_remove_asset`/
+  `_remove_audio_source`, `rack_audio_source` (`action:"release"`),
   `rack_set_panel_design`/`rack_create_panel_design` (replace an existing
-  design/source; script-authored panels are only replaced by explicit call).
+  design/source; script-authored panels are only replaced by explicit call),
+  `rack_editor_save` (writes a user script or applies panel/presentation
+  source).
   Prefer undoable steps and confirm with the user before loading/replacing a
   patch or replacing a hand-written panel/presentation. Design mutations are
   undoable with `rack_undo`/`rack_redo`.

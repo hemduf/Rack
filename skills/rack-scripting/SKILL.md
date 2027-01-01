@@ -39,7 +39,9 @@ mutations.
   returns immutable waveform, levels, LUFS (momentary/short-term/integrated),
   FFT spectrum, spectrogram and stereo snapshots; see
   [`docs/agent/audio-analysis.md`](../../docs/agent/audio-analysis.md). Audio
-  monitor components are available via `p.addAudioView(...)`.
+  monitor components are available via `p.addAudioView(...)`, and MCP clients
+  can use `rack_list_audio_sources`, `rack_audio_source` and
+  `rack_audio_snapshot` directly.
 
 ## Runtime model and limits
 
@@ -216,7 +218,15 @@ operators).
 - **MCP**: `rack_run_script({source, filename?, mode:"console"|"script",
   privileged?, timeoutMs?})` returns `{ok, output, error, timedOut}`;
   `rack_list_script_api` searches the manifest; `rack_write_script` /
-  `rack_read_script` manage library scripts.
+  `rack_read_script` manage library scripts; `rack_editor_state` /
+  `rack_editor_apply_edit` / `rack_editor_save` read, edit and save/apply the
+  active editor buffer; `rack_editor_debug` drives the interactive debugger
+  (`start` with breakpoints, `continue`, `stepOver`, `stepInto`, `stepOut`,
+  `stop`, `state`) and returns paused line, call stack, locals and output;
+  `rack_attach_script` / `rack_update_attached_script` / `rack_detach_script`
+  manage attached scripts (enabling validates/runs once). Audio analysis is
+  also available directly through `rack_list_audio_sources`,
+  `rack_audio_source` and `rack_audio_snapshot`.
 - Error output includes compilation/runtime messages; on failure the run
   rolled back — re-read the patch before retrying. Common causes: wrong
   handle type, calling a mutating method on an already-removed module, using

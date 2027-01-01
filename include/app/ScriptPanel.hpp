@@ -101,6 +101,8 @@ PRIVATE json_t* scriptPanelEditorStateJson();
 PRIVATE bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* panel);
 /** Replaces the active buffer text (undoable). */
 PRIVATE bool scriptPanelEditorApplyText(const std::string& source);
+/** Saves the active editor buffer (script file) or applies a panel/presentation source. */
+PRIVATE bool scriptPanelEditorSave(const std::string& name, std::string* statusOut, bool* errorOut);
 
 
 } // namespace app

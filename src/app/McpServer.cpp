@@ -2,6 +2,7 @@
 #include <app/Document.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/AudioAnalysis.hpp>
 #include <app/CodeEditorModel.hpp>
 #include <app/Subpatch.hpp>
 #include <app/Scene.hpp>
@@ -150,7 +151,7 @@ static const char* kGuideText =
 	"All mutation tools are validated and undoable through Rack history.\n"
 	"\n"
 	"## Recommended workflow\n"
-	"1. Call `rack_get_patch` to inspect the current patch (modules, cables, subpatches, panels, scripts).\n"
+	"1. Call `rack_get_patch` to inspect the current patch (modules, cables, subpatches, panels, scripts, audioSources).\n"
 	"2. Use `rack_list_models` or `rack_resolve_model` to find modules (queries support words, `tag:`, `plugin:`, `slug:`, `name:`).\n"
 	"3. `rack_add_module` -> `rack_connect` -> `rack_set_param` to build and tune a patch.\n"
 	"4. `rack_get_module` returns the module plus its parameters and ports.\n"
@@ -160,11 +161,19 @@ static const char* kGuideText =
 	"7. Presentation mode: attach a full-surface root patch interface with `rack_set_presentation`\n"
 	"   (script defines `buildPanel(Panel@ p)` using `p.width`/`p.height`; p.hp is not required),\n"
 	"   inspect with `rack_get_presentation`, control values with `rack_set_presentation_value`,\n"
-	"   and toggle the view with `rack_set_presentation_active` (or F5 in Rack).\n"
+	"   toggle the view with `rack_set_presentation_active` (or F5 in Rack), and control automatic\n"
+	"   presentation mode on patch load with `rack_set_presentation_open_on_load`.\n"
 	"   Build/edit interfaces visually with the Panel Designer tools (`rack_get_panel_design`,\n"
 	"   `rack_create_panel_design`, `rack_design_add_component`, `rack_design_add_macro`,\n"
-	"   `rack_design_add_binding`, `rack_design_add_view`, `rack_open_panel_designer`).\n"
-	"8. `rack_save_patch` persists the patch; `rack_undo`/`rack_redo` revert changes.\n"
+	"   `rack_design_add_audio_source`, `rack_design_add_binding`, `rack_design_add_view`,\n"
+	"   `rack_open_panel_designer`).\n"
+	"8. Audio analysis: list taps with `rack_list_audio_sources`, create/configure/release with\n"
+	"   `rack_audio_source` (same API as `rack.audio`), and read measurements with `rack_audio_snapshot`.\n"
+	"9. Debugging: `rack_editor_debug` starts/continues/steps/stops the AngelScript debugger on the\n"
+	"   active editor buffer or a provided source and reports paused line, stack and variables.\n"
+	"10. Editor/scripts: `rack_editor_save` saves/applies the active buffer; `rack_update_attached_script`\n"
+	"   enables/disables attached scripts or toggles autorun; `rack_save_patch` persists the patch;\n"
+	"   `rack_undo`/`rack_redo` revert changes.\n"
 	"\n"
 	"## Safety\n"
 	"- Prefer small, verifiable steps and inspect results with `rack_get_patch`/`rack_get_module`.\n"
@@ -212,6 +221,9 @@ static const ToolSpec kTools[] = {
 	 R"({"type":"object","properties":{"moduleIds":{"type":"array","items":{"type":"integer"}}},"required":["moduleIds"],"additionalProperties":false})", false, false},
 
 	{"rack_deselect_all", "Deselect all", "Clear module and subpatch selection.",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
+
+	{"rack_select_all", "Select all modules", "Select all root modules in the current view.",
 	 R"({"type":"object","properties":{},"additionalProperties":false})", false, false},
 
 	{"rack_list_models", "Search models", "Search installed module models. Query supports words and filters plugin:, tag:, slug:, name:.",
@@ -333,6 +345,9 @@ static const ToolSpec kTools[] = {
 
 	{"rack_set_presentation_active", "Toggle presentation mode", "Show or hide the full-surface presentation view for the current root patch.",
 	 R"({"type":"object","properties":{"active":{"type":"boolean"}},"required":["active"],"additionalProperties":false})", false, false},
+
+	{"rack_set_presentation_open_on_load", "Set presentation open on load", "Set the saved openOnLoad flag on the root presentation so loading this patch enters presentation mode automatically (undoable).",
+	 R"({"type":"object","properties":{"openOnLoad":{"type":"boolean"}},"required":["openOnLoad"],"additionalProperties":false})", false, false},
 	{"rack_get_panel_design", "Get panel design", "Return the WYSIWYG design model (JSON layout with views, components, macros and bindings) for the root presentation (default) or a group panel, together with generated source and build state.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"}},"additionalProperties":false})", true, false},
 
@@ -402,6 +417,15 @@ static const ToolSpec kTools[] = {
 	{"rack_design_move_view", "Move design view", "Reorder a view in the view list.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"index":{"type":"integer","minimum":0}},"required":["name","index"],"additionalProperties":false})", false, false},
 
+	{"rack_design_add_audio_source", "Add design audio source", "Add a named audio tap entry to the design audioSources[] table (max 16). Audio monitor components reference it by source name.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"label":{"type":"string"},"moduleId":{"type":"integer"},"portId":{"type":"integer"},"portName":{"type":"string"},"channelMode":{"type":"string","enum":["mono","left","right","mid","side","stereo"]}},"additionalProperties":false})", false, false},
+
+	{"rack_design_update_audio_source", "Update design audio source", "Update a design audioSources[] entry: rename (updates component references), label, port binding or channel mode.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"},"newName":{"type":"string"},"label":{"type":"string"},"moduleId":{"type":"integer"},"portId":{"type":"integer"},"portName":{"type":"string"},"channelMode":{"type":"string","enum":["mono","left","right","mid","side","stereo"]}},"required":["name"],"additionalProperties":false})", false, false},
+
+	{"rack_design_remove_audio_source", "Remove design audio source", "Remove an audio source entry from the design audioSources[] table.",
+	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
+
 	{"rack_set_panel_view", "Set panel view", "Switch the active view/page of the presentation (default) or a group panel.",
 	 R"({"type":"object","properties":{"target":{"type":"string","enum":["presentation","panel"]},"subpatchId":{"type":"integer"},"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, false},
 
@@ -438,6 +462,9 @@ static const ToolSpec kTools[] = {
 	{"rack_detach_script", "Detach script", "Detach a script from the current patch.",
 	 R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})", false, true},
 
+	{"rack_update_attached_script", "Update attached script", "Enable/disable or toggle autorun on a script attached to the current patch. Enabling validates and runs the script once (stays disabled on error).",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"enabled":{"type":"boolean"},"autorun":{"type":"boolean"}},"required":["name"],"additionalProperties":false})", false, false},
+
 	{"rack_list_script_api", "List script API", "Return the AngelScript API manifest (types, methods, functions) with optional filter.",
 	 R"({"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"additionalProperties":false})", true, false},
 
@@ -456,8 +483,23 @@ static const ToolSpec kTools[] = {
 	{"rack_editor_apply_edit", "Edit active buffer", "Replace the active Script Panel editor buffer text, or replace a [start, length) byte range with text. The edit is undoable.",
 	 R"({"type":"object","properties":{"source":{"type":"string"},"start":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"text":{"type":"string"}},"additionalProperties":false})", false, false},
 
+	{"rack_editor_save", "Save editor buffer", "Save the active editor buffer to the script library (optional name) or apply it when editing a panel/presentation source.",
+	 R"({"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false})", false, false},
+
+	{"rack_editor_debug", "Debug script", "Control the AngelScript debugger: start (active editor buffer or source, optional breakpoints), continue, stepOver, stepInto, stepOut, stop, or read state (paused line, stack, variables).",
+	 R"({"type":"object","properties":{"action":{"type":"string","enum":["start","continue","stepOver","stepInto","stepOut","stop","state"]},"source":{"type":"string"},"filename":{"type":"string"},"breakpoints":{"type":"array","items":{"type":"integer","minimum":1}},"privileged":{"type":"boolean","default":false}},"required":["action"],"additionalProperties":false})", false, false},
+
 	{"rack_run_script", "Run AngelScript", "Run AngelScript against the live document. Modes: console (snippet or main/onLoad) or script (script file main/onLoad). Runs on the UI thread with timeout and rollback on error.",
 	 R"({"type":"object","properties":{"source":{"type":"string"},"filename":{"type":"string","default":"mcp"},"mode":{"type":"string","enum":["console","script"],"default":"console"},"privileged":{"type":"boolean","default":false},"timeoutMs":{"type":"integer","minimum":50,"maximum":10000,"default":1500}},"required":["source"],"additionalProperties":false})", false, false},
+
+	{"rack_list_audio_sources", "List audio sources", "List active audio analysis taps (name, moduleId, portId, channelMode, active/resolved state, dropped samples and discontinuity).",
+	 R"({"type":"object","properties":{},"additionalProperties":false})", true, false},
+
+	{"rack_audio_source", "Configure audio source", "Create, configure, release or reset a named audio analysis source. create needs moduleId+portId (channelMode default mono); configure enables waveform/levels/loudness/spectrum/spectrogram/stereo analysis; reset resets integrated loudness.",
+	 R"({"type":"object","properties":{"action":{"type":"string","enum":["create","configure","release","reset"]},"name":{"type":"string"},"moduleId":{"type":"integer"},"portId":{"type":"integer"},"channelMode":{"type":"string","enum":["mono","left","right","mid","side","stereo"]},"waveformSamples":{"type":"integer","minimum":16,"maximum":16384},"levels":{"type":"boolean"},"loudness":{"type":"boolean"},"spectrumFftSize":{"type":"integer","enum":[1024,2048,4096,8192,16384]},"spectrumSmoothing":{"type":"number","minimum":0,"maximum":0.95},"spectrogramFftSize":{"type":"integer","enum":[1024,2048,4096,8192]},"spectrogramColumns":{"type":"integer","minimum":16,"maximum":256},"spectrogramRows":{"type":"integer","minimum":16,"maximum":512},"spectrogramSmoothing":{"type":"number","minimum":0,"maximum":0.95},"stereo":{"type":"boolean"}},"required":["action","name"],"additionalProperties":false})", false, false},
+
+	{"rack_audio_snapshot", "Read audio snapshot", "Return the latest analysis snapshot for an audio source (identity, levels, loudness, waveform/spectrum/spectrogram/stereo summaries). Use include* flags to return downsampled arrays capped by maxPoints.",
+	 R"({"type":"object","properties":{"name":{"type":"string"},"includeWaveform":{"type":"boolean","default":false},"includeSpectrum":{"type":"boolean","default":false},"includeSpectrogram":{"type":"boolean","default":false},"includeStereo":{"type":"boolean","default":false},"maxPoints":{"type":"integer","minimum":1,"maximum":131072,"default":2048}},"required":["name"],"additionalProperties":false})", true, false},
 
 	{"rack_save_patch", "Save patch", "Save the current patch to its path or the given path.",
 	 R"({"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false})", false, false},
@@ -585,6 +627,9 @@ static json_t* buildPanelValuesForSubpatch(Document* doc, int64_t subpatchId) {
 }
 
 
+static json_t* audioSourcesListJson(AudioAnalysis* audio);
+
+
 static json_t* buildDocumentSnapshot(Document* doc) {
 	json_t* snapshot = json_object();
 	if (!doc)
@@ -613,6 +658,8 @@ static json_t* buildDocumentSnapshot(Document* doc) {
 		}
 	}
 	json_object_set_new(snapshot, "attachedScripts", doc->attachedScriptsJson());
+	if (AudioAnalysis* audio = doc->audioAnalysis())
+		json_object_set_new(snapshot, "audioSources", audioSourcesListJson(audio));
 	// Enrich subpatches with persisted panel values/errors (without huge sources).
 	json_t* subs = json_object_get(snapshot, "subpatches");
 	if (subs && json_is_array(subs)) {
@@ -676,6 +723,200 @@ static json_t* resolvePortForTool(Document* doc, int64_t moduleId, json_t* portA
 
 
 
+static json_t* audioSourceInfoJson(const AudioSourceInfo& s) {
+	json_t* o = json_object();
+	json_object_set_new(o, "name", json_string(s.name.c_str()));
+	json_object_set_new(o, "moduleId", json_integer(s.moduleId));
+	json_object_set_new(o, "portId", json_integer(s.portId));
+	json_object_set_new(o, "channelMode", json_string(s.channelMode.c_str()));
+	json_object_set_new(o, "active", json_boolean(s.active));
+	json_object_set_new(o, "resolved", json_boolean(s.resolved));
+	json_object_set_new(o, "droppedSamples", json_real((double) s.droppedSamples));
+	json_object_set_new(o, "discontinuity", json_real((double) s.discontinuity));
+	return o;
+}
+
+
+static json_t* audioSourcesListJson(AudioAnalysis* audio) {
+	json_t* arr = json_array();
+	if (audio) {
+		for (const AudioSourceInfo& s : audio->listSources())
+			json_array_append_new(arr, audioSourceInfoJson(s));
+	}
+	return arr;
+}
+
+
+static json_t* audioSourceInfoByName(AudioAnalysis* audio, const std::string& name) {
+	if (!audio)
+		return NULL;
+	for (const AudioSourceInfo& s : audio->listSources()) {
+		if (s.name == name)
+			return audioSourceInfoJson(s);
+	}
+	return NULL;
+}
+
+
+static int audioSampleStride(size_t total, int64_t maxPoints) {
+	if (maxPoints < 1)
+		maxPoints = 1;
+	if ((int64_t) total <= maxPoints)
+		return 1;
+	size_t stride = (total + (size_t) maxPoints - 1) / (size_t) maxPoints;
+	return stride < 1 ? 1 : (int) stride;
+}
+
+
+static json_t* audioFloatArrayJson(const std::vector<float>& values, int64_t maxPoints) {
+	json_t* arr = json_array();
+	int stride = audioSampleStride(values.size(), maxPoints);
+	for (size_t i = 0; i < values.size(); i += (size_t) stride)
+		json_array_append_new(arr, json_real((double) values[i]));
+	return arr;
+}
+
+
+static json_t* audioSnapshotJson(const AudioSnapshot& s, bool incWaveform, bool incSpectrum,
+                                 bool incSpectrogram, bool incStereo, int64_t maxPoints,
+                                 std::string* errOut) {
+	double ageMs = (system::getTime() - s.publishedAt) * 1000.0;
+	if (ageMs < 0.0)
+		ageMs = 0.0;
+	json_t* o = json_object();
+	json_object_set_new(o, "sourceName", json_string(s.sourceName.c_str()));
+	json_object_set_new(o, "valid", json_boolean(s.valid));
+	json_object_set_new(o, "stale", json_boolean(ageMs > 500.0));
+	json_object_set_new(o, "ageMs", json_real(ageMs));
+	json_object_set_new(o, "sequence", json_real((double) s.sequence));
+	json_object_set_new(o, "epoch", json_real((double) s.epoch));
+	json_object_set_new(o, "engineFrame", json_real((double) s.engineFrame));
+	json_object_set_new(o, "sampleRate", json_real((double) s.sampleRate));
+	json_object_set_new(o, "channels", json_integer(s.channels));
+	json_object_set_new(o, "droppedSamples", json_real((double) s.droppedSamples));
+	json_object_set_new(o, "discontinuity", json_real((double) s.discontinuity));
+	json_object_set_new(o, "error", json_string(s.error.c_str()));
+
+	json_t* wf = json_object();
+	json_object_set_new(wf, "available", json_boolean(s.hasWaveform));
+	json_object_set_new(wf, "count", json_integer((json_int_t) s.waveform.size()));
+	json_object_set_new(wf, "rms", json_real(s.waveformRms));
+	json_object_set_new(wf, "min", json_real(s.waveformMin));
+	json_object_set_new(wf, "max", json_real(s.waveformMax));
+	json_object_set_new(wf, "frequencyHz", json_real(s.waveformFrequencyHz));
+	json_object_set_new(wf, "triggerFound", json_boolean(s.waveformTriggerFound));
+	if (incWaveform) {
+		json_t* arr = audioFloatArrayJson(s.waveform, maxPoints);
+		json_object_set_new(wf, "returned", json_integer((json_int_t) json_array_size(arr)));
+		json_object_set_new(wf, "samples", arr);
+	}
+	json_object_set_new(o, "waveform", wf);
+
+	json_t* lv = json_object();
+	json_object_set_new(lv, "available", json_boolean(s.hasLevels));
+	json_object_set_new(lv, "peak", json_real(s.peak));
+	json_object_set_new(lv, "peakDb", json_real(s.peakDb));
+	json_object_set_new(lv, "peakHoldDb", json_real(s.peakHoldDb));
+	json_object_set_new(lv, "rmsFastDb", json_real(s.rmsFastDb));
+	json_object_set_new(lv, "rmsSlowDb", json_real(s.rmsSlowDb));
+	json_object_set_new(lv, "clipped", json_boolean(s.clipped));
+	json_object_set_new(o, "levels", lv);
+
+	json_t* ld = json_object();
+	json_object_set_new(ld, "available", json_boolean(s.hasLoudness));
+	json_object_set_new(ld, "momentaryLufs", json_real(s.momentaryLufs));
+	json_object_set_new(ld, "shortTermLufs", json_real(s.shortTermLufs));
+	json_object_set_new(ld, "integratedLufs", json_real(s.integratedLufs));
+	json_object_set_new(ld, "integratedDurationMs", json_real(s.integratedDurationMs));
+	json_object_set_new(ld, "integratedActiveBlocks", json_real((double) s.integratedActiveBlocks));
+	json_object_set_new(ld, "integratedGatedBlocks", json_real((double) s.integratedGatedBlocks));
+	json_object_set_new(ld, "lufsRmsFastDb", json_real(s.lufsRmsFastDb));
+	json_object_set_new(ld, "lufsRmsSlowDb", json_real(s.lufsRmsSlowDb));
+	json_object_set_new(ld, "lufsPeakDb", json_real(s.lufsPeakDb));
+	json_object_set_new(ld, "lufsClipped", json_boolean(s.lufsClipped));
+	json_object_set_new(o, "loudness", ld);
+
+	json_t* sp = json_object();
+	json_object_set_new(sp, "available", json_boolean(s.hasSpectrum));
+	json_object_set_new(sp, "fftSize", json_integer(s.fftSize));
+	json_object_set_new(sp, "binCount", json_integer((json_int_t) s.spectrumDb.size()));
+	json_object_set_new(sp, "peakHz", json_real(s.peakHz));
+	json_object_set_new(sp, "peakDb", json_real(s.spectrumPeakDb));
+	json_object_set_new(sp, "peakNote", json_string(s.peakNote.c_str()));
+	if (incSpectrum) {
+		int stride = audioSampleStride(s.spectrumDb.size(), maxPoints);
+		json_t* hz = json_array();
+		json_t* db = json_array();
+		for (size_t i = 0; i < s.spectrumDb.size(); i += (size_t) stride) {
+			json_array_append_new(db, json_real((double) s.spectrumDb[i]));
+			double h = i < s.spectrumHz.size() ? (double) s.spectrumHz[i] : 0.0;
+			json_array_append_new(hz, json_real(h));
+		}
+		json_object_set_new(sp, "returned", json_integer((json_int_t) json_array_size(db)));
+		json_object_set_new(sp, "hz", hz);
+		json_object_set_new(sp, "db", db);
+	}
+	json_object_set_new(o, "spectrum", sp);
+
+	json_t* sg = json_object();
+	json_object_set_new(sg, "available", json_boolean(s.hasSpectrogram));
+	json_object_set_new(sg, "fftSize", json_integer(s.spectrogramFftSize));
+	json_object_set_new(sg, "columns", json_integer(s.spectrogramColumns));
+	json_object_set_new(sg, "rows", json_integer(s.spectrogramRows));
+	json_object_set_new(sg, "columnWrite", json_integer((json_int_t) s.spectrogramColumnWrite));
+	json_object_set_new(sg, "frames", json_real((double) s.spectrogramFrames));
+	if (incSpectrogram && s.hasSpectrogram) {
+		int cols = std::max(0, s.spectrogramColumns);
+		int rows = std::max(0, s.spectrogramRows);
+		if ((int64_t) cols * (int64_t) rows > maxPoints) {
+			if (errOut)
+				*errOut = "Spectrogram cell count exceeds maxPoints (" + std::to_string((int64_t) cols * (int64_t) rows) + " > " + std::to_string(maxPoints) + "); increase maxPoints up to 131072";
+			json_decref(sg);
+			json_decref(o);
+			return NULL;
+		}
+		json_t* cells = json_array();
+		for (int col = 0; col < cols; col++) {
+			json_t* colArr = json_array();
+			for (int row = 0; row < rows; row++) {
+				size_t idx = (size_t) col * (size_t) rows + (size_t) row;
+				double v = idx < s.spectrogramDb.size() ? (double) s.spectrogramDb[idx] : -120.0;
+				json_array_append_new(colArr, json_real(v));
+			}
+			json_array_append_new(cells, colArr);
+		}
+		json_object_set_new(sg, "cells", cells);
+	}
+	json_object_set_new(o, "spectrogram", sg);
+
+	json_t* st = json_object();
+	json_object_set_new(st, "available", json_boolean(s.hasStereo));
+	json_object_set_new(st, "stereoAvailable", json_boolean(s.stereoAvailable));
+	json_object_set_new(st, "pointCount", json_integer(s.stereoPointCount));
+	json_object_set_new(st, "correlation", json_real(s.correlation));
+	json_object_set_new(st, "corrLow", json_real(s.correlationLow));
+	json_object_set_new(st, "corrMid", json_real(s.correlationMid));
+	json_object_set_new(st, "corrHigh", json_real(s.correlationHigh));
+	json_object_set_new(st, "width", json_real(s.stereoWidth));
+	json_object_set_new(st, "balance", json_real(s.stereoBalance));
+	if (incStereo) {
+		int stride = audioSampleStride(s.stereoX.size(), maxPoints);
+		json_t* xs = json_array();
+		json_t* ys = json_array();
+		for (size_t i = 0; i < s.stereoX.size(); i += (size_t) stride) {
+			json_array_append_new(xs, json_real((double) s.stereoX[i]));
+			double y = i < s.stereoY.size() ? (double) s.stereoY[i] : 0.0;
+			json_array_append_new(ys, json_real(y));
+		}
+		json_object_set_new(st, "returned", json_integer((json_int_t) json_array_size(xs)));
+		json_object_set_new(st, "x", xs);
+		json_object_set_new(st, "y", ys);
+	}
+	json_object_set_new(o, "stereo", st);
+	return o;
+}
+
+
 /** Runs a tool on the UI thread. Returns a new reference to the MCP tool result,
  * or NULL when the tool name is unknown. */
 static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
@@ -718,6 +959,12 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 	if (name == "rack_deselect_all") {
 		json_t* a = json_object();
 		json_t* r = simpleDocCall(doc, "view.deselectAll", a);
+		json_decref(a);
+		return r;
+	}
+	if (name == "rack_select_all") {
+		json_t* a = json_object();
+		json_t* r = simpleDocCall(doc, "view.selectAll", a);
 		json_decref(a);
 		return r;
 	}
@@ -1102,6 +1349,15 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_decref(a);
 		return r;
 	}
+	if (name == "rack_set_presentation_open_on_load") {
+		if (!doc)
+			return toolError("No active document");
+		bool openOnLoad = jsonBool(args, "openOnLoad", false);
+		doc->setPresentationOpenOnLoad(openOnLoad);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "openOnLoad", json_boolean(doc->presentationOpenOnLoad()));
+		return toolPayload(payload);
+	}
 	if (name == "rack_get_panel_design" || name == "rack_create_panel_design") {
 		json_t* a = json_object();
 		copyArg(a, args, "target");
@@ -1192,6 +1448,18 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_decref(opArgs);
 		return r;
 	}
+	if (name == "rack_design_add_audio_source" || name == "rack_design_update_audio_source" ||
+	    name == "rack_design_remove_audio_source") {
+		const char* op = name == "rack_design_add_audio_source" ? "addAudioSource" :
+		                 (name == "rack_design_update_audio_source" ? "updateAudioSource" : "removeAudioSource");
+		json_t* opArgs = json_object();
+		const char* const fields[] = {"name", "newName", "label", "moduleId", "portId", "portName", "channelMode"};
+		for (const char* field : fields)
+			copyArg(opArgs, args, field);
+		json_t* r = panelDesignOpCall(doc, args, op, opArgs);
+		json_decref(opArgs);
+		return r;
+	}
 	if (name == "rack_set_panel_view") {
 		json_t* a = json_object();
 		copyArg(a, args, "target");
@@ -1273,6 +1541,13 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_t* a = json_object();
 		copyArg(a, args, "name");
 		return simpleDocCallOwned(doc, "scripts.detach", a);
+	}
+	if (name == "rack_update_attached_script") {
+		json_t* a = json_object();
+		copyArg(a, args, "name");
+		copyArg(a, args, "enabled");
+		copyArg(a, args, "autorun");
+		return simpleDocCallOwned(doc, "scripts.updateAttached", a);
 	}
 	if (name == "rack_list_script_api") {
 		if (!doc)
@@ -1415,6 +1690,109 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 			return toolError("Script panel editor unavailable");
 		return toolPayload(state);
 	}
+	if (name == "rack_editor_save") {
+		if (!APP || !APP->scene)
+			return toolError("Script panel editor unavailable");
+		std::string nameArg = jsonStr(args, "name", "");
+		std::string status;
+		bool statusError = false;
+		bool ok = scriptPanelEditorSave(nameArg, &status, &statusError);
+		if (!ok)
+			return toolError(status.empty() ? "Could not save editor buffer" : status);
+		json_t* state = scriptPanelEditorStateJson();
+		if (!state)
+			return toolError("Script panel editor unavailable");
+		return toolPayload(state);
+	}
+	if (name == "rack_editor_debug") {
+		if (!doc)
+			return toolError("No active document");
+		std::string action = jsonStr(args, "action", "");
+		if (action.empty())
+			return toolError("action is required");
+		auto debugPayload = [&](bool ok, const std::string& out, const std::string& err, bool paused, bool finished) -> json_t* {
+			json_t* payload = json_object();
+			bool active = doc->debugActive();
+			json_object_set_new(payload, "ok", json_boolean(ok));
+			json_object_set_new(payload, "action", json_string(action.c_str()));
+			json_object_set_new(payload, "active", json_boolean(active));
+			json_object_set_new(payload, "paused", json_boolean(paused));
+			json_object_set_new(payload, "finished", json_boolean(finished));
+			json_object_set_new(payload, "line", json_integer(active ? doc->debugLine() : 0));
+			json_object_set_new(payload, "stack", json_string(active ? doc->debugStack().c_str() : ""));
+			json_object_set_new(payload, "variables", json_string(active ? doc->debugVariables().c_str() : ""));
+			json_object_set_new(payload, "output", json_stringn(out.data(), out.size()));
+			json_object_set_new(payload, "error", json_string(err.c_str()));
+			return payload;
+		};
+		if (action == "start") {
+			if (doc->debugActive())
+				return toolError("A debug session is already active");
+			std::string source = jsonStr(args, "source", "");
+			std::string filename = jsonStr(args, "filename", "");
+			if (source.empty()) {
+				std::string edSource, edName;
+				bool panel = false;
+				if (!scriptPanelEditorSource(&edSource, &edName, &panel) || edSource.empty())
+					return toolError("source is required (no active editor buffer)");
+				if (panel)
+					return toolError("Debugger unavailable while editing a panel script");
+				source = edSource;
+				if (filename.empty())
+					filename = edName.empty() ? "untitled.as" : edName;
+			}
+			if (filename.empty())
+				filename = "mcp-debug.as";
+			std::set<int> breakpoints;
+			json_t* bpJ = args ? json_object_get(args, "breakpoints") : NULL;
+			if (bpJ && json_is_array(bpJ)) {
+				size_t bpN = json_array_size(bpJ);
+				for (size_t i = 0; i < bpN; i++) {
+					json_t* b = json_array_get(bpJ, i);
+					if (!json_is_integer(b) || json_integer_value(b) < 1)
+						return toolError("breakpoints must be positive integers");
+					breakpoints.insert((int) json_integer_value(b));
+				}
+			}
+			bool privileged = jsonBool(args, "privileged", false);
+			std::string out, err;
+			bool paused = false;
+			bool ok = doc->debugStart(source, filename, breakpoints, privileged, &out, &err, &paused);
+			json_t* payload = debugPayload(ok, out, err, paused, ok && !paused);
+			return toolPayload(payload, !ok);
+		}
+		if (action == "state") {
+			bool active = doc->debugActive();
+			json_t* payload = debugPayload(true, "", "", active, false);
+			return toolPayload(payload);
+		}
+		if (action == "stop") {
+			bool stopped = doc->debugActive();
+			if (stopped)
+				doc->debugStop();
+			json_t* payload = debugPayload(true, "", "", false, true);
+			json_object_set_new(payload, "stopped", json_boolean(stopped));
+			return toolPayload(payload);
+		}
+		DebugResumeMode mode = DEBUG_CONTINUE;
+		if (action == "continue")
+			mode = DEBUG_CONTINUE;
+		else if (action == "stepOver")
+			mode = DEBUG_STEP_OVER;
+		else if (action == "stepInto")
+			mode = DEBUG_STEP_INTO;
+		else if (action == "stepOut")
+			mode = DEBUG_STEP_OUT;
+		else
+			return toolError("Unknown debug action: " + action + " (use start, continue, stepOver, stepInto, stepOut, stop, state)");
+		if (!doc->debugActive())
+			return toolError("No active debug session");
+		std::string out, err;
+		bool paused = false, finished = false;
+		bool ok = doc->debugResume(mode, &out, &err, &paused, &finished);
+		json_t* payload = debugPayload(ok, out, err, paused, finished);
+		return toolPayload(payload, !ok);
+	}
 	if (name == "rack_run_script") {
 		if (!doc)
 			return toolError("No active document");
@@ -1435,6 +1813,211 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_object_set_new(payload, "output", json_stringn(out.data(), out.size()));
 		json_object_set_new(payload, "error", json_string(err.c_str()));
 		return toolPayload(payload, !ok);
+	}
+	if (name == "rack_list_audio_sources") {
+		if (!doc)
+			return toolError("No active document");
+		AudioAnalysis* audio = doc->audioAnalysis();
+		if (!audio)
+			return toolError("Audio analysis unavailable");
+		json_t* payload = json_object();
+		json_t* sources = audioSourcesListJson(audio);
+		json_object_set_new(payload, "count", json_integer((json_int_t) json_array_size(sources)));
+		json_object_set_new(payload, "sources", sources);
+		return toolPayload(payload);
+	}
+	if (name == "rack_audio_source") {
+		if (!doc)
+			return toolError("No active document");
+		AudioAnalysis* audio = doc->audioAnalysis();
+		if (!audio)
+			return toolError("Audio analysis unavailable");
+		std::string action = jsonStr(args, "action", "");
+		std::string sourceName = jsonStr(args, "name", "");
+		if (sourceName.empty())
+			return toolError("name is required");
+		if (sourceName.size() > 64)
+			return toolError("Audio source name must be 1..64 characters");
+		auto applyConfig = [&](std::string* errOut) -> bool {
+			bool any = false;
+			if (args && json_object_get(args, "waveformSamples") && json_is_number(json_object_get(args, "waveformSamples"))) {
+				int samples = (int) jsonInt(args, "waveformSamples", 0);
+				if (samples < 16 || samples > 16384) {
+					if (errOut) *errOut = "waveformSamples must be 16..16384";
+					return false;
+				}
+				if (!audio->setWaveform(sourceName, samples)) {
+					if (errOut) *errOut = "Failed to configure waveform analysis";
+					return false;
+				}
+				any = true;
+			}
+			if (jsonBool(args, "levels", false)) {
+				if (!audio->setLevels(sourceName)) {
+					if (errOut) *errOut = "Failed to configure levels analysis";
+					return false;
+				}
+				any = true;
+			}
+			if (jsonBool(args, "loudness", false)) {
+				if (!audio->setLoudness(sourceName)) {
+					if (errOut) *errOut = "Failed to configure loudness analysis";
+					return false;
+				}
+				any = true;
+			}
+			bool hasSpecFft = args && json_object_get(args, "spectrumFftSize") && json_is_number(json_object_get(args, "spectrumFftSize"));
+			bool hasSpecSmooth = args && json_object_get(args, "spectrumSmoothing") && json_is_number(json_object_get(args, "spectrumSmoothing"));
+			if (hasSpecFft || hasSpecSmooth) {
+				int fft = hasSpecFft ? (int) jsonInt(args, "spectrumFftSize", 2048) : 2048;
+				double smoothing = hasSpecSmooth ? jsonNum(args, "spectrumSmoothing", 0.0) : 0.0;
+				if (!audio->setSpectrum(sourceName, fft, smoothing)) {
+					if (errOut) *errOut = "Failed to configure spectrum analysis";
+					return false;
+				}
+				any = true;
+			}
+			bool hasSgFft = args && json_object_get(args, "spectrogramFftSize") && json_is_number(json_object_get(args, "spectrogramFftSize"));
+			bool hasSgCols = args && json_object_get(args, "spectrogramColumns") && json_is_number(json_object_get(args, "spectrogramColumns"));
+			bool hasSgRows = args && json_object_get(args, "spectrogramRows") && json_is_number(json_object_get(args, "spectrogramRows"));
+			bool hasSgSmooth = args && json_object_get(args, "spectrogramSmoothing") && json_is_number(json_object_get(args, "spectrogramSmoothing"));
+			if (hasSgFft || hasSgCols || hasSgRows || hasSgSmooth) {
+				int fft = hasSgFft ? (int) jsonInt(args, "spectrogramFftSize", 2048) : 2048;
+				int cols = hasSgCols ? (int) jsonInt(args, "spectrogramColumns", 128) : 128;
+				int rows = hasSgRows ? (int) jsonInt(args, "spectrogramRows", 64) : 64;
+				double smoothing = hasSgSmooth ? jsonNum(args, "spectrogramSmoothing", 0.0) : 0.0;
+				if (!audio->setSpectrogram(sourceName, fft, cols, rows, smoothing)) {
+					if (errOut) *errOut = "Failed to configure spectrogram analysis";
+					return false;
+				}
+				any = true;
+			}
+			if (jsonBool(args, "stereo", false)) {
+				if (!audio->setStereo(sourceName)) {
+					if (errOut) *errOut = "Failed to configure stereo analysis";
+					return false;
+				}
+				any = true;
+			}
+			if (!any) {
+				if (errOut) *errOut = "Provide at least one configuration field (waveformSamples, levels, loudness, spectrumFftSize, spectrumSmoothing, spectrogramFftSize, spectrogramColumns, spectrogramRows, spectrogramSmoothing, stereo)";
+				return false;
+			}
+			return true;
+		};
+		if (action == "create") {
+			if (!args || !json_object_get(args, "moduleId") || !json_object_get(args, "portId"))
+				return toolError("create requires moduleId and portId");
+			int64_t moduleId = jsonInt(args, "moduleId", -1);
+			int64_t portId = jsonInt(args, "portId", -1);
+			if (moduleId < 0 || portId < 0)
+				return toolError("create requires non-negative moduleId and portId");
+			json_t* ma = json_object();
+			json_object_set_new(ma, "id", json_integer(moduleId));
+			std::string merr;
+			json_t* mod = callDocument(doc, "modules.get", ma, &merr);
+			json_decref(ma);
+			if (!mod)
+				return toolError("Module not found: " + merr);
+			json_decref(mod);
+			std::string channelMode = jsonStr(args, "channelMode", "mono");
+			std::string err;
+			if (!audio->createOrGetSource(sourceName, moduleId, (int) portId, channelMode, &err))
+				return toolError(err.empty() ? "Could not create audio source" : err);
+			bool hasConfig = false;
+			if (args) {
+				const char* cfgFields[] = {"waveformSamples", "levels", "loudness", "spectrumFftSize",
+				                           "spectrumSmoothing", "spectrogramFftSize", "spectrogramColumns",
+				                           "spectrogramRows", "spectrogramSmoothing", "stereo"};
+				for (const char* field : cfgFields) {
+					if (json_object_get(args, field))
+						hasConfig = true;
+				}
+			}
+			if (hasConfig) {
+				std::string cfgErr;
+				if (!applyConfig(&cfgErr)) {
+					audio->releaseSource(sourceName);
+					return toolError(cfgErr);
+				}
+			}
+			json_t* payload = json_object();
+			json_object_set_new(payload, "ok", json_boolean(true));
+			json_object_set_new(payload, "created", json_boolean(true));
+			if (json_t* info = audioSourceInfoByName(audio, sourceName))
+				json_object_set_new(payload, "source", info);
+			return toolPayload(payload);
+		}
+		if (action == "configure") {
+			if (!audio->hasSource(sourceName))
+				return toolError("Audio source not found: " + sourceName);
+			std::string err;
+			if (!applyConfig(&err))
+				return toolError(err);
+			json_t* payload = json_object();
+			json_object_set_new(payload, "ok", json_boolean(true));
+			if (json_t* info = audioSourceInfoByName(audio, sourceName))
+				json_object_set_new(payload, "source", info);
+			return toolPayload(payload);
+		}
+		if (action == "release") {
+			if (!audio->releaseSource(sourceName))
+				return toolError("Audio source not found: " + sourceName);
+			json_t* payload = json_object();
+			json_object_set_new(payload, "ok", json_boolean(true));
+			json_object_set_new(payload, "released", json_boolean(true));
+			json_object_set_new(payload, "name", json_string(sourceName.c_str()));
+			return toolPayload(payload);
+		}
+		if (action == "reset") {
+			if (!audio->resetIntegrated(sourceName))
+				return toolError("Audio source not found: " + sourceName);
+			json_t* payload = json_object();
+			json_object_set_new(payload, "ok", json_boolean(true));
+			json_object_set_new(payload, "resetIntegrated", json_boolean(true));
+			json_object_set_new(payload, "name", json_string(sourceName.c_str()));
+			return toolPayload(payload);
+		}
+		return toolError("Unknown audio action: " + action + " (use create, configure, release, reset)");
+	}
+	if (name == "rack_audio_snapshot") {
+		if (!doc)
+			return toolError("No active document");
+		AudioAnalysis* audio = doc->audioAnalysis();
+		if (!audio)
+			return toolError("Audio analysis unavailable");
+		std::string sourceName = jsonStr(args, "name", "");
+		if (sourceName.empty())
+			return toolError("name is required");
+		if (!audio->hasSource(sourceName))
+			return toolError("Audio source not found: " + sourceName);
+		AudioSnapshotPtr snap = audio->latest(sourceName);
+		json_t* payload = json_object();
+		json_object_set_new(payload, "name", json_string(sourceName.c_str()));
+		json_object_set_new(payload, "exists", json_boolean(true));
+		if (!snap) {
+			json_object_set_new(payload, "snapshotAvailable", json_boolean(false));
+			return toolPayload(payload);
+		}
+		int64_t maxPoints = jsonInt(args, "maxPoints", 2048);
+		maxPoints = (int64_t) math::clamp((float) maxPoints, 1.f, 131072.f);
+		bool incWave = jsonBool(args, "includeWaveform", false);
+		bool incSpec = jsonBool(args, "includeSpectrum", false);
+		bool incSpecGram = jsonBool(args, "includeSpectrogram", false);
+		bool incStereo = jsonBool(args, "includeStereo", false);
+		std::string err;
+		json_t* snapshot = audioSnapshotJson(*snap, incWave, incSpec, incSpecGram, incStereo, maxPoints, &err);
+		if (!snapshot) {
+			json_decref(payload);
+			return toolError(err.empty() ? "Could not build audio snapshot" : err);
+		}
+		json_object_set_new(payload, "snapshotAvailable", json_boolean(true));
+		json_t* merged = snapshot;
+		json_object_set_new(merged, "name", json_string(sourceName.c_str()));
+		json_object_set_new(merged, "exists", json_boolean(true));
+		json_object_set_new(merged, "snapshotAvailable", json_boolean(true));
+		json_decref(payload);
+		return toolPayload(merged);
 	}
 	if (name == "rack_save_patch") {
 		if (!doc)
@@ -1585,6 +2168,17 @@ static json_t* buildPromptsList() {
 ////////////////////
 // Server internals
 ////////////////////
+
+
+static bool mcpJobAllowedDuringTransaction(json_t* request) {
+	if (!json_is_object(request) || std::strcmp(jsonStr(request, "method", ""), "tools/call") != 0)
+		return false;
+	json_t* params = json_object_get(request, "params");
+	if (!params || !json_is_object(params))
+		return false;
+	std::string tool = jsonStr(params, "name", "");
+	return tool == "rack_editor_debug" || tool == "rack_editor_state" || tool == "rack_editor_diagnostics";
+}
 
 
 struct UiJob {
@@ -2522,14 +3116,27 @@ void McpServer::step() {
 
 	// Never execute document mutations while Rack owns a history transaction
 	// (e.g. user dragging a cable/knob); queue jobs for the next UI frame.
-	if (APP && APP->history && APP->history->isTransactionActive())
-		return;
-
+	// A paused debug session intentionally holds a transaction, so debugger
+	// control and editor state tools must still be dispatched.
 	std::vector<std::shared_ptr<UiJob>> pending;
 	{
 		std::lock_guard<std::mutex> lock(in.queueMutex);
-		pending.swap(in.jobs);
+		if (APP && APP->history && APP->history->isTransactionActive()) {
+			std::vector<std::shared_ptr<UiJob>> deferred;
+			for (auto& job : in.jobs) {
+				if (job && mcpJobAllowedDuringTransaction(job->request))
+					pending.push_back(job);
+				else
+					deferred.push_back(job);
+			}
+			in.jobs.swap(deferred);
+		}
+		else {
+			pending.swap(in.jobs);
+		}
 	}
+	if (pending.empty())
+		return;
 	for (auto& job : pending) {
 		if (!job)
 			continue;

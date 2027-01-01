@@ -11,6 +11,12 @@
 - [Communities](https://vcvrack.com/manual/Communities)
 - [Licenses](LICENSE.md) ([HTML](LICENSE.html))
 
+## Fork additions
+
+- [Agent documentation](docs/agent/README.md) — MCP server (104 tools), AngelScript API, custom panels, root presentation mode, Panel Designer, audio analysis, code editor/debugger.
+- [Example patches](examples/README.md) — Model D, Juno-106 and Oberheim OB-X with embedded presentations (`openOnLoad`).
+- [Agent skills](skills/) — `rack-mcp`, `rack-scripting`, `rack-custom-panels`.
+
 ## Acknowledgments
 
 - [Andrew Belt](https://github.com/AndrewBelt): Lead Rack developer

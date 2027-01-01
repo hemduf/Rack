@@ -157,4 +157,29 @@ existing source creates an unbound entry; use the inspector **Source** picker
 
 MCP: `rack_design_add_component` / `rack_design_update_component` accept the
 audio kinds and the fields above (plus `moduleId`, `portId`, `channelMode` when
-auto-creating a source).
+auto-creating a source); `rack_design_add_audio_source`,
+`rack_design_update_audio_source` and `rack_design_remove_audio_source` edit
+the tap table directly.
+
+## MCP tools
+
+The same analysis engine is directly available over MCP without running a
+script:
+
+- `rack_list_audio_sources` — list active taps with `moduleId`, `portId`,
+  `channelMode`, `active`/`resolved` state, `droppedSamples` and
+  `discontinuity`.
+- `rack_audio_source` — `action:"create"` with `moduleId`+`portId`
+  (`channelMode` default `mono`), `action:"configure"` with analysis options
+  (`waveformSamples`, `levels`, `loudness`, `spectrumFftSize`/
+  `spectrumSmoothing`, `spectrogramFftSize`/`spectrogramColumns`/
+  `spectrogramRows`/`spectrogramSmoothing`, `stereo`), `action:"release"`, or
+  `action:"reset"` (reset integrated loudness). Options may also be supplied
+  during `create`.
+- `rack_audio_snapshot` — return the latest snapshot for `name` (validity,
+  `ageMs`, `stale`, levels, loudness, waveform/spectrum/spectrogram/stereo
+  summaries). Pass `includeWaveform`, `includeSpectrum`,
+  `includeSpectrogram` or `includeStereo` to add arrays; `maxPoints` (default
+  2048, max 131072) caps/downsamples them.
+
+`rack_get_patch` also includes `audioSources`.
