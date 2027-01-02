@@ -559,8 +559,11 @@ editors/instances exercise it.
   `libRack.dylib` mapped in the DAW process**, 4 distinct per-helper log files,
   interleaved audio with zero xruns, state round-trip, remote editor frames,
   `SIGKILL` of one helper while peers keep producing audio, watchdog restart
-  with state replay, editor resume, no helper surviving terminate). The same
-  smoke/state/editor tests pass against the isolated bundle.
+  with state replay, editor resume, no helper surviving terminate). Remote
+  editor surfaces render at display scale (verified 2560x1600 surface at
+  backingScale 2.0) and the proxy retains the last complete frame during
+  updates/restarts to avoid flicker. The same smoke/state/editor tests pass
+  against the isolated bundle.
 - Static global gate (MI-15): `python3 tests/static_global_scan.py` scans
   `src/` and `include/` for mutable `static`/`thread_local` declarations and
   compares them with `tests/static_globals_allowlist.tsv` (152 audited entries,

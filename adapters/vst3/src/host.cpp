@@ -25,6 +25,7 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 #include <sandbox.h>
+#include <Accelerate/Accelerate.h>
 #else
 #include <window/Window.hpp>
 #endif
@@ -167,6 +168,7 @@ struct HostContext {
 	std::atomic<bool> editorVisible{true};
 	std::atomic<uint32_t> editorWidth{1024};
 	std::atomic<uint32_t> editorHeight{720};
+	std::atomic<float> editorScale{1.0f};
 	std::atomic<uint32_t> editorRequests{0};
 	std::atomic<bool> editorCloseRequested{false};
 	std::mutex editorInputMutex;
@@ -470,11 +472,24 @@ public:
 	}
 	void getFramebufferSize(int* width, int* height) override {
 		if (width)
-			*width = width_;
+			*width = framebufferWidth();
 		if (height)
-			*height = height_;
+			*height = framebufferHeight();
 	}
-	float getContentScale() override { return 1.f; }
+	float getContentScale() override { return scale_; }
+	void setScale(float scale) {
+		scale = std::clamp(scale > 0.f ? scale : 1.f, 1.f, ipc::kEditorMaxScale);
+		if (std::fabs(scale - scale_) > 1e-4f) {
+			scale_ = scale;
+			pendingResize_ = true;
+		}
+	}
+	int framebufferWidth() const {
+		return std::clamp(static_cast<int>(std::lround(width_ * scale_)), 1, ipc::kEditorMaxPixelWidth);
+	}
+	int framebufferHeight() const {
+		return std::clamp(static_cast<int>(std::lround(height_ * scale_)), 1, ipc::kEditorMaxPixelHeight);
+	}
 	int getMods() override { return mods_; }
 	bool isFullScreen() override { return false; }
 	void setFullScreen(bool) override {}
@@ -498,9 +513,9 @@ public:
 			return false;
 		pendingResize_ = false;
 		if (width)
-			*width = width_;
+			*width = framebufferWidth();
 		if (height)
-			*height = height_;
+			*height = framebufferHeight();
 		return true;
 	}
 
@@ -509,8 +524,8 @@ private:
 		if (!host_ || !host_->shm.valid())
 			return;
 		ipc::ShmHeader* header = host_->shm.header();
-		int w = std::clamp(width_, 1, ipc::kEditorMaxWidth);
-		int h = std::clamp(height_, 1, ipc::kEditorMaxHeight);
+		int w = framebufferWidth();
+		int h = framebufferHeight();
 		if (pixels_.size() < static_cast<size_t>(w) * h * 4u)
 			pixels_.resize(static_cast<size_t>(w) * h * 4u);
 		glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -521,11 +536,19 @@ private:
 		header->editorWidth.store(static_cast<uint32_t>(w), std::memory_order_release);
 		header->editorHeight.store(static_cast<uint32_t>(h), std::memory_order_release);
 		header->editorFormat.store(1u, std::memory_order_release);
-		// glReadPixels origin is bottom-left; publish top-down RGBA.
-		for (int y = 0; y < h; y++) {
-			const uint32_t* srcRow = pixels_.data() + static_cast<size_t>(h - 1 - y) * w;
-			std::memcpy(dst + static_cast<size_t>(y) * w, srcRow, sizeof(uint32_t) * static_cast<size_t>(w));
-		}
+		// glReadPixels origin is bottom-left; publish top-down RGBA. Use
+		// Accelerate for a vectorized row flip instead of a row-by-row memcpy.
+		vImage_Buffer srcBuf;
+		srcBuf.data = pixels_.data();
+		srcBuf.height = static_cast<vImagePixelCount>(h);
+		srcBuf.width = static_cast<vImagePixelCount>(w);
+		srcBuf.rowBytes = static_cast<size_t>(w) * 4u;
+		vImage_Buffer dstBuf;
+		dstBuf.data = dst;
+		dstBuf.height = static_cast<vImagePixelCount>(h);
+		dstBuf.width = static_cast<vImagePixelCount>(w);
+		dstBuf.rowBytes = static_cast<size_t>(w) * 4u;
+		vImageVerticalReflect_ARGB8888(&srcBuf, &dstBuf, kvImageNoFlags);
 		header->editorSeq.store(seq + 2u, std::memory_order_release);
 		header->editorFrameCount.fetch_add(1, std::memory_order_release);
 	}
@@ -533,6 +556,7 @@ private:
 	HostContext* host_ = nullptr;
 	int width_ = 1024;
 	int height_ = 720;
+	float scale_ = 1.0f;
 	int mods_ = 0;
 	bool cursorLocked_ = false;
 	bool pendingResize_ = false;
@@ -544,7 +568,6 @@ struct RenderThreadState {
 	HostContext* host = nullptr;
 	CGLContextObj cgl = nullptr;
 	GLuint fbo = 0;
-	GLuint rbo = 0;
 	GLuint texture = 0;
 	int fboWidth = 0;
 	int fboHeight = 0;
@@ -587,10 +610,6 @@ void destroyFbo(RenderThreadState& state) {
 		glDeleteTextures(1, &state.texture);
 		state.texture = 0;
 	}
-	if (state.rbo) {
-		glDeleteRenderbuffersEXT(1, &state.rbo);
-		state.rbo = 0;
-	}
 	if (state.fbo) {
 		glDeleteFramebuffersEXT(1, &state.fbo);
 		state.fbo = 0;
@@ -600,18 +619,13 @@ void destroyFbo(RenderThreadState& state) {
 }
 
 bool ensureFbo(RenderThreadState& state, int width, int height) {
-	width = std::clamp(width, 1, ipc::kEditorMaxWidth);
-	height = std::clamp(height, 1, ipc::kEditorMaxHeight);
+	width = std::clamp(width, 1, ipc::kEditorMaxPixelWidth);
+	height = std::clamp(height, 1, ipc::kEditorMaxPixelHeight);
 	if (state.fbo && state.fboWidth == width && state.fboHeight == height)
 		return true;
 	destroyFbo(state);
 	glGenFramebuffersEXT(1, &state.fbo);
 	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, state.fbo);
-	glGenRenderbuffersEXT(1, &state.rbo);
-	glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, state.rbo);
-	glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, width, height);
-	glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_RENDERBUFFER_EXT, state.rbo);
-	// Also create a texture attachment so both readback and future sharing work.
 	glGenTextures(1, &state.texture);
 	glBindTexture(GL_TEXTURE_2D, state.texture);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -728,11 +742,14 @@ void renderThreadMain(HostContext& host) {
 			CGLSetCurrentContext(state.cgl);
 			int width = std::clamp<int>(static_cast<int>(host.editorWidth.load(std::memory_order_acquire)), 1, ipc::kEditorMaxWidth);
 			int height = std::clamp<int>(static_cast<int>(host.editorHeight.load(std::memory_order_acquire)), 1, ipc::kEditorMaxHeight);
+			float scale = std::clamp(host.editorScale.load(std::memory_order_acquire), 1.f, ipc::kEditorMaxScale);
 			if (!state.backend) {
 				state.backend = std::make_unique<RemoteHostBackend>(&host);
+				state.backend->setScale(scale);
 				state.backend->setDimensions(width, height);
 			}
 			else {
+				state.backend->setScale(scale);
 				rack::math::Vec current = state.backend->getSize();
 				if (static_cast<int>(std::lround(current.x)) != width ||
 				    static_cast<int>(std::lround(current.y)) != height)
@@ -758,7 +775,9 @@ void renderThreadMain(HostContext& host) {
 					continue;
 				}
 			}
-			if (!ensureFbo(state, width, height)) {
+			int fbW = state.backend ? state.backend->framebufferWidth() : width;
+			int fbH = state.backend ? state.backend->framebufferHeight() : height;
+			if (!ensureFbo(state, fbW, fbH)) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(20));
 				continue;
 			}
@@ -1047,6 +1066,7 @@ void handleControlRequest(HostContext& host, int client, const ipc::Frame& frame
 				int height = std::clamp<int>(static_cast<int>(req.height), 1, ipc::kEditorMaxHeight);
 				host.editorWidth.store(static_cast<uint32_t>(width), std::memory_order_release);
 				host.editorHeight.store(static_cast<uint32_t>(height), std::memory_order_release);
+				host.editorScale.store(std::clamp(req.contentScale > 0.f ? req.contentScale : 1.f, 1.f, ipc::kEditorMaxScale), std::memory_order_release);
 				if (host.instance) {
 					std::lock_guard<std::recursive_mutex> uiLock(host.uiMutex);
 					host.instance->setEditorSize(width, height);
@@ -1079,6 +1099,7 @@ void handleControlRequest(HostContext& host, int client, const ipc::Frame& frame
 				int height = std::clamp<int>(static_cast<int>(req.height), 1, ipc::kEditorMaxHeight);
 				host.editorWidth.store(static_cast<uint32_t>(width), std::memory_order_release);
 				host.editorHeight.store(static_cast<uint32_t>(height), std::memory_order_release);
+				host.editorScale.store(std::clamp(req.contentScale > 0.f ? req.contentScale : 1.f, 1.f, ipc::kEditorMaxScale), std::memory_order_release);
 				if (host.instance) {
 					std::lock_guard<std::recursive_mutex> uiLock(host.uiMutex);
 					host.instance->setEditorSize(width, height);

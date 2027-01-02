@@ -410,9 +410,9 @@ public:
 	std::shared_ptr<const ipc::MetadataWire> metadataSnapshot() const;
 	bool readMirror(uint32_t slot, double* normalized) const;
 
-	bool editorOpen(int width, int height);
+	bool editorOpen(int width, int height, float contentScale);
 	void editorClose();
-	bool editorResize(int width, int height);
+	bool editorResize(int width, int height, float contentScale);
 	bool sendEditorInput(const ipc::EditorInputRequest& request);
 
 	bool hasLastState() const;
@@ -466,6 +466,7 @@ private:
 	bool editorWanted_ = false;
 	int editorWidth_ = 1024;
 	int editorHeight_ = 720;
+	float editorScale_ = 1.0f;
 
 	std::thread watchdog_;
 	std::mutex watchdogMutex_;
@@ -622,6 +623,7 @@ bool ProxyHost::spawnAndConnectLocked() {
 		ipc::EditorSizeRequest size;
 		size.width = static_cast<uint32_t>(editorWidth_);
 		size.height = static_cast<uint32_t>(editorHeight_);
+		size.contentScale = editorScale_;
 		requestLocked(ipc::kReqEditorOpen, ipc::packPod(size), nullptr, nullptr, 2000);
 	}
 
@@ -1007,13 +1009,15 @@ std::vector<uint8_t> ProxyHost::lastStateCopy() const {
 	return lastState_;
 }
 
-bool ProxyHost::editorOpen(int width, int height) {
+bool ProxyHost::editorOpen(int width, int height, float contentScale) {
 	editorWanted_ = true;
 	editorWidth_ = std::clamp(width, 1, ipc::kEditorMaxWidth);
 	editorHeight_ = std::clamp(height, 1, ipc::kEditorMaxHeight);
+	editorScale_ = std::clamp(contentScale > 0.f ? contentScale : 1.f, 1.f, ipc::kEditorMaxScale);
 	ipc::EditorSizeRequest req;
 	req.width = static_cast<uint32_t>(editorWidth_);
 	req.height = static_cast<uint32_t>(editorHeight_);
+	req.contentScale = editorScale_;
 	std::lock_guard<std::recursive_mutex> lock(controlMutex_);
 	if (!alive_.load(std::memory_order_acquire))
 		return false;
@@ -1027,12 +1031,14 @@ void ProxyHost::editorClose() {
 		requestLocked(ipc::kReqEditorClose, {}, nullptr, nullptr, 500);
 }
 
-bool ProxyHost::editorResize(int width, int height) {
+bool ProxyHost::editorResize(int width, int height, float contentScale) {
 	editorWidth_ = std::clamp(width, 1, ipc::kEditorMaxWidth);
 	editorHeight_ = std::clamp(height, 1, ipc::kEditorMaxHeight);
+	editorScale_ = std::clamp(contentScale > 0.f ? contentScale : 1.f, 1.f, ipc::kEditorMaxScale);
 	ipc::EditorSizeRequest req;
 	req.width = static_cast<uint32_t>(editorWidth_);
 	req.height = static_cast<uint32_t>(editorHeight_);
+	req.contentScale = editorScale_;
 	std::lock_guard<std::recursive_mutex> lock(controlMutex_);
 	if (!alive_.load(std::memory_order_acquire))
 		return false;
@@ -1685,12 +1691,12 @@ public:
 		return host_ && host_->sendEditorInput(request);
 	}
 
-	bool proxyEditorOpened(int width, int height) override {
+	bool proxyEditorOpened(int width, int height, float contentScale) override {
 		std::lock_guard<std::mutex> lock(editorViewsMutex_);
 		editorAttachedCount_++;
 		editorWidth_ = width;
 		editorHeight_ = height;
-		return host_ && host_->editorOpen(width, height);
+		return host_ && host_->editorOpen(width, height, contentScale);
 	}
 
 	void proxyEditorClosed() override {
@@ -1705,13 +1711,13 @@ public:
 			host_->editorClose();
 	}
 
-	bool proxyEditorResized(int width, int height) override {
+	bool proxyEditorResized(int width, int height, float contentScale) override {
 		{
 			std::lock_guard<std::mutex> lock(editorViewsMutex_);
 			editorWidth_ = width;
 			editorHeight_ = height;
 		}
-		return host_ && host_->editorResize(width, height);
+		return host_ && host_->editorResize(width, height, contentScale);
 	}
 
 	void proxyEditorAddRef() override { addRef(); }

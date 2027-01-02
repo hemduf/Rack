@@ -210,6 +210,19 @@ uint8_t clampByte(float v) {
 	return static_cast<uint8_t>(std::clamp(v, 0.f, 255.f));
 }
 
+float displayScaleForView(NSView* view) {
+	CGFloat scale = 0.0;
+	if (view && view.window)
+		scale = view.window.backingScaleFactor;
+	else if (NSApp && NSApp.mainWindow)
+		scale = NSApp.mainWindow.backingScaleFactor;
+	else if ([NSScreen mainScreen])
+		scale = [NSScreen mainScreen].backingScaleFactor;
+	if (scale <= 0.0)
+		scale = 1.0;
+	return std::clamp(static_cast<float>(scale), 1.f, ipc::kEditorMaxScale);
+}
+
 } // namespace
 } // namespace rackvst3
 
@@ -299,7 +312,7 @@ public:
 		                                         repeats:YES];
 		[[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];
 		if (host_)
-			host_->proxyEditorOpened(rect_.getWidth(), rect_.getHeight());
+			host_->proxyEditorOpened(rect_.getWidth(), rect_.getHeight(), displayScaleForView(view));
 		[view setNeedsDisplay:YES];
 		return Steinberg::kResultOk;
 	}
@@ -364,7 +377,7 @@ public:
 		if (view_)
 			view_.frame = NSMakeRect(0, 0, rect_.getWidth(), rect_.getHeight());
 		if (host_)
-			host_->proxyEditorResized(rect_.getWidth(), rect_.getHeight());
+			host_->proxyEditorResized(rect_.getWidth(), rect_.getHeight(), displayScaleForView(view_));
 		return Steinberg::kResultOk;
 	}
 
@@ -473,86 +486,96 @@ public:
 		sendInput(request);
 	}
 
+	void displayScaleChanged() {
+		if (!host_ || !view_ || !attached_)
+			return;
+		host_->proxyEditorResized(rect_.getWidth(), rect_.getHeight(), displayScaleForView(view_));
+	}
+
 	void drawInView(NSView* view) {
 		NSRect bounds = view.bounds;
 		CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
 		if (!ctx)
 			return;
-		std::fill(backgroundColor_, backgroundColor_ + 4, 0.f);
-		CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 1.0);
-		CGContextFillRect(ctx, bounds);
 		if (!host_) {
+			CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 1.0);
+			CGContextFillRect(ctx, bounds);
 			drawMessage(view, @"Rack editor unavailable");
 			return;
 		}
 		bool alive = host_->proxyAlive();
 		bool restarting = host_->proxyIsRestarting();
-		if (!alive) {
-			drawMessage(view, restarting ? @"Rack helper process restarted. Restoring patch and editor..." : @"Rack helper process stopped. Waiting to recover...");
-			return;
-		}
 		ipc::SharedMapping* shm = host_->proxyShm();
-		if (!shm || !shm->valid()) {
-			drawMessage(view, @"Rack helper process not ready");
-			return;
+		ipc::ShmHeader* header = (shm && shm->valid()) ? shm->header() : nullptr;
+		if (header && static_cast<const void*>(shm->base) != lastShmBase_) {
+			// New helper process/mapping after a restart: discard the old cache.
+			lastShmBase_ = static_cast<const void*>(shm->base);
+			lastEditorSeq_ = 0;
+			haveFrame_ = false;
+			framePixels_.clear();
 		}
-		ipc::ShmHeader* header = shm->header();
-		int width = 0, height = 0;
-		bool haveFrame = false;
-		for (int attempt = 0; attempt < 4 && !haveFrame; attempt++) {
-			uint32_t seq1 = header->editorSeq.load(std::memory_order_acquire);
-			if (seq1 & 1u)
-				continue;
-			uint32_t format = header->editorFormat.load(std::memory_order_acquire);
-			uint32_t w = header->editorWidth.load(std::memory_order_acquire);
-			uint32_t h = header->editorHeight.load(std::memory_order_acquire);
-			if (format != 1u || w == 0 || h == 0 || w > ipc::kEditorMaxWidth || h > ipc::kEditorMaxHeight)
-				continue;
-			size_t bytes = static_cast<size_t>(w) * h * 4u;
-			if (framePixels_.size() != bytes)
-				framePixels_.resize(bytes);
-			std::memcpy(framePixels_.data(), shm->editorPixels(), bytes);
-			uint32_t seq2 = header->editorSeq.load(std::memory_order_acquire);
-			if (seq1 == seq2) {
-				width = static_cast<int>(w);
-				height = static_cast<int>(h);
-				haveFrame = true;
+		if (alive && header && !restarting) {
+			uint32_t seq = header->editorSeq.load(std::memory_order_acquire);
+			if (!(seq & 1u) && (!haveFrame_ || seq != lastEditorSeq_)) {
+				uint32_t format = header->editorFormat.load(std::memory_order_acquire);
+				uint32_t w = header->editorWidth.load(std::memory_order_acquire);
+				uint32_t h = header->editorHeight.load(std::memory_order_acquire);
+				if (format == 1u && w > 0 && h > 0 &&
+				    w <= ipc::kEditorMaxPixelWidth && h <= ipc::kEditorMaxPixelHeight &&
+				    static_cast<uint64_t>(w) * h <= static_cast<uint64_t>(ipc::kEditorMaxPixelWidth) * ipc::kEditorMaxPixelHeight) {
+					size_t bytes = static_cast<size_t>(w) * h * 4u;
+					if (framePixels_.size() != bytes)
+						framePixels_.resize(bytes);
+					std::memcpy(framePixels_.data(), shm->editorPixels(), bytes);
+					uint32_t seq2 = header->editorSeq.load(std::memory_order_acquire);
+					if (seq == seq2) {
+						frameWidth_ = static_cast<int>(w);
+						frameHeight_ = static_cast<int>(h);
+						lastEditorSeq_ = seq;
+						haveFrame_ = true;
+					}
+				}
 			}
 		}
-		if (!haveFrame) {
-			drawMessage(view, @"Waiting for Rack editor frame...");
+		// Keep showing the last complete frame while a new one is being
+		// written or the helper is restarting: never flash a placeholder/black.
+		if (!haveFrame_) {
+			CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.10, 1.0);
+			CGContextFillRect(ctx, bounds);
+			if (!alive)
+				drawMessage(view, restarting ? @"Rack helper process restarted. Restoring patch and editor..." : @"Rack helper process stopped. Waiting to recover...");
+			else if (!header)
+				drawMessage(view, @"Rack helper process not ready");
+			else
+				drawMessage(view, @"Waiting for Rack editor frame...");
 			return;
 		}
-		CFDataRef data = CFDataCreate(kCFAllocatorDefault, framePixels_.data(), static_cast<CFIndex>(framePixels_.size()));
-		if (!data)
-			return;
-		CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
-		CFRelease(data);
+		CGDataProviderRef provider = CGDataProviderCreateWithData(
+		    nullptr, framePixels_.data(), framePixels_.size(), nullptr);
 		if (!provider)
 			return;
 		CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-		CGImageRef image = CGImageCreate(static_cast<size_t>(width), static_cast<size_t>(height), 8, 32,
-		                                 static_cast<size_t>(width) * 4, colorSpace,
-		                                 kCGImageAlphaLast | kCGBitmapByteOrderDefault,
+		CGImageRef image = CGImageCreate(static_cast<size_t>(frameWidth_), static_cast<size_t>(frameHeight_), 8, 32,
+		                                 static_cast<size_t>(frameWidth_) * 4, colorSpace,
+		                                 kCGImageAlphaNoneSkipLast | kCGBitmapByteOrderDefault,
 		                                 provider, nullptr, false, kCGRenderingIntentDefault);
 		CGColorSpaceRelease(colorSpace);
 		CGDataProviderRelease(provider);
 		if (!image)
 			return;
-		// Draw into the view bounds, preserving aspect ratio.
 		CGFloat bw = bounds.size.width;
 		CGFloat bh = bounds.size.height;
-		CGFloat scale = std::min(bw / width, bh / height);
-		CGRect dst = CGRectMake((bw - width * scale) * 0.5, (bh - height * scale) * 0.5, width * scale, height * scale);
+		CGFloat scale = std::min(bw / frameWidth_, bh / frameHeight_);
+		CGRect dst = CGRectMake((bw - frameWidth_ * scale) * 0.5, (bh - frameHeight_ * scale) * 0.5,
+		                        frameWidth_ * scale, frameHeight_ * scale);
 		CGContextSaveGState(ctx);
 		// NSView is flipped (top-left origin); flip image vertical axis.
 		CGContextTranslateCTM(ctx, 0, bounds.size.height);
 		CGContextScaleCTM(ctx, 1, -1);
-		CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+		CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
 		CGContextDrawImage(ctx, dst, image);
 		CGContextRestoreGState(ctx);
 		CGImageRelease(image);
-		// Keep the status visible after a restart until the fresh frame arrives.
 		if (restarting)
 			drawMessage(view, @"Recovering Rack helper...");
 	}
@@ -591,6 +614,11 @@ private:
 	NSTimer* timer_ = nil;
 	bool attached_ = false;
 	std::vector<uint8_t> framePixels_;
+	int frameWidth_ = 0;
+	int frameHeight_ = 0;
+	uint32_t lastEditorSeq_ = 0;
+	const void* lastShmBase_ = nullptr;
+	bool haveFrame_ = false;
 	float backgroundColor_[4] = {};
 };
 
@@ -616,6 +644,12 @@ private:
 	[super viewDidMoveToWindow];
 	if (self.window)
 		self.window.acceptsMouseMovedEvents = YES;
+}
+
+- (void)viewDidChangeBackingProperties {
+	[super viewDidChangeBackingProperties];
+	if (self.proxyView)
+		self.proxyView->displayScaleChanged();
 }
 
 - (void)drawRect:(NSRect)dirtyRect {

@@ -15,9 +15,9 @@ public:
 	virtual ipc::SharedMapping* proxyShm() = 0;
 	virtual bool proxyIsRestarting() const = 0;
 	virtual bool proxySendEditorInput(const ipc::EditorInputRequest& request) = 0;
-	virtual bool proxyEditorOpened(int width, int height) = 0;
+	virtual bool proxyEditorOpened(int width, int height, float contentScale) = 0;
 	virtual void proxyEditorClosed() = 0;
-	virtual bool proxyEditorResized(int width, int height) = 0;
+	virtual bool proxyEditorResized(int width, int height, float contentScale) = 0;
 	virtual void proxyEditorAddRef() = 0;
 	virtual void proxyEditorRelease() = 0;
 	virtual void proxyEditorViewOpened(Steinberg::IPlugView* view) = 0;

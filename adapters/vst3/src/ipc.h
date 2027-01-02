@@ -14,9 +14,9 @@ namespace ipc {
 // Versioned IPC used between the VST3 proxy in the DAW process and one
 // rack-vst3-host helper process per component instance (MI-14).
 constexpr uint32_t kShmMagic = 0x52564950; // "RVIP"
-constexpr uint32_t kShmVersion = 2;
+constexpr uint32_t kShmVersion = 3;
 constexpr uint32_t kFrameMagic = 0x52435633; // "RCV3"
-constexpr uint16_t kProtocolVersion = 1;
+constexpr uint16_t kProtocolVersion = 2;
 
 constexpr int kAutomationSlots = 1024;
 constexpr int kMidiParamControllers = 130;
@@ -30,8 +30,11 @@ constexpr int kMaxBlockFrames = 4096;
 constexpr int kMaxAutomationEvents = 2048;
 constexpr int kMaxMidiInEvents = 512;
 constexpr int kMaxMidiOutEvents = 1024;
-constexpr int kEditorMaxWidth = 2048;
+constexpr int kEditorMaxWidth = 2048;       // logical editor surface max
 constexpr int kEditorMaxHeight = 1536;
+constexpr int kEditorMaxPixelWidth = 4096;  // max rendered pixel surface (2x content scale)
+constexpr int kEditorMaxPixelHeight = 3072;
+constexpr float kEditorMaxScale = 2.0f;
 
 struct ShmAutomationEvent {
 	int32_t sampleOffset = 0;
@@ -129,7 +132,7 @@ inline size_t alignUp(size_t value, size_t alignment = 64) {
 constexpr size_t kShmBlocksOffset = 16384;
 constexpr size_t kShmBlockStride = 2u * 1024u * 1024u; // 2 MiB per block (>= sizeof(ShmBlock))
 constexpr size_t kShmEditorOffset = kShmBlocksOffset + 2 * kShmBlockStride;
-constexpr size_t kShmEditorBytes = static_cast<size_t>(kEditorMaxWidth) * kEditorMaxHeight * 4u;
+constexpr size_t kShmEditorBytes = static_cast<size_t>(kEditorMaxPixelWidth) * kEditorMaxPixelHeight * 4u;
 constexpr size_t kShmTotalSize = kShmEditorOffset + kShmEditorBytes;
 
 static_assert(sizeof(ShmBlock) <= kShmBlockStride, "ShmBlock exceeds reserved shared-memory slot");
@@ -215,6 +218,8 @@ struct ParseParamRequest {
 struct EditorSizeRequest {
 	uint32_t width = 0;
 	uint32_t height = 0;
+	float contentScale = 1.0f;
+	uint32_t reserved = 0;
 };
 
 enum EditorInputType : uint32_t {

@@ -132,7 +132,10 @@ arbitrary outbound networking requires `RACK_VST3_SANDBOX_ALLOW_NETWORK=1`).
 A watchdog detects helper death or a stale heartbeat, backs off and restarts
 it, replays the cached last-known `RKV3` state and parameter mirror, and
 reopens the remote editor; the proxy editor shows an error/recovery overlay
-while a helper is unavailable. `RackVST3ProcessSmoke` also opens 4 remote
+while a helper is unavailable. Remote editor surfaces render at the display
+content scale (Retina 2x, capped at 4096x3072 pixels) for crisp rendering,
+and the proxy keeps displaying the last complete frame while a new frame is
+being written or a helper restarts (no placeholder flashes/flicker). `RackVST3ProcessSmoke` also opens 4 remote
 editors and measures UI latency (<16 ms budget), runs a real-time soak with
 `--soak-seconds N` / `RACK_VST3_SOAK_SECONDS=N` (600 = 10-minute target) and
 reports block latency percentiles, zero-xrun status and DAW/helper RSS. See

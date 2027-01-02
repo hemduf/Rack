@@ -275,6 +275,8 @@ struct HelperInfo {
 	pid_t pid = -1;
 	std::string dir;
 	uint32_t editorFrames = 0;
+	uint32_t editorWidth = 0;
+	uint32_t editorHeight = 0;
 	uint32_t xruns = 0;
 	uint32_t sandboxed = 0;
 };
@@ -298,6 +300,8 @@ std::vector<HelperInfo> listHelpers(const std::string& baseDir) {
 		rackvst3::ipc::SharedMapping shm;
 		if (shm.open(dir + "/shm")) {
 			info.editorFrames = shm.header()->editorFrameCount.load(std::memory_order_acquire);
+			info.editorWidth = shm.header()->editorWidth.load(std::memory_order_acquire);
+			info.editorHeight = shm.header()->editorHeight.load(std::memory_order_acquire);
 			info.xruns = shm.header()->xrunCount.load(std::memory_order_acquire);
 			info.sandboxed = shm.header()->sandboxed.load(std::memory_order_acquire);
 		}
@@ -548,7 +552,21 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "remote editors did not publish frames on all 4 helpers\n");
 			return 1;
 		}
-		std::printf("4 remote editors published frames\n");
+		{
+			uint32_t maxW = 0, maxH = 0;
+			for (const HelperInfo& info : listHelpers(ipcDir)) {
+				maxW = std::max(maxW, info.editorWidth);
+				maxH = std::max(maxH, info.editorHeight);
+			}
+			CGFloat backing = [NSScreen mainScreen] ? [NSScreen mainScreen].backingScaleFactor : 1.0;
+			std::printf("4 remote editors published frames (max surface %ux%u, backingScale=%.1f)\n",
+			            maxW, maxH, static_cast<double>(backing));
+			uint32_t expectedMaxW = static_cast<uint32_t>(std::lround(1280.0 * std::min(backing, 2.0)));
+			if (maxW < expectedMaxW) {
+				std::fprintf(stderr, "remote editor surface is under-scaled (%u < %u)\n", maxW, expectedMaxW);
+				return 1;
+			}
+		}
 
 		// Host UI latency with 4 editors open and polling parameter metadata/
 		// formatting (no state load in progress): p99 must stay under 16 ms.

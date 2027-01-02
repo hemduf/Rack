@@ -232,6 +232,7 @@ target_link_libraries(rack-vst3-host PRIVATE "${RACK_LIB}")
 if(APPLE)
 	target_link_libraries(rack-vst3-host PRIVATE
 		"-framework Cocoa"
+		"-framework Accelerate"
 		"-framework OpenGL"
 		"-framework CoreVideo"
 		"-framework CoreAudio"
