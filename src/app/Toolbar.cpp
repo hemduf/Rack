@@ -3,8 +3,10 @@
 #include <app/Browser.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/MonadPanel.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
+#include <engine/Engine.hpp>
 #include <app/Theme.hpp>
 #include <app/Subpatch.hpp>
 #include <app/CableColors.hpp>
@@ -551,6 +553,16 @@ struct Toolbar : widget::OpaqueWidget {
 			[]() { scriptPanelToggle(); },
 			std::function<bool()>(),
 			[]() { return scriptPanelIsVisible(); });
+
+		add("sliders-horizontal",
+			[]() {
+				int count = (APP && APP->engine) ? (int) APP->engine->monadGetGroupIds(NULL).size() : 0;
+				return withShortcut(string::f(string::translate("Toolbar.monads"), count),
+					widget::getKeyCommandName(GLFW_KEY_M, RACK_MOD_CTRL | GLFW_MOD_SHIFT));
+			},
+			[]() { monadPanelToggle(); },
+			std::function<bool()>(),
+			[]() { return monadPanelIsVisible(); });
 
 		add("presentation",
 			[]() { return withShortcut(string::translate("Presentation.mode"), widget::getKeyCommandName(GLFW_KEY_F5)); },

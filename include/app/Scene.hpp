@@ -23,6 +23,8 @@ struct Scene : widget::OpaqueWidget {
 	widget::Widget* menuBar;
 	widget::Widget* browser;
 	widget::Widget* scriptPanel = NULL;
+	widget::Widget* monadPanel = NULL;
+	widget::Widget* toast = NULL;
 	doc::Document* document = NULL;
 
 	/** The last mouse position in the Scene.

@@ -245,12 +245,26 @@ struct State {
 /** Collects the module id and its current monad group plus an optional extra
 monad group id (e.g. a join target), sorted and unique. */
 std::vector<int64_t> monadScope(engine::Engine* engine, int64_t moduleId, const std::string& extraMonadId = "");
+/** Collects all module ids and their current monad groups plus an optional
+extra monad group id, sorted and unique. Used for multi-module operations such
+as creating a monad from a selection or dissolving a group. */
+std::vector<int64_t> monadScope(engine::Engine* engine, const std::vector<int64_t>& moduleIds, const std::string& extraMonadId = "");
 
 /** Runs a monad mutation while recording a MonadChange history action. On a
 false return (or exception) the captured state is restored and no action is
 pushed; unchanged results are not pushed either. */
 bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
                       const std::string& extraMonadId, const std::string& name,
+                      const std::function<bool()>& mutate);
+bool runMonadMutation(engine::Engine* engine, State* state,
+                      const std::vector<int64_t>& moduleIds, const std::string& extraMonadId,
+                      const std::string& name, const std::function<bool()>& mutate);
+/** Dynamic-name variant: makeName is evaluated after the mutation succeeded
+(so it can include a generated group name) and only when a history action is
+actually pushed. */
+bool runMonadMutation(engine::Engine* engine, State* state,
+                      const std::vector<int64_t>& moduleIds, const std::string& extraMonadId,
+                      const std::function<std::string()>& makeName,
                       const std::function<bool()>& mutate);
 
 

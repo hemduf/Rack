@@ -1,4 +1,6 @@
 #include <app/ParamWidget.hpp>
+#include <app/MonadActions.hpp>
+#include <app/MonadPanel.hpp>
 #include <ui/MenuOverlay.hpp>
 #include <ui/MenuSeparator.hpp>
 #include <ui/TextField.hpp>
@@ -281,21 +283,29 @@ void ParamWidget::createContextMenu() {
 
 	// Share with monad
 	if (module) {
+		int64_t moduleId = module->id;
+		int param = paramId;
 		bool linked = APP->engine->monadIsLinked(module);
 		bool shared = linked && APP->engine->monadIsParamShared(module, paramId);
-		menu->addChild(createMenuItem(string::translate("ParamWidget.shareWithMonad"), shared ? CHECKMARK_STRING : "", [=]() {
-			if (!module)
-				return;
-			int64_t moduleId = module->id;
-			int param = paramId;
-			bool nextShared = !shared;
-			// When unlinked, sharing creates a monad containing this module with
-			// this parameter shared; when linked, it toggles the group mask.
-			history::runMonadMutation(APP->engine, APP->history, moduleId, "", "share monad parameter", [=]() -> bool {
+		if (linked) {
+			std::string groupName = APP->engine->monadGetName(module);
+			std::string label = string::f(string::translate("ParamWidget.shareWithNamedMonad"), groupName.c_str());
+			menu->addChild(createMenuItem(label, shared ? CHECKMARK_STRING : "", [=]() {
 				engine::Module* m = APP->engine->getModule(moduleId);
-				return m && APP->engine->monadSetParamShared(m, param, nextShared);
-			});
-		}));
+				if (m)
+					monadSetParamShared(m, param, !shared);
+			}));
+			menu->addChild(createMenuItem(string::f(string::translate("ModuleWidget.editMonadNamed"), groupName.c_str()), "", [=]() {
+				monadPanelOpenModule(moduleId);
+			}));
+		}
+		else {
+			menu->addChild(createMenuItem(string::translate("ParamWidget.createMonadWithParam"), "", [=]() {
+				engine::Module* m = APP->engine->getModule(moduleId);
+				if (m)
+					monadSetParamShared(m, param, true);
+			}));
+		}
 	}
 
 	// Fine

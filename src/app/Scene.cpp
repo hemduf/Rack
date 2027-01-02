@@ -13,6 +13,8 @@
 #include <app/Toolbar.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/MonadPanel.hpp>
+#include <app/Toast.hpp>
 #include <app/ToolsUI.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
@@ -168,6 +170,10 @@ Scene::Scene() {
 	scriptPanel->hide();
 	addChild(scriptPanel);
 
+	monadPanel = createMonadPanel();
+	monadPanel->hide();
+	addChild(monadPanel);
+
 	if (settings::showTipsOnLaunch) {
 		addChild(tipWindowCreate());
 	}
@@ -184,6 +190,9 @@ Scene::Scene() {
 	internal->designerView = createPanelDesignerView();
 	internal->designerView->hide();
 	addChild(internal->designerView);
+
+	toast = createToastWidget();
+	addChild(toast);
 
 	// State is registered with the explicit Scene pointer because APP->scene is
 	// not assigned yet while the Scene is being constructed.
@@ -373,6 +382,20 @@ void Scene::updateLayout() {
 		browser->box = math::Rect(0.f, sidebarTop, sidebarWidth, sidebarHeight);
 		contentX = sidebarWidth;
 		contentWidth = std::max(0.f, box.size.x - sidebarWidth);
+	}
+
+	// Reserve a docked column on the right for the modeless Monades panel.
+	if (monadPanel) {
+		bool show = settings::monadPanelOpen && !presentationIsActive() && !panelDesignerIsActive();
+		if (show) {
+			monadPanel->show();
+			float panelWidth = monadPanelSidebarWidth(box.size.x, contentWidth);
+			monadPanel->box = math::Rect(std::max(0.f, box.size.x - panelWidth), contentTop, panelWidth, contentHeight);
+			contentWidth = std::max(0.f, contentWidth - panelWidth);
+		}
+		else {
+			monadPanel->hide();
+		}
 	}
 
 	int viewMode = getNodalViewMode();
@@ -580,6 +603,11 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 		}
 		if (e.isKeyCommand(GLFW_KEY_J, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
 			scriptPanelToggle();
+			e.consume(this);
+			return;
+		}
+		if (e.isKeyCommand(GLFW_KEY_M, RACK_MOD_CTRL | GLFW_MOD_SHIFT)) {
+			monadPanelToggle();
 			e.consume(this);
 			return;
 		}
