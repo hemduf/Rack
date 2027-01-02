@@ -1,4 +1,5 @@
 #include <app/Document.hpp>
+#include <app/MonadActions.hpp>
 #include <app/PanelAssets.hpp>
 #include "../thumbnail_internal.hpp"
 #include <app/AudioAnalysis.hpp>
@@ -2093,6 +2094,54 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		if (!ok)
 			return fail("Could not create monad");
 		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.createFromSelection") {
+		if (!APP || !APP->engine || !APP->scene || !APP->scene->rack)
+			return fail("Rack window is unavailable");
+		std::vector<int64_t> ids;
+		json_t* idsJ = args ? json_object_get(args, "moduleIds") : NULL;
+		if (idsJ) {
+			if (!json_is_array(idsJ))
+				return fail("monads.createFromSelection moduleIds must be an array of integers");
+			size_t n = json_array_size(idsJ);
+			if (n > 4096)
+				return fail("monads.createFromSelection moduleIds contains too many entries");
+			for (size_t i = 0; i < n; i++) {
+				json_t* v = json_array_get(idsJ, i);
+				if (!json_is_integer(v))
+					return fail("monads.createFromSelection moduleIds entries must be integers");
+				int64_t id = json_integer_value(v);
+				if (!APP->engine->getModule(id))
+					return fail(string::f("Module %lld not found", (long long) id));
+				ids.push_back(id);
+			}
+		}
+		else {
+			for (ModuleWidget* mw : APP->scene->rack->getSelected()) {
+				if (mw && mw->module)
+					ids.push_back(mw->module->id);
+			}
+		}
+		std::sort(ids.begin(), ids.end());
+		ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+		if (ids.empty())
+			return fail("No modules selected");
+		plugin::Model* model = NULL;
+		for (int64_t id : ids) {
+			engine::Module* m = APP->engine->getModule(id);
+			if (!m || !m->model)
+				return fail(string::f("Module %lld not found", (long long) id));
+			if (!model)
+				model = m->model;
+			else if (m->model != model)
+				return fail("Selected modules must share the same model");
+		}
+		if (!monadCreateFromModuleIds(ids))
+			return fail("Could not create monad from selection");
+		engine::Module* first = APP->engine->getModule(ids.front());
+		if (!first)
+			return fail("Could not create monad from selection");
+		return succeed(monadInfoJson(first));
 	}
 	if (method == "monads.join") {
 		int64_t id = 0;

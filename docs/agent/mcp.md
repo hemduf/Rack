@@ -139,7 +139,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (129)
+## Tools (130)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -209,6 +209,7 @@ parameter values).
 | `rack_monad_list` | `model?:string` | List monad groups (`id`, `name`, `plugin`, `slug`, `model`, `fullName`, `memberCount`, `leaderId`, `memberIds`, `sharedParams`, `syncOutputs`), optionally filtered by model/plugin/slug/name. Read-only. |
 | `rack_monad_get` | `moduleId:num` | Return a module's monad link info (`linked`, and when linked `id`, `name`, `memberCount`, `leaderId`, `memberIds`, `sharedParams`, `syncOutputs`). Read-only. |
 | `rack_monad_create` | `moduleId:num sharedParams?:int[]` | Create a monad group for a module (empty shared mask by default; optional list of parameter indices to share). |
+| `rack_monad_create_from_selection` | `moduleIds?:int[]` | Create a monad from the current rack selection (or optional module ids); all modules must share one model, and linked selected modules are moved into the new group as one undoable history action. |
 | `rack_monad_join` | `moduleId:num monadId:string` | Join a same-model existing group; only the group's shared parameters are snapshotted from the leader. |
 | `rack_monad_rename` | `moduleId:num name:string` | Rename the module's monad group. Names persist on every member; an empty name resets to the generated readable name (`Branches A`, ...). |
 | `rack_monad_unlink` | `moduleId:num` | Unlink a module from its group (values kept; group removed when empty). |
@@ -490,7 +491,7 @@ same named sources.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (711 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (713 entries) |
 | `rack://scripts` | `application/json` | User tools, examples and patch-attached scripts |
 | `rack://tools` | `application/json` | Tool catalog with metadata, recent usage and attached state |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
@@ -618,8 +619,8 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (129), `resources/read`
-  `rack://api` (711), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+- Direct TCP: auth, `initialize`, `tools/list` (130), `resources/read`
+  `rack://api` (713), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel/group views and Tools metadata/run/attach helpers, panel designer get/create/component/
   macro/binding/view/switch/open/close, interface get/list/navigate and
   screenshot (PNG image content, Rack window only).

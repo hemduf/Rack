@@ -82,7 +82,7 @@ live `Document`, stored in the patch (`panelSource`, `panelName`, `panelHp`,
   `_move_component`/`_duplicate_component`/`_duplicate_view`/`_move_view`,
   `rack_design_add_audio_source`/`_update_audio_source`/`_remove_audio_source`,
   `rack_set_panel_view`, `rack_open_panel_designer`,
-  `rack_close_panel_designer` (118 tools total; API manifest 683 entries);
+  `rack_close_panel_designer` (130 tools total; API manifest 713 entries);
   interfaces/screenshots: `rack_get_interface`, `rack_list_interfaces`,
   `rack_navigate`, `rack_screenshot` (Rack window only, never the OS desktop);
   resources `rack://api` and guide `rack://guide`. `rack_get_panel`,

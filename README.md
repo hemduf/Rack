@@ -13,7 +13,7 @@
 
 ## Fork additions
 
-- [Agent documentation](docs/agent/README.md) — MCP server (128 tools), AngelScript API, UI interface navigation and app-window screenshots, custom panels, root presentation mode, Panel Designer, audio analysis, patch/selection thumbnails, Tools manager/Command Palette, code editor/debugger.
+- [Agent documentation](docs/agent/README.md) — MCP server (130 tools), AngelScript API, UI interface navigation and app-window screenshots, custom panels, root presentation mode, Panel Designer, audio analysis, patch/selection thumbnails, Tools manager/Command Palette, code editor/debugger.
 - [Example patches](examples/README.md) — Model D, Juno-106 and Oberheim OB-X with embedded presentations (`openOnLoad`).
 - [Agent skills](skills/) — `rack-mcp`, `rack-scripting`, `rack-custom-panels`, `rack-tools`.
 

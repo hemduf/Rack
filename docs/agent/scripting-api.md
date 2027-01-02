@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **711 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **713 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -141,6 +141,8 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `selectionThumbnail` | `string Rack::selectionThumbnail(const string&in source = "current", const string&in path = "") const` | Return a base64 PNG thumbnail of the current selection, a .vcvs file (source "file", privileged), or clipboard selection JSON (source "clipboard", privileged). Refused in panel callbacks. |
 | method | `listMonadGroups` | `string[]@ Rack::listMonadGroups(const string&in query = "") const` | List monad group ids; optional query filters plugin/model/slug/name. |
 | method | `createMonad` | `bool Rack::createMonad(int64 moduleId) const` | Create a monad group for a module (empty shared-parameter mask by default). |
+| method | `createMonadFromSelection` | `bool Rack::createMonadFromSelection() const` | Create a monad from the current rack module selection (all selected modules must share one model). |
+| method | `createMonadFromModules` | `bool Rack::createMonadFromModules(array<int64>@ ids) const` | Create a monad from an array of module ids (all modules must share one model); linked modules are moved into the new group. |
 | method | `joinMonad` | `bool Rack::joinMonad(int64 moduleId, const string&in monadId) const` | Join a module to an existing same-model monad group by id. |
 | method | `renameMonad` | `bool Rack::renameMonad(int64 moduleId, const string&in name) const` | Rename a module's monad group; empty name resets to a generated name. |
 | method | `unlinkMonad` | `bool Rack::unlinkMonad(int64 moduleId) const` | Unlink a module from its monad group; the group is removed when empty. |

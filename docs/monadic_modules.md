@@ -141,6 +141,11 @@ Right-click a parameter (`ParamWidget`):
 - `monads.create` (`{moduleId, sharedParams?:[int]}`): creates a group (empty
   mask by default); optionally shares the listed parameter indices in order.
   Returns the module's monad info.
+- `monads.createFromSelection` (`{moduleIds?:[int]}`): creates a new monad from
+  the current rack selection when `moduleIds` is omitted, or from the given
+  module ids. All modules must share one model; linked selected modules are
+  moved into the new group as a single undoable `MonadChange`. Returns monad
+  info of the new group.
 - `monads.join` (`{moduleId, monadId}`): joins a same-model existing group,
   snapshotting only the group's shared parameters. Returns monad info.
 - `monads.unlink` (`{moduleId}`): detaches the module, keeps values, deletes
@@ -187,6 +192,8 @@ Right-click a parameter (`ParamWidget`):
 
 - `array<string>@ listMonadGroups(const string &in query = "") const`
 - `bool createMonad(int64 moduleId) const`
+- `bool createMonadFromSelection() const`
+- `bool createMonadFromModules(array<int64>@ ids) const`
 - `bool joinMonad(int64 moduleId, const string &in monadId) const`
 - `bool renameMonad(int64 moduleId, const string &in name) const` (empty resets to generated name)
 - `bool unlinkMonad(int64 moduleId) const`
@@ -210,6 +217,7 @@ arrows restore these actions.
 | `rack_monad_list` | `model?:string` (optional filter) | List monad groups in the patch (`monadGroupJson` fields). Read-only. |
 | `rack_monad_get` | `moduleId:int` | Module monad info (`modules.monadGet`). Read-only. |
 | `rack_monad_create` | `moduleId:int`, `sharedParams?:[int]` | Create a group (empty mask default) and optionally share listed parameters. |
+| `rack_monad_create_from_selection` | `moduleIds?:[int]` | Create a monad from the current rack selection (or given ids); all modules must share one model. |
 | `rack_monad_join` | `moduleId:int`, `monadId:string` | Join a same-model group, snapshotting only its shared parameters. |
 | `rack_monad_rename` | `moduleId:int`, `name:string` | Rename the module's monad group; empty name resets to a generated name. |
 | `rack_monad_unlink` | `moduleId:int` | Unlink the module; group removed when empty. |

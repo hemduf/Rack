@@ -21,12 +21,12 @@ through Rack history.
 
 For full documentation read `docs/agent/mcp.md` (repository root
 `/Users/fabrizioduhem/Code/Rack`), the API reference
-`docs/agent/scripting-api.md` (683 entries, 23 categories), panel guide
+`docs/agent/scripting-api.md` (713 entries, 23 categories), panel guide
 `docs/agent/custom-panels.md`, rendering performance recipe/results
 `docs/agent/performance.md`, presentation guide
 `docs/agent/presentation.md` and WYSIWYG designer guide
 `docs/agent/panel-designer.md` and the `rack-tools` skill. The server exposes
-118 tools. Live resources: `rack://guide`, `rack://patch`, `rack://api`,
+130 tools. Live resources: `rack://guide`, `rack://patch`, `rack://api`,
 `rack://scripts`, `rack://tools`, `rack://status`.
 
 ## Connection workflow
@@ -117,7 +117,13 @@ For full documentation read `docs/agent/mcp.md` (repository root
    `docs/agent/panel-designer.md`.
 9. **Persistence/history**: `rack_save_patch` (current or given path),
    `rack_load_patch` (destructive), `rack_undo` / `rack_redo`.
-10. **Tools & scripts**: Tools live in `<Rack>/tools` (examples in
+10. **Monadic groups**: `rack_monad_list` / `rack_monad_get` inspect
+    same-model groups (readable names, leader, shared mask, output sync);
+    `rack_monad_create` / `rack_monad_create_from_selection` / `rack_monad_join` /
+    `rack_monad_rename` / `rack_monad_unlink` / `rack_monad_set_param_shared` /
+    `rack_monad_set_shared_params` / `rack_monad_set_sync_outputs` mutate them
+    undoably. See `docs/monadic_modules.md`.
+11. **Tools & scripts**: Tools live in `<Rack>/tools` (examples in
     `res/tools/examples`), managed by the Tools menu/manager
     (`Ctrl/Cmd+Shift+T`) and **View → Command Palette…** (`Ctrl/Cmd+Shift+P`).
     Catalog: `rack_list_tools` (tools/examples/metadata/recent/attached),
@@ -134,17 +140,17 @@ For full documentation read `docs/agent/mcp.md` (repository root
     debugger: `rack_editor_debug` (`start` with breakpoints, `continue`,
     `stepOver`, `stepInto`, `stepOut`, `stop`, `state`) — `rack_editor_state`
     reports `debugActive`, `debugLine` and `breakpoints`.
-11. **Audio analysis**: `rack_list_audio_sources`, `rack_audio_source`
+12. **Audio analysis**: `rack_list_audio_sources`, `rack_audio_source`
    (`create`/`configure`/`release`/`reset` for waveform, levels, loudness,
    spectrum, spectrogram, stereo) and `rack_audio_snapshot` (summaries plus
    optional downsampled arrays capped by `maxPoints`); see
    `docs/agent/audio-analysis.md`.
-12. **Example patches**: repository `examples/model-d.vcv`, `juno-106.vcv`,
+13. **Example patches**: repository `examples/model-d.vcv`, `juno-106.vcv`,
    `oberheim-obx.vcv` embed presentations with `openOnLoad:true`; load with
    `rack_load_patch({path:".../examples/oberheim-obx.vcv"})`. They are the
    reference optimized panels (backdrop + per-knob `CanvasImage` sprites,
    batched `Path` ridges/grain/pointers, `textSpaced`, measured `Panel.drawMs`).
-13. **Rendering optimization/benchmarking**: for any script-drawn panel or
+14. **Rendering optimization/benchmarking**: for any script-drawn panel or
    presentation, apply the default rendering recipe in `rack-custom-panels` /
    `docs/agent/performance.md` before reporting done. Measure using built-in
    `Panel.drawMs` (last completed panel draw, excludes swap/vsync) and
@@ -155,7 +161,7 @@ For full documentation read `docs/agent/mcp.md` (repository root
    `renderCount` keeps rising, find the invalidation/theme color in cached
    layers; if `drawMs` is high, check for per-segment Canvas loops,
    per-character text, per-frame allocations or uncached static artwork.
-14. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
+15. **Interfaces & screenshots**: `rack_get_interface` / `rack_list_interfaces`
    inspect the live UI; `rack_navigate` switches to `rack`, `nodal`, `split`,
    `presentation`, `presentation-split`, `designer`, `browser`, `script`,
    `settings` or `tips` (alias or `next`/`prev` cycle), with optional `tab`
