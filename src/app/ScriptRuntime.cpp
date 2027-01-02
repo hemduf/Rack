@@ -2654,6 +2654,31 @@ static bool Rack_joinMonad(const ScriptRack* self, int64_t moduleId, const std::
 	if (res) json_decref(res);
 	return ok;
 }
+static bool Rack_createMonadFromSelection(const ScriptRack* self) {
+	json_t* args = makeArgs();
+	json_t* res = rpcCall("monads.createFromSelection", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_createMonadFromModules(const ScriptRack* self, CScriptArray* ids) {
+	if (!ids) {
+		raiseScriptError("createMonadFromModules() requires an array of module IDs");
+		return false;
+	}
+	json_t* args = makeArgs();
+	json_t* mids = json_array();
+	asUINT n = ids->GetSize();
+	for (asUINT i = 0; i < n; i++)
+		json_array_append_new(mids, json_integer(*(const int64_t*) ids->At(i)));
+	json_object_set_new(args, "moduleIds", mids);
+	json_t* res = rpcCall("monads.createFromSelection", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
 static bool Rack_renameMonad(const ScriptRack* self, int64_t moduleId, const std::string& name) {
 	json_t* args = makeArgs();
 	json_object_set_new(args, "moduleId", json_integer(moduleId));
@@ -4112,6 +4137,8 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "string selectionThumbnail(const string &in source = \"current\", const string &in path = \"\") const", Rack_selectionThumbnail);
 	REG_METHOD("Rack", "array<string>@ listMonadGroups(const string &in query = \"\") const", Rack_listMonadGroups);
 	REG_METHOD("Rack", "bool createMonad(int64 moduleId) const", Rack_createMonad);
+	REG_METHOD("Rack", "bool createMonadFromSelection() const", Rack_createMonadFromSelection);
+	REG_METHOD("Rack", "bool createMonadFromModules(array<int64>@ ids) const", Rack_createMonadFromModules);
 	REG_METHOD("Rack", "bool joinMonad(int64 moduleId, const string &in monadId) const", Rack_joinMonad);
 	REG_METHOD("Rack", "bool renameMonad(int64 moduleId, const string &in name) const", Rack_renameMonad);
 	REG_METHOD("Rack", "bool unlinkMonad(int64 moduleId) const", Rack_unlinkMonad);
@@ -4315,6 +4342,8 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.selectionThumbnail", "Return a base64 PNG thumbnail of the current selection, a .vcvs file (source \"file\", privileged), or clipboard selection JSON (source \"clipboard\", privileged). Refused in panel callbacks."},
 		{"rack.listMonadGroups", "List monad group ids; optional query filters plugin/model/slug/name."},
 		{"rack.createMonad", "Create a monad group for a module (empty shared-parameter mask by default)."},
+		{"rack.createMonadFromSelection", "Create a monad from the current rack module selection (all selected modules must share one model)."},
+		{"rack.createMonadFromModules", "Create a monad from an array of module ids (all modules must share one model); linked modules are moved into the new group."},
 		{"rack.joinMonad", "Join a module to an existing same-model monad group by id."},
 		{"rack.renameMonad", "Rename a monad group; empty name resets the generated name."},
 		{"rack.unlinkMonad", "Unlink a module from its monad group; the group is removed when empty."},

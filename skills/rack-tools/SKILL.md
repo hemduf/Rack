@@ -70,7 +70,7 @@ Tools are managed outside the Scripting panel:
 ## AngelScript API (`scripts`, `ScriptInfo`)
 
 Complete manifest: `docs/agent/scripting-api.md` and `rack://api`
-(683 entries across 23 categories). Always verify exact signatures there.
+(713 entries across 23 categories). Always verify exact signatures there.
 `Scripts` (`scripts.`) entries:
 
 | Method | Behavior |
@@ -214,5 +214,5 @@ state), and `rack_run_script`.
   editor, not the WYSIWYG designer.
 - If sync shows `sourceDiffers`: the file changed after attaching; run Sync
   patch copy or save a new tool copy.
-- Smoke test expects **118 MCP tools** and **683 API entries**: run
+- Smoke test expects **130 MCP tools** and **713 API entries**: run
   `python3 adapters/mcp/smoke_test.py`.

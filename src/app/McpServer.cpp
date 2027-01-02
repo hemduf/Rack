@@ -451,6 +451,9 @@ static const ToolSpec kTools[] = {
 	{"rack_monad_create", "Create monad", "Create a monad group for a module. The shared parameter mask is empty by default; pass sharedParams to share specific parameter indices.",
 	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"sharedParams":{"type":"array","items":{"type":"integer"},"description":"Optional parameter indices to share."}},"required":["moduleId"],"additionalProperties":false})", false, false},
 
+	{"rack_monad_create_from_selection", "Create monad from selection", "Create a monad from the current rack selection (or optional moduleIds). All modules must share the same model; linked selected modules are moved into the new group as one undoable history action.",
+	 R"({"type":"object","properties":{"moduleIds":{"type":"array","items":{"type":"integer"},"description":"Optional module ids; defaults to the current rack selection."}},"additionalProperties":false})", false, false},
+
 	{"rack_monad_join", "Join monad", "Join a module to an existing same-model monad group id; only parameters in the group's shared mask are snapshotted from the leader.",
 	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"monadId":{"type":"string"}},"required":["moduleId","monadId"],"additionalProperties":false})", false, false},
 	{"rack_monad_rename", "Rename monad", "Rename a module's monad group. Names are persisted on members and exposed in Document/JSON; an empty name resets the generated readable name.",
@@ -1424,6 +1427,11 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
 		copyArg(a, args, "sharedParams");
 		return simpleDocCallOwned(doc, "monads.create", a);
+	}
+	if (name == "rack_monad_create_from_selection") {
+		json_t* a = json_object();
+		copyArg(a, args, "moduleIds");
+		return simpleDocCallOwned(doc, "monads.createFromSelection", a);
 	}
 	if (name == "rack_monad_join") {
 		json_t* a = json_object();

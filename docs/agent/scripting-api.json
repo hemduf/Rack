@@ -2494,6 +2494,20 @@
   {
     "kind": "method",
     "category": "Rack",
+    "name": "createMonadFromSelection",
+    "signature": "bool Rack::createMonadFromSelection() const",
+    "description": "Create a monad from the current rack module selection (all selected modules must share one model)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "createMonadFromModules",
+    "signature": "bool Rack::createMonadFromModules(array<int64>@ ids) const",
+    "description": "Create a monad from an array of module ids (all modules must share one model); linked modules are moved into the new group."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
     "name": "joinMonad",
     "signature": "bool Rack::joinMonad(int64 moduleId, const string&in monadId) const",
     "description": "Join a module to an existing same-model monad group by id."

@@ -158,7 +158,7 @@ PRIVATE bool monadCreateFromModuleIds(std::vector<int64_t> moduleIds) {
 	for (int64_t id : moduleIds) {
 		engine::Module* m = engine->getModule(id);
 		if (!m || !m->model)
-			continue;
+			return false;
 		if (!model)
 			model = m->model;
 		else if (m->model != model)

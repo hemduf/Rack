@@ -649,6 +649,156 @@ static void testNaming() {
 }
 
 
+static void testMultiModuleHistory() {
+	TestEnv env;
+	engine::Engine* engine = env.engine;
+	TestModule* a = addModule(engine, testModel, 100);
+	TestModule* b = addModule(engine, testModel, 200);
+	TestModule* c = addModule(engine, testModel, 300);
+	TestModule* d = addModule(engine, testModel, 400);
+
+	// a and d share group "Old Group" with a shared param and sync outputs.
+	engine->monadCreate(a);
+	std::string oldGroupId;
+	int cnt = 0;
+	bool syn = false;
+	engine->monadGetInfo(a, &oldGroupId, &cnt, &syn);
+	engine->monadJoin(d, oldGroupId);
+	engine->monadSetParamShared(a, 0, true);
+	engine->monadSetSyncOutputs(a, true);
+	engine->monadSetName(a, "Old Group");
+	// b has its own singleton group.
+	engine->monadCreate(b);
+	engine->monadSetName(b, "B Group");
+
+	std::vector<int64_t> ids;
+	ids.push_back(a->id);
+	ids.push_back(b->id);
+	std::vector<int64_t> scope = history::monadScope(engine, ids, "");
+	std::vector<int64_t> expected;
+	expected.push_back(100);
+	expected.push_back(200);
+	expected.push_back(400);
+	check(scope == expected, "multi-module monadScope includes both old groups sorted/unique");
+
+	// Move a and b into a new group; d keeps the old group, b's old group disappears.
+	history::State moveState;
+	bool moved = history::runMonadMutation(engine, &moveState, ids, "",
+		[&]() -> std::string {
+			engine::Module* first = engine->getModule(a->id);
+			return first ? std::string("new monad ") + engine->monadGetName(first) : std::string("new monad");
+		},
+		[&]() -> bool {
+			engine::Module* liveA = engine->getModule(a->id);
+			engine::Module* liveB = engine->getModule(b->id);
+			if (!liveA || !liveB)
+				return false;
+			if (engine->monadIsLinked(liveA))
+				engine->monadUnlink(liveA);
+			if (engine->monadIsLinked(liveB))
+				engine->monadUnlink(liveB);
+			if (!engine->monadCreate(liveA))
+				return false;
+			std::string gid;
+			int n = 0;
+			bool s = false;
+			if (!engine->monadGetInfo(liveA, &gid, &n, &s) || gid.empty())
+				return false;
+			return engine->monadJoin(liveB, gid);
+		});
+	check(moved, "multi-module create-from-selection mutation succeeds");
+	std::string newId;
+	int newCount = 0;
+	bool newSync = false;
+	engine->monadGetInfo(a, &newId, &newCount, &newSync);
+	check(newCount == 2 && engine->monadIsLinked(b), "new group contains selected modules");
+	std::string bId;
+	engine->monadGetInfo(b, &bId, &newCount, &newSync);
+	check(bId == newId, "both selected modules share the new group id");
+	check(engine->monadIsLinked(d), "unselected old peer stays linked");
+	check(engine->monadGetName(a) == "Monad Test A", "new group gets generated readable name");
+	check(moveState.canUndo() && moveState.getUndoName() == "new monad Monad Test A", "dynamic history name uses post-mutation group name");
+	check(engine->monadGetName(d) == "Old Group", "old group keeps its name after losing a member");
+
+	moveState.undo();
+	check(engine->monadIsLinked(a) && engine->monadIsLinked(d) && engine->monadIsLinked(b), "undo restores old group memberships");
+	std::string restoredA, restoredB, restoredD;
+	int ca = 0, cb = 0, cd = 0;
+	bool sa = false, sb = false, sd = false;
+	engine->monadGetInfo(a, &restoredA, &ca, &sa);
+	engine->monadGetInfo(b, &restoredB, &cb, &sb);
+	engine->monadGetInfo(d, &restoredD, &cd, &sd);
+	check(restoredA == restoredD && restoredA == oldGroupId && restoredB != oldGroupId, "undo restores both old groups");
+	check(engine->monadGetName(a) == "Old Group" && engine->monadGetName(b) == "B Group", "undo restores old group names");
+	std::vector<int> restoredShared = engine->monadGetSharedParamIds(a);
+	check(restoredShared.size() == 1 && restoredShared[0] == 0, "undo restores shared mask");
+	engine->monadGetInfo(a, &restoredA, &ca, &sa);
+	check(sa, "undo restores sync flag");
+
+	moveState.redo();
+	std::string redoId;
+	engine->monadGetInfo(a, &redoId, &newCount, &newSync);
+	check(newCount == 2 && redoId == newId && engine->monadIsLinked(b), "redo recreates new group");
+	check(engine->monadIsLinked(d) && engine->monadGetName(d) == "Old Group", "redo keeps unselected peer in old group");
+
+	// Dissolve the new group with shared mask/sync/name, then undo/redo.
+	engine->monadSetParamShared(a, 0, true);
+	engine->monadSetSyncOutputs(a, true);
+	engine->monadSetName(a, "Moved Group");
+	std::vector<int64_t> newGroupIds = engine->monadGetGroupMemberIds(redoId);
+	history::State dissolveState;
+	bool dissolved = history::runMonadMutation(engine, &dissolveState, newGroupIds, redoId, "dissolve monad",
+		[&]() -> bool {
+			bool any = false;
+			for (int64_t id : newGroupIds) {
+				engine::Module* m = engine->getModule(id);
+				if (m && engine->monadIsLinked(m)) {
+					engine->monadUnlink(m);
+					any = true;
+				}
+			}
+			return any;
+		});
+	check(dissolved && !engine->monadIsLinked(a) && !engine->monadIsLinked(b), "dissolve unlinks all members");
+	check(engine->monadIsLinked(d), "dissolve leaves other groups intact");
+	dissolveState.undo();
+	check(engine->monadIsLinked(a) && engine->monadIsLinked(b), "dissolve undo restores membership");
+	check(engine->monadGetName(a) == "Moved Group" && engine->monadGetName(b) == "Moved Group", "dissolve undo restores group name");
+	restoredShared = engine->monadGetSharedParamIds(a);
+	check(restoredShared.size() == 1 && restoredShared[0] == 0, "dissolve undo restores shared mask");
+	engine->monadGetInfo(a, &restoredA, &ca, &sa);
+	check(sa, "dissolve undo restores sync flag");
+	dissolveState.redo();
+	check(!engine->monadIsLinked(a) && !engine->monadIsLinked(b), "dissolve redo removes members again");
+
+	// Dynamic history name is evaluated only after a successful, changed mutation.
+	history::State failState;
+	bool nameCalled = false;
+	bool failOk = history::runMonadMutation(engine, &failState, std::vector<int64_t>(1, c->id), "",
+		[&]() -> std::string {
+			nameCalled = true;
+			return "should not be used";
+		},
+		[&]() -> bool {
+			return false;
+		});
+	check(!failOk && !nameCalled && !failState.canUndo(), "dynamic history name skipped when mutation fails");
+
+	history::State okState;
+	int nameCalls = 0;
+	bool okOk = history::runMonadMutation(engine, &okState, std::vector<int64_t>(1, c->id), "",
+		[&]() -> std::string {
+			nameCalls++;
+			return "create c monad";
+		},
+		[&]() -> bool {
+			engine::Module* liveC = engine->getModule(c->id);
+			return liveC && engine->monadCreate(liveC);
+		});
+	check(okOk && nameCalls == 1 && okState.getUndoName() == "create c monad", "dynamic history name evaluated once after success");
+}
+
+
 static void testJsonPersistenceAndLegacy() {
 	TestEnv env;
 	TestModule* a = addModule(env.engine, testModel, 100);
@@ -1242,6 +1392,7 @@ int main() {
 
 	testCreateDuplicateAndParams();
 	testNaming();
+	testMultiModuleHistory();
 	testJsonPersistenceAndLegacy();
 	testDeterministicBatchAndFailedReload();
 	testOutputSynchronization();

@@ -139,7 +139,7 @@ MCP/streaming/browser preview work, VST3 real-time/editor work) were validated w
   200,000-token model benchmark improved LineCache.build 16.30 → 10.15 ms
   (−38 %), collectSymbols 29.05 → 19.88 ms (−32 %), format 15.88 → 12.88 ms
   (−19 %); find/replace stayed ~2 ms.
-- MCP smoke test: 118 tools / 683 API entries / 23 categories, direct TCP and
+- MCP smoke test: 130 tools / 713 API entries / 23 categories, direct TCP and
   stdio bridge OK.
 - Example patches load and render with cached sprites (`built:true`,
   `active:true`, `error:null`, backdrop `renderCount=1`).
@@ -187,7 +187,7 @@ not by binding resolution, image cache lookups or script callback dispatch
 
 Final validation after these changes: `make test`, `make bench-editor`
 (LineCache.build 9.88 ms, collectSymbols 19.24 ms, format 12.83 ms), MCP smoke
-(118 tools/683 entries), all 3 examples built/active, audio shared snapshot +
+(130 tools/713 entries), all 3 examples built/active, audio shared snapshot +
 tile/reset/release test, Designer audio source add/retarget/rename/remove test,
 targeted history rename/undo/redo and openOnLoad undo, Nodal view switch, and
 VST3 `smoke_host` + `editor_smoke` all pass.

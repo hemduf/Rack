@@ -12,7 +12,7 @@ mutations.
 
 ## References to load first
 
-- **Complete API reference (683 entries, 23 categories)**:
+- **Complete API reference (713 entries, 23 categories)**:
   [`docs/agent/scripting-api.md`](../../docs/agent/scripting-api.md) — every
   function, method, signature and description from the live manifest.
   Repository root: `/Users/fabrizioduhem/Code/Rack`.
@@ -75,6 +75,13 @@ mutations.
   `m.fullName`, `p.name`, `w.value`, `e.press`, `w.pressed`.
 
 ## Core API map
+
+**Monadic module groups**: `Module.monadIsLinked()`, `monadId()`, `monadName()`,
+`monadSetName(name)`, `monadMemberCount()`, `monadSharedParams()`,
+`monadSetParamShared()`, `monadSetSyncOutputs()`, `monadCreate()`, `monadJoin(id)`,
+`monadUnlink()`; `Rack.createMonad()`, `createMonadFromSelection()`,
+`createMonadFromModules(ids)`, `renameMonad(moduleId, name)`, `joinMonad()`,
+`unlinkMonad()`, `listMonadGroups(query)`, `monadInfo(moduleId)`.
 
 **Global facade**: `rack` (`Rack`), `scripts` (`Scripts`), `state`
 (persistent dictionary shared across runs in the session), `help`, `print`/
@@ -237,7 +244,7 @@ void onTick() {
 
 Always verify exact signatures against `scripting-api.md` / `rack://api`;
 the manifest is the source of truth. Do not invent methods: every entry in
-the manifest has a signature and a description (683 entries, including
+the manifest has a signature and a description (713 entries, including
 operators).
 
 ## Panel rendering defaults (performance by default)
