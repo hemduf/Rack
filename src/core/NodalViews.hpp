@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 
@@ -71,22 +73,50 @@ inline int uiFontHandle() {
 }
 
 
-static NVGcontext* gMonoVg = NULL;
-static int gMonoFont = -1;
-static std::weak_ptr<window::Font> gMonoFontPtr;
+struct MonoFontCacheEntry {
+	window::Window* window = NULL;
+	uint64_t generation = 0;
+	int handle = -1;
+	std::weak_ptr<window::Font> font;
+};
 
 
+/** Per-NVGcontext monospace font handle cache (safe when several windows/contexts alternate). */
 inline int monoFontHandle(NVGcontext* vg) {
 	if (!vg || !APP || !APP->window)
 		return -1;
-	std::shared_ptr<window::Font> font = gMonoFontPtr.lock();
-	if (gMonoVg != vg || gMonoFont < 0 || !font) {
-		gMonoVg = vg;
-		font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
-		gMonoFontPtr = font;
-		gMonoFont = font ? font->handle : -1;
+	window::Window* win = APP->window;
+	uint64_t gen = (vg == win->vg || vg == win->fbVg) ? window::getRenderContextGeneration() : 0;
+	// Function-local statics in an inline function are shared by all callers in the library.
+	static std::mutex mutex;
+	static std::map<NVGcontext*, MonoFontCacheEntry> cache;
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		auto it = cache.find(vg);
+		if (it != cache.end() && it->second.window == win && it->second.generation == gen &&
+		    (it->second.handle < 0 || !it->second.font.expired())) {
+			return it->second.handle;
+		}
 	}
-	return gMonoFont;
+	std::shared_ptr<window::Font> font = win->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+	int handle = font ? font->handle : -1;
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		MonoFontCacheEntry& entry = cache[vg];
+		entry.window = win;
+		entry.generation = gen;
+		entry.handle = handle;
+		entry.font = font;
+		if (cache.size() > 64) {
+			for (auto it = cache.begin(); it != cache.end();) {
+				if (it->first != vg && it->second.font.expired())
+					it = cache.erase(it);
+				else
+					++it;
+			}
+		}
+	}
+	return handle;
 }
 
 

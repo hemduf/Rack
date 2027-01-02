@@ -3,6 +3,8 @@
 #include <window/Window.hpp>
 #include <context.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace app {
@@ -160,7 +162,7 @@ void LedDisplayTextField::drawLayer(const DrawArgs& args, int layer) {
 		// Text
 		std::shared_ptr<window::Font> font = APP->window->loadFont(fontPath);
 		if (font && font->handle >= 0) {
-			bndSetFont(font->handle);
+			ui::blendish::ContextLock blendishLock(args.vg, -1, font->handle);
 
 			NVGcolor highlightColor = color;
 			highlightColor.a = 0.5;
@@ -170,8 +172,6 @@ void LedDisplayTextField::drawLayer(const DrawArgs& args, int layer) {
 				textOffset.x, textOffset.y,
 				box.size.x - 2 * textOffset.x, box.size.y - 2 * textOffset.y,
 				-1, color, 12, text.c_str(), highlightColor, begin, end);
-
-			bndSetFont(APP->window->uiFont->handle);
 		}
 	}
 
@@ -181,17 +181,19 @@ void LedDisplayTextField::drawLayer(const DrawArgs& args, int layer) {
 
 
 int LedDisplayTextField::getTextPosition(math::Vec mousePos) {
+	if (!APP || !APP->window || !APP->window->vg)
+		return 0;
 	std::shared_ptr<window::Font> font = APP->window->loadFont(fontPath);
-	if (!font || !font->handle)
+	if (!font || font->handle < 0)
 		return 0;
 
-	bndSetFont(font->handle);
-	int textPos = bndIconLabelTextPosition(APP->window->vg,
+	NVGcontext* vg = APP->window->vg;
+	ui::blendish::ContextLock blendishLock(vg,
+		APP->window->uiFont ? APP->window->uiFont->handle : -1, font->handle);
+	return bndIconLabelTextPosition(vg,
 		textOffset.x, textOffset.y,
 		box.size.x - 2 * textOffset.x, box.size.y - 2 * textOffset.y,
 		-1, 12, text.c_str(), mousePos.x, mousePos.y);
-	bndSetFont(APP->window->uiFont->handle);
-	return textPos;
 }
 
 

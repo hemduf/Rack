@@ -46,9 +46,12 @@ VstMidiDevice::VstMidiDevice(MidiOutputSink* sink)
 	  output_(new OutputDevice(sink)),
 	  inputSnapshot_(nullptr),
 	  activeInjections_(0),
-	  inputReconfig_(false) {}
+	  inputReconfig_(false),
+	  disabled_(false) {}
 
 VstMidiDevice::~VstMidiDevice() {
+	disabled_.store(true, std::memory_order_seq_cst);
+	waitForInjections();
 	delete input_;
 	delete output_;
 }
@@ -61,8 +64,24 @@ void VstMidiDevice::publishInputSnapshotLocked() {
 			snapshot->inputs.push_back(input);
 	}
 	const InputSnapshot* raw = snapshot.get();
-	retainedSnapshots_.push_back(std::move(snapshot));
+	// Caller waited for activeInjections_ == 0 with inputReconfig_ set, so the
+	// previous snapshot cannot be in use. Retain only the latest (bounded).
+	InputSnapshot* old = currentInputSnapshot_.release();
+	currentInputSnapshot_ = std::move(snapshot);
 	inputSnapshot_.store(raw, std::memory_order_release);
+	delete old;
+}
+
+void VstMidiDevice::quiesce() {
+	disabled_.store(true, std::memory_order_seq_cst);
+	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	inputReconfig_.store(true, std::memory_order_seq_cst);
+	waitForInjections();
+	InputSnapshot* old = currentInputSnapshot_.release();
+	inputSnapshot_.store(nullptr, std::memory_order_release);
+	delete old;
+	input_->subscribed.clear();
+	output_->subscribed.clear();
 }
 
 void VstMidiDevice::waitForInjections() {
@@ -76,6 +95,8 @@ void VstMidiDevice::waitForInjections() {
 void VstMidiDevice::injectMessage(const rack::midi::Message& message) {
 	// Match Rack's InputDevice::onMessage behavior using an immutable
 	// subscriber snapshot without touching the mutable std::set.
+	if (disabled_.load(std::memory_order_seq_cst))
+		return;
 	struct ActiveGuard {
 		std::atomic<int>& counter;
 		explicit ActiveGuard(std::atomic<int>& c) : counter(c) {
@@ -85,7 +106,8 @@ void VstMidiDevice::injectMessage(const rack::midi::Message& message) {
 			counter.fetch_sub(1, std::memory_order_seq_cst);
 		}
 	} activeGuard(activeInjections_);
-	if (inputReconfig_.load(std::memory_order_seq_cst))
+	if (disabled_.load(std::memory_order_seq_cst) ||
+	    inputReconfig_.load(std::memory_order_seq_cst))
 		return;
 	const InputSnapshot* snapshot = inputSnapshot_.load(std::memory_order_acquire);
 	if (!snapshot)
@@ -117,7 +139,11 @@ void VstMidiDevice::injectMessage(const rack::midi::Message& message) {
 }
 
 rack::midi::InputDevice* VstMidiDevice::subscribeInput(rack::midi::Input* input) {
+	if (disabled_.load(std::memory_order_seq_cst))
+		return nullptr;
 	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	if (disabled_.load(std::memory_order_seq_cst))
+		return nullptr;
 	inputReconfig_.store(true, std::memory_order_seq_cst);
 	waitForInjections();
 	input_->subscribe(input);
@@ -127,7 +153,11 @@ rack::midi::InputDevice* VstMidiDevice::subscribeInput(rack::midi::Input* input)
 }
 
 void VstMidiDevice::unsubscribeInput(rack::midi::Input* input) {
+	if (disabled_.load(std::memory_order_seq_cst))
+		return;
 	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	if (disabled_.load(std::memory_order_seq_cst))
+		return;
 	inputReconfig_.store(true, std::memory_order_seq_cst);
 	waitForInjections();
 	input_->unsubscribe(input);
@@ -136,27 +166,40 @@ void VstMidiDevice::unsubscribeInput(rack::midi::Input* input) {
 }
 
 rack::midi::OutputDevice* VstMidiDevice::subscribeOutput(rack::midi::Output* output) {
+	if (disabled_.load(std::memory_order_seq_cst))
+		return nullptr;
 	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	if (disabled_.load(std::memory_order_seq_cst))
+		return nullptr;
 	output_->subscribe(output);
 	return output_;
 }
 
 void VstMidiDevice::unsubscribeOutput(rack::midi::Output* output) {
+	if (disabled_.load(std::memory_order_seq_cst))
+		return;
 	std::lock_guard<std::mutex> lock(subscriberMutex_);
+	if (disabled_.load(std::memory_order_seq_cst))
+		return;
 	output_->unsubscribe(output);
 }
 
 namespace {
 
 std::mutex gDriverMutex;
-std::map<rack::Context*, VstMidiDevice*> gDevices;
+std::map<rack::Context*, std::weak_ptr<VstMidiDevice>> gDevices;
 
-VstMidiDevice* findDevice(rack::Context* context) {
+std::shared_ptr<VstMidiDevice> findDevice(rack::Context* context) {
 	if (!context)
 		return nullptr;
 	std::lock_guard<std::mutex> lock(gDriverMutex);
 	auto it = gDevices.find(context);
-	return it == gDevices.end() ? nullptr : it->second;
+	if (it == gDevices.end())
+		return nullptr;
+	std::shared_ptr<VstMidiDevice> device = it->second.lock();
+	if (!device)
+		gDevices.erase(it);
+	return device;
 }
 
 class VstMidiDriver : public rack::midi::Driver {
@@ -180,7 +223,7 @@ public:
 	rack::midi::InputDevice* subscribeInput(int deviceId, rack::midi::Input* input) override {
 		if (deviceId != kVst3DeviceId || !input)
 			return nullptr;
-		VstMidiDevice* device = findDevice(input->context);
+		std::shared_ptr<VstMidiDevice> device = findDevice(input->context);
 		if (!device)
 			return nullptr;
 		return device->subscribeInput(input);
@@ -189,7 +232,7 @@ public:
 	void unsubscribeInput(int deviceId, rack::midi::Input* input) override {
 		if (deviceId != kVst3DeviceId || !input)
 			return;
-		VstMidiDevice* device = findDevice(input->context);
+		std::shared_ptr<VstMidiDevice> device = findDevice(input->context);
 		if (device)
 			device->unsubscribeInput(input);
 	}
@@ -209,7 +252,7 @@ public:
 	rack::midi::OutputDevice* subscribeOutput(int deviceId, rack::midi::Output* output) override {
 		if (deviceId != kVst3DeviceId || !output)
 			return nullptr;
-		VstMidiDevice* device = findDevice(output->context);
+		std::shared_ptr<VstMidiDevice> device = findDevice(output->context);
 		if (!device)
 			return nullptr;
 		return device->subscribeOutput(output);
@@ -218,7 +261,7 @@ public:
 	void unsubscribeOutput(int deviceId, rack::midi::Output* output) override {
 		if (deviceId != kVst3DeviceId || !output)
 			return;
-		VstMidiDevice* device = findDevice(output->context);
+		std::shared_ptr<VstMidiDevice> device = findDevice(output->context);
 		if (device)
 			device->unsubscribeOutput(output);
 	}
@@ -235,7 +278,7 @@ void registerVstMidiDriver() {
 	rack::midi::addDriver(kVst3MidiDriverId, new VstMidiDriver);
 }
 
-void registerVstMidiDevice(rack::Context* context, VstMidiDevice* device) {
+void registerVstMidiDevice(rack::Context* context, const std::shared_ptr<VstMidiDevice>& device) {
 	if (!context || !device)
 		return;
 	std::lock_guard<std::mutex> lock(gDriverMutex);

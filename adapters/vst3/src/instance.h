@@ -239,8 +239,9 @@ private:
 
 	int instanceId_;
 	rack::Context* context_ = nullptr;
-	VstAudioDevice* audioDevice_ = nullptr;
-	VstMidiDevice* midiDevice_ = nullptr;
+	std::shared_ptr<VstAudioDevice> audioDevice_;
+	std::shared_ptr<VstMidiDevice> midiDevice_;
+	std::atomic<uint64_t> stageCounter_{0};
 	ParameterSurface surface_;
 	std::recursive_mutex uiMutex_;
 	std::atomic<void*> editorBackend_{nullptr};

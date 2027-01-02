@@ -2,9 +2,12 @@
 #include <utility>
 #include <queue>
 #include <mutex>
+#include <condition_variable>
+#include <memory>
 #include <tuple>
 
 #include <midi.hpp>
+#include "midi_internal.hpp"
 #include <string.hpp>
 #include <system.hpp>
 #include <context.hpp>
@@ -16,6 +19,202 @@ namespace midi {
 
 
 static std::vector<std::pair<int, Driver*>> drivers;
+static std::mutex gSubscriptionsMutex;
+static thread_local bool gDeliveryFilterActive = false;
+static thread_local Context* gDeliveryFilterContext = NULL;
+
+
+namespace {
+
+
+/** Lifetime token pinned while an Input callback is in flight.
+Input objects are owned by modules/tests and are not necessarily shared_ptrs,
+so destruction waits for active callbacks to finish before the object is freed.
+The subscription snapshot only stores raw Input pointers; lookups and
+pinning go through this synchronized registry without dereferencing the
+pointer, so a concurrent destructor cannot cause a use-after-free.
+*/
+struct InputLifetime {
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool alive = true;
+	int activeCallbacks = 0;
+};
+
+
+static std::mutex gInputLifetimesMutex;
+static std::map<Input*, std::shared_ptr<InputLifetime>> gInputLifetimes;
+
+
+static void registerInputLifetime(Input* input) {
+	if (!input)
+		return;
+	std::lock_guard<std::mutex> lock(gInputLifetimesMutex);
+	gInputLifetimes[input] = std::make_shared<InputLifetime>();
+}
+
+
+static void unregisterInputLifetime(Input* input) {
+	if (!input)
+		return;
+	std::shared_ptr<InputLifetime> lifetime;
+	{
+		std::lock_guard<std::mutex> lock(gInputLifetimesMutex);
+		auto it = gInputLifetimes.find(input);
+		if (it == gInputLifetimes.end())
+			return;
+		lifetime = it->second;
+		gInputLifetimes.erase(it);
+	}
+	if (!lifetime)
+		return;
+	std::unique_lock<std::mutex> lock(lifetime->mutex);
+	lifetime->alive = false;
+	lifetime->cv.wait(lock, [&lifetime]() {
+		return lifetime->activeCallbacks == 0;
+	});
+}
+
+
+/** Pins the Input lifetime while reading its fields or invoking a callback.
+Returns false if the Input is already being destroyed or was never registered.
+*/
+static bool pinInput(std::shared_ptr<InputLifetime>* out, Input* input) {
+	if (!input || !out)
+		return false;
+	std::shared_ptr<InputLifetime> lifetime;
+	{
+		std::lock_guard<std::mutex> lock(gInputLifetimesMutex);
+		auto it = gInputLifetimes.find(input);
+		if (it == gInputLifetimes.end())
+			return false;
+		lifetime = it->second;
+	}
+	if (!lifetime)
+		return false;
+	{
+		std::lock_guard<std::mutex> lock(lifetime->mutex);
+		if (!lifetime->alive)
+			return false;
+		lifetime->activeCallbacks++;
+	}
+	*out = std::move(lifetime);
+	return true;
+}
+
+
+struct PinnedInput {
+	std::shared_ptr<InputLifetime> lifetime;
+
+	explicit PinnedInput(std::shared_ptr<InputLifetime> lifetime) : lifetime(std::move(lifetime)) {}
+
+	~PinnedInput() {
+		if (!lifetime)
+			return;
+		std::lock_guard<std::mutex> lock(lifetime->mutex);
+		if (lifetime->activeCallbacks > 0)
+			lifetime->activeCallbacks--;
+		if (lifetime->activeCallbacks == 0)
+			lifetime->cv.notify_all();
+	}
+
+	PinnedInput(const PinnedInput&) = delete;
+	PinnedInput& operator=(const PinnedInput&) = delete;
+};
+
+
+} // namespace
+
+
+namespace internal {
+
+
+DeliveryContextScope::DeliveryContextScope(Context* target) {
+	previousActive = gDeliveryFilterActive;
+	previousTarget = gDeliveryFilterContext;
+	gDeliveryFilterActive = true;
+	gDeliveryFilterContext = target;
+}
+
+
+DeliveryContextScope::~DeliveryContextScope() {
+	gDeliveryFilterActive = previousActive;
+	gDeliveryFilterContext = previousTarget;
+}
+
+
+bool hasAnySubscribedInput(InputDevice* device) {
+	if (!device)
+		return false;
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
+	return !device->subscribed.empty();
+}
+
+
+bool hasSubscribedInputForContext(InputDevice* device, Context* context) {
+	if (!device)
+		return false;
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
+	for (Input* input : device->subscribed) {
+		if (!input)
+			continue;
+		std::shared_ptr<InputLifetime> lifetime;
+		if (!pinInput(&lifetime, input))
+			continue;
+		PinnedInput pinned(std::move(lifetime));
+		if (input->context == context)
+			return true;
+	}
+	return false;
+}
+
+
+} // namespace internal
+
+
+namespace {
+
+
+/** Restores the calling thread's Context even if a subscriber throws. */
+struct ScopedContext {
+	Context* previous;
+
+	explicit ScopedContext(Context* context) : previous(contextGet()) {
+		contextSet(context);
+	}
+
+	~ScopedContext() {
+		contextSet(previous);
+	}
+
+	ScopedContext(const ScopedContext&) = delete;
+	ScopedContext& operator=(const ScopedContext&) = delete;
+};
+
+
+/** Prevents subscriber callbacks from inheriting the input driver's delivery
+filter for nested device invocations. Outer callers restore their filter via
+DeliveryContextScope. */
+struct ScopedFilterPause {
+	bool previousActive;
+	Context* previousContext;
+
+	ScopedFilterPause() : previousActive(gDeliveryFilterActive), previousContext(gDeliveryFilterContext) {
+		gDeliveryFilterActive = false;
+		gDeliveryFilterContext = NULL;
+	}
+
+	~ScopedFilterPause() {
+		gDeliveryFilterActive = previousActive;
+		gDeliveryFilterContext = previousContext;
+	}
+
+	ScopedFilterPause(const ScopedFilterPause&) = delete;
+	ScopedFilterPause& operator=(const ScopedFilterPause&) = delete;
+};
+
+
+} // namespace
 
 std::string Message::toString() const {
 	std::string s;
@@ -39,33 +238,58 @@ std::string Message::toString() const {
 ////////////////////
 
 void InputDevice::subscribe(Input* input) {
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
 	subscribed.insert(input);
 }
 
 void InputDevice::unsubscribe(Input* input) {
 	// Remove Input from subscriptions
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
 	auto it = subscribed.find(input);
 	if (it != subscribed.end())
 		subscribed.erase(it);
 }
 
 void InputDevice::onMessage(const Message& message) {
-	for (Input* input : subscribed) {
+	// Snapshot subscriptions so callbacks may safely subscribe/unsubscribe.
+	// Raw pointers are only looked up in the lifetime registry while pinned;
+	// they are never dereferenced unless the Input is still alive.
+	std::vector<Input*> inputs;
+	bool filterActive = gDeliveryFilterActive;
+	Context* filterContext = gDeliveryFilterContext;
+	{
+		std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
+		inputs.assign(subscribed.begin(), subscribed.end());
+	}
+	ScopedFilterPause filterPause;
+	for (Input* input : inputs) {
+		if (!input)
+			continue;
+		std::shared_ptr<InputLifetime> lifetime;
+		if (!pinInput(&lifetime, input))
+			continue;
+		PinnedInput pinned(std::move(lifetime));
+
+		// Safe to read Input fields while the lifetime is pinned.
+		Context* context = input->context;
+		if (filterActive && context != filterContext)
+			continue;
 		// Filter channel if message is not a system MIDI message
 		if (message.getStatus() != 0xf && input->channel >= 0 && message.getChannel() != input->channel)
 			continue;
 
-		// We're probably in the MIDI driver's thread, so set the Rack context.
-		contextSet(input->context);
+		// We're probably in the MIDI driver's thread, so set the Rack context
+		// for each callback and restore the caller's context afterwards.
+		ScopedContext scopedContext(context);
 
 		// Set timestamp to now if unset
-		if (message.getFrame() < 0) {
+		if (message.getFrame() < 0 && context && context->engine) {
 			Message msg = message;
-			double deltaTime = system::getTime() - APP->engine->getBlockTime();
-			int64_t deltaFrames = std::floor(deltaTime * APP->engine->getSampleRate());
+			double deltaTime = system::getTime() - context->engine->getBlockTime();
+			int64_t deltaFrames = std::floor(deltaTime * context->engine->getSampleRate());
 			// Delay message by current Engine block size
-			deltaFrames += APP->engine->getBlockFrames();
-			msg.setFrame(APP->engine->getBlockFrame() + deltaFrames);
+			deltaFrames += context->engine->getBlockFrames();
+			msg.setFrame(context->engine->getBlockFrame() + deltaFrames);
 			// Pass message to Input port
 			input->onMessage(msg);
 		}
@@ -77,10 +301,12 @@ void InputDevice::onMessage(const Message& message) {
 }
 
 void OutputDevice::subscribe(Output* output) {
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
 	subscribed.insert(output);
 }
 
 void OutputDevice::unsubscribe(Output* output) {
+	std::lock_guard<std::mutex> lock(gSubscriptionsMutex);
 	auto it = subscribed.find(output);
 	if (it != subscribed.end())
 		subscribed.erase(it);
@@ -201,9 +427,11 @@ void Port::fromJson(json_t* rootJ) {
 
 Input::Input() {
 	reset();
+	registerInputLifetime(this);
 }
 
 Input::~Input() {
+	unregisterInputLifetime(this);
 	setDeviceId(-1);
 }
 
@@ -314,6 +542,9 @@ InputQueue::InputQueue() {
 }
 
 InputQueue::~InputQueue() {
+	// Stop delivery before destroying derived state (internal queue buffer).
+	unregisterInputLifetime(this);
+	setDeviceId(-1);
 	delete internal;
 }
 
@@ -328,10 +559,6 @@ void InputQueue::onMessage(const Message& message) {
 }
 
 bool InputQueue::tryPop(Message* messageOut, int64_t maxFrame) {
-	// Check if queue is empty before locking, to avoid frequent unnecessary locking
-	if (internal->queue.empty())
-		return false;
-
 	std::lock_guard<std::mutex> lock(internal->mutex);
 
 	if (internal->queue.empty())
@@ -348,6 +575,7 @@ bool InputQueue::tryPop(Message* messageOut, int64_t maxFrame) {
 }
 
 size_t InputQueue::size() {
+	std::lock_guard<std::mutex> lock(internal->mutex);
 	return internal->queue.size();
 }
 

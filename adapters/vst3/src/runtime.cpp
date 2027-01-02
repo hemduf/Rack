@@ -200,7 +200,13 @@ bool Runtime::init() {
 
 	rack::system::init();
 	rack::asset::init();
-	rack::logger::logPath = rack::asset::user("log-vst3.txt");
+	{
+		const char* logLabel = std::getenv("RACK_VST3_INSTANCE_ID");
+		if (logLabel && *logLabel)
+			rack::logger::logPath = rack::asset::user(std::string("log-vst3-") + logLabel + ".txt");
+		else
+			rack::logger::logPath = rack::asset::user("log-vst3.txt");
+	}
 	rack::logger::init();
 	rack::random::init();
 	rack::string::init();
@@ -220,6 +226,10 @@ bool Runtime::init() {
 	rack::settings::autosaveInterval = 0.f;
 	enforcePluginSettings();
 	rack::settings::autoCheckUpdates = false;
+	// MCP defaults to disabled in plugin mode (the standalone default is true).
+	// A DAW process may host many instances, so listeners are opt-in via the
+	// Settings toggle or RACK_MCP/RACK_MCP_PORT.
+	rack::settings::mcpEnabled = false;
 
 	rack::network::init();
 	rack::audio::init();
@@ -248,25 +258,34 @@ bool Runtime::init() {
 }
 
 void Runtime::retainInstance() {
-	std::lock_guard<std::mutex> lock(instanceMutex_);
+	std::unique_lock<std::mutex> lock(instanceMutex_);
+	// A new instance reserves itself before initialization starts. If the last
+	// instance is stopping the process-wide loader, wait until it is joined
+	// instead of racing a new loader start against that teardown.
+	while (stoppingLastInstance_)
+		instanceCondition_.wait(lock);
 	activeInstances_++;
 }
 
 void Runtime::releaseInstance() {
-	std::lock_guard<std::mutex> lock(instanceMutex_);
-	if (activeInstances_ > 0)
-		activeInstances_--;
-	if (activeInstances_ == 0) {
-		// Make sure no background Rack plugin loader keeps executing code
-		// from libRack/plugins after the last VST3 component is destroyed.
-		rack::plugin::stopLoadingUserPlugins();
-		enforcePluginSettings();
-		try {
-			rack::settings::save();
-		}
-		catch (...) {
-		}
+	{
+		std::lock_guard<std::mutex> lock(instanceMutex_);
+		if (activeInstances_ > 0)
+			activeInstances_--;
+		if (activeInstances_ > 0)
+			return;
+		stoppingLastInstance_ = true;
 	}
+	// Join the background plugin loader outside instanceMutex_ so another
+	// thread can reserve/initialize while not holding the lock across the join.
+	// Do NOT save settings here: plugin-owned overrides must not be written back
+	// into the standalone user's settings.json during DAW teardown.
+	rack::plugin::stopLoadingUserPlugins();
+	{
+		std::lock_guard<std::mutex> lock(instanceMutex_);
+		stoppingLastInstance_ = false;
+	}
+	instanceCondition_.notify_all();
 }
 
 void Runtime::startBackgroundPluginLoading() {
@@ -276,7 +295,9 @@ void Runtime::startBackgroundPluginLoading() {
 void Runtime::enforcePluginSettings() {
 	// In plugin mode the DAW owns sample rate and the audio thread; the
 	// standalone Settings UI must not override these process-wide values.
-	// Only write when changed so the audio-thread guard stays read-mostly.
+	// Call only from init/control boundaries (never the audio thread). The
+	// recursive UI lock serializes this with other control/UI mutations.
+	std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 	if (rack::settings::sampleRate != 0.f)
 		rack::settings::sampleRate = 0.f;
 	if (rack::settings::threadCount != 1)
@@ -291,6 +312,8 @@ void Runtime::enforcePluginSettings() {
 		rack::settings::safeMode = false;
 	if (rack::settings::autosaveInterval != 0.f)
 		rack::settings::autosaveInterval = 0.f;
+	if (rack::settings::autoCheckUpdates)
+		rack::settings::autoCheckUpdates = false;
 }
 
 int Runtime::allocateInstanceId() {

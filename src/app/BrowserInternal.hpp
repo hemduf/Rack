@@ -10,6 +10,7 @@
 
 
 namespace rack {
+struct Context;
 namespace widget {
 struct Widget;
 }
@@ -55,6 +56,8 @@ enum BrowserFontWeight {
 void ensureBrowserFonts(NVGcontext* vg);
 /** Invalidates cached NanoVG font handles after a context destruction. */
 void resetBrowserFonts();
+/** Invalidates cached NanoVG font handles only for the destroyed context. */
+void resetBrowserFontsForContext(NVGcontext* vg);
 int browserFontId(int weight);
 void browserText(NVGcontext* vg, const std::string& text, float x, float y, float size, int weight, NVGcolor color,
                  int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
@@ -82,7 +85,9 @@ struct PreviewScanResult {
 };
 
 float previewPixelRatio();
+float previewPixelRatioForContext(Context* context);
 std::string previewCachePathForModel(plugin::Model* model);
+std::string previewCachePathForModelForContext(Context* context, plugin::Model* model);
 uint64_t previewRequestCacheScan(const std::vector<std::string>& paths);
 bool previewPollCacheScan(uint64_t id, std::shared_ptr<PreviewScanResult>* out);
 void previewCancelCacheScan(uint64_t id);
@@ -92,6 +97,18 @@ void previewCancel(uint64_t id);
 bool previewStep(int maxRenders);
 void previewSetRenderPaused(bool paused);
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels);
+
+// Owner-context aware preview service API (internal, UI thread).
+uint64_t previewRequestForContext(Context* context, plugin::Model* model);
+bool previewPollForContext(Context* context, uint64_t id, ModulePreviewResult* result);
+void previewCancelForContext(Context* context, uint64_t id);
+bool previewStepForContext(Context* context, int maxRenders);
+void previewSetRenderPausedForContext(Context* context, bool paused);
+void previewReleaseContext(Context* context);
+void previewShutdownAll();
+/** Registers a live Browser widget so preview workers stop with the last one. */
+void previewRegisterBrowser();
+void previewUnregisterBrowser();
 
 // Background preview cache indexing service and per-plugin invalidation.
 void pluginsChanged();

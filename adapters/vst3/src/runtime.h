@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -79,7 +80,9 @@ private:
 	std::recursive_mutex globalUiMutex_;
 	std::atomic<int> attachedEditors_{0};
 	std::mutex instanceMutex_;
+	std::condition_variable instanceCondition_;
 	int activeInstances_ = 0;
+	bool stoppingLastInstance_ = false;
 	int nextInstanceId_ = 1;
 };
 

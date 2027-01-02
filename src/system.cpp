@@ -43,6 +43,7 @@
 #endif
 
 #include <system.hpp>
+#include <mutex>
 #include <string.hpp>
 #include <logger.hpp>
 
@@ -59,6 +60,14 @@ namespace fs = ghc::filesystem;
 
 namespace rack {
 namespace system {
+
+
+/** libarchive/copyfile is not safely reentrant across instances on all
+platforms (notably macOS xattr packing); serialize archive operations. */
+static std::mutex& archiveMutex() {
+	static std::mutex* mutex = new std::mutex;
+	return *mutex;
+}
 
 
 std::string join(const std::string& path1, const std::string& path2) {
@@ -395,6 +404,7 @@ static la_ssize_t archiveWriteVectorCallback(struct archive* a, void* client_dat
 
 
 static void archiveDirectory(const std::string& archivePath, std::vector<uint8_t>* archiveData, const std::string& dirPath, int compressionLevel) {
+	std::lock_guard<std::mutex> archiveLock(archiveMutex());
 	// Based on minitar.c create() in libarchive examples
 	int r;
 
@@ -530,6 +540,7 @@ static la_ssize_t archiveReadVectorCallback(struct archive *a, void* client_data
 }
 
 static void unarchiveToDirectory(const std::string& archivePath, const std::vector<uint8_t>* archiveData, const std::string& dirPathStr) {
+	std::lock_guard<std::mutex> archiveLock(archiveMutex());
 #if defined ARCH_MAC
 	// libarchive depends on locale so set thread locale
 	// If locale is not found, returns NULL which resets thread to global locale

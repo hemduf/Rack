@@ -239,6 +239,24 @@ struct RuntimeState {
 
 static thread_local RuntimeState* gRt = NULL;
 
+
+/** RAII guard keeping the thread-local active runtime balanced on every
+return and exception path. */
+struct RuntimeGuard {
+	RuntimeState* previous;
+
+	explicit RuntimeGuard(RuntimeState* state) : previous(gRt) {
+		gRt = state;
+	}
+
+	~RuntimeGuard() {
+		gRt = previous;
+	}
+
+	RuntimeGuard(const RuntimeGuard&) = delete;
+	RuntimeGuard& operator=(const RuntimeGuard&) = delete;
+};
+
 #define gEngine (gRt->engine)
 #define gState (gRt->state)
 #define gCallCount (gRt->callCount)
@@ -269,40 +287,50 @@ struct MemHeader {
 	MemoryTracker* owner;
 };
 
-static MemoryTracker gFallbackMemory;
-
 static void updateMemoryPeak(MemoryTracker* tracker, size_t value) {
+	if (!tracker)
+		return;
 	size_t peak = tracker->peak.load(std::memory_order_relaxed);
 	while (value > peak && !tracker->peak.compare_exchange_weak(peak, value, std::memory_order_relaxed)) {
 	}
 }
 
 static void* trackedAlloc(size_t size) {
-	MemoryTracker* tracker = gRt ? &gRt->memory : &gFallbackMemory;
-	if (size > kMemoryLimitBytes) {
-		tracker->failures.fetch_add(1, std::memory_order_relaxed);
-		return NULL;
-	}
-	size_t current = tracker->allocated.load(std::memory_order_relaxed);
-	for (;;) {
-		if (current > kMemoryLimitBytes - size) {
+	// Per-runtime accounting: allocations made while a runtime is active are
+	// charged to that runtime and limited by its 64 MB budget. Allocations made
+	// outside a runtime (e.g. engine-wide bootstrap allocations) are tracked
+	// with a null owner and never mixed into another instance's budget.
+	MemoryTracker* tracker = gRt ? &gRt->memory : NULL;
+	size_t current = 0;
+	if (tracker) {
+		if (size > kMemoryLimitBytes) {
 			tracker->failures.fetch_add(1, std::memory_order_relaxed);
 			return NULL;
 		}
-		if (tracker->allocated.compare_exchange_weak(current, current + size, std::memory_order_acq_rel, std::memory_order_relaxed))
-			break;
+		current = tracker->allocated.load(std::memory_order_relaxed);
+		for (;;) {
+			if (current > kMemoryLimitBytes - size) {
+				tracker->failures.fetch_add(1, std::memory_order_relaxed);
+				return NULL;
+			}
+			if (tracker->allocated.compare_exchange_weak(current, current + size, std::memory_order_acq_rel, std::memory_order_relaxed))
+				break;
+		}
 	}
 	uint8_t* raw = (uint8_t*) std::malloc(size + kMemHeaderSize);
 	if (!raw) {
-		tracker->allocated.fetch_sub(size, std::memory_order_acq_rel);
-		tracker->failures.fetch_add(1, std::memory_order_relaxed);
+		if (tracker) {
+			tracker->allocated.fetch_sub(size, std::memory_order_acq_rel);
+			tracker->failures.fetch_add(1, std::memory_order_relaxed);
+		}
 		return NULL;
 	}
 	MemHeader* header = (MemHeader*) raw;
 	header->size = (uint64_t) size;
 	header->magic = kMemMagic;
 	header->owner = tracker;
-	updateMemoryPeak(tracker, current + size);
+	if (tracker)
+		updateMemoryPeak(tracker, current + size);
 	return raw + kMemHeaderSize;
 }
 
@@ -313,10 +341,12 @@ static void trackedFree(void* ptr) {
 	MemHeader* header = (MemHeader*) raw;
 	if (header->magic != kMemMagic)
 		return;
-	MemoryTracker* tracker = header->owner ? header->owner : &gFallbackMemory;
+	MemoryTracker* tracker = header->owner;
 	size_t size = (size_t) header->size;
 	header->magic = 0;
 	std::free(raw);
+	if (!tracker)
+		return;
 	for (;;) {
 		size_t current = tracker->allocated.load(std::memory_order_relaxed);
 		size_t next = current >= size ? current - size : 0;
@@ -4956,8 +4986,7 @@ bool ScriptRuntime::compilePanel(const std::string& source, const std::string& f
 			*error = "Invalid panel module name";
 		return false;
 	}
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	// Unprepare pooled contexts before discarding the old module so stale
 	// function references do not keep it alive.
 	unpreparePooledContexts(gRt);
@@ -4969,7 +4998,6 @@ bool ScriptRuntime::compilePanel(const std::string& source, const std::string& f
 	asIScriptModule* mod = buildModule(moduleName, filename, source, error);
 	if (!mod)
 		evictPanelModule(gRt, moduleName);
-	gRt = previous;
 	return mod != NULL;
 }
 
@@ -4977,15 +5005,13 @@ bool ScriptRuntime::compilePanel(const std::string& source, const std::string& f
 void ScriptRuntime::unloadModule(const std::string& moduleName) {
 	if (moduleName.empty() || !internal || !internal->initialized)
 		return;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	unpreparePooledContexts(gRt);
 	evictPanelModule(gRt, moduleName);
 	if (gEngine) {
 		if (asIScriptModule* mod = gEngine->GetModule(moduleName.c_str()))
 			mod->Discard();
 	}
-	gRt = previous;
 }
 
 
@@ -4993,13 +5019,11 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
                                    std::string* error, int timeoutMs) {
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error)
 			*error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	bool boolRet = false;
@@ -5025,7 +5049,6 @@ bool ScriptRuntime::callPanelBuild(Document* document, const std::string& module
 	}
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	return ok;
 }
 
@@ -5037,13 +5060,11 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 		*found = false;
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error)
 			*error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	static const std::string defaultDrawName = "onPanelDraw";
@@ -5080,7 +5101,6 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 		}
 	}
 	if (!fn) {
-		gRt = previous;
 		return true;
 	}
 	if (found)
@@ -5092,7 +5112,6 @@ bool ScriptRuntime::callPanelDraw(Document* document, const std::string& moduleN
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, NULL, error, timeoutMs);
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	return ok;
 }
 
@@ -5105,12 +5124,10 @@ bool ScriptRuntime::callPanelMouse(Document* document, const std::string& module
 	if (consumed) *consumed = false;
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	static const std::string defaultName = "onPanelMouse";
@@ -5132,7 +5149,6 @@ bool ScriptRuntime::callPanelMouse(Document* document, const std::string& module
 		}
 	}
 	if (!fn) {
-		gRt = previous;
 		return true;
 	}
 	if (found) *found = true;
@@ -5144,7 +5160,6 @@ bool ScriptRuntime::callPanelMouse(Document* document, const std::string& module
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
 }
@@ -5158,12 +5173,10 @@ bool ScriptRuntime::callPanelKey(Document* document, const std::string& moduleNa
 	if (consumed) *consumed = false;
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	static const std::string defaultName = "onPanelKey";
@@ -5185,7 +5198,6 @@ bool ScriptRuntime::callPanelKey(Document* document, const std::string& moduleNa
 		}
 	}
 	if (!fn) {
-		gRt = previous;
 		return true;
 	}
 	if (found) *found = true;
@@ -5197,7 +5209,6 @@ bool ScriptRuntime::callPanelKey(Document* document, const std::string& moduleNa
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
 }
@@ -5211,12 +5222,10 @@ bool ScriptRuntime::callPanelText(Document* document, const std::string& moduleN
 	if (consumed) *consumed = false;
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	static const std::string defaultName = "onPanelText";
@@ -5238,7 +5247,6 @@ bool ScriptRuntime::callPanelText(Document* document, const std::string& moduleN
 		}
 	}
 	if (!fn) {
-		gRt = previous;
 		return true;
 	}
 	if (found) *found = true;
@@ -5250,7 +5258,6 @@ bool ScriptRuntime::callPanelText(Document* document, const std::string& moduleN
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, false, 0.0, &boolResult, error, timeoutMs);
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	if (consumed) *consumed = boolResult || (event && event->consumed);
 	return ok;
 }
@@ -5262,16 +5269,13 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 	if (found) *found = false;
 	if (!ensure(error))
 		return false;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	asIScriptModule* mod = getPanelModule(moduleName);
 	if (!mod) {
 		if (error) *error = "Panel module not found";
-		gRt = previous;
 		return false;
 	}
 	if (callbackName.empty()) {
-		gRt = previous;
 		return true;
 	}
 	bool boolRet = false;
@@ -5302,7 +5306,6 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 		}
 	}
 	if (!fn) {
-		gRt = previous;
 		return true;
 	}
 	if (found) *found = true;
@@ -5313,7 +5316,6 @@ bool ScriptRuntime::callPanelChange(Document* document, const std::string& modul
 	bool ok = executePanelFunction(document, moduleName, fn, args, argCount, hasDouble, value, NULL, error, timeoutMs);
 	gRt->panelHandle = prevPanel;
 	gRt->canvasHandle = prevCanvas;
-	gRt = previous;
 	return ok;
 }
 
@@ -5345,24 +5347,24 @@ static void releaseRuntimeStateObjects(RuntimeState* st) {
 
 
 ScriptRuntime::~ScriptRuntime() {
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
-	debugCleanup(internal->debug);
-	internal->debug = DebugState();
-	if (gApiManifestJ) {
-		json_decref(gApiManifestJ);
-		gApiManifestJ = NULL;
+	{
+		RuntimeGuard runtimeGuard(&internal->state);
+		debugCleanup(internal->debug);
+		internal->debug = DebugState();
+		if (gApiManifestJ) {
+			json_decref(gApiManifestJ);
+			gApiManifestJ = NULL;
+		}
+		releaseAllRuntimeContexts(gRt);
+		clearPanelRuntimeCaches(gRt);
+		releaseRuntimeStateObjects(gRt);
+		gRt->moduleCache.clear();
+		gRt->messages.clear();
+		if (gEngine) {
+			gEngine->ShutDownAndRelease();
+			gEngine = NULL;
+		}
 	}
-	releaseAllRuntimeContexts(gRt);
-	clearPanelRuntimeCaches(gRt);
-	releaseRuntimeStateObjects(gRt);
-	gRt->moduleCache.clear();
-	gRt->messages.clear();
-	if (gEngine) {
-		gEngine->ShutDownAndRelease();
-		gEngine = NULL;
-	}
-	gRt = previous;
 	delete internal;
 }
 
@@ -5370,8 +5372,7 @@ ScriptRuntime::~ScriptRuntime() {
 bool ScriptRuntime::ensure(std::string* error) {
 	if (internal->initialized)
 		return true;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	bool ok = false;
 	static std::once_flag memoryFunctionsOnce;
 	std::call_once(memoryFunctionsOnce, []() {
@@ -5398,7 +5399,6 @@ bool ScriptRuntime::ensure(std::string* error) {
 		internal->initialized = true;
 		ok = true;
 	}
-	gRt = previous;
 	return ok;
 }
 
@@ -5409,8 +5409,7 @@ bool ScriptRuntime::ready() const {
 
 
 void ScriptRuntime::reset() {
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	debugCleanup(internal->debug);
 	internal->debug = DebugState();
 	if (gRt->apiManifestJ) {
@@ -5443,7 +5442,6 @@ void ScriptRuntime::reset() {
 	gRt->document = NULL;
 	gRt->output = NULL;
 	internal->initialized = false;
-	gRt = previous;
 }
 
 
@@ -5451,10 +5449,8 @@ json_t* ScriptRuntime::apiManifest() {
 	std::string err;
 	if (!ensure(&err))
 		return NULL;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	json_t* out = gApiManifestJ ? json_incref(gApiManifestJ) : NULL;
-	gRt = previous;
 	return out;
 }
 
@@ -5559,13 +5555,13 @@ bool ScriptRuntime::check(const std::string& source, const std::string& filename
 			*error = initErr;
 		return false;
 	}
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	RuntimeState& st = internal->state;
 	st.messages.clear();
 
-	static int checkCounter = 0;
-	std::string moduleName = "check_" + std::to_string(++checkCounter);
+	static std::atomic<int> checkCounter(0);
+	int checkIndex = checkCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+	std::string moduleName = "check_" + std::to_string(checkIndex);
 	if (gEngine) {
 		if (asIScriptModule* old = gEngine->GetModule(moduleName.c_str()))
 			old->Discard();
@@ -5609,7 +5605,6 @@ bool ScriptRuntime::check(const std::string& source, const std::string& filename
 		*diagnostics = msgs;
 	if (!ok && error)
 		*error = msgs.empty() ? "Script compilation failed" : msgs;
-	gRt = previous;
 	return ok;
 }
 
@@ -5741,8 +5736,7 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 			*error = initErr;
 		return false;
 	}
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	RuntimeState& st = internal->state;
 	DebugState& dbg = internal->debug;
 	dbg = DebugState();
@@ -5761,8 +5755,9 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 	st.timedOut = false;
 	st.messages.clear();
 
-	static int debugCounter = 0;
-	dbg.moduleName = "debug_" + std::to_string(++debugCounter);
+	static std::atomic<int> debugCounter(0);
+	int debugIndex = debugCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+	dbg.moduleName = "debug_" + std::to_string(debugIndex);
 	std::string buildErr;
 	asIScriptModule* mod = buildScriptModule(dbg.moduleName, dbg.filename, source, &buildErr);
 	if (!mod) {
@@ -5770,7 +5765,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		debugCleanup(dbg);
 		st.document = NULL;
 		st.output = NULL;
-		gRt = previous;
 		if (error)
 			*error = dbg.error;
 		return false;
@@ -5785,7 +5779,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		debugCleanup(dbg);
 		st.document = NULL;
 		st.output = NULL;
-		gRt = previous;
 		if (error)
 			*error = dbg.error;
 		return false;
@@ -5797,7 +5790,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		debugCleanup(dbg);
 		st.document = NULL;
 		st.output = NULL;
-		gRt = previous;
 		if (error)
 			*error = dbg.error;
 		return false;
@@ -5808,7 +5800,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 		debugCleanup(dbg);
 		st.document = NULL;
 		st.output = NULL;
-		gRt = previous;
 		if (error)
 			*error = dbg.error;
 		return false;
@@ -5841,7 +5832,6 @@ bool ScriptRuntime::debugStart(Document* document, const std::string& source, co
 	bool ok = debugHandleResult(dbg, r, output, error, pausedOut, NULL);
 	st.document = NULL;
 	st.output = NULL;
-	gRt = previous;
 	return ok;
 }
 
@@ -5857,8 +5847,7 @@ bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::
 			*error = "No active debug session";
 		return false;
 	}
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	RuntimeState& st = internal->state;
 	st.document = dbg.document;
 	st.privileged = dbg.privileged;
@@ -5872,7 +5861,6 @@ bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::
 		bool ok = debugHandleResult(dbg, asEXECUTION_SUSPENDED, output, error, pausedOut, finishedOut);
 		st.document = NULL;
 		st.output = NULL;
-		gRt = previous;
 		return ok;
 	}
 	dbg.skipStepLine = 0;
@@ -5920,7 +5908,6 @@ bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::
 	bool ok = debugHandleResult(dbg, r, output, error, pausedOut, finishedOut);
 	st.document = NULL;
 	st.output = NULL;
-	gRt = previous;
 	return ok;
 }
 
@@ -5928,10 +5915,8 @@ bool ScriptRuntime::debugResume(DebugResumeMode mode, std::string* output, std::
 void ScriptRuntime::debugStop() {
 	if (!internal || !internal->debug.active)
 		return;
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	debugCleanup(internal->debug);
-	gRt = previous;
 }
 
 
@@ -6028,8 +6013,7 @@ bool ScriptRuntime::run(Document* document, const std::string& source, const std
 		timeoutMs = 10000;
 	if (output)
 		output->clear();
-	RuntimeState* previous = gRt;
-	gRt = &internal->state;
+	RuntimeGuard runtimeGuard(&internal->state);
 	RuntimeState& st = internal->state;
 	st.document = document;
 	st.privileged = privileged;
@@ -6042,7 +6026,6 @@ bool ScriptRuntime::run(Document* document, const std::string& source, const std
 	bool ok = runScriptRequest(source, filename, mode, timeoutMs, error);
 	st.document = NULL;
 	st.output = NULL;
-	gRt = previous;
 	return ok;
 }
 

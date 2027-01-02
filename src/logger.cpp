@@ -18,22 +18,25 @@ static bool truncated = false;
 const static long maxSize = 10 * 1000 * 1000; // 10 MB
 
 
-static bool fileEndsWith(FILE* file, std::string str) {
+static bool fileEndsWith(FILE* file, const std::string& str) {
 	// Seek to last `len` characters
 	size_t len = str.size();
-	std::fseek(file, -long(len), SEEK_END);
-	char actual[len];
-	if (std::fread(actual, 1, len, file) != len)
+	if (len == 0)
+		return true;
+	if (std::fseek(file, -long(len), SEEK_END) != 0)
 		return false;
-	return std::string(actual, len) == str;
+	std::string actual(len, '\0');
+	if (std::fread(&actual[0], 1, len, file) != len)
+		return false;
+	return actual == str;
 }
 
-static bool isTruncated() {
-	if (logPath.empty())
+static bool isTruncated(const std::string& path) {
+	if (path.empty())
 		return false;
 
 	// Open existing log file
-	FILE* file = std::fopen(logPath.c_str(), "r");
+	FILE* file = std::fopen(path.c_str(), "r");
 	if (!file)
 		return false;
 	DEFER({std::fclose(file);});
@@ -48,22 +51,23 @@ static bool isTruncated() {
 
 
 bool init() {
+	std::lock_guard<std::mutex> lock(mutex);
 	if (outputFile)
 		return true;
 
-	std::lock_guard<std::mutex> lock(mutex);
 	truncated = false;
+	std::string path = logPath;
 
 	// Don't open a file in development mode.
-	if (logPath.empty()) {
+	if (path.empty()) {
 		outputFile = stderr;
 	}
 	else {
-		truncated = isTruncated();
+		truncated = isTruncated(path);
 
-		outputFile = std::fopen(logPath.c_str(), "w");
+		outputFile = std::fopen(path.c_str(), "w");
 		if (!outputFile) {
-			std::fprintf(stderr, "Could not open log at %s\n", logPath.c_str());
+			std::fprintf(stderr, "Could not open log at %s\n", path.c_str());
 			return false;
 		}
 	}
@@ -96,11 +100,12 @@ static const int levelColors[] = {
 };
 
 static void logVa(Level level, const char* filename, int line, const char* func, const char* format, va_list args) {
-	if (!outputFile)
-		return;
-
 	// Record logging time before calling OS functions
 	double nowTime = system::getTime();
+
+	std::lock_guard<std::mutex> lock(mutex);
+	if (!outputFile)
+		return;
 
 	// Check if log size is full
 	if (outputFile != stderr) {
@@ -108,8 +113,6 @@ static void logVa(Level level, const char* filename, int line, const char* func,
 		if (pos >= maxSize)
 			return;
 	}
-
-	std::lock_guard<std::mutex> lock(mutex);
 
 	if (outputFile == stderr)
 		std::fprintf(outputFile, "\x1B[%dm", levelColors[level]);
@@ -130,6 +133,7 @@ void log(Level level, const char* filename, int line, const char* func, const ch
 }
 
 bool wasTruncated() {
+	std::lock_guard<std::mutex> lock(mutex);
 	return truncated;
 }
 

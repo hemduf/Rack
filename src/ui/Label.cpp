@@ -1,5 +1,7 @@
 #include <ui/Label.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace ui {
@@ -13,6 +15,7 @@ Label::Label() {
 }
 
 void Label::draw(const DrawArgs& args) {
+	blendish::ContextLock blendishLock(args.vg);
 	// TODO
 	// Custom font sizes do not work with right or center alignment
 	float x;

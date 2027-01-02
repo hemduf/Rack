@@ -4,6 +4,8 @@
 #include <helpers.hpp>
 #include <context.hpp>
 
+#include "../UiCaches.hpp"
+
 namespace rack {
 namespace ui {
 
@@ -82,15 +84,23 @@ void TextField::draw(const DrawArgs& args) {
 
 	IconSpec icon = getIcon(this);
 	int iconid = icon.name.empty() ? -1 : -(100 + static_cast<int>(std::lround(icon.padding)));
-	bndTextField(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, iconid, drawText.c_str(), begin, end);
+	NVGcolor iconColor = color::BLACK_TRANSPARENT;
+	{
+		blendish::ContextLock blendishLock(args.vg);
+		bndTextField(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, iconid, drawText.c_str(), begin, end);
 
-	// Draw placeholder text
-	if (text.empty()) {
-		bndIconLabelCaret(args.vg, 0.0, 0.0, box.size.x, box.size.y, iconid, bndGetTheme()->textFieldTheme.itemColor, 13, placeholder.c_str(), bndGetTheme()->textFieldTheme.itemColor, 0, -1);
+		// Draw placeholder text
+		if (text.empty()) {
+			NVGcolor placeholderColor = bndGetTheme()->textFieldTheme.itemColor;
+			bndIconLabelCaret(args.vg, 0.0, 0.0, box.size.x, box.size.y, iconid, placeholderColor, 13, placeholder.c_str(), placeholderColor, 0, -1);
+		}
+
+		if (!icon.name.empty()) {
+			iconColor = bndGetTheme()->textFieldTheme.textColor;
+		}
 	}
 
 	if (!icon.name.empty()) {
-		NVGcolor iconColor = bndGetTheme()->textFieldTheme.textColor;
 		iconColor.a *= 0.65f;
 		drawIcon(args.vg, icon.name, math::Vec(8.f, (box.size.y - icon.size) * 0.5f), icon.size, iconColor);
 	}
@@ -326,9 +336,15 @@ void TextField::onSelectKey(const SelectKeyEvent& e) {
 }
 
 int TextField::getTextPosition(math::Vec mousePos) {
+	if (!APP || !APP->window || !APP->window->vg)
+		return 0;
+	NVGcontext* vg = APP->window->vg;
 	IconSpec icon = getIcon(this);
 	int iconid = icon.name.empty() ? -1 : -(100 + static_cast<int>(std::lround(icon.padding)));
-	return bndTextFieldTextPosition(APP->window->vg, 0.0, 0.0, box.size.x, box.size.y, iconid, text.c_str(), mousePos.x, mousePos.y);
+	// Text measurement uses Blendish's global font handle and static scratch
+	// buffers; protect it and activate this window's font for the call.
+	blendish::ContextLock blendishLock(vg, APP->window->uiFont ? APP->window->uiFont->handle : -1);
+	return bndTextFieldTextPosition(vg, 0.0, 0.0, box.size.x, box.size.y, iconid, text.c_str(), mousePos.x, mousePos.y);
 }
 
 std::string TextField::getText() {

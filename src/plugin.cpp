@@ -3,6 +3,7 @@
 #include <thread>
 #include <map>
 #include <unordered_map>
+#include <utility>
 #include <mutex>
 #include <atomic>
 #include <stdexcept>
@@ -33,6 +34,7 @@
 #include <context.hpp>
 #include <plugin/callbacks.hpp>
 #include <settings.hpp>
+#include "plugin_settings_internal.hpp"
 
 
 namespace rack {
@@ -296,9 +298,15 @@ static Plugin* loadPluginInternal(std::string path) {
 		// Returns NULL for Core.
 		auto settingsFromJson = (decltype(&::settingsFromJson)) getSymbol(plugin->handle, "settingsFromJson");
 		if (settingsFromJson) {
-			json_t* settingsJ = json_object_get(settings::pluginSettingsJ, plugin->slug.c_str());
-			if (settingsJ)
-				settingsFromJson(settingsJ);
+			// Copy under the settings mutex, then invoke the external callback
+			// without holding it so plugin code can safely call settings APIs.
+			json_t* pluginSettings = settings::internal::pluginSettingsSnapshot();
+			if (pluginSettings) {
+				DEFER({json_decref(pluginSettings);});
+				json_t* settingsJ = json_object_get(pluginSettings, plugin->slug.c_str());
+				if (settingsJ)
+					settingsFromJson(settingsJ);
+			}
 		}
 	}
 	catch (Exception& e) {
@@ -696,14 +704,26 @@ void destroy() {
 
 
 void settingsMergeJson(json_t* rootJ) {
+	// Hold the registry lock across callbacks so plugin libraries cannot be
+	// unloaded while their settingsToJson() code is running.
+	PluginLock lock;
+	std::vector<std::pair<std::string, void*>> snapshot;
+	snapshot.reserve(plugins.size());
 	for (Plugin* plugin : plugins) {
-		auto settingsToJson = (decltype(&::settingsToJson)) getSymbol(plugin->handle, "settingsToJson");
+		if (plugin)
+			snapshot.push_back(std::make_pair(plugin->slug, plugin->handle));
+	}
+	for (const auto& entry : snapshot) {
+		auto settingsToJson = (decltype(&::settingsToJson)) getSymbol(entry.second, "settingsToJson");
 		if (settingsToJson) {
 			json_t* settingsJ = settingsToJson();
-			json_object_set_new(rootJ, plugin->slug.c_str(), settingsJ);
+			if (settingsJ)
+				json_object_set_new(rootJ, entry.first.c_str(), settingsJ);
+			else
+				json_object_del(rootJ, entry.first.c_str());
 		}
 		else {
-			json_object_del(rootJ, plugin->slug.c_str());
+			json_object_del(rootJ, entry.first.c_str());
 		}
 	}
 }

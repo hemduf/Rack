@@ -1,16 +1,126 @@
 #include <app/SettingsAdapter.hpp>
+#include <app/Document.hpp>
+#include <app/McpServer.hpp>
 #include "NavigationStore.hpp"
 #include <settings.hpp>
 #include <library.hpp>
 #include <string.hpp>
 #include <system.hpp>
 
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 
 namespace rack {
 namespace app {
+
+
+namespace {
+
+
+/** Owns async library worker threads and joins them before static teardown.
+Plugin-instance calls are ignored instead of spawning detached threads.
+*/
+struct AsyncTaskGroup {
+	struct Task {
+		std::thread thread;
+		std::shared_ptr<std::atomic<bool>> done;
+	};
+	std::mutex mutex;
+	std::vector<Task> tasks;
+	bool shuttingDown = false;
+
+	~AsyncTaskGroup() {
+		std::vector<std::thread> threads;
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			shuttingDown = true;
+			threads.reserve(tasks.size());
+			for (Task& task : tasks)
+				threads.push_back(std::move(task.thread));
+			tasks.clear();
+		}
+		for (std::thread& thread : threads) {
+			if (thread.joinable())
+				thread.join();
+		}
+	}
+
+	void reapFinished() {
+		std::vector<std::thread> finished;
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			for (auto it = tasks.begin(); it != tasks.end();) {
+				if (it->done && it->done->load(std::memory_order_acquire)) {
+					finished.push_back(std::move(it->thread));
+					it = tasks.erase(it);
+				}
+				else {
+					++it;
+				}
+			}
+		}
+		for (std::thread& thread : finished) {
+			if (thread.joinable())
+				thread.join();
+		}
+	}
+
+	void submit(const std::function<void()>& fn) {
+		if (!fn || settings::isPlugin)
+			return;
+		reapFinished();
+		std::shared_ptr<std::atomic<bool>> done(new std::atomic<bool>(false));
+		std::thread thread;
+		try {
+			thread = std::thread([fn, done]() {
+				try {
+					fn();
+				}
+				catch (...) {
+				}
+				done->store(true, std::memory_order_release);
+			});
+		}
+		catch (...) {
+			return;
+		}
+		Task task;
+		task.thread = std::move(thread);
+		task.done = done;
+		bool canceled = false;
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			if (shuttingDown)
+				canceled = true;
+			else
+				tasks.push_back(std::move(task));
+		}
+		if (canceled && task.thread.joinable())
+			task.thread.join();
+	}
+};
+
+
+static AsyncTaskGroup& asyncTaskGroup() {
+	static AsyncTaskGroup group;
+	return group;
+}
+
+
+static void runLibraryTask(const std::function<void()>& fn) {
+	if (!fn || settings::isPlugin)
+		return;
+	asyncTaskGroup().submit(fn);
+}
+
+
+} // namespace
 
 
 void GlobalSettingsAdapter::save() {
@@ -272,6 +382,8 @@ float GlobalSettingsAdapter::getSampleRate() const {
 
 
 void GlobalSettingsAdapter::setSampleRate(float value) {
+	if (settings::isPlugin)
+		return;
 	settings::sampleRate = value;
 }
 
@@ -282,6 +394,8 @@ int GlobalSettingsAdapter::getThreadCount() const {
 
 
 void GlobalSettingsAdapter::setThreadCount(int value) {
+	if (settings::isPlugin)
+		return;
 	settings::threadCount = value;
 }
 
@@ -317,12 +431,25 @@ void GlobalSettingsAdapter::setSqueezeModules(bool value) {
 
 
 bool GlobalSettingsAdapter::getMcpEnabled() const {
+	if (doc::Document* document = doc::get()) {
+		if (doc::McpServer* mcp = document->mcpServer())
+			return mcp->getEnabledSetting();
+	}
 	return settings::mcpEnabled;
 }
 
 
 void GlobalSettingsAdapter::setMcpEnabled(bool value) {
-	settings::mcpEnabled = value;
+	if (doc::Document* document = doc::get()) {
+		if (doc::McpServer* mcp = document->mcpServer()) {
+			mcp->setEnabledSetting(value);
+			if (!settings::isPlugin)
+				settings::mcpEnabled = value;
+			return;
+		}
+	}
+	if (!settings::isPlugin)
+		settings::mcpEnabled = value;
 }
 
 
@@ -382,13 +509,12 @@ bool GlobalSettingsAdapter::isLoggingIn() const {
 
 
 void GlobalSettingsAdapter::logInAsync(const std::string& email, const std::string& password) {
-	std::thread t([email, password]() {
+	runLibraryTask([email, password]() {
 		system::setThreadName("Library");
 		library::logIn(email, password);
 		if (library::isLoggedIn())
 			library::checkUpdates(library::legacyProviderId());
 	});
-	t.detach();
 }
 
 
@@ -398,11 +524,10 @@ void GlobalSettingsAdapter::logOut() {
 
 
 void GlobalSettingsAdapter::checkUpdatesAsync(const std::string& providerId) {
-	std::thread t([providerId]() {
+	runLibraryTask([providerId]() {
 		system::setThreadName("Library");
 		library::checkUpdates(providerId);
 	});
-	t.detach();
 }
 
 
@@ -412,20 +537,18 @@ std::vector<library::UpdateInfo> GlobalSettingsAdapter::getUpdates() const {
 
 
 void GlobalSettingsAdapter::syncUpdatesAsync() {
-	std::thread t([]() {
+	runLibraryTask([]() {
 		system::setThreadName("Library");
 		library::syncUpdates();
 	});
-	t.detach();
 }
 
 
 void GlobalSettingsAdapter::syncUpdateAsync(const std::string& providerId, const std::string& slug) {
-	std::thread t([providerId, slug]() {
+	runLibraryTask([providerId, slug]() {
 		system::setThreadName("Library");
 		library::syncUpdate(providerId, slug);
 	});
-	t.detach();
 }
 
 

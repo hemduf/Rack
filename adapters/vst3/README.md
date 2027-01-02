@@ -64,6 +64,111 @@ process-global services. The architecture proposal (audit, options, VST3 proxy
 + per-instance helper process, audio/parameter/editor IPC, migration plan and
 acceptance criteria) is in [`MULTIINSTANCE.md`](MULTIINSTANCE.md).
 
+In-process hardening in the adapter:
+
+- **Lifecycle/refcount:** a component reserves an active-instance slot before
+  initialization begins, so a concurrent last-instance teardown cannot stop
+  shared services under an initializing instance. Last-instance release only
+  joins the background plugin loader (outside the instance mutex) and never
+  calls `settings::save()`, so plugin overrides are not written into the
+  user's standalone `settings.json`.
+- **Plugin-owned settings:** `Runtime::enforcePluginSettings()` is called only
+  at initialization/control boundaries (editor ticks/events), never from
+  `process()` or `runAudioRange()`. Plugin-owned values (`sampleRate`,
+  `threadCount`, `headless`, `isPlugin`, `autosaveInterval`,
+  `autoCheckUpdates`) are not mutated from the audio thread. Core code should
+  also keep the Settings UI engine controls read-only in plugin mode (until
+  then the adapter reasserts the values at UI control boundaries).
+- **MCP:** disabled by default in plugin mode (even if standalone
+  `settings.json` has `mcpEnabled: true`); opt-in via the Settings toggle or
+  `RACK_MCP` / `RACK_MCP_PORT` environment variables.
+- **State:** `setState()` stages extraction/JSON/plugin loading with a shared
+  control lock into a unique per-instance staging directory, releases all
+  locks before marshaling the commit to the main thread, and serializes
+  commits/saves with the per-instance state mutex inside the main task.
+  `getState()` pauses audio only for capture (`ExclusiveAudioGuard`) and runs
+  archive compression outside UI/global/audio-exclusive locks (archive calls
+  are serialized across instances). `RKV3` v3 (header + archive + slot
+  bindings + view state) is unchanged; v1/v2 blobs still load.
+- **Parameters:** the audio thread updates only an atomic per-slot normalized
+  mirror and Rack's parameter surface; VST3 SDK `Parameter` objects are
+  synchronized under a mutex on control/editor threads and updated from the
+  mirror on parameter sync. `getParamNormalized()` returns the consistent
+  latest mirror value.
+- **Editor:** AppKit/editor callbacks are main-thread guarded; editor ticks
+  take the per-instance UI lock and `ContextGuard` before parameter refresh;
+  off-main `requestEditorViewSize()` defers to the main run loop while holding
+  a view reference; active views are refcounted around host state/terminate
+  calls; `RackInstance::editorInstance()` uses an atomic live pointer.
+- **Drivers:** audio/MIDI device registry entries are weak/shared references
+  (driver lookups return a live `shared_ptr`), devices are unregistered and
+  quiesced before their `Rack::Context` is destroyed, and subscriber
+  snapshots keep only the latest snapshot instead of growing a retained
+  history.
+
+## Process isolation (MI-14)
+
+In addition to the in-process adapter (`RackVST3.vst3`), the build produces an
+opt-in process-isolated bundle **`RackVST3Isolated.vst3`** with the same VST3
+class IDs/parameter/state contract and a thin proxy in the DAW process that
+does not link `libRack`. Every component instance spawns its own
+`rack-vst3-host` helper (bundled in `Contents/MacOS`) with its own
+`libRack`, plugin registry, browser, MCP, settings, logger
+(`log-vst3-<proxyPid>-<id>.txt`) and OpenGL offscreen editor surface:
+
+```sh
+cmake --build adapters/vst3/build --target RackVST3Isolated RackVST3ProcessSmoke -j
+
+RACK_USER_DIR=$(mktemp -d) adapters/vst3/build/RackVST3ProcessSmoke \
+    adapters/vst3/build/VST3/Release/RackVST3Isolated.vst3
+```
+
+The helper receives audio/MIDI/automation blocks through double-buffered
+shared memory with a bounded per-block deadline (silence + xrun counter on
+timeout), while state/parameter/editor operations use a versioned local
+socket RPC. A watchdog detects helper death or a stale heartbeat, backs off
+and restarts it, replays the cached last-known `RKV3` state and parameter
+mirror, and reopens the remote editor; the proxy editor shows an error/recovery
+overlay while a helper is unavailable. See
+[`MULTIINSTANCE.md`](MULTIINSTANCE.md) section 3.5 for the allowlist and
+residual platform/sandboxing notes.
+
+## Tests
+
+The test executables are optional CMake targets (not part of the default
+build) and expect the built `.vst3` bundle path as their argument:
+
+```sh
+cmake --build adapters/vst3/build --target \
+    RackVST3Smoke RackVST3EditorSmoke RackVST3MultiSmoke RackVST3StateFixture -j
+
+RACK_USER_DIR=$(mktemp -d) adapters/vst3/build/RackVST3Smoke \
+    adapters/vst3/build/VST3/Release/RackVST3.vst3
+RACK_USER_DIR=$(mktemp -d) adapters/vst3/build/RackVST3EditorSmoke \
+    adapters/vst3/build/VST3/Release/RackVST3.vst3
+RACK_USER_DIR=$(mktemp -d) adapters/vst3/build/RackVST3StateFixture \
+    adapters/vst3/build/VST3/Release/RackVST3.vst3
+adapters/vst3/build/RackVST3MultiSmoke \
+    adapters/vst3/build/VST3/Release/RackVST3.vst3
+```
+
+- `RackVST3Smoke`: parameter/MIDI automation, audio rendering and state
+  round-trip.
+- `RackVST3EditorSmoke`: editor attach, per-instance editor size restore and
+  two concurrently attached editors.
+- `RackVST3MultiSmoke`: three components in one process, two attached
+  editors, distinct parameters/editor sizes/states, cross-instance state
+  load, off-main and main-thread concurrent `setState`/`getState`, interleaved
+  audio/MIDI/automation, MCP default-off/start/stop in a private
+  `RACK_USER_DIR`, and settings-file non-persistence on teardown.
+- `RackVST3StateFixture`: stable VST3 class UIDs, 1024+2080 parameter/MIDI
+  mapping contract, `RKV3` v1/v2/v3 compatibility, v3 view-state round-trip
+  and corrupt-state rejection without destroying the live patch.
+- `RackVST3ProcessSmoke`: process-isolated bundle — 4 proxy components and 4
+  helpers, no `libRack` mapped in the DAW process, per-helper logs, zero-xrun
+  interleaved audio, state round-trip, remote editor frames, `SIGKILL` crash
+  recovery/state replay and clean helper termination.
+
 ## Architecture
 
 - `src/runtime.cpp`: **process-level** Rack services, initialized once and
@@ -76,9 +181,11 @@ acceptance criteria) is in [`MULTIINSTANCE.md`](MULTIINSTANCE.md).
   plugin mode.
 - `src/instance.cpp`: one Rack `Context` per VST3 instance (engine, scene,
   patch manager, history, MIDI loopback), with a per-instance temporary
-  autosave directory. The VST3 state (version 2) contains the patch archive
-  (`patch::Manager::saveAutosave()` + `system::archiveDirectory`), the
-  automation slot table (module/parameter per slot) and an `RKV3` header.
+  autosave directory. The VST3 state (`RKV3` version 3; v1/v2 still decode)
+  contains the patch archive (`patch::Manager::saveAutosave()` +
+  `system::archiveDirectory`), the automation slot table (module/parameter per
+  slot), per-instance view state (editor size, zoom, scroll offset) and an
+  `RKV3` header.
 - `src/audio_driver.cpp`: virtual Rack audio driver (`ID -13`, device `VST3`)
   per `Context`. The device exposes 18 inputs (16 main channels + 2 sidechain
   channels) and 16 outputs. `VCV Audio` modules in the patch are automatically
@@ -104,6 +211,11 @@ acceptance criteria) is in [`MULTIINSTANCE.md`](MULTIINSTANCE.md).
   (`Instrument|Synth`). Buses: multichannel main input (7.1 by default,
   negotiable 1..16 channel arrangements), stereo auxiliary sidechain input
   (`kAux`), multichannel main output, and 16-channel MIDI input and output.
+  Audio-thread automation updates an atomic per-slot mirror plus Rack's
+  parameter surface; SDK `Parameter` values are synchronized on control/
+  editor threads under a mutex. State commits/saves are serialized per
+  instance and marshaled to the main thread without holding locks across the
+  dispatch.
 - `src/editor_mac.mm`: native macOS `IPlugView` editor (`NSOpenGLView` +
   Rack NanoVG). It does not go through GLFW: the OpenGL context is owned by the
   view, mouse/keyboard events are translated to Rack's `EventState`, and an
@@ -137,12 +249,12 @@ silent.
 
 ## Known limitations
 
-- **In-process** isolation only: a crash in a Rack module or plugin takes down
-  the DAW; global variables in third-party Rack plugins remain shared between
-  instances. True process isolation would require a VST3 proxy + helper
-  process and a dedicated UI/IPC protocol; see
-  [`MULTIINSTANCE.md`](MULTIINSTANCE.md) for the proposed solution and its
-  phased plan.
+- **In-process fallback (`RackVST3.vst3`):** a crash in a Rack module or
+  plugin still takes down the DAW and third-party plugin globals remain shared.
+  Use the process-isolated `RackVST3Isolated.vst3` (+ `rack-vst3-host`) for
+  crash containment and per-instance plugin state; see
+  [`MULTIINSTANCE.md`](MULTIINSTANCE.md) for the allowlist and residual
+  cross-platform/sandboxing notes.
 - Only one copy of `libRack` and one Rack version per process. Existing
   `.vcvplugin` plugins that reference `/tmp/Rack2/libRack.*` are loaded via the
   existing Rack mechanism; the bundle must contain `libRack` in

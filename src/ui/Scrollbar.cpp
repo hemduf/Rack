@@ -3,6 +3,8 @@
 #include <context.hpp>
 #include <window/Window.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace ui {
@@ -33,6 +35,7 @@ void Scrollbar::draw(const DrawArgs& args) {
 	float handleOffset = sw->getHandleOffset()[vertical];
 	float handleSize = sw->getHandleSize()[vertical];
 	nvgAlpha(args.vg, 0.5);
+	blendish::ContextLock blendishLock(args.vg);
 	bndScrollBar(args.vg, 0.0, 0.0, box.size.x, box.size.y, state, handleOffset, handleSize);
 }
 

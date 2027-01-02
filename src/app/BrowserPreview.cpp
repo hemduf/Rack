@@ -288,8 +288,10 @@ public:
 		job.type = PreviewCacheJob::LOAD;
 		job.id = id;
 		job.path = path;
+		std::lock_guard<std::mutex> life(lifecycleMutex_);
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
+			ensureWorkersLocked();
 			loads_.push_back(std::move(job));
 		}
 		cv_.notify_one();
@@ -313,8 +315,10 @@ public:
 		job.type = PreviewCacheJob::SCAN;
 		job.id = id;
 		job.paths = paths;
+		std::lock_guard<std::mutex> life(lifecycleMutex_);
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
+			ensureWorkersLocked();
 			scans_.push_back(std::move(job));
 		}
 		cv_.notify_one();
@@ -344,10 +348,12 @@ public:
 		job.markerPath = markerPath;
 		job.markerExpected = markerExpected;
 		size_t bytes = job.pixels ? job.pixels->size() : 0;
+		std::lock_guard<std::mutex> life(lifecycleMutex_);
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
 			if (saves_.size() >= kPreviewCacheMaxQueuedSaves || queuedSaveBytes_ + bytes > kPreviewCacheMaxQueuedSaveBytes)
 				return;
+			ensureWorkersLocked();
 			queuedSaveBytes_ += bytes;
 			saves_.push_back(std::move(job));
 		}
@@ -369,18 +375,10 @@ public:
 		cancelled_.insert(id);
 	}
 
-	// Statistics for diagnostics/benchmarks.
-	std::atomic<int> saves{0};
-
-private:
-	PreviewCache() {
-		// Two workers hide external-disk latency for batch prefetches while
-		// keeping compression/decompression off the UI thread.
-		for (int i = 0; i < 2; i++)
-			workers_.emplace_back([this]() { run(); });
-	}
-
-	~PreviewCache() {
+	/** Stops and joins the worker threads and drops any pending results.
+	Workers are started lazily again by the next request/load/save. */
+	void shutdown() {
+		std::lock_guard<std::mutex> life(lifecycleMutex_);
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
 			stop_ = true;
@@ -390,6 +388,36 @@ private:
 			if (worker.joinable())
 				worker.join();
 		}
+		workers_.clear();
+		std::lock_guard<std::mutex> lock(mutex_);
+		stop_ = false;
+		scans_.clear();
+		loads_.clear();
+		saves_.clear();
+		queuedSaveBytes_ = 0;
+		scanResults_.clear();
+		loadResults_.clear();
+		cancelled_.clear();
+	}
+
+	// Statistics for diagnostics/benchmarks.
+	std::atomic<int> saves{0};
+
+private:
+	void ensureWorkersLocked() {
+		if (!workers_.empty())
+			return;
+		// Two workers hide external-disk latency for batch prefetches while
+		// keeping compression/decompression off the UI thread.
+		stop_ = false;
+		for (int i = 0; i < 2; i++)
+			workers_.emplace_back([this]() { run(); });
+	}
+
+	PreviewCache() {}
+
+	~PreviewCache() {
+		shutdown();
 	}
 
 	PreviewCache(const PreviewCache&) = delete;
@@ -612,6 +640,7 @@ private:
 			ZSTD_freeDCtx(dctx);
 	}
 
+	std::mutex lifecycleMutex_;
 	std::mutex mutex_;
 	std::condition_variable cv_;
 	std::deque<PreviewCacheJob> scans_;
@@ -627,10 +656,15 @@ private:
 };
 
 /** Effective pixel ratio used by FramebufferWidget::render() for preview rasters. */
-float previewPixelRatio() {
-	if (!APP || !APP->window)
+float previewPixelRatioForContext(Context* context) {
+	if (!context || !context->window)
 		return 1.f;
-	return previewEffectivePixelRatio(APP->window->pixelRatio);
+	return previewEffectivePixelRatio(context->window->pixelRatio);
+}
+
+
+float previewPixelRatio() {
+	return previewPixelRatioForContext(contextGet());
 }
 
 
@@ -643,10 +677,12 @@ static uint64_t previewCacheHash(const std::string& key) {
 	return hash;
 }
 
-std::string previewCachePathForModel(plugin::Model* model) {
+
+/** Builds the cache path from an explicit request-owner configuration. */
+static std::string previewCachePathForModelWithConfig(plugin::Model* model, float dpr, float browserZoom,
+	bool preferDarkPanels) {
 	if (!model || !model->plugin)
 		return "";
-	float dpr = previewPixelRatio();
 	std::string key = string::f("%u|%s|%s|%s|%s|%.6f|%d|%.4f|%.4f|%s",
 		kPreviewCacheFormatVersion,
 		APP_VERSION,
@@ -654,13 +690,29 @@ std::string previewCachePathForModel(plugin::Model* model) {
 		model->slug.c_str(),
 		model->plugin->version.c_str(),
 		model->plugin->modifiedTimestamp,
-		settings::preferDarkPanels ? 1 : 0,
-		settings::browserZoom,
+		preferDarkPanels ? 1 : 0,
+		browserZoom,
 		dpr,
 		"en"); // Module previews are language-independent; keep the cache shared across UI languages.
 	uint64_t hash = previewCacheHash(key);
 	return system::join(asset::user("browser-cache"), "v1", model->plugin->slug,
 		string::f("%s-%016llx.rkp", model->slug.c_str(), static_cast<unsigned long long>(hash)));
+}
+
+
+static bool previewModelRegisteredLocked(plugin::Model* model);
+
+std::string previewCachePathForModelForContext(Context* context, plugin::Model* model) {
+	plugin::PluginLock pluginLock;
+	if (!previewModelRegisteredLocked(model) || !model->plugin)
+		return "";
+	return previewCachePathForModelWithConfig(model, previewPixelRatioForContext(context),
+		settings::browserZoom, settings::preferDarkPanels);
+}
+
+
+std::string previewCachePathForModel(plugin::Model* model) {
+	return previewCachePathForModelForContext(contextGet(), model);
 }
 
 
@@ -679,9 +731,12 @@ struct RenderedPreview {
 };
 
 /** Renders one module preview to an offscreen framebuffer on the UI thread. */
-static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
+static bool renderPreviewPixelsWithConfig(plugin::Model* model, float zoom, bool preferDarkPanels, RenderedPreview* out) {
 	if (!model || !APP || !APP->window || !APP->window->vg || !APP->window->fbVg)
 		return false;
+	// Theme preference is process-wide/UI-thread serialized; never mutate the
+	// global settings object while rendering another instance's preview.
+	(void) preferDarkPanels;
 	widget::FramebufferWidget* fb = new widget::FramebufferWidget;
 	fb->dirtyOnSubpixelChange = false;
 	if (APP->window->pixelRatio < 2.0)
@@ -698,7 +753,6 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 	mwc->addChild(mw);
 	fb->step();
 
-	float zoom = std::pow(2.f, settings::browserZoom);
 	// Reject previews larger than the cache format can load before allocating
 	// the framebuffer/pixel buffer.
 	float effectiveDpr = (APP && APP->window) ? std::fmax(1.f, std::floor(APP->window->pixelRatio)) : 1.f;
@@ -747,11 +801,75 @@ static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
 }
 
 
+static bool renderPreviewPixels(plugin::Model* model, RenderedPreview* out) {
+	return renderPreviewPixelsWithConfig(model, std::pow(2.f, settings::browserZoom),
+		settings::preferDarkPanels, out);
+}
+
+
 /** Asynchronous module preview coordinator shared by Browser and NodalView.
-All methods are called on the UI thread. Disk/zstd loading runs on PreviewCache
-worker threads; cache-miss framebuffer rendering is time-sliced to at most one
-render per frame on the UI thread.
+Each Context owns an independent service partition (request table, pending
+loads, ready cache, render queue, pause flag and last-render frame), so one
+instance's browser interaction cannot pause, cancel or reorder another
+instance's previews. All methods are called on the UI thread. Disk/zstd loading
+runs on PreviewCache worker threads; cache-miss framebuffer rendering is
+time-sliced to at most one render per frame on the UI thread.
 */
+static std::atomic<uint64_t> gPreviewNextRequestId{1};
+
+
+static uint64_t previewAllocateRequestId() {
+	uint64_t id = gPreviewNextRequestId.fetch_add(1, std::memory_order_relaxed);
+	if (id == 0)
+		id = gPreviewNextRequestId.fetch_add(1, std::memory_order_relaxed);
+	return id;
+}
+
+
+/** Caller holds plugin::PluginLock. Compares pointers only, so a stale Model*
+cannot be dereferenced. */
+static bool previewModelRegisteredLocked(plugin::Model* model) {
+	if (!model)
+		return false;
+	for (plugin::Plugin* plugin : plugin::plugins) {
+		if (!plugin)
+			continue;
+		for (plugin::Model* candidate : plugin->models) {
+			if (candidate == model)
+				return true;
+		}
+	}
+	return false;
+}
+
+
+/** Resolves a model by stable plugin/model slugs; caller holds PluginLock. */
+static plugin::Model* previewModelBySlugsLocked(const std::string& pluginSlug, const std::string& modelSlug) {
+	if (pluginSlug.empty() || modelSlug.empty())
+		return NULL;
+	for (plugin::Plugin* plugin : plugin::plugins) {
+		if (!plugin || plugin->slug != pluginSlug)
+			continue;
+		for (plugin::Model* model : plugin->models) {
+			if (model && model->slug == modelSlug)
+				return model;
+		}
+	}
+	return NULL;
+}
+
+
+struct PreviewContextGuard {
+	Context* previous;
+	explicit PreviewContextGuard(Context* context) : previous(contextGet()) {
+		contextSet(context);
+	}
+	~PreviewContextGuard() {
+		contextSet(previous);
+	}
+};
+
+
 class PreviewService {
 public:
 	enum {
@@ -768,8 +886,13 @@ public:
 			FAILED,
 		};
 		std::string path;
-		plugin::Model* model = NULL;
+		std::string pluginSlug;
+		std::string modelSlug;
 		float expectedHeight = 0.f;
+		float zoom = 1.f;
+		float browserZoom = 0.f;
+		bool preferDarkPanels = false;
+		float dpr = 1.f;
 		uint64_t cacheLoadId = 0;
 		State state = LOADING;
 		int width = 0;
@@ -788,24 +911,37 @@ public:
 	typedef std::pair<std::string, ReadyItem> ReadyEntry;
 	typedef std::list<ReadyEntry> ReadyList;
 
-	static PreviewService& get() {
-		static PreviewService service;
-		return service;
-	}
+	explicit PreviewService(Context* context) : context_(context), pluginsRevision_(plugin::getPluginsRevision()) {}
+	PreviewService(const PreviewService&) = delete;
+	PreviewService& operator=(const PreviewService&) = delete;
 
 	uint64_t request(plugin::Model* model) {
-		if (!model || !model->plugin)
+		Context* context = context_;
+		if (!model || !context || !context->window || !context->window->vg)
 			return 0;
-		if (!APP || !APP->window || !APP->window->vg)
-			return 0;
-		if (requests_.size() >= static_cast<size_t>(kMaxRequests))
-			return 0;
-		std::string path = previewCachePathForModel(model);
+		float browserZoom = settings::browserZoom;
+		bool preferDarkPanels = settings::preferDarkPanels;
+		float dpr = previewPixelRatioForContext(context);
+		float zoom = std::pow(2.f, browserZoom);
+		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
+		std::string path;
+		std::string pluginSlug;
+		std::string modelSlug;
+		{
+			plugin::PluginLock pluginLock;
+			if (!previewModelRegisteredLocked(model) || !model->plugin)
+				return 0;
+			path = previewCachePathForModelWithConfig(model, dpr, browserZoom, preferDarkPanels);
+			pluginSlug = model->plugin->slug;
+			modelSlug = model->slug;
+		}
 		if (path.empty())
 			return 0;
-		float zoom = std::pow(2.f, settings::browserZoom);
-		float dpr = previewPixelRatio();
-		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
+
+		std::lock_guard<std::mutex> lock(mutex_);
+		ensurePluginRevisionLocked();
+		if (requests_.size() >= static_cast<size_t>(kMaxRequests))
+			return 0;
 
 		// Serve a recent ready result (shared pixel buffer, no disk or GL work).
 		auto readyIt = readyMap_.find(path);
@@ -816,36 +952,48 @@ public:
 				readyLru_.splice(readyLru_.begin(), readyLru_, readyIt->second);
 				std::shared_ptr<Entry> entry = std::make_shared<Entry>();
 				entry->path = path;
-				entry->model = model;
+				entry->pluginSlug = pluginSlug;
+				entry->modelSlug = modelSlug;
+				entry->zoom = zoom;
+				entry->browserZoom = browserZoom;
+				entry->preferDarkPanels = preferDarkPanels;
+				entry->dpr = dpr;
 				entry->state = Entry::READY;
 				entry->width = item.width;
 				entry->height = item.height;
 				entry->pixels = item.pixels;
 				entry->fromCache = true;
-				return addRequest(std::move(entry));
+				return addRequestLocked(std::move(entry));
 			}
-			removeReady(readyIt);
+			removeReadyLocked(readyIt);
 		}
 
 		std::shared_ptr<Entry> entry;
 		auto pendingIt = pendingByPath_.find(path);
 		if (pendingIt != pendingByPath_.end()) {
-			// Coalesce requests for the same preview.
+			// Coalesce requests for the same preview within this context.
 			entry = pendingIt->second;
 		}
 		else {
 			entry = std::make_shared<Entry>();
 			entry->path = path;
-			entry->model = model;
+			entry->pluginSlug = pluginSlug;
+			entry->modelSlug = modelSlug;
+			entry->zoom = zoom;
+			entry->browserZoom = browserZoom;
+			entry->preferDarkPanels = preferDarkPanels;
+			entry->dpr = dpr;
 			entry->expectedHeight = expectedHeight;
 			entry->state = Entry::LOADING;
 			entry->cacheLoadId = PreviewCache::get().requestLoad(path);
 			pendingByPath_[path] = entry;
 		}
-		return addRequest(std::move(entry));
+		return addRequestLocked(std::move(entry));
 	}
 
 	bool poll(uint64_t id, ModulePreviewResult* out) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		ensurePluginRevisionLocked();
 		if (out)
 			*out = ModulePreviewResult();
 		if (id == 0)
@@ -880,6 +1028,8 @@ public:
 	void cancel(uint64_t id) {
 		if (id == 0)
 			return;
+		std::lock_guard<std::mutex> lock(mutex_);
+		ensurePluginRevisionLocked();
 		auto it = requests_.find(id);
 		if (it == requests_.end())
 			return;
@@ -893,61 +1043,108 @@ public:
 				PreviewCache::get().cancel(entry->cacheLoadId);
 				entry->cacheLoadId = 0;
 			}
-			detachPending(entry);
+			detachPendingLocked(entry);
 		}
 		else if (entry->state == Entry::MISS) {
-			detachPending(entry);
+			detachPendingLocked(entry);
 		}
 	}
 
 	bool step(int maxRenders) {
-		pollLoads();
-		pruneRenderQueue();
+		std::lock_guard<std::mutex> lock(mutex_);
+		ensurePluginRevisionLocked();
+		pollLoadsLocked();
+		pruneRenderQueueLocked();
 		if (maxRenders <= 0 || renderPaused_)
 			return false;
 		if (maxRenders > 1)
 			maxRenders = 1;
-		double frameTime = (APP && APP->window) ? APP->window->getFrameTime() : std::numeric_limits<double>::quiet_NaN();
+		Context* context = context_;
+		double frameTime = (context && context->window) ? context->window->getFrameTime() :
+			std::numeric_limits<double>::quiet_NaN();
 		if (std::isfinite(frameTime) && lastRenderFrameTime_ == frameTime)
 			return false;
 		int attempted = 0;
 		while (attempted < maxRenders) {
-			std::shared_ptr<Entry> entry = nextRenderable();
+			std::shared_ptr<Entry> entry = nextRenderableLocked();
 			if (!entry)
 				break;
 			if (std::isfinite(frameTime))
 				lastRenderFrameTime_ = frameTime;
-			renderEntry(entry);
+			renderEntryLocked(entry);
 			attempted++;
 		}
 		return attempted > 0;
 	}
 
 	void setRenderPaused(bool paused) {
+		std::lock_guard<std::mutex> lock(mutex_);
 		renderPaused_ = paused;
 	}
 
-private:
-	PreviewService() {}
-	PreviewService(const PreviewService&) = delete;
-	PreviewService& operator=(const PreviewService&) = delete;
+	/** Clears all requests, pending work and caches for this context. */
+	void release() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		clearAllLocked();
+		context_ = NULL;
+		renderPaused_ = false;
+		lastRenderFrameTime_ = std::numeric_limits<double>::quiet_NaN();
+	}
 
-	uint64_t addRequest(std::shared_ptr<Entry> entry) {
-		uint64_t id = nextRequestId_++;
-		if (id == 0)
-			id = nextRequestId_++;
+private:
+	uint64_t addRequestLocked(std::shared_ptr<Entry> entry) {
+		uint64_t id = previewAllocateRequestId();
 		entry->requests.insert(id);
 		requests_[id] = std::move(entry);
 		return id;
 	}
 
-	void detachPending(const std::shared_ptr<Entry>& entry) {
+	void ensurePluginRevisionLocked() {
+		int revision = plugin::getPluginsRevision();
+		if (revision == pluginsRevision_)
+			return;
+		// Plugin registry changed: never retain or render stale Model* pointers
+		// or stale preview pixels from the previous plugin generation.
+		clearAllLocked();
+		pluginsRevision_ = revision;
+	}
+
+	void clearAllLocked() {
+		for (auto& kv : requests_) {
+			std::shared_ptr<Entry> entry = kv.second;
+			if (!entry)
+				continue;
+			if (entry->cacheLoadId != 0) {
+				PreviewCache::get().cancel(entry->cacheLoadId);
+				entry->cacheLoadId = 0;
+			}
+			entry->queuedForRender = false;
+		}
+		for (auto& kv : pendingByPath_) {
+			std::shared_ptr<Entry> entry = kv.second;
+			if (!entry)
+				continue;
+			if (entry->cacheLoadId != 0) {
+				PreviewCache::get().cancel(entry->cacheLoadId);
+				entry->cacheLoadId = 0;
+			}
+			entry->queuedForRender = false;
+		}
+		requests_.clear();
+		pendingByPath_.clear();
+		renderQueue_.clear();
+		readyMap_.clear();
+		readyLru_.clear();
+		readyBytes_ = 0;
+	}
+
+	void detachPendingLocked(const std::shared_ptr<Entry>& entry) {
 		auto it = pendingByPath_.find(entry->path);
 		if (it != pendingByPath_.end() && it->second == entry)
 			pendingByPath_.erase(it);
 	}
 
-	void removeReady(std::unordered_map<std::string, ReadyList::iterator>::iterator it) {
+	void removeReadyLocked(std::unordered_map<std::string, ReadyList::iterator>::iterator it) {
 		ReadyList::iterator listIt = it->second;
 		size_t bytes = (listIt->second.pixels && !listIt->second.pixels->empty()) ? listIt->second.pixels->size() : 0;
 		if (readyBytes_ >= bytes)
@@ -958,7 +1155,7 @@ private:
 		readyLru_.erase(listIt);
 	}
 
-	void insertReady(const std::string& path, int width, int height,
+	void insertReadyLocked(const std::string& path, int width, int height,
 		const std::shared_ptr<std::vector<uint8_t>>& pixels) {
 		if (!pixels || width <= 0 || height <= 0)
 			return;
@@ -967,7 +1164,7 @@ private:
 			return;
 		auto it = readyMap_.find(path);
 		if (it != readyMap_.end())
-			removeReady(it);
+			removeReadyLocked(it);
 		ReadyItem item;
 		item.width = width;
 		item.height = height;
@@ -989,7 +1186,7 @@ private:
 		}
 	}
 
-	void pollLoads() {
+	void pollLoadsLocked() {
 		for (auto it = pendingByPath_.begin(); it != pendingByPath_.end(); ) {
 			std::shared_ptr<Entry> entry = it->second;
 			if (!entry || entry->state != Entry::LOADING || entry->cacheLoadId == 0) {
@@ -1011,7 +1208,7 @@ private:
 				entry->height = result->height;
 				entry->pixels = result->pixels;
 				entry->fromCache = true;
-				insertReady(entry->path, entry->width, entry->height, entry->pixels);
+				insertReadyLocked(entry->path, entry->width, entry->height, entry->pixels);
 				it = pendingByPath_.erase(it);
 			}
 			else {
@@ -1025,7 +1222,7 @@ private:
 		}
 	}
 
-	void pruneRenderQueue() {
+	void pruneRenderQueueLocked() {
 		if (renderQueue_.size() <= static_cast<size_t>(kMaxRequests * 2))
 			return;
 		std::deque<std::weak_ptr<Entry>> kept;
@@ -1038,7 +1235,7 @@ private:
 		renderQueue_.swap(kept);
 	}
 
-	std::shared_ptr<Entry> nextRenderable() {
+	std::shared_ptr<Entry> nextRenderableLocked() {
 		while (!renderQueue_.empty()) {
 			std::shared_ptr<Entry> entry = renderQueue_.front().lock();
 			renderQueue_.pop_front();
@@ -1055,53 +1252,248 @@ private:
 		return NULL;
 	}
 
-	void renderEntry(const std::shared_ptr<Entry>& entry) {
-		if (!entry->model || !entry->model->plugin ||
-		    previewCachePathForModel(entry->model) != entry->path) {
-			entry->state = Entry::FAILED;
-			detachPending(entry);
-			return;
-		}
-		INFO("Creating module widget %s", entry->model->getFullName().c_str());
+	void renderEntryLocked(const std::shared_ptr<Entry>& entry) {
+		if (!entry || entry->pluginSlug.empty() || entry->modelSlug.empty())
+			return failEntryLocked(entry);
+		Context* context = context_;
+		if (!context || !context->window || !context->window->vg || !context->window->fbVg)
+			return failEntryLocked(entry);
+		if (settings::preferDarkPanels != entry->preferDarkPanels)
+			return failEntryLocked(entry);
+
+		// Resolve, validate, render and revalidate while holding the plugin
+		// registry lock so a plugin unload/commit cannot invalidate the Model*
+		// while plugin code (createModuleWidget) runs.
 		RenderedPreview rendered;
-		if (!renderPreviewPixels(entry->model, &rendered) ||
-		    !rendered.pixels || rendered.width <= 0 || rendered.height <= 0) {
-			entry->state = Entry::FAILED;
-			detachPending(entry);
-			return;
+		bool renderedOk = false;
+		std::string fullName;
+		std::string markerPath;
+		std::string markerExpected;
+		{
+			plugin::PluginLock pluginLock;
+			plugin::Model* model = previewModelBySlugsLocked(entry->pluginSlug, entry->modelSlug);
+			if (!model || !model->plugin)
+				return failEntryLocked(entry);
+			std::string path = previewCachePathForModelWithConfig(model, entry->dpr,
+				entry->browserZoom, entry->preferDarkPanels);
+			if (path != entry->path)
+				return failEntryLocked(entry);
+			fullName = model->getFullName();
+			markerPath = previewPluginMarkerPath(model->plugin);
+			markerExpected = previewPluginLoadedMarker(model->plugin);
+			if (std::fabs(previewPixelRatioForContext(context) - entry->dpr) > 1e-4f)
+				return failEntryLocked(entry);
+			{
+				PreviewContextGuard guard(context);
+				INFO("Creating module widget %s", fullName.c_str());
+				renderedOk = renderPreviewPixelsWithConfig(model, entry->zoom, entry->preferDarkPanels, &rendered) &&
+					rendered.pixels && rendered.width > 0 && rendered.height > 0;
+			}
+			if (!renderedOk)
+				return failEntryLocked(entry);
+			// Re-check registry revision/model after rendering.
+			plugin::Model* currentModel = previewModelBySlugsLocked(entry->pluginSlug, entry->modelSlug);
+			if (!currentModel || currentModel != model || plugin::getPluginsRevision() != pluginsRevision_)
+				return failEntryLocked(entry);
 		}
+
+
 		entry->state = Entry::READY;
 		entry->width = rendered.width;
 		entry->height = rendered.height;
 		entry->pixels = rendered.pixels;
 		entry->fromCache = false;
-		insertReady(entry->path, entry->width, entry->height, entry->pixels);
+		insertReadyLocked(entry->path, entry->width, entry->height, entry->pixels);
 		std::shared_ptr<std::vector<uint8_t>> savePixels = entry->pixels;
 		PreviewCache::get().enqueueSave(entry->path, entry->width, entry->height, std::move(savePixels),
-			previewPluginMarkerPath(entry->model->plugin), previewPluginLoadedMarker(entry->model->plugin));
-		detachPending(entry);
+			markerPath, markerExpected);
+		detachPendingLocked(entry);
 	}
 
+	void failEntryLocked(const std::shared_ptr<Entry>& entry) {
+		if (!entry)
+			return;
+		entry->state = Entry::FAILED;
+		detachPendingLocked(entry);
+	}
+
+	std::mutex mutex_;
+	Context* context_ = NULL;
+	int pluginsRevision_ = -1;
 	std::unordered_map<uint64_t, std::shared_ptr<Entry>> requests_;
 	std::unordered_map<std::string, std::shared_ptr<Entry>> pendingByPath_;
 	std::deque<std::weak_ptr<Entry>> renderQueue_;
 	ReadyList readyLru_;
 	std::unordered_map<std::string, ReadyList::iterator> readyMap_;
 	size_t readyBytes_ = 0;
-	uint64_t nextRequestId_ = 1;
 	double lastRenderFrameTime_ = std::numeric_limits<double>::quiet_NaN();
 	bool renderPaused_ = false;
 };
 
 
+static std::mutex gPreviewLifecycleMutex;
+static std::mutex previewServicesMutex;
+static std::unordered_map<Context*, std::shared_ptr<PreviewService>> previewServices;
+static std::atomic<int> gPreviewActiveBrowsers{0};
+
+// Lock order: gPreviewLifecycleMutex -> previewServicesMutex -> PreviewService::mutex_,
+// and gPreviewLifecycleMutex -> PreviewCache lifecycle mutex / warm service mutex.
+// No path acquires these in the reverse order.
+
+
+static std::shared_ptr<PreviewService> getPreviewService(Context* context, bool create) {
+	if (!context)
+		return NULL;
+	std::lock_guard<std::mutex> life(gPreviewLifecycleMutex);
+	std::lock_guard<std::mutex> lock(previewServicesMutex);
+	auto it = previewServices.find(context);
+	if (it != previewServices.end())
+		return it->second;
+	if (!create)
+		return NULL;
+	std::shared_ptr<PreviewService> service = std::make_shared<PreviewService>(context);
+	previewServices[context] = service;
+	return service;
+}
+
+
+uint64_t previewRequestForContext(Context* context, plugin::Model* model) {
+	if (!context || !context->window || !context->window->vg)
+		return 0;
+	auto service = getPreviewService(context, true);
+	if (!service)
+		return 0;
+	return service->request(model);
+}
+
+
+bool previewPollForContext(Context* context, uint64_t id, ModulePreviewResult* result) {
+	if (result)
+		*result = ModulePreviewResult();
+	if (id == 0)
+		return false;
+	auto service = getPreviewService(context, false);
+	if (!service) {
+		if (result)
+			result->failed = true;
+		return true;
+	}
+	return service->poll(id, result);
+}
+
+
+void previewCancelForContext(Context* context, uint64_t id) {
+	if (!context || id == 0)
+		return;
+	auto service = getPreviewService(context, false);
+	if (service)
+		service->cancel(id);
+}
+
+
+bool previewStepForContext(Context* context, int maxRenders) {
+	if (!context)
+		return false;
+	auto service = getPreviewService(context, false);
+	if (!service)
+		return false;
+	return service->step(maxRenders);
+}
+
+
+void previewSetRenderPausedForContext(Context* context, bool paused) {
+	if (!context)
+		return;
+	// Creating a pause state is only needed when pausing; unpausing an absent
+	// service is a no-op and avoids recreating state during context teardown.
+	auto service = getPreviewService(context, paused);
+	if (service)
+		service->setRenderPaused(paused);
+}
+
+
+void previewReleaseContext(Context* context) {
+	if (!context)
+		return;
+	std::lock_guard<std::mutex> life(gPreviewLifecycleMutex);
+	std::shared_ptr<PreviewService> service;
+	{
+		std::lock_guard<std::mutex> lock(previewServicesMutex);
+		auto it = previewServices.find(context);
+		if (it == previewServices.end())
+			return;
+		service = it->second;
+		previewServices.erase(it);
+	}
+	if (service)
+		service->release();
+}
+
+
+static void previewShutdownAllLocked() {
+	std::unordered_map<Context*, std::shared_ptr<PreviewService>> services;
+	{
+		std::lock_guard<std::mutex> lock(previewServicesMutex);
+		services.swap(previewServices);
+	}
+	for (auto& kv : services) {
+		if (kv.second)
+			kv.second->release();
+	}
+	PreviewCache::get().shutdown();
+	previewWarmServiceShutdown();
+}
+
+
+void previewShutdownAll() {
+	std::lock_guard<std::mutex> life(gPreviewLifecycleMutex);
+	previewShutdownAllLocked();
+}
+
+
+void previewRegisterBrowser() {
+	std::lock_guard<std::mutex> life(gPreviewLifecycleMutex);
+	gPreviewActiveBrowsers.fetch_add(1, std::memory_order_acq_rel);
+}
+
+
+void previewUnregisterBrowser() {
+	std::lock_guard<std::mutex> life(gPreviewLifecycleMutex);
+	int remaining = gPreviewActiveBrowsers.fetch_sub(1, std::memory_order_acq_rel) - 1;
+	if (remaining <= 0) {
+		if (remaining < 0)
+			gPreviewActiveBrowsers.store(0, std::memory_order_release);
+		// No Browser UI can own preview work anymore; stop worker threads and
+		// background cache processes so nothing survives instance teardown.
+		previewShutdownAllLocked();
+	}
+}
+
+
 bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::vector<uint8_t>* pixels) {
-	if (!model || !model->plugin || !width || !height || !pixels)
+	if (!model || !width || !height || !pixels)
 		return false;
-	if (!APP || !APP->window || !APP->window->vg)
+	Context* context = contextGet();
+	if (!context || !context->window || !context->window->vg)
 		return false;
-	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = previewPixelRatio();
-	std::string path = previewCachePathForModel(model);
+	float browserZoom = settings::browserZoom;
+	bool preferDarkPanels = settings::preferDarkPanels;
+	float zoom = std::pow(2.f, browserZoom);
+	float dpr = previewPixelRatioForContext(context);
+	int pluginsRevision = plugin::getPluginsRevision();
+	std::string path;
+	std::string markerPath;
+	std::string markerExpected;
+	{
+		plugin::PluginLock pluginLock;
+		if (!previewModelRegisteredLocked(model) || !model->plugin)
+			return false;
+		path = previewCachePathForModelWithConfig(model, dpr, browserZoom, preferDarkPanels);
+		markerPath = previewPluginMarkerPath(model->plugin);
+		markerExpected = previewPluginLoadedMarker(model->plugin);
+	}
+	if (path.empty())
+		return false;
 
 	std::shared_ptr<PreviewCacheResult> cached = PreviewCache::get().loadSync(path);
 	if (cached && cached->hit && cached->pixels && previewCacheHeightValid(cached->height, zoom, dpr)) {
@@ -1112,13 +1504,32 @@ bool getModulePreviewPixels(plugin::Model* model, int* width, int* height, std::
 	}
 
 	RenderedPreview rendered;
-	if (!renderPreviewPixels(model, &rendered) || !rendered.pixels)
+	bool stillRegistered = false;
+	{
+		plugin::PluginLock pluginLock;
+		if (!previewModelRegisteredLocked(model) || !model->plugin)
+			return false;
+		{
+			PreviewContextGuard guard(context);
+			if (!renderPreviewPixelsWithConfig(model, zoom, preferDarkPanels, &rendered) || !rendered.pixels)
+				return false;
+		}
+		if (previewModelRegisteredLocked(model) && model->plugin) {
+			std::string currentPath = previewCachePathForModelWithConfig(model, dpr, browserZoom, preferDarkPanels);
+			if (currentPath == path) {
+				stillRegistered = true;
+				markerPath = previewPluginMarkerPath(model->plugin);
+				markerExpected = previewPluginLoadedMarker(model->plugin);
+			}
+		}
+	}
+	if (!stillRegistered || plugin::getPluginsRevision() != pluginsRevision)
 		return false;
 	*width = rendered.width;
 	*height = rendered.height;
 	*pixels = *rendered.pixels;
 	PreviewCache::get().enqueueSave(path, *width, *height, std::move(rendered.pixels),
-		previewPluginMarkerPath(model->plugin), previewPluginLoadedMarker(model->plugin));
+		markerPath, markerExpected);
 	return true;
 }
 
@@ -1139,27 +1550,27 @@ void previewCancelCacheScan(uint64_t id) {
 
 
 uint64_t previewRequest(plugin::Model* model) {
-	return PreviewService::get().request(model);
+	return previewRequestForContext(contextGet(), model);
 }
 
 
 bool previewPoll(uint64_t id, ModulePreviewResult* result) {
-	return PreviewService::get().poll(id, result);
+	return previewPollForContext(contextGet(), id, result);
 }
 
 
 void previewCancel(uint64_t id) {
-	PreviewService::get().cancel(id);
+	previewCancelForContext(contextGet(), id);
 }
 
 
 bool previewStep(int maxRenders) {
-	return PreviewService::get().step(maxRenders);
+	return previewStepForContext(contextGet(), maxRenders);
 }
 
 
 void previewSetRenderPaused(bool paused) {
-	PreviewService::get().setRenderPaused(paused);
+	previewSetRenderPausedForContext(contextGet(), paused);
 }
 
 
@@ -1274,16 +1685,15 @@ static std::string selfExecutablePath() {
 
 
 static bool previewWarmSupported() {
-	static int supported = -1;
-	if (supported >= 0)
-		return supported == 1;
+	// Never cache a negative/positive result across plugin-mode transitions:
+	// the warm cache worker must stay disabled in every VST3/plugin path.
 	if (previewWorkerProcess() || settings::safeMode || settings::devMode || settings::isPlugin ||
-	    asset::bundlePath.find(".vst3") != std::string::npos) {
-		supported = 0;
+	    asset::bundlePath.find(".vst3") != std::string::npos)
 		return false;
-	}
-	supported = selfExecutablePath().empty() ? 0 : 1;
-	return supported == 1;
+	static int executableSupported = -1;
+	if (executableSupported < 0)
+		executableSupported = selfExecutablePath().empty() ? 0 : 1;
+	return executableSupported == 1;
 }
 
 
@@ -1436,10 +1846,10 @@ void pluginsChanged() {
 	}
 	lock.release();
 	if (!trash.empty()) {
-		std::thread([trash]() {
-			for (const std::string& dir : trash)
-				system::removeRecursively(dir);
-		}).detach();
+		// Cleanup is deliberately synchronous so no untracked detached thread can
+		// survive plugin/context teardown.
+		for (const std::string& dir : trash)
+			system::removeRecursively(dir);
 	}
 	if (pendingNotification.load(std::memory_order_acquire)) {
 		std::string notifyPath = system::join(previewWarmDir(), "plugins.changed");
@@ -1452,6 +1862,7 @@ void pluginsChanged() {
 
 
 struct PreviewWarmService {
+	std::mutex mutex;
 	struct Client {
 		std::string path;
 		std::string body;
@@ -1486,32 +1897,40 @@ static std::string warmClientPath(uint64_t clientId) {
 }
 
 
-static std::string warmClientBody(bool withPriority, const std::vector<plugin::Model*>* priorityModels, bool interactive) {
+static std::string warmClientBody(bool withPriority,
+	const std::vector<std::pair<std::string, std::string>>* priorityKeys, bool interactive) {
 	std::ostringstream out;
 	out << "Z " << string::f("%.6f", settings::browserZoom) << "\n";
 	out << "D " << (settings::preferDarkPanels ? 1 : 0) << "\n";
 	float pixelRatio = (APP && APP->window) ? APP->window->pixelRatio : 1.f;
 	out << "P " << string::f("%.6f", pixelRatio) << "\n";
 	out << "I " << (interactive ? 1 : 0) << "\n";
-	if (withPriority && priorityModels) {
-		for (plugin::Model* model : *priorityModels) {
-			if (!model || !model->plugin || model->slug.empty())
+	if (withPriority && priorityKeys) {
+		for (const auto& key : *priorityKeys) {
+			if (key.first.empty() || key.second.empty())
 				continue;
-			out << model->plugin->slug << "\t" << model->slug << "\n";
+			out << key.first << "\t" << key.second << "\n";
 		}
 	}
 	return out.str();
 }
 
 
-static uint64_t warmPriorityHash(const std::vector<plugin::Model*>& priorityModels) {
+static uint64_t warmPriorityHash(const std::vector<std::pair<std::string, std::string>>& priorityKeys) {
 	uint64_t hash = 1469598103934665603ull;
-	for (plugin::Model* model : priorityModels) {
-		uint64_t v = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(model));
-		hash ^= v;
+	auto mix = [&hash](const std::string& value) {
+		for (unsigned char c : value) {
+			hash ^= c;
+			hash *= 1099511628211ull;
+		}
+		hash ^= 0xffu;
 		hash *= 1099511628211ull;
+	};
+	for (const auto& key : priorityKeys) {
+		mix(key.first);
+		mix(key.second);
 	}
-	hash ^= static_cast<uint64_t>(priorityModels.size()) * 0x9e3779b97f4a7c15ull;
+	hash ^= static_cast<uint64_t>(priorityKeys.size()) * 0x9e3779b97f4a7c15ull;
 	return hash;
 }
 
@@ -1647,10 +2066,12 @@ static void warmSpawnWorker(PreviewWarmService& service) {
 }
 
 
-void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels, bool interactive) {
+void previewWarmServiceUpdateKeys(uint64_t clientId, bool active,
+	const std::vector<std::pair<std::string, std::string>>& priorityKeys, bool interactive) {
 	if (previewWorkerProcess() || !previewWarmSupported())
 		return;
 	PreviewWarmService& service = warmService();
+	std::lock_guard<std::mutex> lock(service.mutex);
 	if (!service.initialized) {
 		service.initialized = true;
 		system::createDirectories(previewClientsDir());
@@ -1665,7 +2086,7 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	PreviewWarmService::Client& client = it->second;
 	uint64_t hash = 0;
 	if (active) {
-		hash = warmPriorityHash(priorityModels);
+		hash = warmPriorityHash(priorityKeys);
 		hash ^= warmConfigHash();
 		if (interactive)
 			hash ^= 0x9e3779b97f4a7c15ull;
@@ -1675,7 +2096,7 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	if (client.body.empty() || hash != client.priorityHash || active != client.active) {
 		client.priorityHash = hash;
 		client.active = active;
-		client.body = warmClientBody(active, &priorityModels, nextInteractive);
+		client.body = warmClientBody(active, &priorityKeys, nextInteractive);
 		client.bodyDirty = true;
 		if (nextInteractive && !client.interactive)
 			client.lastWrite = now - 0.10;
@@ -1683,6 +2104,25 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	client.interactive = nextInteractive;
 	warmWriteClient(client, now);
 	service.initialized = true;
+}
+
+
+void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<plugin::Model*>& priorityModels, bool interactive) {
+	// Compatibility path: resolve/validate raw Model* values under PluginLock
+	// once, then persist only stable slug pairs.
+	std::vector<std::pair<std::string, std::string>> keys;
+	keys.reserve(priorityModels.size());
+	{
+		plugin::PluginLock pluginLock;
+		for (plugin::Model* model : priorityModels) {
+			if (!model || !previewModelRegisteredLocked(model) || !model->plugin)
+				continue;
+			if (model->plugin->slug.empty() || model->slug.empty())
+				continue;
+			keys.emplace_back(model->plugin->slug, model->slug);
+		}
+	}
+	previewWarmServiceUpdateKeys(clientId, active, keys, interactive);
 }
 
 
@@ -1714,6 +2154,7 @@ void previewWarmServiceTick() {
 	if (previewWorkerProcess() || !previewWarmSupported())
 		return;
 	PreviewWarmService& service = warmService();
+	std::lock_guard<std::mutex> lock(service.mutex);
 	if (!service.initialized)
 		return;
 	double now = system::getTime();
@@ -1815,6 +2256,7 @@ void previewWarmServiceUnregister(uint64_t clientId) {
 	if (previewWorkerProcess() || !previewWarmSupported())
 		return;
 	PreviewWarmService& service = warmService();
+	std::lock_guard<std::mutex> lock(service.mutex);
 	auto it = service.clients.find(clientId);
 	if (it == service.clients.end())
 		return;
@@ -1824,9 +2266,10 @@ void previewWarmServiceUnregister(uint64_t clientId) {
 
 
 void previewWarmServiceShutdown() {
-	if (previewWorkerProcess() || !previewWarmSupported())
+	if (previewWorkerProcess())
 		return;
 	PreviewWarmService& service = warmService();
+	std::lock_guard<std::mutex> lock(service.mutex);
 	for (auto& kv : service.clients)
 		std::remove(kv.second.path.c_str());
 	service.clients.clear();
@@ -1852,6 +2295,13 @@ void previewWarmServiceUpdate(uint64_t clientId, bool active, const std::vector<
 	(void) clientId;
 	(void) active;
 	(void) priorityModels;
+	(void) interactive;
+}
+void previewWarmServiceUpdateKeys(uint64_t clientId, bool active,
+	const std::vector<std::pair<std::string, std::string>>& priorityKeys, bool interactive) {
+	(void) clientId;
+	(void) active;
+	(void) priorityKeys;
 	(void) interactive;
 }
 void previewWarmServiceTick() {}
@@ -1936,8 +2386,9 @@ bool previewWorkerRun() {
 		appliedDpr = cfg.dpr;
 	};
 
-	std::vector<plugin::Model*> allModels;
-	std::unordered_map<std::string, plugin::Model*> modelByKey;
+	// Only stable "plugin/model" keys are retained across loop iterations;
+	// Model* pointers are resolved and validated under PluginLock at use.
+	std::vector<std::string> allModelKeys;
 	{
 		plugin::PluginLock pluginLock;
 		for (plugin::Plugin* plugin : plugin::plugins) {
@@ -1951,8 +2402,7 @@ bool previewWorkerRun() {
 					continue;
 				if (!settings::isModuleWhitelisted(plugin->slug, model->slug))
 					continue;
-				allModels.push_back(model);
-				modelByKey[plugin->slug + "/" + model->slug] = model;
+				allModelKeys.push_back(plugin->slug + "/" + model->slug);
 			}
 		}
 	}
@@ -2066,16 +2516,22 @@ bool previewWorkerRun() {
 			std::string key = configKey(client.config);
 			ConfigState& state = states[key];
 			for (const std::string& modelKey : client.priorityKeys) {
-				auto it = modelByKey.find(modelKey);
-				if (it == modelByKey.end() || !it->second)
-					continue;
-				plugin::Model* model = it->second;
-				if (!previewWorkerPluginMarkerCurrent(model->plugin))
-					continue;
-				std::string path = previewCachePathForModel(model);
-				if (path.empty() || system::isFile(path) || state.failed.count(path))
-					continue;
-				int result = previewWorkerRenderModel(model);
+				std::string path;
+				int result = 0;
+				{
+					plugin::PluginLock pluginLock;
+					size_t slash = modelKey.find('/');
+					plugin::Model* model = slash == std::string::npos ? NULL :
+						previewModelBySlugsLocked(modelKey.substr(0, slash), modelKey.substr(slash + 1));
+					if (!model || !model->plugin)
+						continue;
+					if (!previewWorkerPluginMarkerCurrent(model->plugin))
+						continue;
+					path = previewCachePathForModel(model);
+					if (path.empty() || system::isFile(path) || state.failed.count(path))
+						continue;
+					result = previewWorkerRenderModel(model);
+				}
 				if (result == 1) {
 					didWork = true;
 					clientRotate++;
@@ -2100,7 +2556,7 @@ bool previewWorkerRun() {
 
 		// Full background scan: eventually warms every model for every active
 		// configuration (zoom/dark/DPI) requested by any Rack instance.
-		if (!didWork && !states.empty() && !allModels.empty()) {
+		if (!didWork && !states.empty() && !allModelKeys.empty()) {
 			size_t stateCount = states.size();
 			for (size_t step = 0; step < stateCount && !didWork; step++) {
 				size_t target = (configRotate + step) % stateCount;
@@ -2114,20 +2570,38 @@ bool previewWorkerRun() {
 				ConfigState& state = stateIt->second;
 				if (state.scanIdle)
 					continue;
-				size_t count = allModels.size();
+				size_t count = allModelKeys.size();
 				bool foundPending = false;
 				for (size_t tries = 0; tries < count; tries++) {
-					plugin::Model* model = allModels[state.scanCursor % count];
+					const std::string& modelKey = allModelKeys[state.scanCursor % count];
 					state.scanCursor++;
-					if (!model || !model->plugin)
+					std::string path;
+					int result = 0;
+					bool skip = false;
+					{
+						plugin::PluginLock pluginLock;
+						size_t slash = modelKey.find('/');
+						plugin::Model* model = slash == std::string::npos ? NULL :
+							previewModelBySlugsLocked(modelKey.substr(0, slash), modelKey.substr(slash + 1));
+						if (!model || !model->plugin) {
+							skip = true;
+						}
+						else {
+							path = previewCachePathForModel(model);
+							if (path.empty() || system::isFile(path) || state.failed.count(path)) {
+								skip = true;
+							}
+							else if (!previewWorkerPluginMarkerCurrent(model->plugin)) {
+								skip = true;
+							}
+							else {
+								foundPending = true;
+								result = previewWorkerRenderModel(model);
+							}
+						}
+					}
+					if (skip)
 						continue;
-					std::string path = previewCachePathForModel(model);
-					if (path.empty() || system::isFile(path) || state.failed.count(path))
-						continue;
-					if (!previewWorkerPluginMarkerCurrent(model->plugin))
-						continue;
-					foundPending = true;
-					int result = previewWorkerRenderModel(model);
 					if (result == 1) {
 						didWork = true;
 					}
@@ -2164,4 +2638,17 @@ bool previewWorkerRun() {
 
 } // namespace browser
 } // namespace app
+} // namespace rack
+
+
+namespace rack {
+namespace internal_hooks {
+
+
+void releaseBrowserPreviewContext(Context* context) {
+	app::browser::previewReleaseContext(context);
+}
+
+
+} // namespace internal_hooks
 } // namespace rack

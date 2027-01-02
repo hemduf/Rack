@@ -33,6 +33,11 @@ public:
 
 	void setFormat(double sampleRate, int maxBlockSize);
 	void reset();
+	/** Stops new host processing/subscriptions and waits for any in-flight
+	 * processFromHost() call. Called while unregistering the device before its
+	 * Rack Context is destroyed.
+	 */
+	void quiesce();
 
 	std::string getName() override;
 	int getNumInputs() override;
@@ -64,17 +69,23 @@ private:
 	float sampleRate_ = 44100.f;
 	int blockSize_ = 256;
 	std::mutex subscriberMutex_;
-	std::vector<std::unique_ptr<PortSnapshot>> retainedSnapshots_;
+	// Only the latest immutable snapshot is retained. Subscribe/unsubscribe
+	// waits for active processing before replacing and deleting the old one.
+	std::unique_ptr<PortSnapshot> currentSnapshot_;
 	std::atomic<const PortSnapshot*> snapshot_;
 	std::atomic<int> activeProcessing_;
 	std::atomic<bool> reconfigPending_;
+	std::atomic<bool> disabled_;
+	std::atomic<bool> hasSubscribers_;
 };
 
 /** Registers the VST3 audio driver once (process-wide). */
 void registerVstAudioDriver();
 
-/** Associates a device with a Rack Context. Called by RackInstance. */
-void registerVstAudioDevice(rack::Context* context, VstAudioDevice* device);
+/** Associates a device with a Rack Context. Called by RackInstance. The map
+ * holds a weak reference; the instance owns the shared_ptr.
+ */
+void registerVstAudioDevice(rack::Context* context, const std::shared_ptr<VstAudioDevice>& device);
 void unregisterVstAudioDevice(rack::Context* context);
 
 } // namespace rackvst3

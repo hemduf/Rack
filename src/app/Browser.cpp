@@ -19,6 +19,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <window/Window.hpp>
 #include <asset.hpp>
@@ -66,6 +67,7 @@
 #include "BrowserSearchIndex.hpp"
 #include <componentlibrary.hpp>
 
+#include "../UiCaches.hpp"
 #include "BrowserInternal.hpp"
 
 
@@ -74,15 +76,50 @@ namespace app {
 namespace browser {
 
 
-static SearchIndex modelIndex;
-static std::vector<plugin::Model*> modelById;
-static std::unordered_map<plugin::Model*, uint32_t> modelIdByPtr;
-/** Incremented by browserInit() so open browsers rebuild their model boxes. */
-static int modelDbGeneration = 0;
-/** Incremented when search fields or filter-relevant settings change. */
-static int modelDbRevision = 0;
+struct Browser;
+static std::mutex openBrowsersMutex;
+static std::vector<Browser*> openBrowsers;
+static std::atomic<uint64_t> nextWarmClientId{1};
+
+/** Stable priority keys (plugin slug, model slug) for the background preview
+cache service. Defined in BrowserPreview.cpp; kept out of BrowserInternal.hpp
+to avoid exposing a raw plugin::Model* across asynchronous work. */
+void previewWarmServiceUpdateKeys(uint64_t clientId, bool active,
+	const std::vector<std::pair<std::string, std::string>>& priorityKeys, bool interactive);
+
+/** Caller holds plugin::PluginLock. Pointer comparison only, so a stale Model*
+cannot be dereferenced. */
+static bool modelRegisteredLocked(plugin::Model* model) {
+	if (!model)
+		return false;
+	for (plugin::Plugin* plugin : plugin::plugins) {
+		if (!plugin)
+			continue;
+		for (plugin::Model* candidate : plugin->models) {
+			if (candidate == model)
+				return true;
+		}
+	}
+	return false;
+}
 
 constexpr float kResizeGutter = 9.f;
+
+
+static void registerOpenBrowser(Browser* browser) {
+	if (!browser)
+		return;
+	std::lock_guard<std::mutex> lock(openBrowsersMutex);
+	openBrowsers.push_back(browser);
+}
+
+
+static void unregisterOpenBrowser(Browser* browser) {
+	if (!browser)
+		return;
+	std::lock_guard<std::mutex> lock(openBrowsersMutex);
+	openBrowsers.erase(std::remove(openBrowsers.begin(), openBrowsers.end(), browser), openBrowsers.end());
+}
 
 
 static void buildModelSearchFields(plugin::Model* model, std::string fields[SEARCH_FIELD_COUNT]) {
@@ -107,70 +144,15 @@ static void buildModelSearchFields(plugin::Model* model, std::string fields[SEAR
 }
 
 
-static void indexModelEntry(uint32_t id, plugin::Model* model) {
-	std::string fields[SEARCH_FIELD_COUNT];
-	buildModelSearchFields(model, fields);
-	modelIndex.setEntry(id, fields);
-}
+static void markBrowserMetadataChanged(Browser* browser);
 
 
-static void modelDbInit() {
-	plugin::PluginLock pluginLock;
-	modelIndex.clear();
-	modelById.clear();
-	modelIdByPtr.clear();
-	size_t totalModels = 0;
-	for (plugin::Plugin* plugin : plugin::plugins)
-		totalModels += plugin->models.size();
-	modelById.reserve(totalModels);
-	modelIdByPtr.reserve(totalModels * 2 + 1);
-	modelIndex.beginBatch(totalModels, 16384);
-	uint32_t id = 0;
-	for (plugin::Plugin* plugin : plugin::plugins) {
-		for (plugin::Model* model : plugin->models) {
-			indexModelEntry(id, model);
-			modelById.push_back(model);
-			modelIdByPtr[model] = id;
-			id++;
-		}
-	}
-	modelIndex.endBatch();
-}
-
-
-static uint32_t ensureModelIndexed(plugin::Model* model) {
-	auto it = modelIdByPtr.find(model);
-	if (it != modelIdByPtr.end())
-		return it->second;
-	uint32_t id = static_cast<uint32_t>(modelById.size());
-	modelById.push_back(model);
-	modelIdByPtr[model] = id;
-	indexModelEntry(id, model);
-	return id;
-}
-
-
-static void modelKeywordsChanged(plugin::Model* model) {
-	if (model && model->plugin) {
-		auto it = modelIdByPtr.find(model);
-		if (it != modelIdByPtr.end()) {
-			std::string keywords = model->getKeywords();
-			modelIndex.updateField(it->second, SEARCH_FIELD_KEYWORDS, keywords);
-		}
-		else {
-			ensureModelIndexed(model);
-		}
-	}
-	modelDbRevision++;
-}
-
-
-static ModuleWidget* chooseModel(plugin::Model* model, bool keepBrowser = false, bool addAtCenter = false) {
+static ModuleWidget* chooseModel(plugin::Model* model, Browser* ownerBrowser, bool keepBrowser = false, bool addAtCenter = false) {
 	// Record usage
 	settings::ModuleInfo& mi = settings::moduleInfos[model->plugin->slug][model->slug];
 	mi.added++;
 	mi.lastAdded = system::getUnixTime();
-	modelDbRevision++;
+	markBrowserMetadataChanged(ownerBrowser);
 
 	history::ComplexAction* h = new history::ComplexAction;
 	h->name = string::translate("Browser.history.addModule");
@@ -220,9 +202,13 @@ struct BrowserSidebarResize : widget::OpaqueWidget {
 	void draw(const DrawArgs& args) override {
 		// Same rendering as Scene::ViewSplitter and the Script console splitter,
 		// rotated for a vertical docked sidebar.
-		const BNDtheme* theme = bndGetTheme();
-		NVGcolor bg = theme->menuTheme.innerColor;
-		NVGcolor fg = theme->menuItemTheme.textColor;
+		NVGcolor bg, fg;
+		{
+			ui::blendish::ContextLock blendishLock(args.vg);
+			const BNDtheme* theme = bndGetTheme();
+			bg = theme->menuTheme.innerColor;
+			fg = theme->menuItemTheme.textColor;
+		}
 		bool active = APP && APP->event && (APP->event->getHoveredWidget() == this || APP->event->getDraggedWidget() == this);
 
 		nvgBeginPath(args.vg);
@@ -372,6 +358,10 @@ struct PreviewTexture {
 struct ModelBox : widget::OpaqueWidget {
 	Browser* browser = NULL;
 	plugin::Model* model = NULL;
+	/** Stable identifiers used for selection preservation and preview warm
+	requests without retaining raw Model* across registry mutations. */
+	std::string pluginSlug;
+	std::string modelSlug;
 	std::list<Widget*>::iterator childIt;
 	int modelIndex = 0;
 	float searchScore = 0.f;
@@ -425,7 +415,11 @@ struct ModelBox : widget::OpaqueWidget {
 	void setModel(plugin::Model* model) {
 		this->model = model;
 		placeholderWidth = -1.f;
+		pluginSlug.clear();
+		modelSlug.clear();
 		if (model) {
+			pluginSlug = model->plugin ? model->plugin->slug : "";
+			modelSlug = model->slug;
 			sortBrand = model->plugin ? model->plugin->brand : "";
 			sortPluginName = model->plugin ? model->plugin->name : "";
 			sortModelName = model->name;
@@ -497,7 +491,7 @@ struct ModelBox : widget::OpaqueWidget {
 			}
 
 			bool pinned = settings::browserPinned;
-			ModuleWidget* mw = chooseModel(model, pinned, pinned);
+			ModuleWidget* mw = chooseModel(model, browser, pinned, pinned);
 
 			// Pretend the moduleWidget was clicked so it can be dragged in the RackWidget
 			e.consume(mw);
@@ -869,7 +863,25 @@ struct Browser : widget::OpaqueWidget {
 	widget::OpaqueWidget* headerLayout;
 	widget::OpaqueWidget* footerLayout;
 	BrowserSearchField* searchField;
-	int modelDbGeneration_ = -1;
+
+	// Per-browser model database snapshot. Each Browser owns its own lookup
+	// tables/search index, rebuilt under PluginLock when the plugin registry
+	// revision changes; other browsers are never invalidated by it.
+	SearchIndex searchIndex_;
+	std::vector<plugin::Model*> modelById;
+	std::unordered_map<plugin::Model*, uint32_t> modelIdByPtr;
+	std::vector<std::string> searchKeywords_;
+	int modelDbGeneration_ = 0;
+	int modelDbRevision_ = 0;
+	int appliedDbRevision_ = 0;
+	int seenPluginsRevision_ = -1;
+	std::string indexLanguage_;
+	std::atomic<uint64_t> keywordRevision_{0};
+	std::atomic<uint64_t> favoriteRevision_{0};
+	uint64_t seenKeywordRevision_ = 0;
+	uint64_t seenFavoriteRevision_ = 0;
+	std::atomic<Context*> ownerContext_{NULL};
+
 	BrandButton* brandButton;
 	TagButton* tagButton;
 	SortButton* sortButton;
@@ -907,12 +919,13 @@ struct Browser : widget::OpaqueWidget {
 	bool favorite = false;
 	bool favoriteQuery = false;
 	bool lastPreferDarkPanels = false;
-	int modelDbRevision_ = -1;
 	bool searchFocusRequested = false;
 	bool wasVisible = false;
 	bool wasPinned = false;
 	uint64_t warmClientId = 0;
-	std::vector<plugin::Model*> warmPriorityModels;
+	std::vector<std::pair<std::string, std::string>> warmPriorityKeys;
+	/** Detached ModelBoxes awaiting deferred destruction outside tree callbacks. */
+	std::vector<ModelBox*> pendingDeleteBoxes;
 
 	std::string countText;
 	int resultCount = 0;
@@ -931,6 +944,19 @@ struct Browser : widget::OpaqueWidget {
 	std::list<PreviewTextureCacheEntry> previewTextureLru;
 	std::unordered_map<std::string, std::list<PreviewTextureCacheEntry>::iterator> previewTextureIndex;
 	size_t previewTextureBytes = 0;
+
+	Context* previewContext() const {
+		Context* context = ownerContext_.load(std::memory_order_acquire);
+		return context ? context : contextGet();
+	}
+
+	float previewDpr() const {
+		return previewPixelRatioForContext(previewContext());
+	}
+
+	std::string modelCachePath(plugin::Model* model) const {
+		return previewCachePathForModelForContext(previewContext(), model);
+	}
 
 	std::shared_ptr<PreviewTexture> acquirePreviewTexture(const std::string& path) {
 		auto it = previewTextureIndex.find(path);
@@ -1033,13 +1059,15 @@ struct Browser : widget::OpaqueWidget {
 	int lastStepCacheHits = 0;
 
 	Browser() {
+		ownerContext_.store(contextGet(), std::memory_order_release);
 		const char* traceEnv = std::getenv("RACK_BROWSER_SEARCH_TRACE");
 		searchTrace = traceEnv && *traceEnv && std::strcmp(traceEnv, "0") != 0;
 		const char* scrollTraceEnv = std::getenv("RACK_BROWSER_SCROLL_TRACE");
 		scrollTrace = scrollTraceEnv && *scrollTraceEnv && std::strcmp(scrollTraceEnv, "0") != 0;
-		warmClientId = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)) ^
-		               static_cast<uint64_t>(system::getTime() * 1000000.0);
-		warmPriorityModels.reserve(128);
+		warmClientId = nextWarmClientId.fetch_add(1, std::memory_order_relaxed);
+		if (warmClientId == 0)
+			warmClientId = nextWarmClientId.fetch_add(1, std::memory_order_relaxed);
+		warmPriorityKeys.reserve(128);
 		const float margin = 10;
 
 		// Header: search + favorites/pin/close, then brand/tags (+ contextual reset).
@@ -1120,18 +1148,39 @@ struct Browser : widget::OpaqueWidget {
 		resetModelBoxes();
 		refreshMetadata();
 		clear();
-		modelDbGeneration_ = modelDbGeneration;
-		modelDbRevision_ = modelDbRevision;
+		seenKeywordRevision_ = keywordRevision_.load(std::memory_order_acquire);
+		seenFavoriteRevision_ = favoriteRevision_.load(std::memory_order_acquire);
+		appliedDbRevision_ = modelDbRevision_;
+		registerOpenBrowser(this);
+		previewRegisterBrowser();
 	}
 
 	~Browser() {
+		unregisterOpenBrowser(this);
 		if (cacheScanId != 0) {
 			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
-		previewWarmServiceUnregister(warmClientId);
-		previewSetRenderPaused(false);
+		cancelPreviewRequests();
+		releaseAllPreviews();
 		clearPreviewTextureCache();
+		drainPendingModelBoxDeletes();
+		Context* context = ownerContext_.load(std::memory_order_acquire);
+		if (!context)
+			context = contextGet();
+		previewWarmServiceUnregister(warmClientId);
+		previewReleaseContext(context);
+		previewUnregisterBrowser();
+		// Widget::~Widget clears modelContainer's children after Browser's
+		// members have been destroyed; detach them now so their destructors
+		// never dereference a half-destroyed Browser.
+		if (modelContainer) {
+			for (Widget* w : modelContainer->children) {
+				ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+				if (mb)
+					mb->browser = NULL;
+			}
+		}
 	}
 
 	void resetCacheWarmup() {
@@ -1153,7 +1202,7 @@ struct Browser : widget::OpaqueWidget {
 			mb->cacheCounted = false;
 			mb->previewFailed = false;
 			cacheWarmBoxes.push_back(mb);
-			paths.push_back(previewCachePathForModel(mb->model));
+			paths.push_back(modelCachePath(mb->model));
 		}
 		activePreviews.clear();
 		if (cacheWarmBoxes.empty())
@@ -1173,7 +1222,7 @@ struct Browser : widget::OpaqueWidget {
 			return;
 		}
 		float zoom = std::pow(2.f, settings::browserZoom);
-		float dpr = previewPixelRatio();
+		float dpr = previewDpr();
 		float expectedHeight = RACK_GRID_HEIGHT * zoom * dpr;
 		bool widthChanged = false;
 		for (size_t i = 0; i < cacheWarmBoxes.size(); i++) {
@@ -1215,7 +1264,7 @@ struct Browser : widget::OpaqueWidget {
 	}
 
 	void updateCacheWarmup() {
-		float dpr = previewPixelRatio();
+		float dpr = previewDpr();
 		int gen = modelDbGeneration_;
 		int rev = plugin::getPluginsRevision();
 		bool keyChanged = !cacheWarmKeyValid ||
@@ -1257,41 +1306,192 @@ struct Browser : widget::OpaqueWidget {
 		}
 	}
 
+	void drainPendingModelBoxDeletes() {
+		while (!pendingDeleteBoxes.empty()) {
+			std::vector<ModelBox*> boxes;
+			boxes.swap(pendingDeleteBoxes);
+			for (ModelBox* mb : boxes) {
+				if (mb)
+					delete mb;
+			}
+		}
+	}
+
 	void resetModelBoxes() {
 		if (cacheScanId != 0) {
 			previewCancelCacheScan(cacheScanId);
 			cacheScanId = 0;
 		}
+		// selectedBox is a raw ModelBox*; clear it before the old boxes are
+		// detached and destroyed. Remember the stable model identity so the
+		// selection can be restored after rebuilding if the model still exists.
+		std::string preservedPluginSlug;
+		std::string preservedModelSlug;
+		if (selectedBox) {
+			preservedPluginSlug = selectedBox->pluginSlug;
+			preservedModelSlug = selectedBox->modelSlug;
+		}
+		selectedBox = NULL;
+		scrollToSelectionPending = false;
 		cacheWarmBoxes.clear();
 		cacheWarmTotal = 0;
 		cacheWarmReady = 0;
-		modelContainer->clearChildren();
-		activePreviews.clear();
-		visibleOrder.clear();
-		metaBySearchId.clear();
-		modelContainer->markDirty();
-		plugin::PluginLock pluginLock;
-		searchHits.reserve(modelById.size());
-		for (plugin::Plugin* plugin : plugin::plugins) {
-			int modelIndex = 0;
-			for (plugin::Model* model : plugin->models) {
-				ModelBox* modelBox = new ModelBox;
-				modelBox->browser = this;
-				modelBox->setModel(model);
-				modelBox->updateZoom();
-				modelBox->modelIndex = modelIndex;
-				modelBox->searchId = ensureModelIndexed(model);
-				modelContainer->addChild(modelBox);
-				modelBox->setVisible(false);
-				modelBox->childIt = std::prev(modelContainer->children.end());
-				modelIndex++;
+		releaseAllPreviews();
+		clearPreviewTextureCache();
+		// Cancel preview work and detach old boxes from the tree/list without
+		// deleting them while callbacks or layout code may still hold pointers.
+		std::vector<ModelBox*> oldBoxes;
+		oldBoxes.reserve(modelContainer->children.size());
+		for (Widget* w : modelContainer->children) {
+			ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+			if (mb)
+				oldBoxes.push_back(mb);
+		}
+		for (ModelBox* mb : oldBoxes) {
+			mb->setTooltip(NULL);
+			mb->releasePreview();
+			mb->cancelPreviewLoad();
+		}
+		for (ModelBox* mb : oldBoxes) {
+			if (mb->parent == modelContainer) {
+				modelContainer->removeChild(mb);
+				mb->browser = NULL;
+				pendingDeleteBoxes.push_back(mb);
 			}
 		}
+		activePreviews.clear();
+		visibleOrder.clear();
+		visibleBrands.clear();
+		visibleBrandCounts.clear();
+		visibleTags.clear();
+		metaBySearchId.clear();
+		warmPriorityKeys.clear();
+		searchIndex_.clear();
+		modelById.clear();
+		modelIdByPtr.clear();
+		searchKeywords_.clear();
+		searchHits.clear();
+		modelContainer->markDirty();
+		{
+			plugin::PluginLock pluginLock;
+			size_t totalModels = 0;
+			for (plugin::Plugin* plugin : plugin::plugins) {
+				if (plugin)
+					totalModels += plugin->models.size();
+			}
+			modelById.reserve(totalModels);
+			modelIdByPtr.reserve(totalModels * 2 + 1);
+			searchKeywords_.reserve(totalModels);
+			searchHits.reserve(totalModels);
+			searchIndex_.beginBatch(totalModels, 16384);
+			uint32_t id = 0;
+			for (plugin::Plugin* plugin : plugin::plugins) {
+				if (!plugin)
+					continue;
+				int pluginModelIndex = 0;
+				for (plugin::Model* model : plugin->models) {
+					if (!model)
+						continue;
+					std::string fields[SEARCH_FIELD_COUNT];
+					buildModelSearchFields(model, fields);
+					searchIndex_.setEntry(id, fields);
+					modelById.push_back(model);
+					modelIdByPtr[model] = id;
+					searchKeywords_.push_back(fields[SEARCH_FIELD_KEYWORDS]);
+					ModelBox* modelBox = new ModelBox;
+					modelBox->browser = this;
+					modelBox->setModel(model);
+					modelBox->updateZoom();
+					modelBox->modelIndex = pluginModelIndex++;
+					modelBox->searchId = id;
+					modelContainer->addChild(modelBox);
+					modelBox->setVisible(false);
+					modelBox->childIt = std::prev(modelContainer->children.end());
+					id++;
+				}
+			}
+			searchIndex_.endBatch();
+			seenPluginsRevision_ = plugin::getPluginsRevision();
+			indexLanguage_ = settings::language;
+		}
+		if (!preservedModelSlug.empty()) {
+			for (Widget* w : modelContainer->children) {
+				ModelBox* mb = reinterpret_cast<ModelBox*>(w);
+				if (mb && mb->pluginSlug == preservedPluginSlug && mb->modelSlug == preservedModelSlug) {
+					selectedBox = mb;
+					break;
+				}
+			}
+		}
+		modelDbGeneration_++;
+		modelDbRevision_++;
+	}
+
+	/** Rebuilds only the search fields (same entry ids / boxes), e.g. after a
+	language change. Returns false if the plugin registry changed meanwhile. */
+	bool rebuildSearchIndexFields() {
+		plugin::PluginLock pluginLock;
+		if (plugin::getPluginsRevision() != seenPluginsRevision_) {
+			seenPluginsRevision_ = -1;
+			return false;
+		}
+		searchIndex_.clear();
+		searchKeywords_.clear();
+		searchKeywords_.reserve(modelById.size());
+		searchIndex_.beginBatch(modelById.size(), 16384);
+		for (size_t i = 0; i < modelById.size(); i++) {
+			plugin::Model* model = modelById[i];
+			std::string fields[SEARCH_FIELD_COUNT] = {};
+			if (model)
+				buildModelSearchFields(model, fields);
+			searchIndex_.setEntry(static_cast<uint32_t>(i), fields);
+			searchKeywords_.push_back(fields[SEARCH_FIELD_KEYWORDS]);
+		}
+		searchIndex_.endBatch();
+		indexLanguage_ = settings::language;
+		return true;
+	}
+
+	/** Incrementally updates this browser's keyword fields from settings.
+	Returns false if the plugin registry changed meanwhile. */
+	bool updateKeywordIndex() {
+		plugin::PluginLock pluginLock;
+		if (plugin::getPluginsRevision() != seenPluginsRevision_) {
+			seenPluginsRevision_ = -1;
+			return false;
+		}
+		for (size_t i = 0; i < modelById.size(); i++) {
+			plugin::Model* model = modelById[i];
+			if (!model || !model->plugin)
+				continue;
+			std::string keywords = model->getKeywords();
+			if (i < searchKeywords_.size() && keywords == searchKeywords_[i])
+				continue;
+			searchIndex_.updateField(static_cast<uint32_t>(i), SEARCH_FIELD_KEYWORDS, keywords);
+			if (i >= searchKeywords_.size())
+				searchKeywords_.resize(i + 1);
+			searchKeywords_[i] = keywords;
+		}
+		return true;
+	}
+
+	void applyPluginRevisionRebuild() {
+		resetModelBoxes();
+		// Plugin registry changed: drop this browser's stale priority set so the
+		// background service cannot keep warming models from the old generation.
+		warmPriorityKeys.clear();
+		previewWarmServiceUpdateKeys(warmClientId, false, warmPriorityKeys, false);
+		refreshMetadata();
+		refresh();
+		appliedDbRevision_ = modelDbRevision_;
+		seenKeywordRevision_ = keywordRevision_.load(std::memory_order_acquire);
+		seenFavoriteRevision_ = favoriteRevision_.load(std::memory_order_acquire);
 	}
 
 	void refreshMetadata() {
 		size_t count = std::max<size_t>(modelById.size(), 1);
 		metaBySearchId.assign(count, SearchMeta());
+		plugin::PluginLock pluginLock;
 		for (Widget* w : modelContainer->children) {
 			ModelBox* m = reinterpret_cast<ModelBox*>(w);
 			if (!m || !m->model || !m->model->plugin)
@@ -1580,10 +1780,12 @@ struct Browser : widget::OpaqueWidget {
 		if (!mb || !mb->model)
 			return;
 		bool pinned = settings::browserPinned;
-		chooseModel(mb->model, pinned, pinned);
+		chooseModel(mb->model, this, pinned, pinned);
 	}
 
 	void step() override {
+		// Drain boxes detached by a previous rebuild outside widget/event callbacks.
+		drainPendingModelBoxDeletes();
 		double stepNow = system::getTime();
 		double frameMs = lastStepTime > 0.0 ? (stepNow - lastStepTime) * 1000.0 : 0.0;
 		lastStepTime = stepNow;
@@ -1694,25 +1896,49 @@ struct Browser : widget::OpaqueWidget {
 		wasPinned = pinned;
 
 		searchAppliedThisStep = false;
-		// Plugins may finish loading in the background after this browser was
-		// created (e.g. Rack VST3). Rebuild the model boxes when the global
-		// model database changes.
-		if (settingsModuleRevision_ != settings::moduleRevision) {
-			settingsModuleRevision_ = settings::moduleRevision;
-			refreshMetadata();
-			refresh(true);
+		if (!ownerContext_.load(std::memory_order_acquire))
+			ownerContext_.store(contextGet(), std::memory_order_release);
+		// Each browser owns its model index and revision. Only rebuild this
+		// browser's snapshot when the plugin registry revision actually changes.
+		if (seenPluginsRevision_ != plugin::getPluginsRevision()) {
+			applyPluginRevisionRebuild();
 		}
-		if (modelDbGeneration_ != modelDbGeneration) {
-			modelDbGeneration_ = modelDbGeneration;
-			modelDbRevision_ = modelDbRevision;
-			resetModelBoxes();
-			refreshMetadata();
-			refresh();
-		}
-		else if (modelDbRevision_ != modelDbRevision) {
-			modelDbRevision_ = modelDbRevision;
-			refreshMetadata();
-			refresh(true);
+		else {
+			bool metadataChanged = false;
+			if (settingsModuleRevision_ != settings::moduleRevision) {
+				settingsModuleRevision_ = settings::moduleRevision;
+				if (updateKeywordIndex())
+					metadataChanged = true;
+			}
+			if (indexLanguage_ != settings::language) {
+				if (rebuildSearchIndexFields())
+					metadataChanged = true;
+			}
+			uint64_t kwRevision = keywordRevision_.load(std::memory_order_acquire);
+			if (kwRevision != seenKeywordRevision_) {
+				seenKeywordRevision_ = kwRevision;
+				if (updateKeywordIndex())
+					metadataChanged = true;
+			}
+			uint64_t favRevision = favoriteRevision_.load(std::memory_order_acquire);
+			if (favRevision != seenFavoriteRevision_) {
+				seenFavoriteRevision_ = favRevision;
+				metadataChanged = true;
+			}
+			if (seenPluginsRevision_ == -1) {
+				applyPluginRevisionRebuild();
+			}
+			else if (metadataChanged) {
+				modelDbRevision_++;
+				appliedDbRevision_ = modelDbRevision_;
+				refreshMetadata();
+				refresh(true);
+			}
+			else if (appliedDbRevision_ != modelDbRevision_) {
+				appliedDbRevision_ = modelDbRevision_;
+				refreshMetadata();
+				refresh(true);
+			}
 		}
 		flushPendingSearch();
 
@@ -1798,7 +2024,7 @@ struct Browser : widget::OpaqueWidget {
 		bool interactionSuspended = !visibleNow || typingSuspended || scrollActive;
 		// Also pause shared PreviewService renders for other views (e.g. NodalView)
 		// while the browser interaction would otherwise trigger a render.
-		previewSetRenderPaused(interactionSuspended);
+		previewSetRenderPausedForContext(previewContext(), interactionSuspended);
 		previewUploadBudget = interactionSuspended ? 0 : 4;
 		previewUploadBudgetMs = interactionSuspended ? 0.0 : 2.0;
 		lastStepUploads = 0;
@@ -1808,7 +2034,7 @@ struct Browser : widget::OpaqueWidget {
 		lastStepCacheHits = 0;
 		if (!interactionSuspended && stepNow >= nextPreviewRenderTime) {
 			double renderStart = system::getTime();
-			bool rendered = previewStep(1);
+			bool rendered = previewStepForContext(previewContext(), 1);
 			if (rendered) {
 				double renderMs = (system::getTime() - renderStart) * 1000.0;
 				lastStepRenders = 1;
@@ -1823,15 +2049,17 @@ struct Browser : widget::OpaqueWidget {
 		}
 		else {
 			// Harvest finished disk cache loads without starting a render.
-			previewStep(0);
+			previewStepForContext(previewContext(), 0);
 		}
 		if (visibleNow && !typingSuspended)
 			prepareVisiblePreviews(!scrollActive);
 
 		// Feed the background cache indexing service with the models currently
 		// near the viewport so it prioritizes them over the rest of the library.
+		// Stable slug pairs are used instead of raw Model* pointers, and the
+		// service validates them under PluginLock when it uses them.
 		if (visibleNow) {
-			warmPriorityModels.clear();
+			warmPriorityKeys.clear();
 			if (modelScroll && !visibleOrder.empty() && modelScroll->box.size.y > 0.f) {
 				float viewTop = modelScroll->offset.y;
 				const std::vector<ModelBox*>& boxes = visibleOrder;
@@ -1846,14 +2074,14 @@ struct Browser : widget::OpaqueWidget {
 				size_t end = std::min(boxes.size(), lo + 96);
 				for (size_t i = lo; i < end; i++) {
 					ModelBox* mb = boxes[i];
-					if (mb && mb->model)
-						warmPriorityModels.push_back(mb->model);
+					if (mb && !mb->pluginSlug.empty() && !mb->modelSlug.empty())
+						warmPriorityKeys.emplace_back(mb->pluginSlug, mb->modelSlug);
 				}
 			}
-			previewWarmServiceUpdate(warmClientId, true, warmPriorityModels, scrollActive || typingSuspended);
+			previewWarmServiceUpdateKeys(warmClientId, true, warmPriorityKeys, scrollActive || typingSuspended);
 		}
 		else {
-			previewWarmServiceUpdate(warmClientId, false, warmPriorityModels, false);
+			previewWarmServiceUpdateKeys(warmClientId, false, warmPriorityKeys, false);
 		}
 		prevScrollMoved = offsetMoved;
 		OpaqueWidget::step();
@@ -1870,7 +2098,10 @@ struct Browser : widget::OpaqueWidget {
 		cancelPreviewRequests();
 		releaseAllPreviews();
 		clearPreviewTextureCache();
-		resetBrowserFonts();
+		previewWarmServiceUpdateKeys(warmClientId, false, warmPriorityKeys, false);
+		previewSetRenderPausedForContext(previewContext(), false);
+		previewReleaseContext(previewContext());
+		resetBrowserFontsForContext(e.vg);
 		OpaqueWidget::onContextDestroy(e);
 	}
 
@@ -2054,7 +2285,7 @@ struct Browser : widget::OpaqueWidget {
 
 		if (hasSearch) {
 			searchHits.clear();
-			modelIndex.search(query, &searchHits);
+			searchIndex_.search(query, &searchHits);
 			for (const SearchHit& hit : searchHits) {
 				if (hit.id >= metaBySearchId.size())
 					continue;
@@ -2233,7 +2464,7 @@ struct Browser : widget::OpaqueWidget {
 					count++;
 					DEBUG("Dumping into rack (%d): %s/%s", count, mb->model->plugin->slug.c_str(), mb->model->slug.c_str());
 					bool pinned = settings::browserPinned;
-					chooseModel(mb->model, pinned, pinned);
+					chooseModel(mb->model, this, pinned, pinned);
 				}
 				e.consume(this);
 			}
@@ -2247,6 +2478,12 @@ struct Browser : widget::OpaqueWidget {
 
 
 // Implementations to resolve dependencies
+
+
+static void markBrowserMetadataChanged(Browser* browser) {
+	if (browser)
+		browser->modelDbRevision_++;
+}
 
 
 inline void ModelBox::updateZoom() {
@@ -2286,10 +2523,10 @@ inline void BrowserOverlay::onHide(const HideEvent& e) {
 			browser->searchFocusRequested = true;
 			// Keep the background cache client alive but drop any interactive
 			// pause/yield state that would otherwise persist while hidden.
-			previewWarmServiceUpdate(browser->warmClientId, false, browser->warmPriorityModels, false);
+			previewWarmServiceUpdateKeys(browser->warmClientId, false, browser->warmPriorityKeys, false);
+			previewSetRenderPausedForContext(browser->previewContext(), false);
 		}
 	}
-	previewSetRenderPaused(false);
 	MenuOverlay::onHide(e);
 }
 
@@ -2298,9 +2535,18 @@ inline ModelBox::~ModelBox() {
 	cancelPreviewLoad();
 	previewTexture.reset();
 	imageHandle = -1;
+	if (browser) {
+		browser->removeActivePreview(this);
+		if (browser->selectedBox == this)
+			browser->selectedBox = NULL;
+		std::vector<ModelBox*>& warm = browser->cacheWarmBoxes;
+		warm.erase(std::remove(warm.begin(), warm.end(), this), warm.end());
+	}
 }
 
 inline std::string ModelBox::previewCachePath() const {
+	if (browser)
+		return browser->modelCachePath(model);
 	return previewCachePathForModel(model);
 }
 
@@ -2313,7 +2559,8 @@ inline void ModelBox::addActivePreview() {
 
 inline void ModelBox::cancelPreviewLoad() {
 	if (previewRequestId != 0) {
-		previewCancel(previewRequestId);
+		Context* context = browser ? browser->previewContext() : contextGet();
+		previewCancelForContext(context, previewRequestId);
 		previewRequestId = 0;
 	}
 }
@@ -2359,7 +2606,7 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 			imageWidth = cached->width;
 			imageHeight = cached->height;
 			float zoom = std::pow(2.f, settings::browserZoom);
-			float dpr = previewPixelRatio();
+			float dpr = browser ? browser->previewDpr() : previewPixelRatio();
 			realWidth = static_cast<float>(cached->width) / (zoom * dpr);
 			updateZoom();
 			addActivePreview();
@@ -2370,7 +2617,8 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 	}
 
 	if (previewRequestId == 0) {
-		previewRequestId = previewRequest(model);
+		Context* context = browser ? browser->previewContext() : contextGet();
+		previewRequestId = previewRequestForContext(context, model);
 		if (previewRequestId == 0)
 			return false;
 		// Track pending requests alongside active textures so requests for boxes
@@ -2385,7 +2633,8 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 		return false;
 
 	ModulePreviewResult result;
-	if (!previewPoll(previewRequestId, &result))
+	Context* requestContext = browser ? browser->previewContext() : contextGet();
+	if (!previewPollForContext(requestContext, previewRequestId, &result))
 		return false;
 	previewRequestId = 0;
 	if (!result.ready || !result.pixels || result.width <= 0 || result.height <= 0) {
@@ -2421,7 +2670,7 @@ inline bool ModelBox::preparePreview(bool allowUpload) {
 			browser->storePreviewTexture(cachePath, texture);
 	}
 	float zoom = std::pow(2.f, settings::browserZoom);
-	float dpr = previewPixelRatio();
+	float dpr = browser ? browser->previewDpr() : previewPixelRatio();
 	previewTexture = texture;
 	imageHandle = handle;
 	imageWidth = result.width;
@@ -3083,25 +3332,53 @@ void browserPreviewWarmTick() {
 
 
 void browserPreviewShutdown() {
-	browser::previewWarmServiceShutdown();
+	browser::previewShutdownAll();
 }
 
 
 void browserInit() {
-	browser::modelDbInit();
-	browser::modelDbGeneration++;
-	browser::modelDbRevision++;
+	// Open browsers compare plugin::getPluginsRevision() themselves and rebuild
+	// only their own snapshot under PluginLock, so this no longer rebuilds or
+	// invalidates any process-global model database.
 	browser::pluginsChanged();
 }
 
 
 void browserKeywordsChanged(plugin::Model* model) {
-	browser::modelKeywordsChanged(model);
+	// Validate the model under PluginLock without dereferencing a possibly
+	// stale pointer from a concurrent plugin unload.
+	{
+		plugin::PluginLock pluginLock;
+		if (!browser::modelRegisteredLocked(model))
+			return;
+	}
+	Context* originContext = contextGet();
+	std::lock_guard<std::mutex> lock(browser::openBrowsersMutex);
+	for (browser::Browser* openBrowser : browser::openBrowsers) {
+		if (!openBrowser)
+			continue;
+		// Settings keyword storage remains process-global, but only the
+		// initiating instance's browser is refreshed synchronously. Other
+		// instances observe the change on their own rebuild/settings refresh.
+		if (openBrowser->ownerContext_.load(std::memory_order_acquire) != originContext)
+			continue;
+		openBrowser->keywordRevision_.fetch_add(1, std::memory_order_acq_rel);
+	}
 }
 
 
 void browserFavoritesChanged() {
-	browser::modelDbRevision++;
+	Context* originContext = contextGet();
+	std::lock_guard<std::mutex> lock(browser::openBrowsersMutex);
+	for (browser::Browser* openBrowser : browser::openBrowsers) {
+		if (!openBrowser)
+			continue;
+		// Favorites stay persisted in process-global settings; scope the
+		// synchronous UI revision bump to the instance that made the edit.
+		if (openBrowser->ownerContext_.load(std::memory_order_acquire) != originContext)
+			continue;
+		openBrowser->favoriteRevision_.fetch_add(1, std::memory_order_acq_rel);
+	}
 }
 
 

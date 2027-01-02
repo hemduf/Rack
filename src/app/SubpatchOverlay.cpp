@@ -65,19 +65,8 @@ static OverlayPalette overlayPalette() {
 }
 
 
-static NVGcontext* gOverlayFontVg = NULL;
-static int gOverlayFontRegular = -1;
-static int gOverlayFontSemiBold = -1;
-
-
-static void ensureOverlayFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (vg == gOverlayFontVg && gOverlayFontRegular >= 0)
-		return;
-	gOverlayFontVg = vg;
-	gOverlayFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gOverlayFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+static int overlayFont(NVGcontext* vg, bool bold) {
+	return ui::style::fontId(vg, bold ? ui::style::FONT_SEMIBOLD : ui::style::FONT_REGULAR);
 }
 
 
@@ -85,8 +74,7 @@ static void overlayText(NVGcontext* vg, const std::string& text, float x, float 
                         int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
 	if (text.empty())
 		return;
-	ensureOverlayFonts(vg);
-	int font = bold ? gOverlayFontSemiBold : gOverlayFontRegular;
+	int font = overlayFont(vg, bold);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -100,8 +88,7 @@ static void overlayText(NVGcontext* vg, const std::string& text, float x, float 
 static float overlayMeasureText(NVGcontext* vg, const std::string& text, float size, bool bold) {
 	if (text.empty() || !vg)
 		return 0.f;
-	ensureOverlayFonts(vg);
-	int font = bold ? gOverlayFontSemiBold : gOverlayFontRegular;
+	int font = overlayFont(vg, bold);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -272,9 +259,6 @@ struct SubpatchOverlay : widget::Widget {
 		framesDirty = true;
 		framesInitialized = false;
 		lastFrameVg = NULL;
-		gOverlayFontVg = NULL;
-		gOverlayFontRegular = -1;
-		gOverlayFontSemiBold = -1;
 		Widget::onContextDestroy(e);
 	}
 

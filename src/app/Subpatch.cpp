@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -32,23 +34,71 @@ namespace subpatch {
 ////////////////////
 
 
-static std::map<engine::Engine*, Manager>& managers() {
-	static std::map<engine::Engine*, Manager> map;
-	return map;
+/** Owns the per-engine subpatch managers. The registry mutex is held only
+while looking up/inserting/erasing entries; Manager objects are shared_ptrs so
+callers can keep one alive across concurrent Engine destruction. */
+struct ManagerRegistry {
+	std::mutex mutex;
+	std::map<engine::Engine*, std::shared_ptr<Manager>> active;
+};
+
+
+static ManagerRegistry& managerRegistry() {
+	static ManagerRegistry registry;
+	return registry;
+}
+
+
+/** Compatibility pin for Manager& get() used by callers outside this file.
+Entries are retained for the lifetime of the calling thread and are released
+when the thread exits, so a raw reference remains valid even if another thread
+destroys the Engine and removes it from the active registry. */
+static std::map<Manager*, std::shared_ptr<Manager>>& pinnedManagers() {
+	static thread_local std::map<Manager*, std::shared_ptr<Manager>> pinned;
+	return pinned;
+}
+
+
+std::shared_ptr<Manager> getShared(engine::Engine* engine);
+
+
+/** Returns an owning reference to the Manager for `engine` (or the current
+Context's Engine when NULL). Returns NULL if no Engine is available. */
+std::shared_ptr<Manager> getShared(engine::Engine* engine) {
+	if (!engine) {
+		Context* context = contextGet();
+		if (!context)
+			return NULL;
+		engine = context->engine;
+	}
+	if (!engine)
+		return NULL;
+	ManagerRegistry& registry = managerRegistry();
+	std::lock_guard<std::mutex> lock(registry.mutex);
+	std::shared_ptr<Manager>& shared = registry.active[engine];
+	if (!shared)
+		shared = std::make_shared<Manager>();
+	return shared;
 }
 
 
 Manager& get(engine::Engine* engine) {
-	if (!engine)
-		engine = APP->engine;
-	return managers()[engine];
+	std::shared_ptr<Manager> shared = getShared(engine);
+	if (!shared) {
+		static thread_local std::shared_ptr<Manager> fallback = std::make_shared<Manager>();
+		pinnedManagers()[fallback.get()] = fallback;
+		return *fallback;
+	}
+	pinnedManagers()[shared.get()] = shared;
+	return *shared;
 }
 
 
 void clear(engine::Engine* engine) {
-	if (!engine)
-		engine = APP->engine;
-	Manager& m = managers()[engine];
+	std::shared_ptr<Manager> shared = getShared(engine);
+	if (!shared)
+		return;
+	Manager& m = *shared;
 	m.subpatches.clear();
 	m.moduleParent.clear();
 	m.virtualPorts.clear();
@@ -63,7 +113,13 @@ void clear(engine::Engine* engine) {
 
 
 void release(engine::Engine* engine) {
-	managers().erase(engine);
+	if (!engine)
+		return;
+	ManagerRegistry& registry = managerRegistry();
+	std::lock_guard<std::mutex> lock(registry.mutex);
+	auto it = registry.active.find(engine);
+	if (it != registry.active.end())
+		registry.active.erase(it);
 }
 
 

@@ -581,8 +581,10 @@ void Engine::stepBlock(int frames) {
 		Engine_updateExpander_NoLock(this, module, 1);
 	}
 
-	// Launch workers
-	Engine_relaunchWorkers(this, settings::threadCount);
+	// Launch workers. Plugin/helper instances are single-threaded on the
+	// audio path; do not let a transient setting relaunch workers from here.
+	int threadCount = settings::isPlugin ? 1 : settings::threadCount;
+	Engine_relaunchWorkers(this, threadCount);
 
 	AudioTapListener* tapListener = internal->audioTapListener.load(std::memory_order_acquire);
 	if (tapListener)

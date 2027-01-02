@@ -35,46 +35,10 @@ struct Palette {
 };
 
 
-inline Palette palette() {
-	// Cache the derived palette per UI theme generation so drawing paths can
-	// request it frequently without recomputing color blends every time.
-	static Palette cached;
-	static uint64_t cachedGeneration = 0;
-	static bool cachedValid = false;
-	uint64_t generation = ui::themeGeneration();
-	if (cachedValid && generation == cachedGeneration)
-		return cached;
-
-	const BNDtheme* t = bndGetTheme();
-	NVGcolor bg = t->backgroundColor;
-	NVGcolor fg = t->regularTheme.textColor;
-	Palette p;
-	p.bg = bg;
-	p.panel = color::lerp(bg, fg, 0.04f);
-	p.panelAlt = color::lerp(bg, fg, 0.02f);
-	p.header = color::lerp(bg, fg, 0.08f);
-	p.controlBg = color::lerp(bg, fg, 0.12f);
-	p.controlHover = color::lerp(bg, fg, 0.22f);
-	p.border = color::lerp(bg, fg, 0.16f);
-	p.borderStrong = color::lerp(bg, fg, 0.28f);
-	p.separator = color::lerp(bg, fg, 0.12f);
-	p.text = fg;
-	p.muted = color::lerp(bg, fg, 0.6f);
-	p.accent = color::lerp(bg, fg, 0.85f);
-	p.accentText = bg;
-	p.accentSoft = color::alpha(fg, 0.14f);
-	p.danger = nvgRGB(0xed, 0x2c, 0x24);
-	bool hc = settings::uiTheme == "hcdark";
-	bool light = settings::uiTheme == "light";
-	p.grid = color::alpha(fg, hc ? 0.10f : 0.06f);
-	p.shadow = nvgRGBAf(0.f, 0.f, 0.f, light ? 0.14f : 0.35f);
-	p.overlay = nvgRGBAf(0.f, 0.f, 0.f, light ? 0.25f : 0.50f);
-
-	cached = p;
-	cachedGeneration = generation;
-	cachedValid = true;
-	return cached;
-}
+/** Returns the palette derived from the active BND theme.
+Implemented in src/ui/common.cpp so the BND theme snapshot is read under the
+Blendish lock; each thread caches the derived values per theme generation. */
+Palette palette();
 
 
 } // namespace theme

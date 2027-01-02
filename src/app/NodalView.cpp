@@ -1,4 +1,5 @@
 #include <app/Navigation.hpp>
+#include "../internal_hooks.hpp"
 #include "NavigationStore.hpp"
 #include <app/NodalView.hpp>
 #include <ui/Style.hpp>
@@ -41,6 +42,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -55,6 +57,11 @@ namespace app {
 // Extension registry (ABI-safe)
 ////////////////////
 
+
+static std::mutex& extensionRegistryMutex() {
+	static std::mutex mutex;
+	return mutex;
+}
 
 static std::map<std::string, NodalExtension>& extensionRegistry() {
 	static std::map<std::string, NodalExtension> registry;
@@ -75,17 +82,22 @@ bool registerNodalExtension(const char* pluginSlug, const char* modelSlug, const
 	NodalExtension copy = *extension;
 	copy.structSize = sizeof(NodalExtension);
 	copy.abiVersion = 1;
+	std::lock_guard<std::mutex> lock(extensionRegistryMutex());
 	extensionRegistry()[extensionKey(pluginSlug, modelSlug)] = copy;
 	return true;
 }
 
-static const NodalExtension* getExtensionForModel(plugin::Model* model) {
+static bool getExtensionForModel(plugin::Model* model, NodalExtension* out) {
 	if (!model || !model->plugin)
-		return NULL;
-	auto it = extensionRegistry().find(extensionKey(model->plugin->slug, model->slug));
+		return false;
+	std::string key = extensionKey(model->plugin->slug, model->slug);
+	std::lock_guard<std::mutex> lock(extensionRegistryMutex());
+	auto it = extensionRegistry().find(key);
 	if (it == extensionRegistry().end())
-		return NULL;
-	return &it->second;
+		return false;
+	if (out)
+		*out = it->second;
+	return true;
 }
 
 
@@ -144,36 +156,117 @@ enum FontWeight {
 	FONT_SEMIBOLD = 2,
 };
 
-static NVGcontext* gNodalFontVg = NULL;
-static int gNodalFontRegular = -1;
-static int gNodalFontMedium = -1;
-static int gNodalFontSemiBold = -1;
+struct NodalFontEntry {
+	window::Window* window = NULL;
+	uint64_t generation = 0;
+	int regular = -1;
+	int medium = -1;
+	int semiBold = -1;
+	bool valid = false;
+};
 
-static void ensureNodalFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (vg == gNodalFontVg && gNodalFontMedium >= 0)
-		return;
-	gNodalFontVg = vg;
-	gNodalFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gNodalFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gNodalFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+static std::mutex gNodalFontsMutex;
+static std::map<NVGcontext*, NodalFontEntry> gNodalFontEntries;
+
+static thread_local NVGcontext* tNodalFontVg = NULL;
+static thread_local window::Window* tNodalFontWin = NULL;
+static thread_local uint64_t tNodalFontGen = 0;
+static thread_local int tNodalFontRegular = -1;
+static thread_local int tNodalFontMedium = -1;
+static thread_local int tNodalFontSemiBold = -1;
+static thread_local bool tNodalFontValid = false;
+
+
+static uint64_t nodalFontGeneration(window::Window* window, NVGcontext* vg) {
+	if (!window)
+		return 0;
+	if (vg == window->vg || vg == window->fbVg)
+		return window::getRenderContextGeneration();
+	return 0;
 }
 
-static int nodalFontHandle(int weight) {
+
+static int nodalFontHandle(NVGcontext* vg, int weight) {
+	if (!vg)
+		return -1;
+	window::Window* win = (APP && APP->window) ? APP->window : NULL;
+	uint64_t gen = nodalFontGeneration(win, vg);
+	if (!(tNodalFontValid && tNodalFontVg == vg && tNodalFontWin == win && tNodalFontGen == gen)) {
+		int regular = -1;
+		int medium = -1;
+		int semiBold = -1;
+		if (win) {
+			std::lock_guard<std::mutex> lock(gNodalFontsMutex);
+			NodalFontEntry& entry = gNodalFontEntries[vg];
+			if (!entry.valid || entry.window != win || entry.generation != gen) {
+				entry.window = win;
+				entry.generation = gen;
+				entry.regular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+				entry.medium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+				entry.semiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+				if (entry.regular < 0 && win->uiFont)
+					entry.regular = win->uiFont->handle;
+				if (entry.medium < 0)
+					entry.medium = entry.regular;
+				if (entry.semiBold < 0)
+					entry.semiBold = entry.medium;
+				if (entry.regular < 0)
+					entry.regular = entry.medium;
+				entry.valid = true;
+			}
+			regular = entry.regular;
+			medium = entry.medium;
+			semiBold = entry.semiBold;
+		}
+		else {
+			std::lock_guard<std::mutex> lock(gNodalFontsMutex);
+			auto it = gNodalFontEntries.find(vg);
+			if (it != gNodalFontEntries.end() && it->second.valid) {
+				regular = it->second.regular;
+				medium = it->second.medium;
+				semiBold = it->second.semiBold;
+			}
+		}
+		tNodalFontVg = vg;
+		tNodalFontWin = win;
+		tNodalFontGen = gen;
+		tNodalFontRegular = regular;
+		tNodalFontMedium = medium;
+		tNodalFontSemiBold = semiBold;
+		tNodalFontValid = true;
+	}
 	if (weight == FONT_SEMIBOLD)
-		return gNodalFontSemiBold;
+		return tNodalFontSemiBold;
 	if (weight == FONT_MEDIUM)
-		return gNodalFontMedium;
-	return gNodalFontRegular;
+		return tNodalFontMedium;
+	return tNodalFontRegular;
 }
+
+
+static void clearNodalFontCache(NVGcontext* vg) {
+	if (!vg)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(gNodalFontsMutex);
+		gNodalFontEntries.erase(vg);
+	}
+	if (tNodalFontVg == vg) {
+		tNodalFontValid = false;
+		tNodalFontVg = NULL;
+		tNodalFontWin = NULL;
+		tNodalFontGen = 0;
+		tNodalFontRegular = -1;
+		tNodalFontMedium = -1;
+		tNodalFontSemiBold = -1;
+	}
+}
+
 
 static void nodalDrawText(NVGcontext* vg, const std::string& text, float x, float y, float size, int weight, NVGcolor color,
                           int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
 	if (text.empty() || !vg)
 		return;
-	ensureNodalFonts(vg);
-	int font = nodalFontHandle(weight);
+	int font = nodalFontHandle(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -186,8 +279,7 @@ static void nodalDrawText(NVGcontext* vg, const std::string& text, float x, floa
 static float nodalMeasureText(NVGcontext* vg, const std::string& text, float size, int weight) {
 	if (text.empty() || !vg)
 		return 0.f;
-	ensureNodalFonts(vg);
-	int font = nodalFontHandle(weight);
+	int font = nodalFontHandle(vg, weight);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -491,9 +583,9 @@ struct InspectorPanel : widget::OpaqueWidget {
 		layoutDirty = true;
 		if (!target || !target->module)
 			return;
-		const NodalExtension* ext = getExtensionForModel(target->model);
-		if (ext && ext->createInspector) {
-			customWidget = ext->createInspector(target, ext->userData);
+		NodalExtension ext;
+		if (getExtensionForModel(target->model, &ext) && ext.createInspector) {
+			customWidget = ext.createInspector(target, ext.userData);
 			if (customWidget) {
 				customTarget = target;
 				addChild(customWidget);
@@ -1649,7 +1741,8 @@ struct SubpatchInspector : widget::OpaqueWidget {
 
 struct NodalNode {
 	ModuleWidget* mw = NULL;
-	const NodalExtension* ext = NULL;
+	bool hasExt = false;
+	NodalExtension ext = {};
 	math::Rect rect;
 	math::Rect miniRect;
 	float portColW = 70.f;
@@ -1881,10 +1974,7 @@ struct NodalView : widget::OpaqueWidget {
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
 		clearThumbnails(false);
 		layoutValid = false;
-		gNodalFontVg = NULL;
-		gNodalFontRegular = -1;
-		gNodalFontMedium = -1;
-		gNodalFontSemiBold = -1;
+		clearNodalFontCache(e.vg);
 		OpaqueWidget::onContextDestroy(e);
 	}
 
@@ -1946,7 +2036,7 @@ struct NodalView : widget::OpaqueWidget {
 
 		std::set<plugin::Model*> visibleModels;
 		for (const NodalNode& node : nodes) {
-			if (node.ext && node.ext->drawMiniView)
+			if (node.hasExt && node.ext.drawMiniView)
 				continue;
 			if (!node.mw || !node.mw->module || !node.mw->model)
 				continue;
@@ -2017,7 +2107,7 @@ struct NodalView : widget::OpaqueWidget {
 		for (const NodalNode& node : nodes) {
 			if (newRequests >= maxNewRequests)
 				break;
-			if (node.ext && node.ext->drawMiniView)
+			if (node.hasExt && node.ext.drawMiniView)
 				continue;
 			if (!node.mw || !node.mw->module || !node.mw->model)
 				continue;
@@ -2192,9 +2282,10 @@ struct NodalView : widget::OpaqueWidget {
 		for (ModuleWidget* mw : modules) {
 			if (!mw || !mw->module)
 				continue;
-			const NodalExtension* ext = getExtensionForModel(mw->model);
-			int wu = autoWidthUnits(vg, mw, ext);
-			int hu = autoHeightUnits(mw, ext);
+			NodalExtension ext;
+			bool hasExt = getExtensionForModel(mw->model, &ext);
+			int wu = autoWidthUnits(vg, mw, hasExt ? &ext : NULL);
+			int hu = autoHeightUnits(mw, hasExt ? &ext : NULL);
 			sizes[mw] = math::Vec(wu * kUnit, hu * kUnit);
 		}
 		std::map<ModuleWidget*, int> depth;
@@ -2577,17 +2668,19 @@ struct NodalView : widget::OpaqueWidget {
 
 		// First compute sizes to auto-place missing modules
 		std::map<ModuleWidget*, math::Vec> sizes;
-		std::map<ModuleWidget*, const NodalExtension*> exts;
+		std::map<ModuleWidget*, NodalExtension> exts;
 		std::map<ModuleWidget*, int> widthUnitsByWidget;
 		std::map<ModuleWidget*, int> heightUnitsByWidget;
 		std::map<int64_t, ModuleWidget*> moduleById;
 		for (ModuleWidget* mw : modules) {
 			if (!mw || !mw->module)
 				continue;
-			const NodalExtension* ext = getExtensionForModel(mw->model);
-			exts[mw] = ext;
-			int wu = autoWidthUnits(vg, mw, ext);
-			int hu = autoHeightUnits(mw, ext);
+			NodalExtension ext;
+			bool hasExt = getExtensionForModel(mw->model, &ext);
+			if (hasExt)
+				exts[mw] = ext;
+			int wu = autoWidthUnits(vg, mw, hasExt ? &ext : NULL);
+			int hu = autoHeightUnits(mw, hasExt ? &ext : NULL);
 			widthUnitsByWidget[mw] = wu;
 			heightUnitsByWidget[mw] = hu;
 			sizes[mw] = math::Vec(wu * kUnit, hu * kUnit);
@@ -2657,7 +2750,10 @@ struct NodalView : widget::OpaqueWidget {
 			NodalNode node;
 			node.mw = mw;
 			auto extIt = exts.find(mw);
-			node.ext = extIt != exts.end() ? extIt->second : NULL;
+			if (extIt != exts.end()) {
+				node.hasExt = true;
+				node.ext = extIt->second;
+			}
 			auto wuIt = widthUnitsByWidget.find(mw);
 			auto huIt = heightUnitsByWidget.find(mw);
 			node.widthUnits = wuIt != widthUnitsByWidget.end() ? wuIt->second : 4;
@@ -4114,10 +4210,10 @@ struct NodalView : widget::OpaqueWidget {
 				nvgFill(vg);
 				nvgSave(vg);
 				nvgIntersectScissor(vg, mini.pos.x, mini.pos.y, mini.size.x, mini.size.y);
-				if (node.ext && node.ext->drawMiniView && mw->module) {
+				if (node.hasExt && node.ext.drawMiniView && mw->module) {
 					nvgSave(vg);
 					nvgTranslate(vg, mini.pos.x, mini.pos.y);
-					node.ext->drawMiniView(vg, mini.size.x, mini.size.y, mw->module, node.ext->userData);
+					node.ext.drawMiniView(vg, mini.size.x, mini.size.y, mw->module, node.ext.userData);
 					nvgRestore(vg);
 				}
 				else {
@@ -5006,4 +5102,17 @@ void focusModuleInRack(ModuleWidget* mw) {
 
 
 } // namespace app
+} // namespace rack
+
+
+namespace rack {
+namespace internal_hooks {
+
+
+void releaseNodalViewRenderCaches(NVGcontext* vg) {
+	app::clearNodalFontCache(vg);
+}
+
+
+} // namespace internal_hooks
 } // namespace rack

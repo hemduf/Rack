@@ -13,6 +13,8 @@
 #include <settings.hpp>
 #include <system.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace app {
@@ -189,7 +191,10 @@ struct TipWindow : widget::OpaqueWidget {
 	}
 
 	void draw(const DrawArgs& args) override {
-		bndMenuBackground(args.vg, 0.0, 0.0, box.size.x, box.size.y, 0);
+		{
+			ui::blendish::ContextLock blendishLock(args.vg);
+			bndMenuBackground(args.vg, 0.0, 0.0, box.size.x, box.size.y, 0);
+		}
 		Widget::draw(args);
 	}
 };

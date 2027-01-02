@@ -1,4 +1,6 @@
 #include <app/ScriptPanel.hpp>
+#include "AtomicFile.hpp"
+#include "../internal_hooks.hpp"
 #include <ui/Style.hpp>
 #include <app/Scene.hpp>
 #include <app/Document.hpp>
@@ -30,9 +32,12 @@
 #include <window/Window.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,10 +45,17 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#if defined ARCH_WIN
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 
 namespace rack {
@@ -139,38 +151,138 @@ static ScriptPalette scriptPalette() {
 }
 
 
-static NVGcontext* gFontVg = NULL;
-static int gFontRegular = -1;
-static int gFontMedium = -1;
-static int gFontSemiBold = -1;
-static int gFontMono = -1;
-static std::shared_ptr<window::Font> gFontMonoPtr;
+struct ScriptFontHandles {
+	int regular = -1;
+	int medium = -1;
+	int semiBold = -1;
+	int mono = -1;
+};
+
+struct ScriptFontEntry {
+	window::Window* window = NULL;
+	uint64_t generation = 0;
+	int regular = -1;
+	int medium = -1;
+	int semiBold = -1;
+	int mono = -1;
+	std::weak_ptr<window::Font> monoFont;
+	bool valid = false;
+};
+
+static std::mutex gFontCacheMutex;
+static std::map<NVGcontext*, ScriptFontEntry> gFontCache;
+
+static thread_local NVGcontext* tScriptFontVg = NULL;
+static thread_local window::Window* tScriptFontWin = NULL;
+static thread_local uint64_t tScriptFontGen = 0;
+static thread_local int tScriptFontRegular = -1;
+static thread_local int tScriptFontMedium = -1;
+static thread_local int tScriptFontSemiBold = -1;
+static thread_local int tScriptFontMono = -1;
+static thread_local bool tScriptFontValid = false;
 
 
-static void ensureFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (gFontVg == vg && gFontRegular >= 0)
-		return;
-	gFontVg = vg;
-	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
-	gFontMonoPtr = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
-	gFontMono = gFontMonoPtr ? gFontMonoPtr->handle : -1;
-	if (gFontMono < 0)
-		gFontMono = gFontRegular;
+static uint64_t scriptFontGeneration(window::Window* window, NVGcontext* vg) {
+	if (!window)
+		return 0;
+	if (vg == window->vg || vg == window->fbVg)
+		return window::getRenderContextGeneration();
+	return 0;
 }
 
 
-static int fontHandle(int weight, bool mono) {
+static ScriptFontHandles scriptFontsFor(NVGcontext* vg) {
+	ScriptFontHandles result;
+	if (!vg)
+		return result;
+	window::Window* win = (APP && APP->window) ? APP->window : NULL;
+	uint64_t gen = scriptFontGeneration(win, vg);
+	if (tScriptFontValid && tScriptFontVg == vg && tScriptFontWin == win && tScriptFontGen == gen) {
+		result.regular = tScriptFontRegular;
+		result.medium = tScriptFontMedium;
+		result.semiBold = tScriptFontSemiBold;
+		result.mono = tScriptFontMono;
+		return result;
+	}
+	std::lock_guard<std::mutex> lock(gFontCacheMutex);
+	ScriptFontEntry& entry = gFontCache[vg];
+	if (win) {
+		bool stale = !entry.valid || entry.window != win || entry.generation != gen;
+		if (stale) {
+			entry.window = win;
+			entry.generation = gen;
+			entry.regular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+			entry.medium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+			entry.semiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+			if (entry.regular < 0 && win->uiFont)
+				entry.regular = win->uiFont->handle;
+			if (entry.medium < 0)
+				entry.medium = entry.regular;
+			if (entry.semiBold < 0)
+				entry.semiBold = entry.medium;
+			if (entry.regular < 0)
+				entry.regular = entry.medium;
+			std::shared_ptr<window::Font> mono = win->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			entry.monoFont = mono;
+			entry.mono = mono ? mono->handle : -1;
+			if (entry.mono < 0)
+				entry.mono = entry.regular;
+			entry.valid = true;
+		}
+	}
+	else if (!entry.valid) {
+		return result;
+	}
+	tScriptFontVg = vg;
+	tScriptFontWin = win;
+	tScriptFontGen = gen;
+	tScriptFontRegular = entry.regular;
+	tScriptFontMedium = entry.medium;
+	tScriptFontSemiBold = entry.semiBold;
+	tScriptFontMono = entry.mono;
+	tScriptFontValid = true;
+	result.regular = entry.regular;
+	result.medium = entry.medium;
+	result.semiBold = entry.semiBold;
+	result.mono = entry.mono;
+	return result;
+}
+
+
+static void ensureFonts(NVGcontext* vg) {
+	(void) scriptFontsFor(vg);
+}
+
+
+static int fontHandle(NVGcontext* vg, int weight, bool mono) {
+	ScriptFontHandles fonts = scriptFontsFor(vg);
 	if (mono)
-		return gFontMono;
+		return fonts.mono;
 	if (weight == 2)
-		return gFontSemiBold;
+		return fonts.semiBold;
 	if (weight == 1)
-		return gFontMedium;
-	return gFontRegular;
+		return fonts.medium;
+	return fonts.regular;
+}
+
+
+static void clearScriptFontCache(NVGcontext* vg) {
+	if (!vg)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(gFontCacheMutex);
+		gFontCache.erase(vg);
+	}
+	if (tScriptFontVg == vg) {
+		tScriptFontValid = false;
+		tScriptFontVg = NULL;
+		tScriptFontWin = NULL;
+		tScriptFontGen = 0;
+		tScriptFontRegular = -1;
+		tScriptFontMedium = -1;
+		tScriptFontSemiBold = -1;
+		tScriptFontMono = -1;
+	}
 }
 
 
@@ -178,8 +290,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
                      int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, int weight = 0, bool mono = false) {
 	if (text.empty())
 		return;
-	ensureFonts(vg);
-	int font = fontHandle(weight, mono);
+	int font = fontHandle(vg, weight, mono);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -193,8 +304,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
 static float measureText(NVGcontext* vg, const std::string& text, float size, int weight = 0, bool mono = false) {
 	if (text.empty())
 		return 0.f;
-	ensureFonts(vg);
-	int font = fontHandle(weight, mono);
+	int font = fontHandle(vg, weight, mono);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -291,12 +401,22 @@ static std::string lowerStr(const std::string& s) {
 }
 
 
-static const std::string& tr(const char* id) {
+static std::string tr(const char* id) {
+	static std::mutex mutex;
+	static std::string language;
 	static std::map<std::string, std::string> cache;
+	std::lock_guard<std::mutex> lock(mutex);
+	const std::string current = settings::language;
+	if (current != language) {
+		language = current;
+		cache.clear();
+	}
 	auto it = cache.find(id);
 	if (it != cache.end())
 		return it->second;
-	return cache.emplace(id, string::translate(id)).first->second;
+	std::string value = string::translate(id);
+	cache.emplace(id, value);
+	return value;
 }
 
 
@@ -343,13 +463,84 @@ static std::string firstLineComment(const std::string& source) {
 }
 
 
-static std::string editorDraftPath() {
-	return asset::user("script-editor-draft.json");
+static long long editorProcessId() {
+#if defined ARCH_WIN
+	return (long long) _getpid();
+#else
+	return (long long) ::getpid();
+#endif
 }
 
 
-static std::string editorPrefsPath() {
-	return asset::user("script-editor-prefs.json");
+/** Returns an instance-scoped key for plugin hosts, or an empty string in
+standalone mode. VST3 instances share asset::user(), so key drafts/prefs by the
+owning Context (one Scene/Document per Context) plus pid and a process-local
+creation serial. The serial keeps keys unique even if a destroyed Context's
+address is later reused by a new instance, so one Context/Document can never
+load another's draft. */
+static std::string editorStateInstanceKey() {
+	if (!settings::isPlugin)
+		return "";
+	Context* context = contextGet();
+	uintptr_t contextValue = (uintptr_t) context;
+	char contextHex[32];
+	std::snprintf(contextHex, sizeof(contextHex), "%llx", (unsigned long long) contextValue);
+	static std::atomic<unsigned long long> instanceCounter(0);
+	unsigned long long serial = instanceCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+	return std::to_string(editorProcessId()) + "-" + std::string(contextHex) + "-" + std::to_string(serial);
+}
+
+
+static std::string editorDraftPath(const std::string& instanceKey) {
+	if (instanceKey.empty())
+		return asset::user("script-editor-draft.json");
+	return asset::user("script-editor-draft-" + instanceKey + ".json");
+}
+
+
+static std::string editorPrefsPath(const std::string& instanceKey) {
+	if (instanceKey.empty())
+		return asset::user("script-editor-prefs.json");
+	return asset::user("script-editor-prefs-" + instanceKey + ".json");
+}
+
+
+static std::mutex& editorFileMutex() {
+	static std::mutex mutex;
+	return mutex;
+}
+
+
+/** Reads the top-level `owner` field of the shared editor draft. Caller must
+hold editorFileMutex(). */
+static void readDraftOwnerLocked(const std::string& path, bool* existsOut, std::string* ownerOut) {
+	if (existsOut)
+		*existsOut = false;
+	if (ownerOut)
+		ownerOut->clear();
+	if (!system::isFile(path))
+		return;
+	if (existsOut)
+		*existsOut = true;
+	try {
+		if (system::getFileSize(path) > 4u * 1024u * 1024u)
+			return;
+		std::vector<uint8_t> data = system::readFile(path);
+		if (data.empty())
+			return;
+		json_error_t jerr;
+		json_t* root = json_loadb((const char*) data.data(), data.size(), 0, &jerr);
+		if (!root)
+			return;
+		if (json_is_object(root)) {
+			json_t* ownerJ = json_object_get(root, "owner");
+			if (ownerJ && json_is_string(ownerJ) && ownerOut)
+				*ownerOut = std::string(json_string_value(ownerJ), json_string_length(ownerJ));
+		}
+		json_decref(root);
+	}
+	catch (...) {
+	}
 }
 
 
@@ -360,14 +551,15 @@ struct EditorPrefs {
 };
 
 
-static EditorPrefs loadEditorPrefs() {
+static EditorPrefs loadEditorPrefs(const std::string& instanceKey) {
 	EditorPrefs prefs;
-	if (!system::isFile(editorPrefsPath()))
+	const std::string path = editorPrefsPath(instanceKey);
+	if (!system::isFile(path))
 		return prefs;
-	if (system::getFileSize(editorPrefsPath()) > 64u * 1024u)
+	if (system::getFileSize(path) > 64u * 1024u)
 		return prefs;
 	try {
-		std::vector<uint8_t> data = system::readFile(editorPrefsPath());
+		std::vector<uint8_t> data = system::readFile(path);
 		if (data.empty())
 			return prefs;
 		std::string text(data.begin(), data.end());
@@ -393,7 +585,7 @@ static EditorPrefs loadEditorPrefs() {
 }
 
 
-static void saveEditorPrefs(float fontSize, bool splitConsole, float splitRatio) {
+static void saveEditorPrefs(float fontSize, bool splitConsole, float splitRatio, const std::string& instanceKey) {
 	json_t* root = json_object();
 	json_object_set_new(root, "fontSize", json_real(fontSize));
 	json_object_set_new(root, "splitConsole", json_boolean(splitConsole));
@@ -403,8 +595,11 @@ static void saveEditorPrefs(float fontSize, bool splitConsole, float splitRatio)
 	if (dumped) {
 		try {
 			std::string text(dumped);
-			std::vector<uint8_t> data(text.begin(), text.end());
-			system::writeFile(editorPrefsPath(), data);
+			std::lock_guard<std::mutex> lock(editorFileMutex());
+			std::string path = editorPrefsPath(instanceKey);
+			atomicfile::FileLock fileLock;
+			fileLock.lock(path);
+			atomicfile::writeFileAtomic(path, text, NULL);
 		}
 		catch (...) {
 		}
@@ -507,8 +702,7 @@ struct MonoTextField : ui::TextField {
 			NVGcolor border = focused ? p.accent : (hover ? p.muted : p.border);
 			drawRoundRect(vg, 0.5f, 0.5f, std::max(0.f, box.size.x - 1.f), std::max(0.f, box.size.y - 1.f), 5.f, bg, border, focused ? 1.4f : 1.f);
 		}
-		ensureFonts(vg);
-		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
+		int font = fontHandle(vg, 0, true);
 		if (font < 0)
 			return;
 		float charW = measureText(vg, "M", fontSize, 0, true);
@@ -1906,8 +2100,7 @@ struct CodeEditor : MonoTextField {
 		NVGcontext* vg = args.vg;
 		const ScriptPalette p = scriptPalette();
 		drawRoundRect(vg, 0.5f, 0.5f, std::max(0.f, box.size.x - 1.f), std::max(0.f, box.size.y - 1.f), 6.f, p.lcd, p.separator, 1.f);
-		ensureFonts(vg);
-		int font = gFontMono >= 0 ? gFontMono : gFontRegular;
+		int font = fontHandle(vg, 0, true);
 		if (font < 0)
 			return;
 		ensureLineCache();
@@ -2818,6 +3011,9 @@ struct ScriptPanel::Internal {
 	int diagnosticIndex = 0;
 	double dirtyAt = 0.0;
 	double draftSavedAt = -100.0;
+	std::string draftOwner;
+	std::string instanceKey;
+	uint64_t draftSavedHash = 0;
 	int consoleSelAnchorLine = -1;
 	int consoleSelAnchorCol = 0;
 	int consoleSelFocusLine = -1;
@@ -3148,11 +3344,59 @@ static void clearErrorDiagnostics(ScriptPanel::Internal* internal) {
 }
 
 
-static ScriptPanel* gPanelForCurrentContext = NULL;
+static void draftHashBytes(uint64_t* hash, const void* data, size_t size) {
+	const uint8_t* bytes = (const uint8_t*) data;
+	for (size_t i = 0; i < size; i++) {
+		*hash ^= (uint64_t) bytes[i];
+		*hash *= 1099511628211ull;
+	}
+}
+
+static void draftHashString(uint64_t* hash, const std::string& s) {
+	uint64_t len = (uint64_t) s.size();
+	draftHashBytes(hash, &len, sizeof(len));
+	if (!s.empty())
+		draftHashBytes(hash, s.data(), s.size());
+}
+
+template <typename T>
+static void draftHashValue(uint64_t* hash, const T& value) {
+	draftHashBytes(hash, &value, sizeof(value));
+}
+
+static uint64_t draftStateHash(ScriptPanel::Internal* in) {
+	uint64_t hash = 1469598103934665603ull;
+	if (!in)
+		return hash;
+	draftHashValue(&hash, in->activeBuffer);
+	draftHashValue(&hash, (int) in->buffers.size());
+	for (const EditorBuffer& b : in->buffers) {
+		draftHashString(&hash, b.editorName);
+		draftHashString(&hash, b.nameField);
+		draftHashValue(&hash, b.panelEditKind);
+		draftHashValue(&hash, b.panelEditSubpatchId);
+		draftHashString(&hash, b.panelEditName);
+		draftHashString(&hash, b.text);
+		draftHashValue(&hash, b.cursor);
+		draftHashValue(&hash, b.selection);
+		draftHashValue(&hash, b.scrollLine);
+		draftHashValue(&hash, b.scrollCol);
+		draftHashValue(&hash, (uint8_t) (b.dirty ? 1 : 0));
+		draftHashString(&hash, b.status);
+		draftHashValue(&hash, (uint8_t) (b.statusError ? 1 : 0));
+	}
+	return hash;
+}
 
 
 ScriptPanel::ScriptPanel() {
 	internal = new Internal;
+	internal->instanceKey = editorStateInstanceKey();
+	{
+		static std::atomic<unsigned long long> draftOwnerCounter(0);
+		unsigned long long n = draftOwnerCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+		internal->draftOwner = std::to_string(editorProcessId()) + "-" + std::to_string(n);
+	}
 
 	internal->consoleInput = new ConsoleInput;
 	addChild(internal->consoleInput);
@@ -3526,11 +3770,13 @@ ScriptPanel::ScriptPanel() {
 			}
 			else if (cmd == "mcp") {
 				if (arg == "on" || arg == "off") {
-					settings::mcpEnabled = (arg == "on");
-					settings::save();
+					bool enabled = (arg == "on");
 					if (doc && doc->mcpServer())
-						doc->mcpServer()->requestRestart();
-					LogLine l; l.text = tr(settings::mcpEnabled ? "Script.mcpEnabled" : "Script.mcpDisabled"); l.color = scriptPalette().success; internal->log.push_back(l);
+						doc->mcpServer()->setEnabledSetting(enabled);
+					if (!settings::isPlugin)
+						settings::mcpEnabled = enabled;
+					settings::save();
+					LogLine l; l.text = tr(enabled ? "Script.mcpEnabled" : "Script.mcpDisabled"); l.color = scriptPalette().success; internal->log.push_back(l);
 				}
 				else if (arg == "restart") {
 					if (doc && doc->mcpServer())
@@ -3886,13 +4132,13 @@ ScriptPanel::ScriptPanel() {
 		return signatureHelpFor(name, argIndex);
 	};
 	{
-		EditorPrefs prefs = loadEditorPrefs();
+		EditorPrefs prefs = loadEditorPrefs(internal->instanceKey);
 		internal->editorSplitConsole = prefs.splitConsole;
 		internal->editorSplitRatio = prefs.splitRatio;
 		internal->editor->setFontSize(prefs.fontSize);
 	}
 	internal->editor->onFontSizeChanged = [this](float size) {
-		saveEditorPrefs(size, internal->editorSplitConsole, internal->editorSplitRatio);
+		saveEditorPrefs(size, internal->editorSplitConsole, internal->editorSplitRatio, internal->instanceKey);
 	};
 	internal->editor->onChangeCallback = [this]() {
 		if (!internal->loadingEditor) {
@@ -3989,6 +4235,9 @@ ScriptPanel::ScriptPanel() {
 	loadDraft();
 	if (internal->buffers.empty())
 		snapshotActiveBuffer();
+	else
+		snapshotActiveBuffer(false);
+	internal->draftSavedHash = draftStateHash(internal);
 }
 
 
@@ -4226,12 +4475,24 @@ void ScriptPanel::saveDraft() {
 		if (!b.text.empty() || b.editorName != "untitled.as" || b.panelEditKind != 0 || (!b.nameField.empty() && b.nameField != "untitled.as"))
 			hasContent = true;
 	}
+	const std::string path = editorDraftPath(internal->instanceKey);
+	uint64_t currentHash = draftStateHash(internal);
 	if (!hasContent && !anyDirty) {
-		clearDraft();
+		std::lock_guard<std::mutex> lock(editorFileMutex());
+		atomicfile::FileLock fileLock;
+		fileLock.lock(path);
+		bool exists = false;
+		std::string owner;
+		readDraftOwnerLocked(path, &exists, &owner);
+		if (exists && (owner.empty() || owner == internal->draftOwner))
+			system::remove(path);
+		internal->draftSavedAt = -100.0;
+		internal->draftSavedHash = 0;
 		return;
 	}
 	json_t* root = json_object();
 	json_object_set_new(root, "version", json_integer(2));
+	json_object_set_new(root, "owner", json_string(internal->draftOwner.c_str()));
 	json_object_set_new(root, "active", json_integer(internal->activeBuffer));
 	json_t* tabs = json_array();
 	for (const EditorBuffer& b : internal->buffers) {
@@ -4257,23 +4518,46 @@ void ScriptPanel::saveDraft() {
 	if (dumped) {
 		try {
 			std::string text(dumped);
-			std::vector<uint8_t> data(text.begin(), text.end());
-			std::string tmpPath = editorDraftPath() + ".tmp";
-			system::writeFile(tmpPath, data);
-			if (std::rename(tmpPath.c_str(), editorDraftPath().c_str()) != 0)
-				system::writeFile(editorDraftPath(), data);
+			bool wrote = false;
+			{
+				std::lock_guard<std::mutex> lock(editorFileMutex());
+				atomicfile::FileLock fileLock;
+				fileLock.lock(path);
+				bool exists = false;
+				std::string owner;
+				readDraftOwnerLocked(path, &exists, &owner);
+				bool ownsFile = (exists && owner == internal->draftOwner);
+				bool unchanged = (currentHash == internal->draftSavedHash);
+				// Never let an unchanged/stale panel (e.g. another instance or a
+				// closing panel that only loaded the shared draft) overwrite or
+				// resurrect a newer draft owned by someone else. Instance-scoped
+				// drafts must never be overwritten by a different owner at all.
+				bool foreignOwned = (!internal->instanceKey.empty() && exists && !owner.empty() && !ownsFile);
+				if ((!exists && unchanged) || (!ownsFile && unchanged) || foreignOwned) {
+					wrote = false;
+				}
+				else {
+					wrote = atomicfile::writeFileAtomic(path, text, NULL);
+				}
+			}
+			internal->draftSavedAt = nowSeconds();
+			if (wrote)
+				internal->draftSavedHash = currentHash;
 		}
 		catch (...) {
 		}
 		free(dumped);
 	}
-	internal->draftSavedAt = nowSeconds();
 }
 
-
 void ScriptPanel::clearDraft() {
-	system::remove(editorDraftPath());
+	std::lock_guard<std::mutex> lock(editorFileMutex());
+	std::string path = editorDraftPath(internal->instanceKey);
+	atomicfile::FileLock fileLock;
+	fileLock.lock(path);
+	system::remove(path);
 	internal->draftSavedAt = -100.0;
+	internal->draftSavedHash = 0;
 }
 
 
@@ -4285,13 +4569,14 @@ void ScriptPanel::syncDraft() {
 
 
 void ScriptPanel::loadDraft() {
-	if (!system::isFile(editorDraftPath()))
+	const std::string path = editorDraftPath(internal->instanceKey);
+	if (!system::isFile(path))
 		return;
-	if (system::getFileSize(editorDraftPath()) > 4u * 1024u * 1024u)
+	if (system::getFileSize(path) > 4u * 1024u * 1024u)
 		return;
 	std::vector<uint8_t> data;
 	try {
-		data = system::readFile(editorDraftPath());
+		data = system::readFile(path);
 	}
 	catch (...) {
 		return;
@@ -4305,6 +4590,13 @@ void ScriptPanel::loadDraft() {
 		if (root)
 			json_decref(root);
 		return;
+	}
+	if (!internal->instanceKey.empty()) {
+		std::string owner = getString(root, "owner", "");
+		if (!owner.empty() && owner != internal->draftOwner) {
+			json_decref(root);
+			return;
+		}
 	}
 	internal->buffers.clear();
 	internal->activeBuffer = -1;
@@ -5721,7 +6013,7 @@ void ScriptPanel::rebuildPalette() {
 	auto zoomEditor = [this](float delta) {
 		float newSize = delta == 0.f ? 12.5f : internal->editor->fontSize + delta;
 		internal->editor->setFontSize(newSize);
-		saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio);
+		saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio, internal->instanceKey);
 	};
 	addCommand(tr("Script.zoomIn"), "Ctrl/Cmd+=", [zoomEditor]() mutable { zoomEditor(1.f); });
 	addCommand(tr("Script.zoomOut"), "Ctrl/Cmd+-", [zoomEditor]() mutable { zoomEditor(-1.f); });
@@ -7108,7 +7400,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			break;
 		case HitAction::EditorToggleConsole:
 			internal->editorSplitConsole = !internal->editorSplitConsole;
-			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio);
+			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio, internal->instanceKey);
 			if (APP && APP->event)
 				APP->event->setSelectedWidget(internal->editor);
 			break;
@@ -7679,7 +7971,7 @@ void ScriptPanel::onDoubleClick(const DoubleClickEvent& e) {
 	    internal->editorSplitDividerRect.size.x > 0.f && internal->editorSplitDividerRect.contains(internal->lastMousePos)) {
 		internal->editorSplitRatio = 0.62f;
 		if (internal->editor)
-			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio);
+			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio, internal->instanceKey);
 		e.consume(this);
 		return;
 	}
@@ -7731,7 +8023,7 @@ void ScriptPanel::onDragMove(const DragMoveEvent& e) {
 void ScriptPanel::onDragEnd(const DragEndEvent& e) {
 	if (resizing || internal->consoleSelecting || internal->draggingEditorSplit) {
 		if (internal->draggingEditorSplit && internal->editor)
-			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio);
+			saveEditorPrefs(internal->editor->fontSize, internal->editorSplitConsole, internal->editorSplitRatio, internal->instanceKey);
 		resizing = false;
 		internal->consoleSelecting = false;
 		internal->draggingEditorSplit = false;
@@ -7776,9 +8068,7 @@ void ScriptPanel::onHoverScroll(const HoverScrollEvent& e) {
 
 
 widget::Widget* createScriptPanel() {
-	ScriptPanel* panel = new ScriptPanel;
-	gPanelForCurrentContext = panel;
-	return panel;
+	return new ScriptPanel;
 }
 
 
@@ -7882,7 +8172,7 @@ void scriptPanelToggleSplitConsole() {
 	panel->showTab(1);
 	panel->internal->editorSplitConsole = !panel->internal->editorSplitConsole;
 	if (panel->internal->editor) {
-		saveEditorPrefs(panel->internal->editor->fontSize, panel->internal->editorSplitConsole, panel->internal->editorSplitRatio);
+		saveEditorPrefs(panel->internal->editor->fontSize, panel->internal->editorSplitConsole, panel->internal->editorSplitRatio, panel->internal->instanceKey);
 		if (APP->event)
 			APP->event->setSelectedWidget(panel->internal->editor);
 	}
@@ -8172,4 +8462,17 @@ bool scriptPanelEditorSave(const std::string& name, std::string* statusOut, bool
 
 
 } // namespace app
+} // namespace rack
+
+
+namespace rack {
+namespace internal_hooks {
+
+
+void releaseScriptPanelRenderCaches(NVGcontext* vg) {
+	app::clearScriptFontCache(vg);
+}
+
+
+} // namespace internal_hooks
 } // namespace rack

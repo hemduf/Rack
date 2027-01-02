@@ -2,6 +2,8 @@
 #include <ui/Icon.hpp>
 #include <context.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace ui {
@@ -19,11 +21,16 @@ void ChoiceButton::draw(const DrawArgs& args) {
 		text = quantity->getLabel();
 	IconSpec icon = getIcon(this);
 	if (icon.name.empty()) {
+		blendish::ContextLock blendishLock(args.vg);
 		bndChoiceButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, text.c_str());
 	}
 	else {
-		bndChoiceButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, "");
-		NVGcolor color = bndTextColor(&bndGetTheme()->choiceTheme, state);
+		NVGcolor color;
+		{
+			blendish::ContextLock blendishLock(args.vg);
+			bndChoiceButton(args.vg, 0.0, 0.0, box.size.x, box.size.y, BND_CORNER_NONE, state, -1, "");
+			color = bndTextColor(&bndGetTheme()->choiceTheme, state);
+		}
 		drawIconLabelLeft(args.vg, icon.name, text, math::Rect(math::Vec(), box.size), icon.size, icon.gap, 10.f, color);
 	}
 }

@@ -1,4 +1,5 @@
 #include <app/PanelRuntime.hpp>
+#include "../internal_hooks.hpp"
 #include <ui/Style.hpp>
 #include <app/AudioAnalysis.hpp>
 #include <app/PanelAssets.hpp>
@@ -24,6 +25,8 @@
 #include <ui/common.hpp>
 #include <window/Window.hpp>
 
+#include "../UiCaches.hpp"
+
 #include <angelscript.h>
 #include <scriptarray/scriptarray.h>
 #include <GLFW/glfw3.h>
@@ -37,6 +40,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -190,19 +194,99 @@ static std::string rgbaString(int r, int g, int b, int a) {
 }
 
 
-static NVGcontext* gPanelFontVg = NULL;
-static int gPanelFontRegular = -1;
-static int gPanelFontSemi = -1;
+struct PanelFontHandles {
+	int regular = -1;
+	int semi = -1;
+};
+
+struct PanelFontEntry {
+	window::Window* window = NULL;
+	uint64_t generation = 0;
+	int regular = -1;
+	int semi = -1;
+	bool valid = false;
+};
+
+static std::mutex gPanelFontsMutex;
+static std::map<NVGcontext*, PanelFontEntry> gPanelFontEntries;
+
+// Fast-path POD thread-local cache keyed by context/window/generation.
+static thread_local NVGcontext* tPanelFontVg = NULL;
+static thread_local window::Window* tPanelFontWin = NULL;
+static thread_local uint64_t tPanelFontGen = 0;
+static thread_local int tPanelFontRegular = -1;
+static thread_local int tPanelFontSemi = -1;
+static thread_local bool tPanelFontValid = false;
 
 
-static void ensurePanelFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (vg == gPanelFontVg && gPanelFontRegular >= 0)
-		return;
-	gPanelFontVg = vg;
-	gPanelFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gPanelFontSemi = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+static uint64_t panelFontGeneration(window::Window* window, NVGcontext* vg) {
+	if (!window)
+		return 0;
+	if (vg == window->vg || vg == window->fbVg)
+		return window::getRenderContextGeneration();
+	return 0;
+}
+
+
+static PanelFontHandles panelFontsFor(NVGcontext* vg) {
+	PanelFontHandles result;
+	if (!vg)
+		return result;
+	window::Window* win = (APP && APP->window) ? APP->window : NULL;
+	uint64_t gen = panelFontGeneration(win, vg);
+	if (tPanelFontValid && tPanelFontVg == vg && tPanelFontWin == win && tPanelFontGen == gen) {
+		result.regular = tPanelFontRegular;
+		result.semi = tPanelFontSemi;
+		return result;
+	}
+	std::lock_guard<std::mutex> lock(gPanelFontsMutex);
+	PanelFontEntry& entry = gPanelFontEntries[vg];
+	if (!win) {
+		if (entry.valid) {
+			result.regular = entry.regular;
+			result.semi = entry.semi;
+			return result;
+		}
+		return result;
+	}
+	if (!entry.valid || entry.window != win || entry.generation != gen) {
+		entry.window = win;
+		entry.generation = gen;
+		entry.regular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+		entry.semi = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+		if (entry.regular < 0 && win->uiFont)
+			entry.regular = win->uiFont->handle;
+		if (entry.semi < 0)
+			entry.semi = entry.regular;
+		if (entry.regular < 0)
+			entry.regular = entry.semi;
+		entry.valid = true;
+	}
+	tPanelFontVg = vg;
+	tPanelFontWin = win;
+	tPanelFontGen = gen;
+	tPanelFontRegular = entry.regular;
+	tPanelFontSemi = entry.semi;
+	tPanelFontValid = true;
+	result.regular = entry.regular;
+	result.semi = entry.semi;
+	return result;
+}
+
+
+static void clearPanelFontCache(NVGcontext* vg) {
+	{
+		std::lock_guard<std::mutex> lock(gPanelFontsMutex);
+		gPanelFontEntries.erase(vg);
+	}
+	if (tPanelFontVg == vg) {
+		tPanelFontValid = false;
+		tPanelFontVg = NULL;
+		tPanelFontWin = NULL;
+		tPanelFontGen = 0;
+		tPanelFontRegular = -1;
+		tPanelFontSemi = -1;
+	}
 }
 
 
@@ -210,8 +294,8 @@ static void panelText(NVGcontext* vg, const std::string& text, float x, float y,
                       NVGcolor color, int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
 	if (text.empty() || !vg)
 		return;
-	ensurePanelFonts(vg);
-	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	PanelFontHandles fonts = panelFontsFor(vg);
+	int font = bold ? fonts.semi : fonts.regular;
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -225,8 +309,8 @@ static void panelText(NVGcontext* vg, const std::string& text, float x, float y,
 static float panelMeasureText(NVGcontext* vg, const std::string& text, float size, bool bold) {
 	if (text.empty() || !vg)
 		return 0.f;
-	ensurePanelFonts(vg);
-	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	PanelFontHandles fonts = panelFontsFor(vg);
+	int font = bold ? fonts.semi : fonts.regular;
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -238,8 +322,8 @@ static float panelMeasureText(NVGcontext* vg, const std::string& text, float siz
 static float panelMeasureTextSpaced(NVGcontext* vg, const std::string& text, float size, bool bold, float spacing) {
 	if (text.empty() || !vg)
 		return 0.f;
-	ensurePanelFonts(vg);
-	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	PanelFontHandles fonts = panelFontsFor(vg);
+	int font = bold ? fonts.semi : fonts.regular;
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -255,8 +339,8 @@ static void panelSpacedText(NVGcontext* vg, const std::string& text, float x, fl
                             NVGcolor color, int align, float spacing) {
 	if (text.empty() || !vg)
 		return;
-	ensurePanelFonts(vg);
-	int font = bold ? gPanelFontSemi : gPanelFontRegular;
+	PanelFontHandles fonts = panelFontsFor(vg);
+	int font = bold ? fonts.semi : fonts.regular;
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -279,6 +363,8 @@ struct EllipsizeCacheEntry {
 	bool bold;
 	int fontRegular;
 	int fontSemi;
+	NVGcontext* vg;
+	uint64_t generation;
 	bool valid;
 };
 static thread_local EllipsizeCacheEntry gEllipsizeCache[128];
@@ -298,7 +384,8 @@ static size_t utf8CodepointOffset(const std::string& s, size_t codepoints) {
 static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float size, bool bold, float maxWidth) {
 	if (text.empty() || maxWidth <= 0.f)
 		return "";
-	ensurePanelFonts(vg);
+	PanelFontHandles fonts = panelFontsFor(vg);
+	uint64_t generation = panelFontGeneration((APP && APP->window) ? APP->window : NULL, vg);
 	if (panelMeasureText(vg, text, size, bold) <= maxWidth)
 		return text;
 	bool cacheable = text.size() < sizeof(gEllipsizeCache[0].key);
@@ -318,7 +405,8 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		entry = &gEllipsizeCache[h & 127u];
 		if (entry->valid && entry->keyLen == text.size() && entry->size == size &&
 		    entry->maxWidth == maxWidth && entry->bold == bold &&
-		    entry->fontRegular == gPanelFontRegular && entry->fontSemi == gPanelFontSemi &&
+		    entry->vg == vg && entry->generation == generation &&
+		    entry->fontRegular == fonts.regular && entry->fontSemi == fonts.semi &&
 		    std::memcmp(entry->key, text.data(), text.size()) == 0) {
 			return std::string(entry->out, entry->outLen);
 		}
@@ -353,8 +441,10 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 		entry->size = size;
 		entry->maxWidth = maxWidth;
 		entry->bold = bold;
-		entry->fontRegular = gPanelFontRegular;
-		entry->fontSemi = gPanelFontSemi;
+		entry->fontRegular = fonts.regular;
+		entry->fontSemi = fonts.semi;
+		entry->vg = vg;
+		entry->generation = generation;
 		entry->valid = true;
 	}
 	return result;
@@ -385,8 +475,13 @@ static void applyStroke(Canvas* c, const std::string& color, double width) {
 
 
 void Canvas::resetPaint() {
-	const BNDtheme* t = bndGetTheme();
-	NVGcolor fg = t ? t->regularTheme.textColor : nvgRGB(0xf0, 0xf0, 0xf0);
+	NVGcolor fg = nvgRGB(0xf0, 0xf0, 0xf0);
+	{
+		std::lock_guard<std::recursive_mutex> lock(ui::blendish::mutex());
+		const BNDtheme* t = bndGetTheme();
+		if (t)
+			fg = t->regularTheme.textColor;
+	}
 	fillColor = fg;
 	strokeColor = fg;
 	fillSolid = true;
@@ -535,11 +630,81 @@ static void TextEvent_scriptAddRef(PanelTextEvent* self) { retainScriptHandle(se
 static void TextEvent_scriptRelease(PanelTextEvent* self) { releaseScriptHandle(self); }
 
 
-static std::set<CanvasImage*> gCanvasImageRegistry;
+/** Per-Document/Context panel resource accounting. Kept in a synchronized
+side table keyed by Document* (or Context* when no Document is available) so
+each instance gets independent CanvasImage registries and Path budgets. */
+struct PathQuota {
+	int objects = 0;
+	size_t commands = 0;
+};
+
+struct PanelOwnerState {
+	doc::Document* doc = nullptr;
+	Context* context = nullptr;
+	std::shared_ptr<PathQuota> pathQuota;
+	std::set<CanvasImage*> images;
+
+	PanelOwnerState() : pathQuota(std::make_shared<PathQuota>()) {}
+};
+
+struct CanvasImageOwnerRecord {
+	std::shared_ptr<PanelOwnerState> owner;
+	std::weak_ptr<CanvasImage> image;
+};
+
+
+static std::mutex gPanelOwnerMutex;
+static std::map<void*, std::shared_ptr<PanelOwnerState>> gPanelOwners;
+static std::map<const Path*, std::shared_ptr<PathQuota>> gPathOwners;
+static std::map<CanvasImage*, CanvasImageOwnerRecord> gCanvasImageOwners;
+
+
+static void* currentPanelOwnerKey(doc::Document** docOut, Context** contextOut) {
+	Context* context = contextGet();
+	doc::Document* doc = doc::get();
+	if (docOut)
+		*docOut = doc;
+	if (contextOut)
+		*contextOut = context;
+	return doc ? (void*) doc : (void*) context;
+}
+
+
+static std::shared_ptr<PanelOwnerState> getCurrentPanelOwnerState() {
+	doc::Document* doc = NULL;
+	Context* context = NULL;
+	void* key = currentPanelOwnerKey(&doc, &context);
+	if (!key) {
+		// Never insert a NULL-keyed entry into gPanelOwners. Ownerless scripts
+		// still get a valid quota/registry bucket that lives outside the map.
+		static std::shared_ptr<PanelOwnerState> fallback = std::make_shared<PanelOwnerState>();
+		return fallback;
+	}
+	std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+	std::shared_ptr<PanelOwnerState>& shared = gPanelOwners[key];
+	if (!shared) {
+		shared = std::make_shared<PanelOwnerState>();
+		shared->doc = doc;
+		shared->context = context;
+	}
+	else {
+		if (!shared->doc && doc)
+			shared->doc = doc;
+		if (!shared->context && context)
+			shared->context = context;
+	}
+	return shared;
+}
 
 
 CanvasImage::~CanvasImage() {
-	gCanvasImageRegistry.erase(this);
+	std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+	auto it = gCanvasImageOwners.find(this);
+	if (it != gCanvasImageOwners.end()) {
+		if (it->second.owner)
+			it->second.owner->images.erase(this);
+		gCanvasImageOwners.erase(it);
+	}
 }
 
 
@@ -572,14 +737,99 @@ static void releaseCanvasImageFramebuffer(CanvasImage* img, NVGcontext* explicit
 }
 
 
+static void releasePanelOwnersMatching(doc::Document* doc, Context* context) {
+	std::vector<std::shared_ptr<CanvasImage>> imagesToRelease;
+	{
+		std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+		auto collectOwnerImages = [&](const std::shared_ptr<PanelOwnerState>& state) {
+			if (!state)
+				return;
+			for (CanvasImage* img : state->images) {
+				auto rit = gCanvasImageOwners.find(img);
+				if (rit != gCanvasImageOwners.end()) {
+					// Pin the CanvasImage before unlocking so a concurrent
+					// destruction cannot invalidate the release below.
+					if (std::shared_ptr<CanvasImage> pinned = rit->second.image.lock())
+						imagesToRelease.push_back(std::move(pinned));
+					gCanvasImageOwners.erase(rit);
+				}
+			}
+			state->images.clear();
+		};
+		for (auto it = gPanelOwners.begin(); it != gPanelOwners.end();) {
+			std::shared_ptr<PanelOwnerState> state = it->second;
+			bool match = false;
+			if (doc && it->first == (void*) doc)
+				match = true;
+			if (context && (it->first == (void*) context || (state && state->context == context)))
+				match = true;
+			if (!match) {
+				++it;
+				continue;
+			}
+			collectOwnerImages(state);
+			it = gPanelOwners.erase(it);
+		}
+		// Also clean up records whose owner state was already detached from the
+		// owner map (e.g. registration raced with teardown).
+		for (auto it = gCanvasImageOwners.begin(); it != gCanvasImageOwners.end();) {
+			std::shared_ptr<PanelOwnerState> state = it->second.owner;
+			bool match = false;
+			if (doc && state && state->doc == doc)
+				match = true;
+			if (context && state && state->context == context)
+				match = true;
+			if (!match) {
+				++it;
+				continue;
+			}
+			if (std::shared_ptr<CanvasImage> pinned = it->second.image.lock())
+				imagesToRelease.push_back(std::move(pinned));
+			it = gCanvasImageOwners.erase(it);
+		}
+	}
+	// Release GL resources only after ownership entries are removed, and
+	// without holding gPanelOwnerMutex because cleanup can re-enter.
+	for (auto& img : imagesToRelease) {
+		if (img)
+			releaseCanvasImageFramebuffer(img.get());
+	}
+}
+
+
 void releaseRenderResourcesForContext(NVGcontext* vg) {
 	if (!vg)
 		return;
-	std::vector<CanvasImage*> snapshot(gCanvasImageRegistry.begin(), gCanvasImageRegistry.end());
-	for (CanvasImage* img : snapshot) {
-		if (img && img->fbCtx == vg)
-			releaseCanvasImageFramebuffer(img, vg);
+	std::vector<std::shared_ptr<CanvasImage>> snapshot;
+	{
+		std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+		snapshot.reserve(gCanvasImageOwners.size());
+		for (auto& pair : gCanvasImageOwners) {
+			if (std::shared_ptr<CanvasImage> pinned = pair.second.image.lock())
+				snapshot.push_back(std::move(pinned));
+		}
 	}
+	NVGcontext* fbVg = NULL;
+	if (APP && APP->window && APP->window->vg == vg)
+		fbVg = APP->window->fbVg;
+	for (auto& img : snapshot) {
+		if (!img)
+			continue;
+		if (img->fbCtx == vg)
+			releaseCanvasImageFramebuffer(img.get(), vg);
+		else if (fbVg && img->fbCtx == fbVg)
+			releaseCanvasImageFramebuffer(img.get(), fbVg);
+	}
+	auto releaseCaches = [&](NVGcontext* ctx) {
+		if (!ctx)
+			return;
+		clearPanelFontCache(ctx);
+		internal_hooks::releaseScriptPanelRenderCaches(ctx);
+		internal_hooks::releaseNodalViewRenderCaches(ctx);
+	};
+	releaseCaches(vg);
+	if (fbVg && fbVg != vg)
+		releaseCaches(fbVg);
 }
 
 
@@ -588,30 +838,45 @@ void releaseRenderResourcesForContext(NVGcontext* vg) {
 ////////////////////
 
 
-static int gPathObjectCount = 0;
-static size_t gPathTotalCommands = 0;
-
-
 Path::~Path() {
 	size_t n = commands.capacity();
+	std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+	auto it = gPathOwners.find(this);
+	if (it == gPathOwners.end())
+		return;
+	std::shared_ptr<PathQuota> quota = it->second;
+	gPathOwners.erase(it);
+	if (!quota)
+		return;
 	if (n > 0) {
-		if (gPathTotalCommands >= n)
-			gPathTotalCommands -= n;
+		if (quota->commands >= n)
+			quota->commands -= n;
 		else
-			gPathTotalCommands = 0;
+			quota->commands = 0;
 	}
-	if (gPathObjectCount > 0)
-		gPathObjectCount--;
+	if (quota->objects > 0)
+		quota->objects--;
 }
 
 
 static Path* Path_factory() {
-	if (gPathObjectCount >= kMaxPathObjects) {
+	std::shared_ptr<PanelOwnerState> state = getCurrentPanelOwnerState();
+	std::shared_ptr<Path> path = std::make_shared<Path>();
+	bool limitReached = false;
+	{
+		std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+		if (state->pathQuota->objects >= kMaxPathObjects) {
+			limitReached = true;
+		}
+		else {
+			state->pathQuota->objects++;
+			gPathOwners[path.get()] = state->pathQuota;
+		}
+	}
+	if (limitReached) {
 		scriptError("Path object limit reached (4096)");
 		return NULL;
 	}
-	auto path = std::make_shared<Path>();
-	gPathObjectCount++;
 	return retainScriptHandle(path.get());
 }
 
@@ -632,19 +897,32 @@ static bool Path_checkCapacity(Path* self, size_t add) {
 		newCap = std::min<size_t>((size_t) kMaxPathCommands, oldCap * 2);
 	else if (oldCap == 0 && newCap < 16)
 		newCap = std::min<size_t>((size_t) kMaxPathCommands, 16);
-	size_t delta = newCap - oldCap;
-	if (gPathTotalCommands + delta > kMaxTotalPathCommands) {
-		newCap = needed;
-		delta = newCap - oldCap;
-		if (gPathTotalCommands + delta > kMaxTotalPathCommands) {
-			scriptError("Path command memory limit reached");
-			return false;
+	bool memoryLimit = false;
+	{
+		std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+		std::shared_ptr<PathQuota> quota;
+		auto it = gPathOwners.find(self);
+		if (it != gPathOwners.end())
+			quota = it->second;
+		size_t delta = newCap - oldCap;
+		if (quota && quota->commands + delta > kMaxTotalPathCommands) {
+			newCap = needed;
+			delta = newCap - oldCap;
+			if (quota->commands + delta > kMaxTotalPathCommands) {
+				memoryLimit = true;
+			}
+		}
+		if (!memoryLimit) {
+			self->commands.reserve(newCap);
+			size_t actual = self->commands.capacity();
+			if (quota && actual > oldCap)
+				quota->commands += actual - oldCap;
 		}
 	}
-	self->commands.reserve(newCap);
-	size_t actual = self->commands.capacity();
-	if (actual > oldCap)
-		gPathTotalCommands += actual - oldCap;
+	if (memoryLimit) {
+		scriptError("Path command memory limit reached");
+		return false;
+	}
 	return true;
 }
 
@@ -658,7 +936,7 @@ static void Path_reset(Path* self) {
 	if (!self)
 		return;
 	// Keep reserved storage for reuse; retained capacity remains charged against
-	// the global Path memory budget until the Path is destroyed.
+	// this document/context Path memory budget until the Path is destroyed.
 	self->commands.clear();
 }
 static int Path_getCommandCount(const Path* self) { return self ? (int) self->commands.size() : 0; }
@@ -1707,9 +1985,18 @@ static CanvasImage* Panel_createImage(Panel* self, const std::string& name, doub
 	entry->onDraw = drawCallback.substr(0, 128);
 	entry->dirty = true;
 	CanvasImage* img = entry.get();
+	std::shared_ptr<CanvasImage> registryRef = entry;
 	self->images.push_back(std::move(entry));
 	self->imageLookup[name] = img;
-	gCanvasImageRegistry.insert(img);
+	{
+		std::shared_ptr<PanelOwnerState> state = getCurrentPanelOwnerState();
+		std::lock_guard<std::mutex> lock(gPanelOwnerMutex);
+		CanvasImageOwnerRecord record;
+		record.owner = state;
+		record.image = registryRef;
+		gCanvasImageOwners[img] = std::move(record);
+		state->images.insert(img);
+	}
 	return retainScriptHandle(img);
 }
 static CanvasImage* Panel_getImage(Panel* self, const std::string& name) { return retainScriptHandle(self->findImage(name)); }
@@ -2543,6 +2830,8 @@ struct TextWidthCacheEntry {
 	bool bold;
 	int fontRegular;
 	int fontSemi;
+	NVGcontext* vg;
+	uint64_t generation;
 	float width;
 };
 static thread_local TextWidthCacheEntry gTextWidthCache[256];
@@ -2553,6 +2842,8 @@ static double canvasTextWidthInternal(Canvas* self, const std::string& text, dou
 	float fs = (float) (size > 0.0 ? size : self->fontSize);
 	float sp = (float) spacing;
 	bool bold = self->fontWeight != 0;
+	PanelFontHandles fonts = panelFontsFor(self->vg);
+	uint64_t generation = panelFontGeneration((APP && APP->window) ? APP->window : NULL, self->vg);
 	bool cacheable = text.size() < 64u;
 	// Small direct-mapped cache: static labels are measured every frame otherwise.
 	uint32_t h = 2166136261u;
@@ -2568,8 +2859,9 @@ static double canvasTextWidthInternal(Canvas* self, const std::string& text, dou
 	h ^= spbits; h *= 16777619u;
 	h ^= bold ? 0x9e3779b9u : 0u;
 	TextWidthCacheEntry& e = gTextWidthCache[h & 255u];
-	if (cacheable && e.length == text.size() && e.fontRegular == gPanelFontRegular &&
-	    e.fontSemi == gPanelFontSemi && e.size == fs && e.spacing == sp && e.bold == bold &&
+	if (cacheable && e.length == text.size() && e.vg == self->vg &&
+	    e.generation == generation && e.fontRegular == fonts.regular &&
+	    e.fontSemi == fonts.semi && e.size == fs && e.spacing == sp && e.bold == bold &&
 	    std::memcmp(e.text, text.data(), text.size()) == 0) {
 		return (double) e.width;
 	}
@@ -2581,8 +2873,10 @@ static double canvasTextWidthInternal(Canvas* self, const std::string& text, dou
 		e.size = fs;
 		e.spacing = sp;
 		e.bold = bold;
-		e.fontRegular = gPanelFontRegular;
-		e.fontSemi = gPanelFontSemi;
+		e.fontRegular = fonts.regular;
+		e.fontSemi = fonts.semi;
+		e.vg = self->vg;
+		e.generation = generation;
 		e.width = w;
 	}
 	return (double) w;
@@ -5406,7 +5700,10 @@ Manager::Manager(doc::Document* document) {
 
 
 Manager::~Manager() {
+	doc::Document* document = internal ? internal->doc : NULL;
 	clear();
+	if (document)
+		releasePanelOwnersMatching(document, NULL);
 	delete internal;
 }
 
@@ -6440,4 +6737,19 @@ void Manager::reloadPanel(int64_t subpatchId) {
 
 } // namespace panel
 } // namespace app
+} // namespace rack
+
+
+namespace rack {
+namespace internal_hooks {
+
+
+void releasePanelContext(Context* context) {
+	if (!context)
+		return;
+	app::panel::releasePanelOwnersMatching(NULL, context);
+}
+
+
+} // namespace internal_hooks
 } // namespace rack

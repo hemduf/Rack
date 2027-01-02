@@ -43,6 +43,7 @@
 	#include <unistd.h>
 	#include <errno.h>
 	#include <poll.h>
+	#include <dirent.h>
 	typedef int Socket;
 	static const Socket kInvalidSocket = -1;
 	static void closeSocket(Socket s) { if (s >= 0) ::close(s); }
@@ -146,6 +147,138 @@ static std::string defaultDiscoveryPath() {
 		base = ".";
 	return base + "/Rack2/mcp.json";
 #endif
+}
+
+
+static std::string directoryOfPath(const std::string& path) {
+	size_t pos = path.find_last_of("/\\");
+	if (pos == std::string::npos)
+		return ".";
+	if (pos == 0)
+		return path.substr(0, 1);
+	return path.substr(0, pos);
+}
+
+
+static std::string joinPath(const std::string& dir, const std::string& name) {
+	if (dir.empty())
+		return name;
+	char last = dir.back();
+	if (last == '/' || last == '\\')
+		return dir + name;
+#if defined(_WIN32)
+	return dir + "\\" + name;
+#else
+	return dir + "/" + name;
+#endif
+}
+
+
+static bool fileNameIsPluginDiscovery(const std::string& name) {
+	if (name.size() <= 11)
+		return false;
+	if (name.compare(0, 4, "mcp-") != 0)
+		return false;
+	if (name.compare(name.size() - 5, 5, ".json") != 0)
+		return false;
+	// Exclude temporary files such as mcp-....json.tmp....json
+	if (name.find(".tmp.") != std::string::npos)
+		return false;
+	return true;
+}
+
+
+/** Lists mcp.json and per-instance mcp-*.json discovery candidates in the
+user directory. If `explicitPath` is true, only that path is returned.
+*/
+static std::vector<std::string> discoveryCandidates(const std::string& defaultPath, bool explicitPath) {
+	std::vector<std::string> out;
+	if (explicitPath) {
+		std::ifstream exactIn(defaultPath, std::ios::binary);
+		if (exactIn.good()) {
+			out.push_back(defaultPath);
+			return out;
+		}
+		// In plugin mode RACK_MCP_DISCOVERY is suffixed per instance; scan
+		// sibling <stem>-*.json files so a shared environment path works.
+		std::string dir = directoryOfPath(defaultPath);
+		std::string base = defaultPath;
+		size_t slash = base.find_last_of("/\\");
+		if (slash != std::string::npos)
+			base = base.substr(slash + 1);
+		std::string stem = base;
+		if (stem.size() > 5 && stem.compare(stem.size() - 5, 5, ".json") == 0)
+			stem = stem.substr(0, stem.size() - 5);
+		std::string prefix = stem + "-";
+		std::vector<std::string> names;
+#if defined(_WIN32)
+		std::string pattern = joinPath(dir, prefix + "*.json");
+		WIN32_FIND_DATAA data;
+		HANDLE find = FindFirstFileA(pattern.c_str(), &data);
+		if (find != INVALID_HANDLE_VALUE) {
+			do {
+				if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+					names.push_back(data.cFileName);
+			} while (FindNextFileA(find, &data));
+			FindClose(find);
+		}
+#else
+		DIR* d = opendir(dir.c_str());
+		if (d) {
+			struct dirent* entry = NULL;
+			while ((entry = readdir(d)) != NULL)
+				names.push_back(entry->d_name);
+			closedir(d);
+		}
+#endif
+		std::sort(names.begin(), names.end());
+		for (const std::string& name : names) {
+			if (name.compare(0, prefix.size(), prefix) != 0)
+				continue;
+			if (name.size() <= 5 || name.compare(name.size() - 5, 5, ".json") != 0)
+				continue;
+			if (name.find(".tmp.") != std::string::npos)
+				continue;
+			out.push_back(joinPath(dir, name));
+		}
+		if (out.empty())
+			out.push_back(defaultPath);
+		return out;
+	}
+	std::ifstream defaultIn(defaultPath, std::ios::binary);
+	if (defaultIn.good())
+		out.push_back(defaultPath);
+	std::string dir = directoryOfPath(defaultPath);
+	std::vector<std::string> names;
+#if defined(_WIN32)
+	std::string pattern = joinPath(dir, "mcp-*.json");
+	WIN32_FIND_DATAA data;
+	HANDLE find = FindFirstFileA(pattern.c_str(), &data);
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				names.push_back(data.cFileName);
+		} while (FindNextFileA(find, &data));
+		FindClose(find);
+	}
+#else
+	DIR* d = opendir(dir.c_str());
+	if (d) {
+		struct dirent* entry = NULL;
+		while ((entry = readdir(d)) != NULL)
+			names.push_back(entry->d_name);
+		closedir(d);
+	}
+#endif
+	std::sort(names.begin(), names.end());
+	for (const std::string& name : names) {
+		if (!fileNameIsPluginDiscovery(name))
+			continue;
+		out.push_back(joinPath(dir, name));
+	}
+	if (out.empty())
+		out.push_back(defaultPath);
+	return out;
 }
 
 
@@ -304,6 +437,9 @@ static bool readLine(Socket s, std::string* buffer, std::string* lineOut, size_t
 struct Endpoint {
 	int port = 0;
 	std::string token;
+	int pid = 0;
+	std::string instanceId;
+	std::string discoveryPath;
 };
 
 
@@ -358,6 +494,9 @@ static bool loadEndpoint(const std::string& discoveryPath, Endpoint* out, std::s
 	}
 	out->port = envPort > 0 ? envPort : port;
 	out->token = selectedToken;
+	extractJsonInt(json, "pid", &out->pid);
+	extractJsonString(json, "instanceId", &out->instanceId);
+	out->discoveryPath = discoveryPath;
 	return true;
 }
 
@@ -452,8 +591,10 @@ static void printHelp() {
 		"rack-mcp 2.6.6\n"
 		"MCP stdio <-> in-process Rack MCP server bridge.\n"
 		"\n"
-		"Usage: rack-mcp [--discovery PATH] [--port PORT] [--token TOKEN]\n"
-		"Environment: RACK_MCP_DISCOVERY, RACK_MCP_PORT, RACK_MCP_TOKEN, RACK_MCP_WAIT_MS\n");
+		"Usage: rack-mcp [--discovery PATH] [--instance ID] [--list] [--port PORT] [--token TOKEN]\n"
+		"Environment: RACK_MCP_DISCOVERY, RACK_MCP_PORT, RACK_MCP_TOKEN, RACK_MCP_WAIT_MS\n"
+		"When --discovery/RACK_MCP_DISCOVERY is not set, rack-mcp scans mcp.json and\n"
+		"per-instance mcp-*.json discovery files in the Rack user directory.\n");
 }
 
 
@@ -461,7 +602,11 @@ static void printHelp() {
 
 
 int main(int argc, char** argv) {
+	const char* envDiscovery = std::getenv("RACK_MCP_DISCOVERY");
+	bool discoveryExplicit = (envDiscovery && *envDiscovery);
 	std::string discoveryPath = defaultDiscoveryPath();
+	std::string instanceFilter;
+	bool listOnly = false;
 	int overridePort = 0;
 	std::string overrideToken;
 	for (int i = 1; i < argc; i++) {
@@ -476,6 +621,13 @@ int main(int argc, char** argv) {
 		}
 		if (arg == "--discovery" && i + 1 < argc) {
 			discoveryPath = argv[++i];
+			discoveryExplicit = true;
+		}
+		else if (arg == "--instance" && i + 1 < argc) {
+			instanceFilter = argv[++i];
+		}
+		else if (arg == "--list") {
+			listOnly = true;
 		}
 		else if (arg == "--port" && i + 1 < argc) {
 			overridePort = std::atoi(argv[++i]);
@@ -488,6 +640,28 @@ int main(int argc, char** argv) {
 			printHelp();
 			return 2;
 		}
+	}
+	if (listOnly) {
+		std::vector<std::string> paths = discoveryCandidates(discoveryPath, discoveryExplicit);
+		bool any = false;
+		for (const std::string& path : paths) {
+			std::string json = readFileLimited(path, kMaxDiscoveryBytes);
+			if (json.empty())
+				continue;
+			Endpoint ep;
+			if (!extractJsonInt(json, "port", &ep.port) || !extractJsonString(json, "token", &ep.token))
+				continue;
+			extractJsonInt(json, "pid", &ep.pid);
+			extractJsonString(json, "instanceId", &ep.instanceId);
+			if (!instanceFilter.empty() && ep.instanceId != instanceFilter && std::to_string(ep.pid) != instanceFilter)
+				continue;
+			std::printf("{\"instanceId\":\"%s\",\"pid\":%d,\"port\":%d,\"discoveryPath\":\"%s\"}\n",
+				escapeJsonString(ep.instanceId).c_str(), ep.pid, ep.port, escapeJsonString(path).c_str());
+			any = true;
+		}
+		if (!any)
+			std::fprintf(stderr, "rack-mcp: no Rack MCP discovery files found\n");
+		return any ? 0 : 1;
 	}
 	if (overridePort > 0) {
 		std::string p = std::to_string(overridePort);
@@ -515,21 +689,52 @@ int main(int argc, char** argv) {
 		if (v >= 0 && v <= 60000)
 			waitMs = v;
 	}
+	std::string activeDiscoveryPath;
+	auto tryConnect = [&](Socket* sockOut, std::string* errOut) -> bool {
+		std::vector<std::string> paths = discoveryCandidates(discoveryPath, discoveryExplicit);
+		if (!activeDiscoveryPath.empty()) {
+			auto it = std::find(paths.begin(), paths.end(), activeDiscoveryPath);
+			if (it != paths.end())
+				paths.erase(it);
+			paths.insert(paths.begin(), activeDiscoveryPath);
+		}
+		std::string lastErr = "Rack MCP discovery file not found: " + discoveryPath;
+		bool matchedInstance = false;
+		for (const std::string& path : paths) {
+			Endpoint ep;
+			std::string err;
+			if (!loadEndpoint(path, &ep, &err)) {
+				lastErr = err;
+				continue;
+			}
+			if (!instanceFilter.empty() && ep.instanceId != instanceFilter && std::to_string(ep.pid) != instanceFilter) {
+				lastErr = "No Rack MCP instance matching: " + instanceFilter;
+				continue;
+			}
+			matchedInstance = true;
+			Socket s = connectTo(ep, path, &err);
+			if (s != kInvalidSocket) {
+				*sockOut = s;
+				activeDiscoveryPath = path;
+				return true;
+			}
+			lastErr = err;
+		}
+		if (!instanceFilter.empty() && !matchedInstance)
+			lastErr = "No Rack MCP instance matching: " + instanceFilter;
+		if (errOut)
+			*errOut = lastErr;
+		return false;
+	};
+
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
 	Socket sock = kInvalidSocket;
 	std::string lastError;
 	while (true) {
-		Endpoint ep;
 		std::string err;
-		if (loadEndpoint(discoveryPath, &ep, &err)) {
-			sock = connectTo(ep, discoveryPath, &err);
-			if (sock != kInvalidSocket)
-				break;
-			lastError = err;
-		}
-		else {
-			lastError = err;
-		}
+		if (tryConnect(&sock, &err))
+			break;
+		lastError = err;
 		if (std::chrono::steady_clock::now() >= deadline)
 			break;
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -622,19 +827,12 @@ int main(int argc, char** argv) {
 		std::string reconnectError = "Rack MCP connection closed";
 		bool reconnected = false;
 		while (std::chrono::steady_clock::now() < reconnectDeadline) {
-			Endpoint ep;
 			std::string err;
-			if (loadEndpoint(discoveryPath, &ep, &err)) {
-				sock = connectTo(ep, discoveryPath, &err);
-				if (sock != kInvalidSocket) {
-					reconnected = true;
-					break;
-				}
-				reconnectError = err;
+			if (tryConnect(&sock, &err)) {
+				reconnected = true;
+				break;
 			}
-			else {
-				reconnectError = err;
-			}
+			reconnectError = err;
 			std::this_thread::sleep_for(std::chrono::milliseconds(150));
 		}
 		if (!reconnected) {

@@ -171,7 +171,22 @@ $(ABI_SETTINGS_TEST): tests/abi_settings_symbols_test.cpp $(TARGET)
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/abi_settings_symbols_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST)
+MULTIINSTANCE_INPUT_TEST := build/tests/multiinstance_input_test
+$(MULTIINSTANCE_INPUT_TEST): tests/multiinstance_input_test.cpp src/keyboard.cpp src/midi.cpp src/internal_hooks.hpp src/midi_internal.hpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Wno-unused-parameter $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/multiinstance_input_test.cpp src/keyboard.cpp src/midi.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+ATOMICFILE_TEST := build/tests/atomicfile_test
+$(ATOMICFILE_TEST): tests/atomicfile_test.cpp src/app/AtomicFile.cpp src/app/AtomicFile.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $(if $(ARCH_MAC),-stdlib=libc++) -Isrc/app -Iinclude -Idep/include -o $@ tests/atomicfile_test.cpp src/app/AtomicFile.cpp -lpthread
+
+ABI_LAYOUT_TEST := build/tests/abi_layout_test
+$(ABI_LAYOUT_TEST): tests/abi_layout_test.cpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wno-invalid-offsetof $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/abi_layout_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST) $(ABI_LAYOUT_TEST) $(MULTIINSTANCE_INPUT_TEST) $(ATOMICFILE_TEST) rack-mcp
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
@@ -179,6 +194,10 @@ test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEAR
 	./$(NAV_TEST)
 	./$(NAV_STORE_TEST)
 	./$(ABI_SETTINGS_TEST)
+	./$(ABI_LAYOUT_TEST)
+	./$(MULTIINSTANCE_INPUT_TEST)
+	./$(ATOMICFILE_TEST)
+	./tests/mcp_discovery_test.sh ./rack-mcp
 
 test-abi: $(ABI_SETTINGS_TEST)
 	./$(ABI_SETTINGS_TEST)

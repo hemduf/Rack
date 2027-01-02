@@ -1,5 +1,6 @@
 #include <app/Navigation.hpp>
 #include "NavigationStore.hpp"
+#include "AtomicFile.hpp"
 #include <app/PanelDesigner.hpp>
 #include <ui/Style.hpp>
 #include <app/PresentationView.hpp>
@@ -39,14 +40,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#if defined ARCH_WIN
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "SceneUiState.hpp"
 
 
 namespace rack {
@@ -56,19 +67,18 @@ namespace app {
 namespace {
 
 
-static bool gDesignerActive = false;
-static widget::Widget* gDesignerView = NULL;
-// Editor clipboard: survives page switches and designer close/reopen within the app.
-static std::string gDesignClipboard;
-static std::string gDesignClipboardView;
-static const void* gDesignClipboardDoc = NULL;
-static int gDesignClipboardTarget = 0; // 0 presentation, else subpatch id (with gDesignClipboardPanel flag)
-static bool gDesignClipboardPanel = false;
-static int gDesignPasteSerial = 0;
+static int currentProcessId() {
+#if defined ARCH_WIN
+	return _getpid();
+#else
+	return (int) ::getpid();
+#endif
+}
 
 
-static std::string gTrLanguage;
-static std::unordered_map<const char*, std::string> gTrCache;
+// Per-language translation cache (thread-local so concurrent editors cannot race).
+static thread_local std::string gTrLanguage;
+static thread_local std::unordered_map<const char*, std::string> gTrCache;
 
 static const std::string& tr(const char* id) {
 	if (gTrLanguage != settings::language) {
@@ -81,6 +91,120 @@ static const std::string& tr(const char* id) {
 	std::string translated = string::translate(id);
 	auto inserted = gTrCache.emplace(id, std::move(translated));
 	return inserted.first->second;
+}
+
+
+struct DesignerState {
+	bool active = false;
+	widget::Widget* view = NULL;
+};
+
+
+struct ClipboardState {
+	std::string clipboard;
+	std::string view;
+	const void* doc = NULL;
+	int target = 0; // 0 presentation, else subpatch id (with panel flag)
+	bool panel = false;
+	int pasteSerial = 0;
+	std::string origin;
+	bool persistPending = false;
+	double dirtyTime = 0.0;
+	bool rejectedValid = false;
+	size_t rejectedSize = 0;
+	uint64_t rejectedHash = 0;
+	bool persistedTried = false;
+};
+
+
+struct DesignerTables {
+	std::mutex mutex;
+	std::map<Scene*, DesignerState> designer;
+	std::map<Scene*, ClipboardState> clipboard;
+	// Bounded set of clipboard origins created in this process. Used only to
+	// reject payloads published by another live/former Scene in this process.
+	std::set<std::string> knownOrigins;
+	std::deque<std::string> knownOriginOrder;
+	uint64_t nextOriginId = 1;
+};
+
+
+static const size_t kMaxKnownOrigins = 256;
+
+
+static void rememberOriginLocked(DesignerTables& tables, const std::string& origin) {
+	if (origin.empty())
+		return;
+	if (tables.knownOrigins.insert(origin).second)
+		tables.knownOriginOrder.push_back(origin);
+	while (tables.knownOrigins.size() > kMaxKnownOrigins && !tables.knownOriginOrder.empty()) {
+		std::string oldest = tables.knownOriginOrder.front();
+		tables.knownOriginOrder.pop_front();
+		tables.knownOrigins.erase(oldest);
+	}
+}
+
+
+static DesignerTables& designerTables() {
+	static DesignerTables* tables = new DesignerTables;
+	return *tables;
+}
+
+
+static Scene* currentScene() {
+	return (APP && APP->scene) ? APP->scene : NULL;
+}
+
+
+static ClipboardState& ensureClipboardLocked(DesignerTables& tables, Scene* scene) {
+	auto it = tables.clipboard.find(scene);
+	if (it != tables.clipboard.end())
+		return it->second;
+	ClipboardState state;
+	state.origin = std::to_string(currentProcessId()) + "-" + std::to_string(tables.nextOriginId++);
+	rememberOriginLocked(tables, state.origin);
+	auto inserted = tables.clipboard.emplace(scene, std::move(state));
+	return inserted.first->second;
+}
+
+
+// True when the payload originated from a different Scene in this process
+// (including Scenes that have since been destroyed). Origins from another
+// process or legacy payloads without an origin remain importable so OS
+// clipboard sync and cross-restart persistence keep working.
+static bool isForeignLiveOriginLocked(DesignerTables& tables, const std::string& origin, Scene* scene) {
+	if (origin.empty())
+		return false;
+	auto it = tables.clipboard.find(scene);
+	if (it != tables.clipboard.end() && it->second.origin == origin)
+		return false;
+	return tables.knownOrigins.find(origin) != tables.knownOrigins.end();
+}
+
+
+static bool designerActiveForWidget(const widget::Widget* w) {
+	Scene* scene = currentScene();
+	if (!scene)
+		return false;
+	DesignerTables& tables = designerTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.designer.find(scene);
+	return it != tables.designer.end() && it->second.active && it->second.view == w;
+}
+
+
+static void clearDesignerView(Scene* scene, widget::Widget* view) {
+	if (!scene)
+		return;
+	DesignerTables& tables = designerTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.designer.find(scene);
+	if (it == tables.designer.end())
+		return;
+	if (it->second.view == view) {
+		it->second.view = NULL;
+		it->second.active = false;
+	}
 }
 
 
@@ -122,39 +246,16 @@ static bool jsonStrEquals(json_t* obj, const char* key, const std::string& value
 }
 
 
-static NVGcontext* gFontVg = NULL;
-static int gFontRegular = -1;
-static int gFontMedium = -1;
-static int gFontSemiBold = -1;
-
-
-static void ensureFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (gFontVg == vg && gFontRegular >= 0)
-		return;
-	gFontVg = vg;
-	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
-}
-
-
-static int fontHandle(int weight) {
-	if (weight == 2)
-		return gFontSemiBold;
-	if (weight == 1)
-		return gFontMedium;
-	return gFontRegular;
+static int fontHandle(NVGcontext* vg, int weight) {
+	return ui::style::fontId(vg, weight == 2 ? ui::style::FONT_SEMIBOLD : (weight == 1 ? ui::style::FONT_MEDIUM : ui::style::FONT_REGULAR));
 }
 
 
 static float measureText(NVGcontext* vg, const std::string& text, float size, int weight = 0, bool mono = false) {
 	if (text.empty())
 		return 0.f;
-	ensureFonts(vg);
 	(void) mono;
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -167,8 +268,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
                      int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, int weight = 0) {
 	if (text.empty())
 		return;
-	ensureFonts(vg);
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -292,8 +392,7 @@ static void drawKindGlyph(NVGcontext* vg, const std::string& kind, math::Vec c, 
 		nvgFill(vg);
 	}
 	else if (kind == "label") {
-		ensureFonts(vg);
-		int font = fontHandle(2);
+		int font = fontHandle(vg, 2);
 		if (font >= 0) {
 			nvgFontFaceId(vg, font);
 			nvgFontSize(vg, s * 1.05f);
@@ -591,8 +690,7 @@ struct DesignField : ui::TextField {
 			focused ? figma::accent : nvgRGBA(0, 0, 0, 0), focused ? 1.f : 0.f);
 		nvgSave(vg);
 		nvgIntersectScissor(vg, 1.5f, 1.f, std::max(1.f, box.size.x - 3.f), std::max(1.f, box.size.y - 2.f));
-		ensureFonts(vg);
-		int font = fontHandle(0);
+		int font = fontHandle(vg, 0);
 		float fs = 11.f;
 		float tx = 7.f;
 		float ty = box.size.y * 0.5f + 0.5f;
@@ -786,11 +884,6 @@ static int targetIdFor(bool presentation, int64_t subpatchId) {
 
 
 static const char* kDesignClipboardFormat = "rack-panel-designer-clipboard";
-static bool gDesignClipboardPersistPending = false;
-static double gDesignClipboardDirtyTime = 0.0;
-static bool gDesignClipboardRejectedValid = false;
-static size_t gDesignClipboardRejectedSize = 0;
-static uint64_t gDesignClipboardRejectedHash = 0;
 
 
 static std::string designClipboardPath() {
@@ -833,37 +926,80 @@ static json_t* parseDesignClipboardRoot(const std::string& text) {
 }
 
 
-static void persistDesignClipboard() {
-	if (gDesignClipboard.empty())
+struct ClipboardSnapshot {
+	std::string clipboard;
+	std::string view;
+	const void* doc = NULL;
+	int target = 0;
+	bool panel = false;
+	int pasteSerial = 0;
+};
+
+
+static ClipboardSnapshot snapshotClipboard(Scene* scene) {
+	ClipboardSnapshot snap;
+	if (!scene)
+		return snap;
+	DesignerTables& tables = designerTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.clipboard.find(scene);
+	if (it == tables.clipboard.end())
+		return snap;
+	const ClipboardState& state = it->second;
+	snap.clipboard = state.clipboard;
+	snap.view = state.view;
+	snap.doc = state.doc;
+	snap.target = state.target;
+	snap.panel = state.panel;
+	snap.pasteSerial = state.pasteSerial;
+	return snap;
+}
+
+
+static void writeDesignClipboardFile(const std::string& clipboard) {
+	if (clipboard.empty())
 		return;
 	try {
-		std::vector<uint8_t> data(gDesignClipboard.begin(), gDesignClipboard.end());
-		system::writeFile(designClipboardPath(), data);
+		atomicfile::writeFileAtomic(designClipboardPath(), clipboard, NULL);
 	}
 	catch (...) {
 	}
 }
 
-static void schedulePersistDesignClipboard() {
-	gDesignClipboardPersistPending = true;
-	gDesignClipboardDirtyTime = system::getTime();
+
+static void flushDesignClipboardPersist(Scene* scene, bool force = false) {
+	if (!scene)
+		return;
+	std::string clipboard;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.clipboard.find(scene);
+		if (it == tables.clipboard.end())
+			return;
+		ClipboardState& state = it->second;
+		if (!state.persistPending)
+			return;
+		if (!force && system::getTime() - state.dirtyTime < 0.15)
+			return;
+		state.persistPending = false;
+		clipboard = state.clipboard;
+	}
+	writeDesignClipboardFile(clipboard);
 }
 
-static void flushDesignClipboardPersist(bool force = false) {
-	if (!gDesignClipboardPersistPending)
-		return;
-	if (!force && system::getTime() - gDesignClipboardDirtyTime < 0.15)
-		return;
-	gDesignClipboardPersistPending = false;
-	persistDesignClipboard();
-}
 
-
-static void loadPersistedDesignClipboard() {
-	static bool tried = false;
-	if (tried)
+static void loadPersistedDesignClipboard(Scene* scene) {
+	if (!scene)
 		return;
-	tried = true;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		ClipboardState& state = ensureClipboardLocked(tables, scene);
+		if (state.persistedTried)
+			return;
+		state.persistedTried = true;
+	}
 	try {
 		if (system::getFileSize(designClipboardPath()) > 48u * 1024u * 1024u)
 			return;
@@ -874,60 +1010,113 @@ static void loadPersistedDesignClipboard() {
 		json_t* root = parseDesignClipboardRoot(text);
 		if (!root)
 			return;
-		gDesignClipboard = text;
-		gDesignClipboardView = getStr(root, "sourceView");
+		std::string view = getStr(root, "sourceView");
+		std::string origin = getStr(root, "origin");
 		json_decref(root);
-		gDesignClipboardDoc = NULL;
-		gDesignClipboardPanel = false;
-		gDesignClipboardTarget = 0;
-		gDesignPasteSerial = 0;
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		ClipboardState& state = ensureClipboardLocked(tables, scene);
+		if (isForeignLiveOriginLocked(tables, origin, scene))
+			return;
+		if (!state.clipboard.empty())
+			return;
+		state.clipboard = text;
+		state.view = view;
+		state.doc = NULL;
+		state.panel = false;
+		state.target = 0;
+		state.pasteSerial = 0;
 	}
 	catch (...) {
 	}
 }
 
 
-static void syncDesignClipboardWithSystem() {
-	if (!APP || !APP->window)
+static void syncDesignClipboardWithSystem(Scene* scene) {
+	if (!scene || !APP || !APP->window)
 		return;
 	std::string sys = APP->window->getClipboardString();
-	if (sys.empty() || sys == gDesignClipboard)
+	if (sys.empty())
 		return;
 	uint64_t sysHash = hashString(sys);
-	if (gDesignClipboardRejectedValid && sys.size() == gDesignClipboardRejectedSize &&
-	    sysHash == gDesignClipboardRejectedHash)
-		return;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		ClipboardState& state = ensureClipboardLocked(tables, scene);
+		if (sys == state.clipboard)
+			return;
+		if (state.rejectedValid && sys.size() == state.rejectedSize && sysHash == state.rejectedHash)
+			return;
+	}
 	json_t* root = parseDesignClipboardRoot(sys);
 	if (!root) {
-		gDesignClipboardRejectedValid = true;
-		gDesignClipboardRejectedSize = sys.size();
-		gDesignClipboardRejectedHash = sysHash;
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		ClipboardState& state = ensureClipboardLocked(tables, scene);
+		state.rejectedValid = true;
+		state.rejectedSize = sys.size();
+		state.rejectedHash = sysHash;
 		return;
 	}
-	gDesignClipboardRejectedValid = false;
-	gDesignClipboard = sys;
-	gDesignClipboardView = getStr(root, "sourceView");
+	std::string view = getStr(root, "sourceView");
+	std::string origin = getStr(root, "origin");
 	json_decref(root);
-	// Unknown origin after a system clipboard import: no doc identity/view match.
-	gDesignClipboardDoc = NULL;
-	gDesignClipboardPanel = false;
-	gDesignClipboardTarget = 0;
-	gDesignPasteSerial = 0;
-	schedulePersistDesignClipboard();
+	DesignerTables& tables = designerTables();
+	{
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		ClipboardState& state = ensureClipboardLocked(tables, scene);
+		// Never import a payload published by another Scene in this process.
+		// External/legacy payloads (no origin or another process origin) still sync.
+		if (isForeignLiveOriginLocked(tables, origin, scene)) {
+			state.rejectedValid = true;
+			state.rejectedSize = sys.size();
+			state.rejectedHash = sysHash;
+			return;
+		}
+		if (sys == state.clipboard)
+			return;
+		state.rejectedValid = false;
+		state.clipboard = sys;
+		state.view = view;
+		// Unknown origin after a system clipboard import: no doc identity/view match.
+		state.doc = NULL;
+		state.panel = false;
+		state.target = 0;
+		state.pasteSerial = 0;
+		state.persistedTried = true;
+		state.persistPending = true;
+		state.dirtyTime = system::getTime();
+	}
 }
 
 
-static void publishDesignClipboardToSystem() {
-	if (APP && APP->window && !gDesignClipboard.empty())
-		APP->window->setClipboardString(gDesignClipboard);
+static void publishDesignClipboardToSystem(Scene* scene) {
+	if (!scene || !APP || !APP->window)
+		return;
+	ClipboardSnapshot snap = snapshotClipboard(scene);
+	if (!snap.clipboard.empty())
+		APP->window->setClipboardString(snap.clipboard);
 }
 
 
 struct DesignerWidget : widget::OpaqueWidget {
+	Scene* ownerScene = NULL;
 	bool presentation = true;
 	int64_t subpatchId = 0;
 	json_t* design = NULL;
 	std::string panelName;
+
+	~DesignerWidget() override {
+		Scene* scene = ownerScene;
+		ownerScene = NULL;
+		if (scene)
+			flushDesignClipboardPersist(scene, true);
+		if (design) {
+			json_decref(design);
+			design = NULL;
+		}
+		clearDesignerView(scene, this);
+	}
 
 	// Cached fingerprint of the stored panel info (no duplicate multi-MB strings).
 	size_t lastStoredDesignSize = 0;
@@ -2982,27 +3171,46 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_t* audio = NULL;
 		if (!buildSelectionSnapshot(&comps, &assets, &audio))
 			return false;
+		Scene* scene = currentScene();
+		if (!scene)
+			return false;
+		DesignerTables& tables = designerTables();
+		std::string origin;
+		{
+			std::lock_guard<std::mutex> lock(tables.mutex);
+			origin = ensureClipboardLocked(tables, scene).origin;
+		}
 		json_t* root = json_object();
 		json_object_set_new(root, "format", json_string(kDesignClipboardFormat));
 		json_object_set_new(root, "version", json_integer(1));
 		json_object_set_new(root, "sourceView", json_string(currentViewName().c_str()));
+		if (!origin.empty())
+			json_object_set_new(root, "origin", json_string(origin.c_str()));
 		json_object_set_new(root, "components", comps);
 		json_object_set_new(root, "assets", assets);
 		json_object_set_new(root, "audioSources", audio);
 		char* dumped = json_dumps(root, JSON_COMPACT);
-		gDesignClipboard = dumped ? dumped : "";
+		std::string clipboard = dumped ? dumped : "";
 		if (dumped)
 			std::free(dumped);
 		json_decref(root);
-		gDesignClipboardView = currentViewName();
-		gDesignClipboardDoc = (const void*) currentDoc();
-		gDesignClipboardPanel = !presentation;
-		gDesignClipboardTarget = presentation ? 0 : (int) subpatchId;
-		gDesignPasteSerial = 0;
-		gDesignClipboardRejectedValid = false;
-		schedulePersistDesignClipboard();
-		publishDesignClipboardToSystem();
-		return !gDesignClipboard.empty();
+		std::string viewName = currentViewName();
+		{
+			std::lock_guard<std::mutex> lock(tables.mutex);
+			ClipboardState& state = ensureClipboardLocked(tables, scene);
+			state.clipboard = clipboard;
+			state.view = viewName;
+			state.doc = (const void*) currentDoc();
+			state.panel = !presentation;
+			state.target = presentation ? 0 : (int) subpatchId;
+			state.pasteSerial = 0;
+			state.rejectedValid = false;
+			state.persistedTried = true;
+			state.persistPending = true;
+			state.dirtyTime = system::getTime();
+		}
+		publishDesignClipboardToSystem(scene);
+		return !clipboard.empty();
 	}
 
 	// Paste component snapshots into the current page with fresh unique names and remapped assets.
@@ -3305,16 +3513,20 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	bool pasteClipboard(bool inPlace) {
-		loadPersistedDesignClipboard();
-		syncDesignClipboardWithSystem();
-		if (!design || gDesignClipboard.empty()) {
+		Scene* scene = currentScene();
+		if (!scene)
+			return false;
+		loadPersistedDesignClipboard(scene);
+		syncDesignClipboardWithSystem(scene);
+		ClipboardSnapshot snap = snapshotClipboard(scene);
+		if (!design || snap.clipboard.empty()) {
 			if (design) {
 				lastError = tr("Designer.error.clipboardEmpty");
 				pendingRebuild = true;
 			}
 			return false;
 		}
-		json_t* root = parseDesignClipboardRoot(gDesignClipboard);
+		json_t* root = parseDesignClipboardRoot(snap.clipboard);
 		if (!root) {
 			lastError = tr("Designer.error.clipboardEmpty");
 			pendingRebuild = true;
@@ -3324,16 +3536,21 @@ struct DesignerWidget : widget::OpaqueWidget {
 		json_t* assets = json_object_get(root, "assets");
 		json_t* audio = json_object_get(root, "audioSources");
 		double step = (double) std::max(2, settings::designerGridSize) * 2.0;
-		bool sameTarget = (gDesignClipboardDoc == (const void*) currentDoc()) && gDesignClipboardPanel == !presentation &&
-		                  gDesignClipboardTarget == (presentation ? 0 : (int) subpatchId);
-		int index = gDesignPasteSerial;
-		if (!inPlace && sameTarget && gDesignClipboardView == currentViewName())
+		bool sameTarget = (snap.doc == (const void*) currentDoc()) && snap.panel == !presentation &&
+		                  snap.target == (presentation ? 0 : (int) subpatchId);
+		int index = snap.pasteSerial;
+		if (!inPlace && sameTarget && snap.view == currentViewName())
 			index += 1;
 		double offset = inPlace ? 0.0 : step * (double) index;
 		bool ok = pasteSnapshot(comps, assets, audio, offset, offset);
 		json_decref(root);
-		if (ok && !inPlace)
-			gDesignPasteSerial++;
+		if (ok && !inPlace) {
+			DesignerTables& tables = designerTables();
+			std::lock_guard<std::mutex> lock(tables.mutex);
+			auto it = tables.clipboard.find(scene);
+			if (it != tables.clipboard.end() && it->second.clipboard == snap.clipboard)
+				it->second.pasteSerial++;
+		}
 		return ok;
 	}
 
@@ -3389,12 +3606,15 @@ struct DesignerWidget : widget::OpaqueWidget {
 	void openEditMenu() {
 		if (!design)
 			return;
-		loadPersistedDesignClipboard();
-		syncDesignClipboardWithSystem();
+		Scene* scene = currentScene();
+		if (scene) {
+			loadPersistedDesignClipboard(scene);
+			syncDesignClipboardWithSystem(scene);
+		}
 		normalizeSelection();
 		int editable = editableSelectionCount();
 		bool noSel = selectedComps.empty();
-		bool noClip = gDesignClipboard.empty();
+		bool noClip = snapshotClipboard(scene).clipboard.empty();
 		ui::Menu* menu = createMenu();
 		auto run = [this](std::function<void()> fn) {
 			return [this, fn]() {
@@ -4480,7 +4700,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 			return;
 		normalizeSelection();
 		NVGcontext* vg = APP->window->vg;
-		ensureFonts(vg);
 		float W = box.size.x, H = box.size.y;
 		lastBoxW = W;
 		lastBoxH = H;
@@ -5777,8 +5996,8 @@ struct DesignerWidget : widget::OpaqueWidget {
 	}
 
 	void step() override {
-		flushDesignClipboardPersist();
-		if (!gDesignerActive)
+		flushDesignClipboardPersist(currentScene());
+		if (!designerActiveForWidget(this))
 			return;
 		if (APP && APP->event && !APP->event->selectedWidget)
 			APP->event->setSelectedWidget(this);
@@ -6489,7 +6708,6 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 	void draw(const DrawArgs& args) override {
 		NVGcontext* vg = args.vg;
-		ensureFonts(vg);
 		float W = box.size.x, H = box.size.y;
 		// Backdrop
 		drawRoundRect(vg, 0.f, 0.f, W, H, 0.f, figma::canvas);
@@ -7732,22 +7950,82 @@ struct DesignerWidget : widget::OpaqueWidget {
 
 
 widget::Widget* createPanelDesignerView() {
-	DesignerWidget* w = new DesignerWidget;
-	gDesignerView = w;
-	gDesignerActive = false;
-	return w;
+	return new DesignerWidget;
+}
+
+
+void bindDesignerScene(Scene* scene, widget::Widget* view) {
+	if (!scene)
+		return;
+	DesignerTables& tables = designerTables();
+	{
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto old = tables.clipboard.find(scene);
+		if (old != tables.clipboard.end())
+			tables.clipboard.erase(old);
+		auto existed = tables.designer.find(scene);
+		if (existed != tables.designer.end() && existed->second.view) {
+			if (DesignerWidget* oldWidget = dynamic_cast<DesignerWidget*>(existed->second.view)) {
+				if (oldWidget->ownerScene == scene)
+					oldWidget->ownerScene = NULL;
+			}
+		}
+		DesignerState state;
+		state.view = view;
+		tables.designer[scene] = state;
+		ensureClipboardLocked(tables, scene);
+	}
+	if (DesignerWidget* w = dynamic_cast<DesignerWidget*>(view))
+		w->ownerScene = scene;
+}
+
+
+void unbindDesignerScene(Scene* scene) {
+	if (!scene)
+		return;
+	// Flush pending clipboard persistence before dropping the per-scene state.
+	flushDesignClipboardPersist(scene, true);
+	DesignerTables& tables = designerTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto dit = tables.designer.find(scene);
+	if (dit != tables.designer.end()) {
+		if (DesignerWidget* w = dynamic_cast<DesignerWidget*>(dit->second.view)) {
+			if (w->ownerScene == scene)
+				w->ownerScene = NULL;
+		}
+		tables.designer.erase(dit);
+	}
+	auto cit = tables.clipboard.find(scene);
+	if (cit != tables.clipboard.end())
+		tables.clipboard.erase(cit);
 }
 
 
 bool panelDesignerIsActive() {
-	return gDesignerActive && gDesignerView != NULL;
+	Scene* scene = currentScene();
+	if (!scene)
+		return false;
+	DesignerTables& tables = designerTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.designer.find(scene);
+	return it != tables.designer.end() && it->second.active && it->second.view != NULL;
 }
 
 
 bool panelDesignerGetTarget(bool* presentationOut, int64_t* subpatchIdOut) {
-	if (!gDesignerActive || !gDesignerView)
+	Scene* scene = currentScene();
+	if (!scene)
 		return false;
-	DesignerWidget* w = dynamic_cast<DesignerWidget*>(gDesignerView);
+	widget::Widget* view = NULL;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.designer.find(scene);
+		if (it == tables.designer.end() || !it->second.active || !it->second.view)
+			return false;
+		view = it->second.view;
+	}
+	DesignerWidget* w = dynamic_cast<DesignerWidget*>(view);
 	if (!w)
 		return false;
 	if (presentationOut)
@@ -7783,11 +8061,21 @@ static bool panelTargetIsScriptAuthored(bool presentation, int64_t subpatchId) {
 
 
 void panelDesignerOpen(bool presentation, int64_t subpatchId) {
-	if (!gDesignerView)
+	Scene* scene = currentScene();
+	if (!scene)
 		return;
-	flushDesignClipboardPersist(true);
+	widget::Widget* view = NULL;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.designer.find(scene);
+		if (it == tables.designer.end() || !it->second.view)
+			return;
+		view = it->second.view;
+	}
+	flushDesignClipboardPersist(scene, true);
 	presentationSetActive(false);
-	DesignerWidget* w = dynamic_cast<DesignerWidget*>(gDesignerView);
+	DesignerWidget* w = dynamic_cast<DesignerWidget*>(view);
 	if (!w)
 		return;
 	if (!presentation) {
@@ -7834,7 +8122,14 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 	w->pressedButton = -1;
 	w->pressedSourceRow = -1;
 	w->pressedViewCardIndex = -1;
-	gDesignerActive = true;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.designer.find(scene);
+		if (it == tables.designer.end() || it->second.view != w)
+			return;
+		it->second.active = true;
+	}
 	w->show();
 	w->loadFromStored();
 	if (APP && APP->event)
@@ -7843,15 +8138,27 @@ void panelDesignerOpen(bool presentation, int64_t subpatchId) {
 
 
 void panelDesignerClose() {
-	flushDesignClipboardPersist(true);
-	if (gDesignerView) {
-		if (DesignerWidget* w = dynamic_cast<DesignerWidget*>(gDesignerView)) {
+	Scene* scene = currentScene();
+	if (!scene)
+		return;
+	flushDesignClipboardPersist(scene, true);
+	widget::Widget* view = NULL;
+	{
+		DesignerTables& tables = designerTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.designer.find(scene);
+		if (it != tables.designer.end()) {
+			view = it->second.view;
+			it->second.active = false;
+		}
+	}
+	if (view) {
+		if (DesignerWidget* w = dynamic_cast<DesignerWidget*>(view)) {
 			w->clearUi();
 			w->destroyDesign();
 		}
-		gDesignerView->hide();
+		view->hide();
 	}
-	gDesignerActive = false;
 	if (APP && APP->event)
 		APP->event->setSelectedWidget(NULL);
 }

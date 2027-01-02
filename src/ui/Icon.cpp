@@ -6,11 +6,21 @@
 #include <window/Window.hpp>
 #include <widget/Widget.hpp>
 
+#include <mutex>
 #include <unordered_map>
+
+#include "../UiCaches.hpp"
 
 
 namespace rack {
 namespace ui {
+
+
+static std::mutex& iconMutex() {
+	// Intentionally leaked so widget destructors can safely unregister during shutdown.
+	static std::mutex* m = new std::mutex;
+	return *m;
+}
 
 
 static std::unordered_map<const widget::Widget*, IconSpec>& iconTable() {
@@ -20,9 +30,27 @@ static std::unordered_map<const widget::Widget*, IconSpec>& iconTable() {
 }
 
 
+static std::unordered_map<std::string, std::shared_ptr<window::Svg>>& iconSvgCache() {
+	// Parsed SVGs are immutable geometry, but the map itself is shared across
+	// contexts/threads and must be synchronized.
+	static auto* cache = new std::unordered_map<std::string, std::shared_ptr<window::Svg>>();
+	return *cache;
+}
+
+
+void clearIconCaches() {
+	{
+		std::lock_guard<std::mutex> lock(iconMutex());
+		iconTable().clear();
+		iconSvgCache().clear();
+	}
+}
+
+
 void setIcon(widget::Widget* widget, const std::string& name, float size, float gap) {
 	if (!widget)
 		return;
+	std::lock_guard<std::mutex> lock(iconMutex());
 	IconSpec& spec = iconTable()[widget];
 	spec.name = name;
 	spec.size = size;
@@ -33,6 +61,7 @@ void setIcon(widget::Widget* widget, const std::string& name, float size, float 
 void setIconPadding(widget::Widget* widget, float padding) {
 	if (!widget)
 		return;
+	std::lock_guard<std::mutex> lock(iconMutex());
 	iconTable()[widget].padding = padding;
 }
 
@@ -40,6 +69,7 @@ void setIconPadding(widget::Widget* widget, float padding) {
 IconSpec getIcon(const widget::Widget* widget) {
 	if (!widget)
 		return IconSpec();
+	std::lock_guard<std::mutex> lock(iconMutex());
 	auto it = iconTable().find(widget);
 	if (it == iconTable().end())
 		return IconSpec();
@@ -50,6 +80,7 @@ IconSpec getIcon(const widget::Widget* widget) {
 void removeIcon(const widget::Widget* widget) {
 	if (!widget)
 		return;
+	std::lock_guard<std::mutex> lock(iconMutex());
 	iconTable().erase(widget);
 }
 
@@ -59,15 +90,23 @@ void drawIcon(NVGcontext* vg, const std::string& name, math::Vec pos, float size
 		return;
 	// Icons are immutable bundled SVGs: cache the loaded handle per name instead
 	// of re-forming the asset path and looking it up in Svg::load on every draw.
-	static auto* cache = new std::unordered_map<std::string, std::shared_ptr<window::Svg>>();
-	auto it = cache->find(name);
 	std::shared_ptr<window::Svg> svg;
-	if (it != cache->end()) {
-		svg = it->second;
+	{
+		std::lock_guard<std::mutex> lock(iconMutex());
+		auto it = iconSvgCache().find(name);
+		if (it != iconSvgCache().end())
+			svg = it->second;
 	}
-	else {
-		svg = window::Svg::load(asset::system("res/icons/" + name + ".svg"));
-		(*cache)[name] = svg;
+	if (!svg) {
+		std::shared_ptr<window::Svg> loaded = window::Svg::load(asset::system("res/icons/" + name + ".svg"));
+		std::lock_guard<std::mutex> lock(iconMutex());
+		auto it = iconSvgCache().find(name);
+		if (it != iconSvgCache().end())
+			svg = it->second;
+		else {
+			iconSvgCache()[name] = loaded;
+			svg = loaded;
+		}
 	}
 	if (!svg)
 		return;

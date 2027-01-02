@@ -8,6 +8,8 @@
 // include first to avoid gltypes.h being seen before glew.h.
 #include <window/Window.hpp>
 #include <app/Scene.hpp>
+#include <app/Document.hpp>
+#include <app/McpServer.hpp>
 #include <context.hpp>
 #include <engine/Engine.hpp>
 #include <keyboard.hpp>
@@ -300,6 +302,15 @@ public:
 			detachView(view);
 			return false;
 		}
+		// The editor drives Scene/Document/MCP UI stepping; resume MCP only
+		// while a UI pump is attached.
+		if (RackInstance* instance = owner_) {
+			if (instance->context() && instance->context()->scene && instance->context()->scene->document) {
+				ContextGuard mcpGuard(instance->context());
+				if (rack::app::doc::McpServer* mcp = instance->context()->scene->document->mcpServer())
+					mcp->setUiActive(true);
+			}
+		}
 		attached_ = true;
 
 		if (timer_) {
@@ -331,6 +342,13 @@ public:
 		bool wasAttached = attached_;
 		attached_ = false;
 		if (wasAttached) {
+			if (RackInstance* instance = owner_) {
+				if (instance->context() && instance->context()->scene && instance->context()->scene->document) {
+					ContextGuard mcpGuard(instance->context());
+					if (rack::app::doc::McpServer* mcp = instance->context()->scene->document->mcpServer())
+						mcp->setUiActive(false);
+				}
+			}
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 			Runtime::get().editorDetached();
 		}
@@ -371,6 +389,8 @@ public:
 	}
 
 	void tick(bool fromDrawRect = false) {
+		if (![NSThread isMainThread])
+			return;
 		if (!attached_ || !view_ || !currentView_ || rendering_)
 			return;
 		NSWindow* win = view_.window;
@@ -394,34 +414,36 @@ public:
 		if (!instance || !instance->context())
 			return;
 		rendering_ = true;
+		struct RenderingGuard {
+			bool& rendering;
+			~RenderingGuard() { rendering = false; }
+		} renderingGuard{rendering_};
 		lastTickTime_ = now;
-		Runtime::enforcePluginSettings();
-		// Parameter sync and host edit callbacks run outside the global UI lock.
+		// Editor ticks/draws run only on the main thread, so main-thread
+		// serialization protects Rack's process-global UI caches (SVG,
+		// icon, Blendish/theme, translation tables) between editors and
+		// with state/initialize/terminate (which are also marshaled to the
+		// main thread by plugin.cpp). Take the per-instance UI lock and Rack
+		// context before refreshing parameters so host callbacks/editor
+		// refresh see a consistent APP and cannot race an instance UI call.
+		// globalUiMutex is intentionally not held while rendering so host
+		// parameter/state calls never wait behind a frame.
+		std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+		ContextGuard guard(instance->context());
 		@autoreleasepool {
 			host->editorRefreshParameters();
-		}
-		{
-			// Editor ticks/draws run only on the main thread, so main-thread
-			// serialization protects Rack's process-global UI caches (SVG,
-			// icon, Blendish/theme, translation tables) between editors and
-			// with state/initialize/terminate (which are also marshaled to the
-			// main thread by plugin.cpp). Only the per-instance UI lock is
-			// needed here; globalUiMutex is intentionally not held while
-			// rendering so host parameter/state calls never wait behind a frame.
-			std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
-			ContextGuard guard(instance->context());
-			if (!ensureWindow()) {
-				rendering_ = false;
-				return;
-			}
-			makeCurrent();
-			window_->step();
 			Runtime::enforcePluginSettings();
 		}
-		rendering_ = false;
+		if (!ensureWindow())
+			return;
+		makeCurrent();
+		window_->step();
+		Runtime::enforcePluginSettings();
 	}
 
 	void onResize() {
+		if (![NSThread isMainThread])
+			return;
 		if (!view_)
 			return;
 		NSRect bounds = view_.bounds;
@@ -434,6 +456,8 @@ public:
 	}
 
 	void handleMouse(NSEvent* event, int button, int action) {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -461,6 +485,8 @@ public:
 	}
 
 	void handleMouseMove(NSEvent* event) {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -480,6 +506,8 @@ public:
 	}
 
 	void handleMouseExited() {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -493,6 +521,8 @@ public:
 	}
 
 	void handleScroll(NSEvent* event) {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -512,6 +542,8 @@ public:
 	}
 
 	void handleKey(NSEvent* event, bool down) {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -549,6 +581,8 @@ public:
 	}
 
 	void handleVstKey(Steinberg::char16 keyChar, Steinberg::int16 keyCode, Steinberg::int16 modifiers, bool down) {
+		if (![NSThread isMainThread])
+			return;
 		EditorHost* host = host_;
 		if (!host || !view_ || !attached_ || !currentView_)
 			return;
@@ -1011,7 +1045,12 @@ public:
 			instance->setEditorBackend(backend);
 		}
 		backend->setPlugFrame(frame_);
-		if (!backend->attachView(this, host_, parent, rect_, frame_)) {
+		Steinberg::ViewRect initialRect;
+		{
+			std::lock_guard<std::mutex> lock(rectMutex_);
+			initialRect = rect_;
+		}
+		if (!backend->attachView(this, host_, parent, initialRect, frame_)) {
 			if (instance->editorBackend() == backend) {
 				instance->setEditorBackend(nullptr);
 				backend->destroy();
@@ -1022,7 +1061,12 @@ public:
 		backend_ = backend;
 		// Restore the per-instance window size on the host side when possible.
 		if (enforceStoredSize_ && frame_) {
-			frame_->resizeView(this, &rect_);
+			Steinberg::ViewRect sizeToRestore;
+			{
+				std::lock_guard<std::mutex> lock(rectMutex_);
+				sizeToRestore = rect_;
+			}
+			frame_->resizeView(this, &sizeToRestore);
 			enforceStoredSize_ = false;
 		}
 		return Steinberg::kResultOk;
@@ -1040,6 +1084,8 @@ public:
 	}
 
 	Steinberg::tresult PLUGIN_API onKeyDown(Steinberg::char16 key, Steinberg::int16 keyCode, Steinberg::int16 modifiers) override {
+		if (![NSThread isMainThread])
+			return Steinberg::kResultFalse;
 		if (backend_ && backend_->currentView() == this) {
 			backend_->handleVstKey(key, keyCode, modifiers, true);
 			return Steinberg::kResultTrue;
@@ -1048,6 +1094,8 @@ public:
 	}
 
 	Steinberg::tresult PLUGIN_API onKeyUp(Steinberg::char16 key, Steinberg::int16 keyCode, Steinberg::int16 modifiers) override {
+		if (![NSThread isMainThread])
+			return Steinberg::kResultFalse;
 		if (backend_ && backend_->currentView() == this) {
 			backend_->handleVstKey(key, keyCode, modifiers, false);
 			return Steinberg::kResultTrue;
@@ -1058,6 +1106,7 @@ public:
 	Steinberg::tresult PLUGIN_API getSize(Steinberg::ViewRect* size) override {
 		if (!size)
 			return Steinberg::kInvalidArgument;
+		std::lock_guard<std::mutex> lock(rectMutex_);
 		*size = rect_;
 		return Steinberg::kResultOk;
 	}
@@ -1065,12 +1114,25 @@ public:
 	Steinberg::tresult PLUGIN_API onSize(Steinberg::ViewRect* newSize) override {
 		if (!newSize)
 			return Steinberg::kInvalidArgument;
-		rect_ = *newSize;
+		if (![NSThread isMainThread]) {
+			const Steinberg::ViewRect copy = *newSize;
+			addRef();
+			dispatch_async(dispatch_get_main_queue(), ^{
+				Steinberg::ViewRect sizeCopy = copy;
+				this->onSize(&sizeCopy);
+				this->release();
+			});
+			return Steinberg::kResultOk;
+		}
+		{
+			std::lock_guard<std::mutex> lock(rectMutex_);
+			rect_ = *newSize;
+		}
 		if (backend_ && backend_->currentView() == this)
 			backend_->applyViewRect(*newSize);
 		if (host_) {
 			if (RackInstance* instance = host_->editorInstance())
-				instance->setEditorSize(rect_.getWidth(), rect_.getHeight());
+				instance->setEditorSize(newSize->getWidth(), newSize->getHeight());
 		}
 		return Steinberg::kResultOk;
 	}
@@ -1120,10 +1182,17 @@ public:
 	void requestSize(int width, int height) {
 		if (width <= 0 || height <= 0)
 			return;
-		Steinberg::ViewRect newRect(rect_.left, rect_.top, rect_.left + width, rect_.top + height);
+		if (![NSThread isMainThread])
+			return;
+		Steinberg::ViewRect newRect;
+		{
+			std::lock_guard<std::mutex> lock(rectMutex_);
+			newRect = Steinberg::ViewRect(rect_.left, rect_.top, rect_.left + width, rect_.top + height);
+		}
 		checkSizeConstraint(&newRect);
 		if (frame_) {
 			if (frame_->resizeView(this, &newRect) == Steinberg::kResultOk) {
+				std::lock_guard<std::mutex> lock(rectMutex_);
 				rect_ = newRect;
 				return;
 			}
@@ -1133,6 +1202,7 @@ public:
 
 private:
 	std::atomic<Steinberg::uint32> refCount_{1};
+	std::mutex rectMutex_;
 	EditorHost* host_ = nullptr;
 	MacEditorBackend* backend_ = nullptr;
 	Steinberg::IPlugFrame* frame_ = nullptr;
@@ -1166,9 +1236,18 @@ void detachEditorView(Steinberg::IPlugView* view) {
 void requestEditorViewSize(Steinberg::IPlugView* view, int width, int height) {
 	if (!view || width <= 0 || height <= 0)
 		return;
-	if (![NSThread isMainThread])
-		return;
 	RackEditorView* rackView = static_cast<RackEditorView*>(view);
+	if (![NSThread isMainThread]) {
+		// Host state loads often run on a worker thread. Defer the resize to
+		// the main run loop and hold our own reference so a host releasing the
+		// view in the meantime cannot leave a dangling pointer.
+		rackView->addRef();
+		dispatch_async(dispatch_get_main_queue(), ^{
+			rackView->requestSize(width, height);
+			rackView->release();
+		});
+		return;
+	}
 	rackView->requestSize(width, height);
 }
 

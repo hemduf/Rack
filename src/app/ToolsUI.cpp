@@ -1,4 +1,5 @@
 #include <app/ToolsUI.hpp>
+#include "AtomicFile.hpp"
 #include <app/Commands.hpp>
 #include <app/ScriptPanel.hpp>
 #include <app/ScriptRepository.hpp>
@@ -295,20 +296,17 @@ static void saveRecent(const std::vector<std::string>& recent) {
 	json_decref(root);
 	if (!dumped)
 		return;
-	try {
-		std::string text(dumped);
-		std::vector<uint8_t> data(text.begin(), text.end());
-		system::writeFile(prefsPath(), data);
-	}
-	catch (...) {
-	}
+	std::string text(dumped);
 	free(dumped);
+	atomicfile::writeFileAtomic(prefsPath(), text, NULL);
 }
 
 
 static void recordRecent(const std::string& name) {
 	if (name.empty())
 		return;
+	atomicfile::FileLock prefsLock;
+	prefsLock.lock(prefsPath(), NULL);
 	std::vector<std::string> recent = loadRecent();
 	recent.erase(std::remove(recent.begin(), recent.end(), name), recent.end());
 	recent.insert(recent.begin(), name);

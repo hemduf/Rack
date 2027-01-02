@@ -20,6 +20,8 @@
 #include <string.hpp>
 #include <componentlibrary.hpp>
 
+#include "../UiCaches.hpp"
+
 
 namespace rack {
 namespace app {
@@ -260,19 +262,22 @@ void ModuleWidget::draw(const DrawArgs& args) {
 		nvgStroke(args.vg);
 
 		// Text background
-		bndMenuBackground(args.vg, 0.0, plotHeight, box.size.x, BND_WIDGET_HEIGHT, BND_CORNER_ALL);
+		{
+			ui::blendish::ContextLock blendishLock(args.vg);
+			bndMenuBackground(args.vg, 0.0, plotHeight, box.size.x, BND_WIDGET_HEIGHT, BND_CORNER_ALL);
 
-		// Text
-		float percent = meterBuffer[meterIndex] * sampleRate * 100.f;
-		// float microseconds = meterBuffer[meterIndex] * 1e6f;
-		std::string meterText = string::f("%.1f", percent);
-		// Only append "%" if wider than 2 HP
-		if (box.getWidth() > RACK_GRID_WIDTH * 2)
-			meterText += "%";
-		math::Vec pt;
-		pt.x = box.size.x - bndLabelWidth(args.vg, -1, meterText.c_str()) + 3;
-		pt.y = plotHeight + 0.5;
-		bndMenuLabel(args.vg, VEC_ARGS(pt), INFINITY, BND_WIDGET_HEIGHT, -1, meterText.c_str());
+			// Text
+			float percent = meterBuffer[meterIndex] * sampleRate * 100.f;
+			// float microseconds = meterBuffer[meterIndex] * 1e6f;
+			std::string meterText = string::f("%.1f", percent);
+			// Only append "%" if wider than 2 HP
+			if (box.getWidth() > RACK_GRID_WIDTH * 2)
+				meterText += "%";
+			math::Vec pt;
+			pt.x = box.size.x - bndLabelWidth(args.vg, -1, meterText.c_str()) + 3;
+			pt.y = plotHeight + 0.5;
+			bndMenuLabel(args.vg, VEC_ARGS(pt), INFINITY, BND_WIDGET_HEIGHT, -1, meterText.c_str());
+		}
 	}
 
 	// Selection

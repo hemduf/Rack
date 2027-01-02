@@ -34,6 +34,10 @@ public:
 
 	/** Injects one VST3 event into Rack's MIDI input device. */
 	void injectMessage(const rack::midi::Message& message);
+	/** Stops new injections/subscriptions and waits for any in-flight one.
+	 * Called while unregistering before the Rack Context is destroyed.
+	 */
+	void quiesce();
 
 	rack::midi::InputDevice* subscribeInput(rack::midi::Input* input);
 	void unsubscribeInput(rack::midi::Input* input);
@@ -53,16 +57,17 @@ private:
 	OutputDevice* output_;
 
 	std::mutex subscriberMutex_;
-	std::vector<std::unique_ptr<InputSnapshot>> retainedSnapshots_;
+	std::unique_ptr<InputSnapshot> currentInputSnapshot_;
 	std::atomic<const InputSnapshot*> inputSnapshot_;
 	std::atomic<int> activeInjections_;
 	std::atomic<bool> inputReconfig_;
+	std::atomic<bool> disabled_;
 };
 
 /** Registers the VST3 MIDI driver once (process-wide). */
 void registerVstMidiDriver();
 
-void registerVstMidiDevice(rack::Context* context, VstMidiDevice* device);
+void registerVstMidiDevice(rack::Context* context, const std::shared_ptr<VstMidiDevice>& device);
 void unregisterVstMidiDevice(rack::Context* context);
 
 } // namespace rackvst3

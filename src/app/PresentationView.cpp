@@ -19,56 +19,73 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
+
+#include "SceneUiState.hpp"
 
 
 namespace rack {
 namespace app {
 
 
-static bool gPresentationActive = false;
-static bool gPresentationSplitActive = false;
-static bool gPresentationSplitOpenedPanel = false;
-static widget::Widget* gPresentationView = NULL;
-
-
 namespace {
 
 
-static NVGcontext* gFontVg = NULL;
-static int gFontRegular = -1;
-static int gFontMedium = -1;
-static int gFontSemiBold = -1;
+struct PresentationState {
+	bool active = false;
+	bool splitActive = false;
+	bool splitOpenedPanel = false;
+	widget::Widget* view = NULL;
+};
 
 
-static void ensureFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (gFontVg == vg && gFontRegular >= 0)
-		return;
-	gFontVg = vg;
-	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+struct PresentationTables {
+	std::mutex mutex;
+	std::map<Scene*, PresentationState> states;
+};
+
+
+static PresentationTables& presentationTables() {
+	static PresentationTables* tables = new PresentationTables;
+	return *tables;
 }
 
 
-static int fontHandle(int weight) {
-	if (weight == 2)
-		return gFontSemiBold;
-	if (weight == 1)
-		return gFontMedium;
-	return gFontRegular;
+static Scene* currentScene() {
+	return (APP && APP->scene) ? APP->scene : NULL;
+}
+
+
+static void clearPresentationView(Scene* scene, widget::Widget* view) {
+	if (!scene)
+		return;
+	PresentationTables& tables = presentationTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.states.find(scene);
+	if (it == tables.states.end())
+		return;
+	if (it->second.view == view) {
+		it->second.view = NULL;
+		it->second.active = false;
+		it->second.splitActive = false;
+		it->second.splitOpenedPanel = false;
+	}
+}
+
+
+static int fontHandle(NVGcontext* vg, int weight) {
+	return ui::style::fontId(vg, weight == 2 ? ui::style::FONT_SEMIBOLD : (weight == 1 ? ui::style::FONT_MEDIUM : ui::style::FONT_REGULAR));
 }
 
 
 static float measureText(NVGcontext* vg, const std::string& text, float size, int weight = 0) {
 	if (text.empty())
 		return 0.f;
-	ensureFonts(vg);
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -81,8 +98,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
                      int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, int weight = 0) {
 	if (text.empty())
 		return;
-	ensureFonts(vg);
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -141,6 +157,7 @@ static std::string ellipsizeText(NVGcontext* vg, const std::string& text, float 
 
 
 struct PresentationWidget : widget::OpaqueWidget {
+	Scene* ownerScene = NULL;
 	math::Rect exitRect;
 	math::Rect editRect;
 	math::Rect splitRect;
@@ -167,6 +184,10 @@ struct PresentationWidget : widget::OpaqueWidget {
 	std::string fallbackTitle;
 	std::vector<std::string> fallbackLines;
 
+	~PresentationWidget() override {
+		clearPresentationView(ownerScene, this);
+	}
+
 	void ensureButtonLabels(NVGcontext* vg) {
 		if (labelsValid && labelsLang == settings::language)
 			return;
@@ -175,8 +196,7 @@ struct PresentationWidget : widget::OpaqueWidget {
 		editLabel = string::translate("Designer.edit");
 		consoleLabel = string::translate("Script.tab.console");
 		openLabel = string::translate("Presentation.openOnLoad");
-		ensureFonts(vg);
-		if (fontHandle(0) < 0 && fontHandle(1) < 0 && fontHandle(2) < 0) {
+		if (fontHandle(vg, 0) < 0 && fontHandle(vg, 1) < 0 && fontHandle(vg, 2) < 0) {
 			labelsValid = false;
 			return;
 		}
@@ -197,7 +217,6 @@ struct PresentationWidget : widget::OpaqueWidget {
 		fallbackLang = settings::language;
 		fallbackSize = box.size;
 		fallbackHasError = !err.empty();
-		ensureFonts(vg);
 		float cy = box.size.y * 0.5f;
 		float maxW = std::max(80.f, box.size.x - 80.f);
 		std::string title = string::translate(fallbackHasError ? "Presentation.errorTitle" : "Presentation.noPanelTitle");
@@ -216,7 +235,7 @@ struct PresentationWidget : widget::OpaqueWidget {
 				break;
 			start = nl + 1;
 		}
-		fallbackValid = (fontHandle(0) >= 0 || fontHandle(1) >= 0 || fontHandle(2) >= 0);
+		fallbackValid = (fontHandle(vg, 0) >= 0 || fontHandle(vg, 1) >= 0 || fontHandle(vg, 2) >= 0);
 	}
 
 	static panel::Manager* panelManager() {
@@ -490,37 +509,89 @@ struct PresentationWidget : widget::OpaqueWidget {
 
 
 widget::Widget* createPresentationView() {
-	PresentationWidget* w = new PresentationWidget;
-	gPresentationView = w;
-	gPresentationActive = false;
-	return w;
+	return new PresentationWidget;
+}
+
+
+void bindPresentationScene(Scene* scene, widget::Widget* view) {
+	if (!scene)
+		return;
+	if (PresentationWidget* pw = dynamic_cast<PresentationWidget*>(view)) {
+		if (pw->ownerScene && pw->ownerScene != scene)
+			clearPresentationView(pw->ownerScene, pw);
+		pw->ownerScene = scene;
+	}
+	PresentationTables& tables = presentationTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	PresentationState state;
+	state.view = view;
+	tables.states[scene] = state;
+}
+
+
+void unbindPresentationScene(Scene* scene) {
+	if (!scene)
+		return;
+	PresentationTables& tables = presentationTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.states.find(scene);
+	if (it == tables.states.end())
+		return;
+	if (PresentationWidget* pw = dynamic_cast<PresentationWidget*>(it->second.view)) {
+		if (pw->ownerScene == scene)
+			pw->ownerScene = NULL;
+	}
+	tables.states.erase(it);
 }
 
 
 bool presentationIsActive() {
-	return gPresentationActive && gPresentationView != NULL;
+	Scene* scene = currentScene();
+	if (!scene)
+		return false;
+	PresentationTables& tables = presentationTables();
+	std::lock_guard<std::mutex> lock(tables.mutex);
+	auto it = tables.states.find(scene);
+	return it != tables.states.end() && it->second.active && it->second.view != NULL;
 }
 
 
 void presentationSetActive(bool active) {
-	if (!gPresentationView)
+	Scene* scene = currentScene();
+	if (!scene)
 		return;
-	if (gPresentationActive == active)
-		return;
-	gPresentationActive = active;
+	PresentationTables& tables = presentationTables();
+	widget::Widget* view = NULL;
+	bool openedPanel = false;
+	{
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.states.find(scene);
+		if (it == tables.states.end() || !it->second.view)
+			return;
+		PresentationState& state = it->second;
+		if (state.active == active)
+			return;
+		state.active = active;
+		if (active) {
+			state.splitActive = false;
+			state.splitOpenedPanel = false;
+		}
+		else {
+			state.splitActive = false;
+			openedPanel = state.splitOpenedPanel;
+			state.splitOpenedPanel = false;
+		}
+		view = state.view;
+	}
 	if (active) {
-		gPresentationSplitActive = false;
-		gPresentationSplitOpenedPanel = false;
 		if (APP && APP->event)
-			APP->event->setSelectedWidget(gPresentationView);
+			APP->event->setSelectedWidget(view);
 	}
 	else {
-		gPresentationSplitActive = false;
-		if (gPresentationSplitOpenedPanel && scriptPanelIsVisible())
+		if (openedPanel && scriptPanelIsVisible())
 			scriptPanelToggle();
-		gPresentationSplitOpenedPanel = false;
-		if (APP && APP->scene && APP->scene->document) {
-			if (panel::Manager* pm = APP->scene->document->panels()) {
+		if (scene->document) {
+			if (panel::Manager* pm = scene->document->panels()) {
 				pm->clearFocus();
 				pm->leavePanel(0);
 			}
@@ -532,55 +603,111 @@ void presentationSetActive(bool active) {
 
 
 void presentationToggle() {
-	presentationSetActive(!gPresentationActive);
+	Scene* scene = currentScene();
+	bool active = false;
+	if (scene) {
+		PresentationTables& tables = presentationTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.states.find(scene);
+		if (it != tables.states.end())
+			active = it->second.active;
+	}
+	presentationSetActive(!active);
 }
 
 
 bool presentationSplitActive() {
-	if (!gPresentationActive)
+	Scene* scene = currentScene();
+	if (!scene)
+		return false;
+	PresentationTables& tables = presentationTables();
+	bool split = false;
+	{
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.states.find(scene);
+		if (it == tables.states.end() || !it->second.active)
+			return false;
+		split = it->second.splitActive;
+	}
+	if (!split)
 		return false;
 	if (!scriptPanelIsVisible()) {
 		// The Script panel can be closed from its own X button while split:
 		// drop the split state so the pill and layout return to full presentation.
-		gPresentationSplitActive = false;
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.states.find(scene);
+		if (it != tables.states.end())
+			it->second.splitActive = false;
 		return false;
 	}
-	return gPresentationSplitActive;
+	return true;
 }
 
 
 void presentationSplitSetActive(bool active) {
-	if (!gPresentationActive) {
-		gPresentationSplitActive = false;
+	Scene* scene = currentScene();
+	if (!scene)
 		return;
-	}
+	PresentationTables& tables = presentationTables();
+	widget::Widget* view = NULL;
 	if (active) {
-		if (!scriptPanelIsVisible())
-			gPresentationSplitOpenedPanel = true;
-		else
-			gPresentationSplitOpenedPanel = false;
-		gPresentationSplitActive = true;
+		bool panelVisible = scriptPanelIsVisible();
+		{
+			std::lock_guard<std::mutex> lock(tables.mutex);
+			auto it = tables.states.find(scene);
+			if (it == tables.states.end())
+				return;
+			PresentationState& state = it->second;
+			if (!state.active) {
+				state.splitActive = false;
+				return;
+			}
+			state.splitOpenedPanel = !panelVisible;
+			state.splitActive = true;
+		}
 		scriptPanelShow();
 	}
 	else {
-		gPresentationSplitActive = false;
-		if (gPresentationSplitOpenedPanel) {
-			gPresentationSplitOpenedPanel = false;
-			if (scriptPanelIsVisible())
-				scriptPanelToggle();
+		bool openedPanel = false;
+		{
+			std::lock_guard<std::mutex> lock(tables.mutex);
+			auto it = tables.states.find(scene);
+			if (it == tables.states.end())
+				return;
+			PresentationState& state = it->second;
+			if (!state.active) {
+				state.splitActive = false;
+				return;
+			}
+			state.splitActive = false;
+			openedPanel = state.splitOpenedPanel;
+			state.splitOpenedPanel = false;
+			view = state.view;
 		}
+		if (openedPanel && scriptPanelIsVisible())
+			scriptPanelToggle();
 		if (APP && APP->event)
-			APP->event->setSelectedWidget(gPresentationView);
+			APP->event->setSelectedWidget(view);
 	}
 }
 
 
 math::Vec presentationSurfaceSize() {
-	if (gPresentationView && gPresentationView->box.size.x > 0.f && gPresentationView->box.size.y > 0.f)
-		return gPresentationView->box.size;
-	if (APP && APP->scene)
-		return APP->scene->box.size;
-	return math::Vec(0.f, 0.f);
+	Scene* scene = currentScene();
+	if (!scene)
+		return math::Vec(0.f, 0.f);
+	math::Vec size;
+	{
+		PresentationTables& tables = presentationTables();
+		std::lock_guard<std::mutex> lock(tables.mutex);
+		auto it = tables.states.find(scene);
+		if (it != tables.states.end() && it->second.view) {
+			size = it->second.view->box.size;
+			if (size.x > 0.f && size.y > 0.f)
+				return size;
+		}
+	}
+	return scene->box.size;
 }
 
 

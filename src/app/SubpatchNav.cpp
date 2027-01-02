@@ -53,27 +53,15 @@ static NavPalette navPalette() {
 }
 
 
-static NVGcontext* gNavFontVg = NULL;
-static int gNavFontRegular = -1;
-static int gNavFontSemiBold = -1;
-
-
-static void ensureNavFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (vg == gNavFontVg && gNavFontRegular >= 0)
-		return;
-	gNavFontVg = vg;
-	gNavFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gNavFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+static int navFont(NVGcontext* vg, bool bold) {
+	return ui::style::fontId(vg, bold ? ui::style::FONT_SEMIBOLD : ui::style::FONT_REGULAR);
 }
 
 
 static float navMeasure(NVGcontext* vg, const std::string& text, float size, bool bold) {
-	if (text.empty())
+	if (text.empty() || !vg)
 		return 0.f;
-	ensureNavFonts(vg);
-	int font = bold ? gNavFontSemiBold : gNavFontRegular;
+	int font = navFont(vg, bold);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -84,10 +72,9 @@ static float navMeasure(NVGcontext* vg, const std::string& text, float size, boo
 
 static void navText(NVGcontext* vg, const std::string& text, float x, float y, float size, bool bold, NVGcolor color,
                     int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
-	if (text.empty())
+	if (text.empty() || !vg)
 		return;
-	ensureNavFonts(vg);
-	int font = bold ? gNavFontSemiBold : gNavFontRegular;
+	int font = navFont(vg, bold);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -155,9 +142,6 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 	void onContextDestroy(const widget::Widget::ContextDestroyEvent& e) override {
 		layoutValid = false;
 		lastVg = NULL;
-		gNavFontVg = NULL;
-		gNavFontRegular = -1;
-		gNavFontSemiBold = -1;
 		OpaqueWidget::onContextDestroy(e);
 	}
 
@@ -184,7 +168,6 @@ struct SubpatchNavBar : widget::OpaqueWidget {
 			lastVg = NULL;
 			return;
 		}
-		ensureNavFonts(vg);
 		const float h = 38.f;
 		const float btn = 28.f;
 		float x = 8.f;

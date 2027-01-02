@@ -265,28 +265,40 @@ bool RackInstance::initialize() {
 	context_ = new rack::Context;
 	ContextGuard guard(context_);
 
-	// Mirror adapters/standalone.cpp creation order, but without GLFW/window.
-	context_->midiLoopbackContext = new rack::midiloopback::Context;
-	context_->engine = new rack::engine::Engine;
-	context_->history = new rack::history::State;
-	context_->event = new rack::widget::EventState;
-	context_->scene = new rack::app::Scene;
-	context_->event->rootWidget = context_->scene;
-	context_->patch = new rack::patch::Manager;
+	try {
+		// Mirror adapters/standalone.cpp creation order, but without GLFW/window.
+		context_->midiLoopbackContext = new rack::midiloopback::Context;
+		context_->engine = new rack::engine::Engine;
+		context_->history = new rack::history::State;
+		context_->event = new rack::widget::EventState;
+		context_->scene = new rack::app::Scene;
+		context_->event->rootWidget = context_->scene;
+		context_->patch = new rack::patch::Manager;
 
-	context_->patch->autosavePath = rack::system::join(tempDir_, "autosave");
-	context_->patch->templatePath = rack::asset::user("template.vcv");
-	context_->patch->factoryTemplatePath = rack::asset::system("template.vcv");
+		context_->patch->autosavePath = rack::system::join(tempDir_, "autosave");
+		context_->patch->templatePath = rack::asset::user("template.vcv");
+		context_->patch->factoryTemplatePath = rack::asset::system("template.vcv");
 
-	audioDevice_ = new VstAudioDevice;
-	audioDevice_->setFormat(sampleRate_, maxBlockSize_);
-	registerVstAudioDevice(context_, audioDevice_);
+		audioDevice_ = std::make_shared<VstAudioDevice>();
+		audioDevice_->setFormat(sampleRate_, maxBlockSize_);
+		registerVstAudioDevice(context_, audioDevice_);
 
-	midiDevice_ = new VstMidiDevice(this);
-	registerVstMidiDevice(context_, midiDevice_);
+		midiDevice_ = std::make_shared<VstMidiDevice>(this);
+		registerVstMidiDevice(context_, midiDevice_);
 
-	prepare(sampleRate_, maxBlockSize_);
-	loadDefaultPatch();
+		prepare(sampleRate_, maxBlockSize_);
+		loadDefaultPatch();
+	}
+	catch (const std::exception& e) {
+		WARN("Could not initialize Rack instance: %s", e.what());
+		shutdown();
+		return false;
+	}
+	catch (...) {
+		WARN("Could not initialize Rack instance: unknown exception");
+		shutdown();
+		return false;
+	}
 	return true;
 }
 
@@ -295,29 +307,35 @@ void RackInstance::shutdown() {
 	// the Rack context they reference.
 	destroyEditorResources(this);
 
-	if (!context_)
-		return;
-
 	rack::Context* oldContext = context_;
+	if (oldContext) {
+		// Unregister the per-context virtual devices before the Context (and
+		// its audio/MIDI Ports) is deleted so driver lookups cannot hand out
+		// devices belonging to a dying context.
+		unregisterVstAudioDevice(oldContext);
+		unregisterVstMidiDevice(oldContext);
+		if (audioDevice_)
+			audioDevice_->quiesce();
+		if (midiDevice_)
+			midiDevice_->quiesce();
 
-	// The editor backend must have been detached by the plugin before this point.
-	{
-		ContextGuard guard(context_);
-		if (context_->window) {
-			delete context_->window;
-			context_->window = nullptr;
+		// The editor backend must have been detached by the plugin before this point.
+		{
+			ContextGuard guard(oldContext);
+			if (oldContext->window) {
+				delete oldContext->window;
+				oldContext->window = nullptr;
+			}
+			delete oldContext;
 		}
-		delete context_;
 		context_ = nullptr;
 	}
-
-	unregisterVstAudioDevice(oldContext);
-	unregisterVstMidiDevice(oldContext);
-	delete audioDevice_;
-	audioDevice_ = nullptr;
-	delete midiDevice_;
-	midiDevice_ = nullptr;
-	rack::system::removeRecursively(tempDir_);
+	audioDevice_.reset();
+	midiDevice_.reset();
+	if (!tempDir_.empty()) {
+		rack::system::removeRecursively(tempDir_);
+		tempDir_.clear();
+	}
 }
 
 void RackInstance::prepare(double sampleRate, int maxBlockSize) {
@@ -401,7 +419,6 @@ void RackInstance::runAudio(int frames) {
 void RackInstance::runAudioRange(int start, int frames) {
 	if (!context_ || !context_->engine)
 		return;
-	Runtime::enforcePluginSettings();
 
 	int total = std::min(blockFrames_.load(std::memory_order_relaxed), bufferCapacity_);
 	if (total <= 0)
@@ -767,8 +784,8 @@ bool RackInstance::finishStateSave(const StateSaveCapture& capture, std::vector<
 		return false;
 	std::vector<uint8_t> archive;
 	try {
-		// Heavy compression reads the autosave directory; no process/UI locks
-		// are needed here (state operations are serialized by the caller).
+		// Heavy compression reads the autosave directory outside process/UI/
+		// audio locks; system::archiveDirectory serializes libarchive calls.
 		archive = rack::system::archiveDirectory(capture.autosavePath, 1);
 	}
 	catch (rack::Exception& e) {
@@ -877,7 +894,10 @@ bool RackInstance::stageState(const std::vector<uint8_t>& data, StagedRackState*
 		return false;
 	std::vector<uint8_t> archive(data.begin() + offset, data.begin() + offset + size);
 
-	out->stageDir = rack::system::join(tempDir_, "restore-stage");
+	// Each staging operation gets its own directory so concurrent setState
+	// calls for the same instance cannot race on restore-stage contents.
+	uint64_t stageId = stageCounter_.fetch_add(1, std::memory_order_relaxed);
+	out->stageDir = rack::system::join(tempDir_, "restore-stage-" + std::to_string(stageId));
 	try {
 		// Validate and extract the archive into a staging directory before
 		// clearing the current patch, so corrupt state never destroys it.

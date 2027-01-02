@@ -1,7 +1,14 @@
 #include <gamepad.hpp>
 #include <midi.hpp>
+#include "midi_internal.hpp"
+#include "internal_hooks.hpp"
 #include <string.hpp>
 #include <window/Window.hpp>
+
+#include <map>
+#include <vector>
+#include <memory>
+#include <mutex>
 
 
 namespace rack {
@@ -15,9 +22,36 @@ static const int DRIVER = -10;
 static Driver* driver = NULL;
 
 
+struct ContextState {
+	int16_t ccValues[16][128] = {};
+};
+
+
+static std::mutex gStateMutex;
+static std::map<Context*, std::shared_ptr<ContextState>> gStates;
+
+
+static std::shared_ptr<ContextState> getState(Context* context) {
+	if (!context)
+		return NULL;
+	std::lock_guard<std::mutex> lock(gStateMutex);
+	std::shared_ptr<ContextState>& state = gStates[context];
+	if (!state)
+		state = std::make_shared<ContextState>();
+	return state;
+}
+
+
+static void releaseContextState(Context* context) {
+	if (!context)
+		return;
+	std::lock_guard<std::mutex> lock(gStateMutex);
+	gStates.erase(context);
+}
+
+
 struct InputDevice : midi::InputDevice {
-	int deviceId;
-	int16_t ccValues[128] = {};
+	int deviceId = 0;
 
 	std::string getName() override {
 		const char* name = glfwGetJoystickName(deviceId);
@@ -26,7 +60,9 @@ struct InputDevice : midi::InputDevice {
 		return name;
 	}
 
-	void step() {
+	void step(Context* context, const std::shared_ptr<ContextState>& state) {
+		if (!context || !state)
+			return;
 		if (!glfwJoystickPresent(deviceId))
 			return;
 
@@ -36,43 +72,50 @@ struct InputDevice : midi::InputDevice {
 		int numButtons;
 		const unsigned char* buttons = glfwGetJoystickButtons(deviceId, &numButtons);
 
-		// Convert axes and buttons to MIDI CC
-		// Unfortunately to support 14-bit MIDI CC, only the first 32 CCs can be used.
-		// This could be fixed by continuing with CC 64 if more than 32 CCs are needed.
-		int numCcs = std::min(numAxes + numButtons, 32);
-		for (int i = 0; i < numCcs; i++) {
-			// Allow CC value to go negative
-			int16_t value;
-			if (i < numAxes) {
-				// Axis
-				value = math::clamp((int) std::round(axes[i] * 0x3f80), -0x3f80, 0x3f80);
-			}
-			else {
-				// Button
-				value = buttons[i - numAxes] ? 0x3f80 : 0;
-			}
+		std::vector<midi::Message> messages;
+		{
+			std::lock_guard<std::mutex> stateLock(gStateMutex);
+			// Convert axes and buttons to MIDI CC
+			// Unfortunately to support 14-bit MIDI CC, only the first 32 CCs can be used.
+			// This could be fixed by continuing with CC 64 if more than 32 CCs are needed.
+			int numCcs = std::min(numAxes + numButtons, 32);
+			for (int i = 0; i < numCcs; i++) {
+				// Allow CC value to go negative
+				int16_t value;
+				if (i < numAxes) {
+					// Axis
+					value = math::clamp((int) std::round(axes[i] * 0x3f80), -0x3f80, 0x3f80);
+				}
+				else {
+					// Button
+					value = buttons[i - numAxes] ? 0x3f80 : 0;
+				}
 
-			if (value == ccValues[i])
-				continue;
-			ccValues[i] = value;
+				if (value == state->ccValues[deviceId][i])
+					continue;
+				state->ccValues[deviceId][i] = value;
 
-			// Send MSB MIDI message
-			midi::Message msg;
-			msg.setStatus(0xb);
-			msg.setNote(i);
-			// Allow 8th bit to be set to allow bipolar value hack.
-			msg.bytes[2] = (value >> 7);
-			onMessage(msg);
-
-			// Send LSB MIDI message for axis CCs
-			if (i < numAxes) {
+				// Send MSB MIDI message
 				midi::Message msg;
 				msg.setStatus(0xb);
-				msg.setNote(i + 32);
-				msg.bytes[2] = (value & 0x7f);
-				onMessage(msg);
+				msg.setNote(i);
+				// Allow 8th bit to be set to allow bipolar value hack.
+				msg.bytes[2] = (value >> 7);
+				messages.push_back(msg);
+
+				// Send LSB MIDI message for axis CCs
+				if (i < numAxes) {
+					midi::Message lsb;
+					lsb.setStatus(0xb);
+					lsb.setNote(i + 32);
+					lsb.bytes[2] = (value & 0x7f);
+					messages.push_back(lsb);
+				}
 			}
 		}
+		midi::internal::DeliveryContextScope delivery(context);
+		for (const midi::Message& msg : messages)
+			onMessage(msg);
 	}
 };
 
@@ -141,13 +184,32 @@ void init() {
 }
 
 void step() {
+	if (!driver)
+		return;
+	Context* context = contextGet();
+	if (!context)
+		return;
+	std::shared_ptr<ContextState> state = getState(context);
+	if (!state)
+		return;
 	for (int i = 0; i < 16; i++) {
 		if (glfwJoystickPresent(i)) {
-			driver->devices[i].step();
+			driver->devices[i].step(context, state);
 		}
 	}
 }
 
 
 } // namespace gamepad
+
+
+namespace internal_hooks {
+
+
+void releaseGamepadContext(Context* context) {
+	gamepad::releaseContextState(context);
+}
+
+
+} // namespace internal_hooks
 } // namespace rack

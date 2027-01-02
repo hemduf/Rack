@@ -55,6 +55,12 @@ bool isMidiParam(ParamID tag) {
 	return tag >= kMidiParamBase && tag < kMidiParamBase + static_cast<ParamID>(kMidiParamCount);
 }
 
+double clampNormalized(double value) {
+	if (!std::isfinite(value))
+		return 0.0;
+	return std::clamp(value, 0.0, 1.0);
+}
+
 ParamID makeMidiParam(int channel, int controller) {
 	return kMidiParamBase + static_cast<ParamID>(channel * kMidiParamControllers + controller);
 }
@@ -417,6 +423,10 @@ public:
 
 		if (!Runtime::get().init())
 			return kResultFalse;
+		// Reserve the instance before initialization starts so a concurrent
+		// last-instance release cannot stop shared services underneath us.
+		Runtime::get().retainInstance();
+		instanceRetained_ = true;
 
 		// Main audio I/O defaults to 7.1 (8 channels). Hosts may negotiate other
 		// standard arrangements through setBusArrangements().
@@ -469,21 +479,39 @@ public:
 		auto initializeTask = [&]() {
 			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
 			std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-			instance_ = std::make_unique<RackInstance>(Runtime::get().allocateInstanceId());
-			if (instance_->initialize()) {
-				initialized = true;
+			try {
+				Runtime::enforcePluginSettings();
+				instance_ = std::make_unique<RackInstance>(Runtime::get().allocateInstanceId());
+				if (instance_->initialize()) {
+					instanceAtomic_.store(instance_.get(), std::memory_order_release);
+					initialized = true;
+				}
+				else {
+					instance_.reset();
+				}
 			}
-			else {
+			catch (const std::exception& e) {
+				WARN("Could not create Rack instance: %s", e.what());
+				instanceAtomic_.store(nullptr, std::memory_order_release);
+				instance_.reset();
+			}
+			catch (...) {
+				WARN("Could not create Rack instance: unknown exception");
+				instanceAtomic_.store(nullptr, std::memory_order_release);
 				instance_.reset();
 			}
 		};
 		runGlobalUiTask(initializeTask);
-		if (!initialized)
+		if (!initialized) {
+			if (instanceRetained_) {
+				instanceRetained_ = false;
+				Runtime::get().releaseInstance();
+			}
 			return kResultFalse;
-		stateLoaded_ = false;
+		}
+		stateLoaded_.store(false, std::memory_order_release);
 		syncParametersFromRack(false, true);
 		notifyParameterMetadataChanged(false);
-		Runtime::get().retainInstance();
 		Runtime::get().startBackgroundPluginLoading();
 		return kResultOk;
 	}
@@ -493,15 +521,20 @@ public:
 		{
 			std::lock_guard<std::mutex> lock(editorViewsMutex_);
 			views.assign(activeEditorViews_.begin(), activeEditorViews_.end());
+			for (IPlugView* view : views)
+				view->addRef();
 			activeEditorViews_.clear();
 		}
-		for (IPlugView* view : views)
+		for (IPlugView* view : views) {
 			detachEditorView(view);
+			view->release();
+		}
 		// Destroy persistent editor resources on the main thread while the
 		// Rack context is still alive. Do this without holding control/global
 		// locks so dispatch_sync(main) cannot deadlock a main-thread host call.
-		if (instance_)
-			destroyEditorResources(instance_.get());
+		RackInstance* instanceForDestroy = instanceAtomic_.load(std::memory_order_acquire);
+		if (instanceForDestroy)
+			destroyEditorResources(instanceForDestroy);
 		bool hadInstance = false;
 		auto shutdownTask = [&]() {
 			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
@@ -512,14 +545,18 @@ public:
 					// on macOS runOnMainThread serializes it with editor draws.
 					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
 					hadInstance = true;
+					instanceAtomic_.store(nullptr, std::memory_order_release);
 					instance_->shutdown();
 					instance_.reset();
 				}
 			}
 		};
 		runGlobalUiTask(shutdownTask);
-		if (hadInstance)
+		if (instanceRetained_) {
+			instanceRetained_ = false;
 			Runtime::get().releaseInstance();
+		}
+		(void) hadInstance;
 		return SingleComponentEffect::terminate();
 	}
 
@@ -608,7 +645,6 @@ public:
 			silenceProcessOutputs(data);
 			return kResultOk;
 		}
-		Runtime::enforcePluginSettings();
 
 		RackInstance* instance = instance_.get();
 		ContextGuard guard(instance->context());
@@ -722,9 +758,13 @@ public:
 				instance->runAudioRange(cursor, offset - cursor);
 				cursor = offset;
 			}
-			if (Parameter* parameter = getParameterObject(static_cast<ParamID>(event.tag)))
-				parameter->setNormalized(event.value);
-			instance->surface().setNormalized(static_cast<int>(event.tag), event.value);
+			int tag = static_cast<int>(event.tag);
+			// Audio thread: update only the lock-free normalized mirror and
+			// Rack's parameter surface. Never touch the VST3 SDK Parameter
+			// objects here; control/editor threads sync them under
+			// parameterMutex_ from the mirror.
+			storeSlotNormalized(tag, event.value);
+			instance->surface().setNormalized(tag, event.value);
 		}
 		if (cursor < frames)
 			instance->runAudioRange(cursor, frames - cursor);
@@ -790,56 +830,54 @@ public:
 		if (data.empty())
 			return kResultOk;
 
+		StagedRackState staged;
 		{
-			// Serialize concurrent setState calls (staging uses the shared
-			// per-instance restore-stage dir) without holding stateMutex_ across
-			// the main-thread dispatch below (getState on the main thread also
-			// takes stateMutex_).
-			std::lock_guard<std::mutex> stageLock(stateStageMutex_);
-			StagedRackState staged;
-			{
-				// Stage disk extraction, JSON parse and plugin loading while
-				// holding only a shared control lock: audio keeps processing.
-				std::shared_lock<std::shared_mutex> controlLock(controlLock_);
-				if (!instance_)
-					return kResultFalse;
-				if (!instance_->stageState(data, &staged))
-					return kResultFalse;
-			}
-			// Patch clear/build creates and destroys ModuleWidgets, which touches
-			// Rack's process-global SVG/icon caches. Run the commit and parameter
-			// sync on the main thread so they serialize with editor draws; do not
-			// hold syncMutex_ while dispatching to avoid deadlocking the main tick.
-			bool commitOk = false;
-			auto commitTask = [&]() {
-				// Match getState's lock order (stateMutex_ then controlLock_) so
-				// an off-main state save cannot deadlock with this commit.
-				std::lock_guard<std::mutex> stateLock(stateMutex_);
-				std::unique_lock<std::shared_mutex> controlLock(controlLock_);
-				if (!instance_)
-					return;
-				RackInstance* instance = instance_.get();
-				std::lock_guard<std::recursive_mutex> syncLock(syncMutex_);
-				{
-					ExclusiveAudioGuard gate(this);
-					std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
-					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
-					if (!instance->commitStagedState(&staged))
-						return;
-					stateLoaded_ = true;
-				}
-				// Parameter object sync outside audio/global locks, but under
-				// the per-instance UI lock so editor edits cannot race it.
-				{
-					std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
-					syncParametersFromRack(false, true);
-				}
-				commitOk = true;
-			};
-			runGlobalUiTask(commitTask);
-			if (!commitOk)
+			// Stage disk extraction, JSON parse and plugin loading while
+			// holding only a shared control lock: audio keeps processing and
+			// staging never blocks on the main thread. Each stage has a unique
+			// per-instance directory, so concurrent setState calls cannot
+			// overwrite each other's staged files; no stage mutex is held
+			// across the main-thread dispatch below.
+			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
+			if (!instance_)
+				return kResultFalse;
+			if (!instance_->stageState(data, &staged))
 				return kResultFalse;
 		}
+		// Patch clear/build creates and destroys ModuleWidgets, which touches
+		// Rack's process-global SVG/icon caches. Run the commit and parameter
+		// sync on the main thread so they serialize with editor draws. Do not
+		// hold stateMutex_ or any other blocking lock across runGlobalUiTask:
+		// a main-thread setState/getState can run concurrently with this
+		// off-main caller without lock-order inversion.
+		bool commitOk = false;
+		auto commitTask = [&]() {
+			// Serialize commits/saves per instance; acquired inside the main
+			// task so it is never held across a dispatch to another thread.
+			std::lock_guard<std::mutex> stateLock(stateMutex_);
+			std::unique_lock<std::shared_mutex> controlLock(controlLock_);
+			if (!instance_)
+				return;
+			RackInstance* instance = instance_.get();
+			{
+				ExclusiveAudioGuard gate(this);
+				std::lock_guard<std::recursive_mutex> uiLock(Runtime::get().globalUiMutex());
+				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+				if (!instance->commitStagedState(&staged))
+					return;
+				stateLoaded_.store(true, std::memory_order_release);
+			}
+			// Parameter object sync outside audio/global locks, but under
+			// the per-instance UI lock so editor edits cannot race it.
+			{
+				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
+				syncParametersFromRack(false, true);
+			}
+			commitOk = true;
+		};
+		runGlobalUiTask(commitTask);
+		if (!commitOk)
+			return kResultFalse;
 		// Host callbacks outside all locks (including stateMutex_).
 		flushPendingHostActions();
 		notifyParameterMetadataChanged(true);
@@ -859,9 +897,13 @@ public:
 			{
 				std::lock_guard<std::mutex> lock(editorViewsMutex_);
 				views.assign(activeEditorViews_.begin(), activeEditorViews_.end());
+				for (IPlugView* view : views)
+					view->addRef();
 			}
-			for (IPlugView* view : views)
+			for (IPlugView* view : views) {
 				requestEditorViewSize(view, width, height);
+				view->release();
+			}
 		}
 		return kResultOk;
 	}
@@ -878,13 +920,16 @@ public:
 			RackInstance* instance = instance_.get();
 			StateSaveCapture capture;
 			{
-				// Per-instance UI lock only: other instances' editors/renders
-				// are not blocked while this patch serializes its JSON/files.
+				// Pause process() for the capture itself (module onSave/JSON
+				// serialization mutates module state) and take the per-instance
+				// UI lock. The audio gate is released before archive compression.
+				ExclusiveAudioGuard gate(this);
 				std::lock_guard<std::recursive_mutex> instanceUi(instance->uiMutex());
 				if (!instance->captureStateForSave(&capture))
 					return kResultFalse;
 			}
-			// Archive compression runs without UI/global/audio-exclusive locks.
+			// Archive compression runs without UI/global/audio-exclusive locks;
+			// the shared control lock keeps the instance alive for teardown.
 			if (!instance->finishStateSave(capture, &data))
 				return kResultFalse;
 		}
@@ -893,7 +938,7 @@ public:
 
 	//--- IEditController state (single component)
 	tresult PLUGIN_API setEditorState(IBStream* state) override {
-		if (!stateLoaded_)
+		if (!stateLoaded_.load(std::memory_order_acquire))
 			return setState(state);
 		return kResultOk;
 	}
@@ -903,7 +948,7 @@ public:
 	}
 
 	tresult PLUGIN_API setComponentState(IBStream* state) override {
-		if (!stateLoaded_)
+		if (!stateLoaded_.load(std::memory_order_acquire))
 			return setState(state);
 		return kResultOk;
 	}
@@ -984,6 +1029,7 @@ public:
 				}
 			}
 		}
+		std::lock_guard<std::mutex> paramLock(parameterMutex_);
 		return SingleComponentEffect::getParamStringByValue(tag, valueNormalized, string);
 	}
 
@@ -1026,6 +1072,7 @@ public:
 				return kResultFalse;
 			}
 		}
+		std::lock_guard<std::mutex> paramLock(parameterMutex_);
 		return SingleComponentEffect::getParamValueByString(tag, string, valueNormalized);
 	}
 
@@ -1067,15 +1114,26 @@ public:
 		if (isMidiParam(tag)) {
 			int index = static_cast<int>(tag - kMidiParamBase);
 			if (index >= 0 && index < kMidiParamCount)
-				midiParamValues_[index] = value;
+				midiParamValues_[index].store(value, std::memory_order_release);
 			return kResultOk;
 		}
-		tresult result = SingleComponentEffect::setParamNormalized(tag, value);
+		double clamped = clampNormalized(value);
+		tresult result = kResultFalse;
+		{
+			// VST3 SDK Parameter objects are not thread-safe. Control/editor
+			// threads serialize access here; the audio thread only touches the
+			// atomic mirror and Rack's parameter surface.
+			std::lock_guard<std::mutex> paramLock(parameterMutex_);
+			result = SingleComponentEffect::setParamNormalized(tag, clamped);
+		}
 		if (result == kResultOk && tag < static_cast<ParamID>(kAutomationSlotCount)) {
+			int slot = static_cast<int>(tag);
+			storeSlotNormalized(slot, clamped, false);
 			std::shared_lock<std::shared_mutex> controlLock(controlLock_);
-			if (instance_ && instance_->context()) {
-				ContextGuard guard(instance_->context());
-				instance_->surface().setNormalized(static_cast<int>(tag), value);
+			RackInstance* instance = instanceAtomic_.load(std::memory_order_acquire);
+			if (instance && instance->context()) {
+				ContextGuard guard(instance->context());
+				instance->surface().setNormalized(slot, clamped);
 			}
 		}
 		return result;
@@ -1085,9 +1143,12 @@ public:
 		if (isMidiParam(tag)) {
 			int index = static_cast<int>(tag - kMidiParamBase);
 			if (index >= 0 && index < kMidiParamCount)
-				return midiParamValues_[index];
+				return midiParamValues_[index].load(std::memory_order_acquire);
 			return 0.0;
 		}
+		if (tag < static_cast<ParamID>(kAutomationSlotCount))
+			return slotNormalized_[tag].load(std::memory_order_acquire);
+		std::lock_guard<std::mutex> paramLock(parameterMutex_);
 		return SingleComponentEffect::getParamNormalized(tag);
 	}
 
@@ -1115,7 +1176,7 @@ public:
 	}
 
 	RackInstance* editorInstance() override {
-		return instance_.get();
+		return instanceAtomic_.load(std::memory_order_acquire);
 	}
 
 	void editorRefreshParameters() override {
@@ -1151,6 +1212,14 @@ public:
 	REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
+	void storeSlotNormalized(int slot, double value, bool markSdkPending = true) {
+		if (slot < 0 || slot >= kAutomationSlotCount)
+			return;
+		slotNormalized_[slot].store(clampNormalized(value), std::memory_order_release);
+		if (markSdkPending)
+			sdkSyncPending_.store(true, std::memory_order_release);
+	}
+
 	struct HostAction {
 		enum Type { kBeginEdit, kPerformEdit, kEndEdit };
 		Type type = kBeginEdit;
@@ -1219,7 +1288,7 @@ private:
 	}
 
 	void applyHostActions(const std::vector<HostAction>& actions) {
-		std::lock_guard<std::mutex> hostLock(hostCallbackMutex_);
+		std::lock_guard<std::recursive_mutex> hostLock(hostCallbackMutex_);
 		for (const HostAction& action : actions) {
 			switch (action.type) {
 				case HostAction::kBeginEdit:
@@ -1276,7 +1345,7 @@ private:
 		std::vector<HostAction> actions;
 		{
 			std::lock_guard<std::recursive_mutex> syncLock(syncMutex_);
-			RackInstance* instance = instance_.get();
+			RackInstance* instance = instanceAtomic_.load(std::memory_order_acquire);
 			if (!instance || !instance->context() || !instance->engine())
 				return;
 			ContextGuard guard(instance->context());
@@ -1297,24 +1366,38 @@ private:
 			if (!snap)
 				snap = std::make_shared<ParameterSnapshot>();
 
+			// Audio automation/write paths update only the atomic mirror and
+			// set sdkSyncPending_. Push those updates into the SDK Parameter
+			// objects here on a control/editor thread.
+			bool sdkPending = sdkSyncPending_.exchange(false, std::memory_order_acq_rel);
+			std::vector<std::pair<int, double>> sdkUpdates;
+			if (metadataChanged)
+				sdkPending = true;
+
 			if (metadataChanged) {
 				metadataNotifyPending_.store(true, std::memory_order_release);
 				// Only on metadata changes: reset freed slots and refresh values.
 				for (int slot = 0; slot < kAutomationSlotCount; slot++) {
-					Parameter* parameter = getParameterObject(static_cast<ParamID>(slot));
-					if (!parameter)
-						continue;
 					const ParameterSlotInfo& info = snap->slots[slot];
 					if (!info.active) {
-						if (parameter->getNormalized() != 0.0)
-							parameter->setNormalized(0.0);
+						if (slotNormalized_[slot].load(std::memory_order_relaxed) != 0.0)
+							storeSlotNormalized(slot, 0.0, false);
+						sdkUpdates.emplace_back(slot, 0.0);
 						scheduleEndEditing(slot, &actions);
 					}
 					else {
 						double normalized = 0.0;
-						if (instance->surface().getNormalized(slot, &normalized))
-							parameter->setNormalized(normalized);
+						if (instance->surface().getNormalized(slot, &normalized)) {
+							storeSlotNormalized(slot, normalized, false);
+							sdkUpdates.emplace_back(slot, normalized);
+						}
 					}
+				}
+			}
+			else if (sdkPending) {
+				for (uint16_t slotValue : snap->activeSlots) {
+					int slot = slotValue;
+					sdkUpdates.emplace_back(slot, slotNormalized_[slot].load(std::memory_order_relaxed));
 				}
 			}
 
@@ -1325,12 +1408,10 @@ private:
 				double normalized = 0.0;
 				if (!instance->surface().getNormalized(slot, &normalized))
 					continue;
-				Parameter* parameter = getParameterObject(static_cast<ParamID>(slot));
-				if (!parameter)
-					continue;
-				double current = parameter->getNormalized();
+				double current = slotNormalized_[slot].load(std::memory_order_relaxed);
 				if (std::fabs(current - normalized) > 1e-4) {
-					parameter->setNormalized(normalized);
+					storeSlotNormalized(slot, normalized, false);
+					sdkUpdates.emplace_back(slot, normalized);
 					if (notifyHost) {
 						if (!editingSlots_[slot]) {
 							editingSlots_[slot] = true;
@@ -1348,6 +1429,17 @@ private:
 						actions.push_back(perform);
 						lastEditTime_[slot] = nowEdits;
 					}
+				}
+			}
+
+			// Apply SDK Parameter updates under parameterMutex_ (never on the
+			// audio thread). Coalesce duplicate slots by simply setting the
+			// latest value; Parameter::setNormalized is idempotent.
+			if (!sdkUpdates.empty()) {
+				std::lock_guard<std::mutex> paramLock(parameterMutex_);
+				for (const auto& update : sdkUpdates) {
+					if (Parameter* parameter = getParameterObject(static_cast<ParamID>(update.first)))
+						parameter->setNormalized(update.second);
 				}
 			}
 
@@ -1385,14 +1477,16 @@ private:
 	}
 
 	bool instrument_ = false;
+	bool instanceRetained_ = false;
 	std::unique_ptr<RackInstance> instance_;
+	std::atomic<RackInstance*> instanceAtomic_{nullptr};
 	// Control-plane lifecycle lock (never taken on the audio thread).
 	mutable std::shared_mutex controlLock_;
 	std::mutex stateMutex_;
-	std::mutex stateStageMutex_;
 	std::recursive_mutex syncMutex_;
+	std::mutex parameterMutex_;
 	std::mutex notifyMutex_;
-	std::mutex hostCallbackMutex_;
+	std::recursive_mutex hostCallbackMutex_;
 	std::mutex pendingActionsMutex_;
 	std::vector<HostAction> pendingHostActions_;
 	std::atomic<int> activeAudio_{0};
@@ -1404,10 +1498,12 @@ private:
 	std::atomic<int> pluginsRevision_{0};
 	std::atomic<bool> browserDirty_{false};
 	std::atomic<bool> metadataNotifyPending_{false};
+	std::atomic<bool> sdkSyncPending_{false};
 	double lastNotifyTime_ = 0.0;
 	double nextMetadataRefreshTime_ = 0.0;
 	size_t lastModuleCount_ = 0;
 	std::vector<int> editingSlotList_;
+	std::atomic<double> slotNormalized_[kAutomationSlotCount] = {};
 	std::atomic<double> midiParamValues_[kMidiParamCount] = {};
 	bool editingSlots_[kAutomationSlotCount] = {};
 	double lastEditTime_[kAutomationSlotCount] = {};

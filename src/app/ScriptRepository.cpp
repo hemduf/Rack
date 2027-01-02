@@ -1,4 +1,5 @@
 #include <app/ScriptRepository.hpp>
+#include "AtomicFile.hpp"
 #include <asset.hpp>
 #include <system.hpp>
 #include <string.hpp>
@@ -75,6 +76,8 @@ static void migrateLegacyUserDir(const std::string& toolsDir, const std::string&
 				system::rename(src, dest);
 				continue;
 			}
+			atomicfile::FileLock metaLock;
+			metaLock.lock(dest, NULL);
 			json_t* dst = NULL;
 			json_t* legacy = NULL;
 			bool hasDst = parseJsonFile(dest, &dst);
@@ -90,13 +93,8 @@ static void migrateLegacyUserDir(const std::string& toolsDir, const std::string&
 				}
 				char* dumped = json_dumps(dst, JSON_INDENT(2) | JSON_PRESERVE_ORDER);
 				if (dumped) {
-					try {
-						std::string text(dumped);
-						std::vector<uint8_t> data(text.begin(), text.end());
-						system::writeFile(dest, data);
-					}
-					catch (...) {
-					}
+					std::string text(dumped);
+					atomicfile::writeFileAtomic(dest, text, NULL);
 					free(dumped);
 				}
 			}
@@ -328,11 +326,7 @@ static bool saveMetaRoot(json_t* root, std::string* error) {
 	}
 	std::string text(dumped);
 	free(dumped);
-	try {
-		std::vector<uint8_t> data(text.begin(), text.end());
-		system::writeFile(metaPath(), data);
-	}
-	catch (...) {
+	if (!atomicfile::writeFileAtomic(metaPath(), text, NULL)) {
 		if (error)
 			*error = "Could not write script metadata";
 		return false;
@@ -423,6 +417,8 @@ bool setMetadata(const std::string& name, const std::string& description, const 
 			*error = string::translate("Script.error.invalidName");
 		return false;
 	}
+	atomicfile::FileLock metaLock;
+	metaLock.lock(metaPath(), NULL);
 	json_t* root = loadMetaRoot();
 	json_t* obj = json_object();
 	if (!description.empty())
@@ -665,6 +661,8 @@ bool remove(const std::string& name, std::string* error) {
 		return false;
 	}
 	{
+		atomicfile::FileLock metaLock;
+		metaLock.lock(metaPath(), NULL);
 		json_t* meta = loadMetaRoot();
 		clearMetaFor(meta, normalizeName(name));
 		saveMetaRoot(meta, NULL);
@@ -700,6 +698,8 @@ bool rename(const std::string& oldName, const std::string& newName, std::string*
 		return false;
 	}
 	{
+		atomicfile::FileLock metaLock;
+		metaLock.lock(metaPath(), NULL);
 		json_t* meta = loadMetaRoot();
 		std::string oldNorm = normalizeName(oldName);
 		std::string newNorm = normalizeName(newName);
@@ -760,6 +760,8 @@ bool duplicate(const std::string& name, bool builtin, std::string* outName, std:
 	if (!write(dest, source, error))
 		return false;
 	if (!builtin) {
+		atomicfile::FileLock metaLock;
+		metaLock.lock(metaPath(), NULL);
 		json_t* meta = loadMetaRoot();
 		copyMetaEntry(meta, normalized, dest);
 		saveMetaRoot(meta, NULL);

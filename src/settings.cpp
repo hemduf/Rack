@@ -5,15 +5,29 @@
 #include <settings.hpp>
 #include <app/Navigation.hpp>
 #include "app/NavigationStore.hpp"
+#include "app/AtomicFile.hpp"
+#include "plugin_settings_internal.hpp"
 #include <library.hpp>
 #include <window/Window.hpp>
 #include <plugin.hpp>
+#include <plugin/Plugin.hpp>
 #include <app/Scene.hpp>
 #include <engine/Engine.hpp>
 #include <context.hpp>
 #include <patch.hpp>
 #include <asset.hpp>
 #include <system.hpp>
+
+#include <memory>
+#include <mutex>
+#include <utility>
+#include <vector>
+#if defined ARCH_WIN
+	#define WIN32_LEAN_AND_MEAN
+	#include <windows.h>
+#else
+	#include <dlfcn.h>
+#endif
 
 
 namespace rack {
@@ -86,6 +100,109 @@ std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
 int moduleRevision = 0;
 std::vector<LibraryProvider> libraryProviders;
+
+
+/* Lock ordering:
+ *   plugin::PluginLock (pluginMutex) is outermost.
+ *   gSettingsSaveMutex (serializes save/load transactions) -> gPluginSettingsMutex
+ *   (protects pluginSettingsJ).
+ * Plugin loading can run plugin callbacks while holding PluginLock, so plugin
+ * code must never acquire PluginLock while holding a settings mutex. External
+ * plugin settingsToJson()/settingsFromJson() callbacks are invoked under
+ * PluginLock only, never while gSettingsSaveMutex or gPluginSettingsMutex is
+ * held.
+ */
+static std::recursive_mutex gSettingsSaveMutex;
+static std::mutex gPluginSettingsMutex;
+
+
+namespace {
+
+
+struct PluginSettingsSnapshot {
+	std::string slug;
+	void* handle = NULL;
+};
+
+
+/** Copies the loaded plugin list under PluginLock, then invokes plugin
+settingsToJson() callbacks while PluginLock stays held so plugin libraries
+cannot be unloaded during the callbacks. The merge happens on a snapshot object
+so settings::save() never mutates pluginSettingsJ or races plugin commits.
+gPluginSettingsMutex is not held during callbacks.
+*/
+static void mergePluginSettingsSafe(json_t* target) {
+	if (!target || !json_is_object(target))
+		return;
+	plugin::PluginLock lock;
+	std::vector<PluginSettingsSnapshot> snapshot;
+	snapshot.reserve(plugin::plugins.size());
+	for (plugin::Plugin* p : plugin::plugins) {
+		if (!p)
+			continue;
+		PluginSettingsSnapshot s;
+		s.slug = p->slug;
+		s.handle = p->handle;
+		snapshot.push_back(std::move(s));
+	}
+	typedef json_t* (*SettingsToJsonFn)();
+	for (const PluginSettingsSnapshot& s : snapshot) {
+		void* symbol = NULL;
+#if defined ARCH_WIN
+		if (s.handle)
+			symbol = (void*) GetProcAddress((HMODULE) s.handle, "settingsToJson");
+#else
+		if (s.handle)
+			symbol = dlsym(s.handle, "settingsToJson");
+#endif
+		if (symbol) {
+			SettingsToJsonFn settingsToJson = (SettingsToJsonFn) symbol;
+			json_t* settingsJ = settingsToJson();
+			if (settingsJ)
+				json_object_set_new(target, s.slug.c_str(), settingsJ);
+			else
+				json_object_del(target, s.slug.c_str());
+		}
+		else {
+			json_object_del(target, s.slug.c_str());
+		}
+	}
+}
+
+
+/** Returns a new JSON object containing persisted pluginSettingsJ merged with
+plugins' settingsToJson() callbacks. The callbacks run under PluginLock only;
+no settings mutex is held while plugin code executes.
+*/
+static json_t* buildPluginSettingsJson() {
+	json_t* pluginSettings = NULL;
+	{
+		std::lock_guard<std::mutex> lock(gPluginSettingsMutex);
+		if (pluginSettingsJ && json_is_object(pluginSettingsJ))
+			pluginSettings = json_deep_copy(pluginSettingsJ);
+	}
+	if (!pluginSettings)
+		pluginSettings = json_object();
+	mergePluginSettingsSafe(pluginSettings);
+	return pluginSettings;
+}
+
+
+} // namespace
+
+
+namespace internal {
+
+
+json_t* pluginSettingsSnapshot() {
+	std::lock_guard<std::mutex> lock(gPluginSettingsMutex);
+	if (!pluginSettingsJ)
+		return NULL;
+	return json_deep_copy(pluginSettingsJ);
+}
+
+
+} // namespace internal
 
 
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug) {
@@ -182,6 +299,8 @@ void init() {
 
 
 void destroy() {
+	std::lock_guard<std::recursive_mutex> saveLock(gSettingsSaveMutex);
+	std::lock_guard<std::mutex> lock(gPluginSettingsMutex);
 	if (pluginSettingsJ) {
 		json_decref(pluginSettingsJ);
 		pluginSettingsJ = NULL;
@@ -189,7 +308,12 @@ void destroy() {
 }
 
 
-json_t* toJson() {
+/** Builds the settings object with an already-collected pluginSettings object
+(ownership of `pluginSettings` is transferred to the result). Callers that
+need settings lock serialization build plugin settings before acquiring
+gSettingsSaveMutex so plugin callbacks never run under a settings mutex.
+*/
+static json_t* toJsonWithPluginSettings(json_t* pluginSettings) {
 	json_t* rootJ = json_object();
 
 	json_object_set_new(rootJ, "language", json_string(language.c_str()));
@@ -344,12 +468,8 @@ json_t* toJson() {
 
 	json_object_set_new(rootJ, "browserSidebarWidth", json_real(browserSidebarWidth));
 
-	// Merge pluginSettings instead of replace so plugins that fail to load don't cause their settings to be deleted.
-	if (!pluginSettingsJ)
-		pluginSettingsJ = json_object();
-	plugin::settingsMergeJson(pluginSettingsJ);
-	// Don't use *_set_new() here because we need to keep the reference to pluginSettingsJ.
-	json_object_set(rootJ, "pluginSettings", pluginSettingsJ);
+	// Attach the pre-collected plugin settings snapshot.
+	json_object_set_new(rootJ, "pluginSettings", pluginSettings ? pluginSettings : json_object());
 
 	// moduleInfos
 	json_t* moduleInfosJ = json_object();
@@ -407,7 +527,17 @@ json_t* toJson() {
 	return rootJ;
 }
 
+
+json_t* toJson() {
+	// Merge plugin settings into a snapshot instead of replacing/mutating
+	// pluginSettingsJ, so plugins that fail to load keep their saved settings
+	// and concurrent plugin commits cannot race this save.
+	return toJsonWithPluginSettings(buildPluginSettingsJson());
+}
+
+
 void fromJson(json_t* rootJ) {
+	std::lock_guard<std::recursive_mutex> saveLock(gSettingsSaveMutex);
 	json_t* languageJ = json_object_get(rootJ, "language");
 	if (languageJ)
 		language = json_string_value(languageJ);
@@ -769,13 +899,16 @@ void fromJson(json_t* rootJ) {
 		browserSidebarWidth = math::clamp((float) json_number_value(browserSidebarWidthJ), 280.f, 720.f);
 
 	// Delete previous pluginSettings object
-	if (pluginSettingsJ) {
-		json_decref(pluginSettingsJ);
-		pluginSettingsJ = NULL;
+	{
+		std::lock_guard<std::mutex> lock(gPluginSettingsMutex);
+		if (pluginSettingsJ) {
+			json_decref(pluginSettingsJ);
+			pluginSettingsJ = NULL;
+		}
+		pluginSettingsJ = json_object_get(rootJ, "pluginSettings");
+		if (pluginSettingsJ)
+			json_incref(pluginSettingsJ);
 	}
-	pluginSettingsJ = json_object_get(rootJ, "pluginSettings");
-	if (pluginSettingsJ)
-		json_incref(pluginSettingsJ);
 
 	moduleInfos.clear();
 	json_t* moduleInfosJ = json_object_get(rootJ, "moduleInfos");
@@ -838,23 +971,41 @@ void fromJson(json_t* rootJ) {
 }
 
 void save(std::string path) {
-	if (path.empty())
+	bool explicitPath = !path.empty();
+	if (!explicitPath) {
+		// Plugin/helper instances only read the user's standalone settings;
+		// automatic saves from UI actions must not overwrite shared preferences.
+		if (isPlugin)
+			return;
 		path = settingsPath;
+	}
 
 	INFO("Saving settings %s", path.c_str());
-	json_t* rootJ = toJson();
+	// Plugin settingsToJson() callbacks run under PluginLock only (never under
+	// a settings mutex). Keep PluginLock held until saveLock is acquired so
+	// concurrent saves keep snapshot/write ordering.
+	std::unique_ptr<plugin::PluginLock> pluginLock(new plugin::PluginLock);
+	json_t* pluginSettings = buildPluginSettingsJson();
+	std::lock_guard<std::recursive_mutex> saveLock(gSettingsSaveMutex);
+	pluginLock.reset();
+	json_t* rootJ = toJsonWithPluginSettings(pluginSettings);
 	if (!rootJ)
 		return;
 	DEFER({json_decref(rootJ);});
 
-	std::string tmpPath = path + ".tmp";
-	FILE* file = std::fopen(tmpPath.c_str(), "w");
-	if (!file)
+	char* dumped = json_dumps(rootJ, JSON_INDENT(2));
+	if (!dumped)
 		return;
+	std::string text(dumped);
+	std::free(dumped);
 
-	json_dumpf(rootJ, file, JSON_INDENT(2));
-	std::fclose(file);
-	system::rename(tmpPath, path);
+	app::atomicfile::FileLock fileLock;
+	std::string lockError;
+	if (!fileLock.lock(path, &lockError))
+		WARN("Could not lock settings file %s: %s", path.c_str(), lockError.c_str());
+	std::string writeError;
+	if (!app::atomicfile::writeFileAtomic(path, text, &writeError))
+		WARN("Could not save settings %s: %s", path.c_str(), writeError.c_str());
 }
 
 void load(std::string path) {
@@ -862,6 +1013,8 @@ void load(std::string path) {
 		path = settingsPath;
 
 	INFO("Loading settings %s", path.c_str());
+	std::unique_ptr<plugin::PluginLock> pluginLock(new plugin::PluginLock);
+	std::lock_guard<std::recursive_mutex> saveLock(gSettingsSaveMutex);
 	FILE* file = std::fopen(path.c_str(), "r");
 	if (!file)
 		return;

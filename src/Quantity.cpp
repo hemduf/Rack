@@ -4,6 +4,8 @@
 #include <string.hpp>
 #include <dsp/common.hpp>
 
+#include <mutex>
+
 
 namespace rack {
 
@@ -36,11 +38,9 @@ struct TeVariable {
 };
 static std::vector<TeVariable> teVariables;
 static std::vector<te_variable> teVars;
+static std::once_flag teVarsInitFlag;
 
-static void teVarsInit() {
-	if (!teVars.empty())
-		return;
-
+static void teVarsInitImpl() {
 	// Math variables
 	teVariables.push_back({"inf", INFINITY});
 
@@ -109,6 +109,10 @@ static void teVarsInit() {
 	teVars.push_back({"bpmtov", (void*) (double(*)(double)) [](double x) -> double {
 		return std::log2(x / 120.f);
 	}, TE_FUNCTION1 | TE_FLAG_PURE, NULL});
+}
+
+static void teVarsInit() {
+	std::call_once(teVarsInitFlag, teVarsInitImpl);
 }
 
 void Quantity::setDisplayValueString(std::string s) {

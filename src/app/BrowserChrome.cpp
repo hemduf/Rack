@@ -2,7 +2,9 @@
 #include <ui/Style.hpp>
 #include <cctype>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <nanovg.h>
@@ -23,6 +25,7 @@
 #include <ui/common.hpp>
 
 #include "BrowserInternal.hpp"
+#include "../UiCaches.hpp"
 
 
 namespace rack {
@@ -30,43 +33,97 @@ namespace app {
 namespace browser {
 
 
-static NVGcontext* gBrowserFontVg = NULL;
-static int gBrowserFontRegular = -1;
-static int gBrowserFontMedium = -1;
-static int gBrowserFontSemiBold = -1;
+struct BrowserFontHandles {
+	int regular = -1;
+	int medium = -1;
+	int semiBold = -1;
+};
+
+
+static std::mutex& browserFontMutex() {
+	static std::mutex* m = new std::mutex;
+	return *m;
+}
+
+
+static std::map<NVGcontext*, BrowserFontHandles>& browserFontCache() {
+	// Keyed by NVGcontext* so alternating/parallel editors use their own handles.
+	static std::map<NVGcontext*, BrowserFontHandles>* cache = new std::map<NVGcontext*, BrowserFontHandles>;
+	return *cache;
+}
+
+
+static int selectBrowserFont(const BrowserFontHandles& h, int weight) {
+	if (weight == B_FONT_SEMIBOLD)
+		return h.semiBold;
+	if (weight == B_FONT_MEDIUM)
+		return h.medium;
+	return h.regular;
+}
+
 
 void resetBrowserFonts() {
-	gBrowserFontVg = NULL;
-	gBrowserFontRegular = -1;
-	gBrowserFontMedium = -1;
-	gBrowserFontSemiBold = -1;
+	std::lock_guard<std::mutex> lock(browserFontMutex());
+	browserFontCache().clear();
 }
+
+
+void resetBrowserFontsForContext(NVGcontext* vg) {
+	if (!vg)
+		return;
+	std::lock_guard<std::mutex> lock(browserFontMutex());
+	browserFontCache().erase(vg);
+}
+
 
 void ensureBrowserFonts(NVGcontext* vg) {
 	if (!vg || !APP || !APP->window)
 		return;
-	if (vg == gBrowserFontVg && gBrowserFontMedium >= 0)
-		return;
-	gBrowserFontVg = vg;
-	gBrowserFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gBrowserFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gBrowserFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+	{
+		std::lock_guard<std::mutex> lock(browserFontMutex());
+		auto it = browserFontCache().find(vg);
+		if (it != browserFontCache().end() && it->second.medium >= 0)
+			return;
+	}
+	BrowserFontHandles handles;
+	handles.regular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
+	handles.medium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	handles.semiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
+	std::lock_guard<std::mutex> lock(browserFontMutex());
+	browserFontCache()[vg] = handles;
 }
 
+
 int browserFontId(int weight) {
-	if (weight == B_FONT_SEMIBOLD)
-		return gBrowserFontSemiBold;
-	if (weight == B_FONT_MEDIUM)
-		return gBrowserFontMedium;
-	return gBrowserFontRegular;
+	NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
+	if (!vg)
+		return -1;
+	ensureBrowserFonts(vg);
+	std::lock_guard<std::mutex> lock(browserFontMutex());
+	auto it = browserFontCache().find(vg);
+	if (it == browserFontCache().end())
+		return -1;
+	return selectBrowserFont(it->second, weight);
 }
+
+
+static int browserFontForVg(NVGcontext* vg, int weight) {
+	if (!vg)
+		return -1;
+	ensureBrowserFonts(vg);
+	std::lock_guard<std::mutex> lock(browserFontMutex());
+	auto it = browserFontCache().find(vg);
+	if (it == browserFontCache().end())
+		return -1;
+	return selectBrowserFont(it->second, weight);
+}
+
 
 void browserText(NVGcontext* vg, const std::string& text, float x, float y, float size, int weight, NVGcolor color,
                  int align) {
 	if (!vg || text.empty())
 		return;
-	ensureBrowserFonts(vg);
-	int font = browserFontId(weight);
+	int font = browserFontForVg(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -79,8 +136,7 @@ void browserText(NVGcontext* vg, const std::string& text, float x, float y, floa
 float browserMeasure(NVGcontext* vg, const std::string& text, float size, int weight) {
 	if (!vg || text.empty())
 		return 0.f;
-	ensureBrowserFonts(vg);
-	int font = browserFontId(weight);
+	int font = browserFontForVg(vg, weight);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -179,8 +235,7 @@ void drawBrowserControl(NVGcontext* vg, const math::Rect& r, const std::string& 
 void browserParagraph(NVGcontext* vg, const std::string& text, float cx, float y, float width, float size, int weight, NVGcolor color) {
 	if (!vg || text.empty())
 		return;
-	ensureBrowserFonts(vg);
-	int font = browserFontId(weight);
+	int font = browserFontForVg(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);

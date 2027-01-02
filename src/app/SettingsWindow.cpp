@@ -25,7 +25,9 @@
 #include <osdialog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -62,13 +64,8 @@ struct SettingsPalette {
 	NVGcolor danger;
 };
 
-static const SettingsPalette& getPalette() {
-	static SettingsPalette p;
-	static uint64_t cachedGeneration = (uint64_t) -1;
-	static bool cachedValid = false;
-	uint64_t generation = ui::themeGeneration();
-	if (cachedValid && cachedGeneration == generation)
-		return p;
+static SettingsPalette getPalette() {
+	SettingsPalette p;
 	const theme::Palette t = theme::palette();
 	p.overlay = t.overlay;
 	p.panel = t.panel;
@@ -88,8 +85,6 @@ static const SettingsPalette& getPalette() {
 	p.closeHover = t.controlHover;
 	p.card = t.panelAlt;
 	p.danger = t.danger;
-	cachedGeneration = generation;
-	cachedValid = true;
 	return p;
 }
 
@@ -100,69 +95,54 @@ enum FontWeight {
 	FONT_SEMIBOLD = 2,
 };
 
-static NVGcontext* gFontVg = NULL;
-static int gFontRegular = -1;
-static int gFontMedium = -1;
-static int gFontSemiBold = -1;
-
-static void ensureFonts(NVGcontext* vg) {
-	if (!vg || !APP || !APP->window)
-		return;
-	if (vg == gFontVg && gFontMedium >= 0)
-		return;
-	gFontVg = vg;
-	gFontRegular = ui::style::fontId(vg, ui::style::FONT_REGULAR);
-	gFontMedium = ui::style::fontId(vg, ui::style::FONT_MEDIUM);
-	gFontSemiBold = ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
-}
-
-static int fontHandle(int weight) {
+static int fontHandle(NVGcontext* vg, int weight) {
 	if (weight == FONT_SEMIBOLD)
-		return gFontSemiBold;
+		return ui::style::fontId(vg, ui::style::FONT_SEMIBOLD);
 	if (weight == FONT_MEDIUM)
-		return gFontMedium;
-	return gFontRegular;
+		return ui::style::fontId(vg, ui::style::FONT_MEDIUM);
+	return ui::style::fontId(vg, ui::style::FONT_REGULAR);
 }
 
-// Invalidation key for cached text measurements and ellipsized strings.
-// Theme, language, font handles and NanoVG context all invalidate metrics.
-static NVGcontext* gMetricsVg = NULL;
-static int gMetricsFontRegular = -1;
-static int gMetricsFontMedium = -1;
-static int gMetricsFontSemiBold = -1;
-static uint64_t gMetricsThemeGeneration = (uint64_t) -1;
-static std::string gMetricsLanguage;
-static bool gMetricsInitialized = false;
-static uint64_t gMetricsRevision = 0;
-static uint64_t gSettingsStructureRevision = 0;
+// A monotonic layout invalidation token. It holds no instance identity and is
+// atomic because Settings UI widgets may be evaluated on different editor
+// threads; a bump can only cause an extra safe layout recomputation.
+static std::atomic<uint64_t>& settingsStructureCounter() {
+	static std::atomic<uint64_t>* counter = new std::atomic<uint64_t>(0);
+	return *counter;
+}
 
+static uint64_t settingsStructureRevision() {
+	return settingsStructureCounter().load(std::memory_order_relaxed);
+}
+
+static void bumpSettingsStructureRevision() {
+	settingsStructureCounter().fetch_add(1, std::memory_order_relaxed);
+}
+
+// Computed from the context, current font handles, theme generation and
+// language; no process-global mutable metric cache is kept.
 static uint64_t metricsRevision(NVGcontext* vg) {
-	ensureFonts(vg);
-	if (!gMetricsInitialized ||
-		vg != gMetricsVg ||
-		gFontRegular != gMetricsFontRegular ||
-		gFontMedium != gMetricsFontMedium ||
-		gFontSemiBold != gMetricsFontSemiBold ||
-		ui::themeGeneration() != gMetricsThemeGeneration ||
-		string::getLanguage() != gMetricsLanguage) {
-		gMetricsInitialized = true;
-		gMetricsVg = vg;
-		gMetricsFontRegular = gFontRegular;
-		gMetricsFontMedium = gFontMedium;
-		gMetricsFontSemiBold = gFontSemiBold;
-		gMetricsThemeGeneration = ui::themeGeneration();
-		gMetricsLanguage = string::getLanguage();
-		gMetricsRevision++;
-	}
-	return gMetricsRevision;
+	uint64_t h = 1469598103934665603ULL;
+	auto mix = [&](uint64_t v) {
+		h ^= v;
+		h *= 1099511628211ULL;
+	};
+	mix((uint64_t) (uintptr_t) vg);
+	mix((uint64_t) (int64_t) fontHandle(vg, FONT_REGULAR));
+	mix((uint64_t) (int64_t) fontHandle(vg, FONT_MEDIUM));
+	mix((uint64_t) (int64_t) fontHandle(vg, FONT_SEMIBOLD));
+	mix(ui::themeGeneration());
+	std::string language = string::getLanguage();
+	for (unsigned char c : language)
+		mix((uint64_t) c);
+	return h;
 }
 
 static void drawText(NVGcontext* vg, const std::string& text, float x, float y, float size, int weight, NVGcolor color,
                      int align = NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE) {
 	if (text.empty())
 		return;
-	ensureFonts(vg);
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return;
 	nvgFontFaceId(vg, font);
@@ -175,8 +155,7 @@ static void drawText(NVGcontext* vg, const std::string& text, float x, float y, 
 static float measureText(NVGcontext* vg, const std::string& text, float size, int weight) {
 	if (text.empty() || !vg)
 		return 0.f;
-	ensureFonts(vg);
-	int font = fontHandle(weight);
+	int font = fontHandle(vg, weight);
 	if (font < 0)
 		return 0.f;
 	nvgFontFaceId(vg, font);
@@ -406,7 +385,6 @@ struct SettingsTextField : ui::TextField {
 		if (!APP || !APP->window)
 			return 0;
 		NVGcontext* vg = APP->window->vg;
-		ensureFonts(vg);
 		std::string display = password ? std::string(string::UTF8Length(text), '*') : text;
 		int cursorDisplay = password ? (int) string::UTF8CodepointIndex(text, (size_t) std::max(0, cursor)) : cursor;
 		cursorDisplay = (int) math::clamp((float) cursorDisplay, 0.f, (float) display.size());
@@ -478,8 +456,7 @@ struct SettingsTextField : ui::TextField {
 				nvgFillColor(args.vg, color::alpha(p.accent, 0.30f));
 				nvgFill(args.vg);
 			}
-			ensureFonts(args.vg);
-			int font = fontHandle(FONT_MEDIUM);
+			int font = fontHandle(args.vg, FONT_MEDIUM);
 			if (font >= 0) {
 				nvgFontFaceId(args.vg, font);
 				nvgFontSize(args.vg, fontSize);
@@ -857,7 +834,7 @@ struct SettingRow : widget::OpaqueWidget {
 		mPreferredLabelRevision = (uint64_t) -1;
 		mTitleCache.invalidate();
 		mSubtitleCache.invalidate();
-		gSettingsStructureRevision++;
+		bumpSettingsStructureRevision();
 	}
 
 	void step() override {
@@ -932,7 +909,7 @@ struct SettingsPage : widget::Widget {
 		mPreferredHeightStructure = (uint64_t) -1;
 		mTitleCache.invalidate();
 		mSubtitleCache.invalidate();
-		gSettingsStructureRevision++;
+		bumpSettingsStructureRevision();
 	}
 
 	void addRow(SettingRow* row) {
@@ -971,7 +948,7 @@ struct SettingsPage : widget::Widget {
 
 	virtual float preferredRowWidth(NVGcontext* vg) const {
 		uint64_t revision = metricsRevision(vg);
-		uint64_t structure = gSettingsStructureRevision;
+		uint64_t structure = settingsStructureRevision();
 		if (mPreferredRowWidthRevision == revision && mPreferredRowWidthStructure == structure)
 			return mPreferredRowWidth;
 		float w = 0.f;
@@ -986,7 +963,7 @@ struct SettingsPage : widget::Widget {
 	}
 
 	virtual float preferredHeight() const {
-		uint64_t structure = gSettingsStructureRevision;
+		uint64_t structure = settingsStructureRevision();
 		if (mPreferredHeightStructure == structure)
 			return mPreferredHeight;
 		float y = 66.f;
@@ -1053,7 +1030,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 		pages[index] = p;
 		addChild(p);
 		p->visible = (index == page);
-		gSettingsStructureRevision++;
+		bumpSettingsStructureRevision();
 	}
 
 	void ensureTranslatedLabels(NVGcontext* vg) {
@@ -1112,7 +1089,7 @@ struct SettingsPanel : widget::OpaqueWidget {
 	void step() override {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		uint64_t revision = metricsRevision(vg);
-		uint64_t structure = gSettingsStructureRevision;
+		uint64_t structure = settingsStructureRevision();
 		if (!mMeasureValid || mMeasureRevision != revision || mMeasureStructure != structure) {
 			ensureTranslatedLabels(vg);
 
@@ -1415,7 +1392,7 @@ struct CableColorsEditor : widget::OpaqueWidget {
 	}
 
 	void notifyChanged() {
-		gSettingsStructureRevision++;
+		bumpSettingsStructureRevision();
 	}
 
 	void clampScroll() {
@@ -1919,6 +1896,8 @@ static void buildEnginePage(SettingsPage* page, SettingsAdapter* adapter) {
 	page->title = string::translate("Settings.engine");
 	page->subtitle = string::translate("Settings.engine.desc");
 
+	// Sample rate and worker threads are DAW-owned in plugin mode.
+	if (!adapter->isPlugin()) {
 	// Sample rate
 	SettingsChoice* sampleRate = new SettingsChoice;
 	std::vector<float> sampleRates;
@@ -1971,6 +1950,7 @@ static void buildEnginePage(SettingsPage* page, SettingsAdapter* adapter) {
 		return string::f("%d", n);
 	};
 	page->addRow(row("MenuBar.engine.threads", "Settings.threads.desc", threads, 240.f, 34.f, 52.f));
+	}
 
 	page->addRow(row("MenuBar.engine.cpuMeter", "Settings.cpuMeter.desc",
 		makeToggle(adapter, &SettingsAdapter::getCpuMeter, &SettingsAdapter::setCpuMeter), 42.f, 22.f, 42.f));

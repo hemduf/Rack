@@ -1,5 +1,6 @@
 #include <arch.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <map>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include <osdialog.h>
 
 #include <window/Window.hpp>
+#include <window/Svg.hpp>
 #include <asset.hpp>
 #include <widget/Widget.hpp>
 #include <app/Scene.hpp>
@@ -28,6 +30,8 @@
 #include <settings.hpp>
 #include <plugin.hpp> // used in Window::screenshot
 #include <system.hpp> // used in Window::screenshot
+
+#include "../UiCaches.hpp"
 
 #if defined ARCH_LIN
 	// For XkbGetState for directly getting mod keys
@@ -435,8 +439,8 @@ static void initWindowGraphics(Window* window) {
 			osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, "Could not initialize NanoVG. Does your graphics card support OpenGL 2.0 or greater? If so, make sure you have the latest graphics drivers installed.");
 		throw Exception("Could not initialize NanoVG");
 	}
-	static uint64_t nextRenderGeneration = 1;
-	window->internal->renderGeneration = nextRenderGeneration++;
+	static std::atomic<uint64_t> nextRenderGeneration(1);
+	window->internal->renderGeneration = nextRenderGeneration.fetch_add(1, std::memory_order_relaxed);
 
 	// Load UI fonts (Inter, with DejaVu Sans fallback for symbols like ✔/→)
 	window->uiFont = window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
@@ -448,8 +452,13 @@ static void initWindowGraphics(Window* window) {
 	else {
 		window->uiFont = window->loadFont(asset::system("res/fonts/DejaVuSans.ttf"));
 	}
-	if (window->uiFont)
-		bndSetFont(window->uiFont->handle);
+	if (window->uiFont) {
+		ui::blendish::setContextFont(window->vg, window->uiFont->handle);
+		// fbVg is a shared NanoVG context (same font context/atlas), so the
+		// same font handle is valid for offscreen framebuffer draws too.
+		if (window->fbVg)
+			ui::blendish::setContextFont(window->fbVg, window->uiFont->handle);
+	}
 
 	if (APP->scene) {
 		widget::Widget::ContextCreateEvent e;
@@ -560,6 +569,18 @@ Window::~Window() {
 	// Release panel CanvasImage framebuffers/textures while the old context is still valid.
 	app::panel::releaseRenderResourcesForContext(vg);
 
+	// Drop per-NVGcontext font/blendish cache entries so a reused context pointer
+	// can never observe handles belonging to a destroyed context.
+	ui::style::removeContext(vg);
+	if (fbVg)
+		ui::style::removeContext(fbVg);
+	app::browser::resetBrowserFontsForContext(vg);
+	if (fbVg)
+		app::browser::resetBrowserFontsForContext(fbVg);
+	ui::blendish::removeContext(vg);
+	if (fbVg)
+		ui::blendish::removeContext(fbVg);
+
 	// nvgDeleteClone(fbVg);
 
 #if defined NANOVG_GL2
@@ -627,10 +648,10 @@ void Window::step() {
 	if (!internal->fallbackFontsLoaded)
 		maybeLoadFallbackFonts(this);
 
-	// Make event handlers and step() have a clean NanoVG context
+	// Make event handlers and step() have a clean NanoVG context.
+	// Event polling, step() callbacks and user event handlers below must NOT
+	// hold the Blendish global mutex.
 	nvgReset(vg);
-
-	bndSetFont(uiFont->handle);
 
 	// Poll events
 	// Save and restore context because event handler set their own context based on which window they originate from.
@@ -719,6 +740,13 @@ void Window::step() {
 
 		// Render scene
 		if (visible) {
+			// Blendish keeps its font handle in a process-global static (vendored
+			// dep/oui-blendish is not modified). Hold the recursive lock and this
+			// window's font only during the draw phase, never across event polling,
+			// step() callbacks, swapBuffers or sleep. Rack widgets that call bnd*
+			// also take a nested ContextLock so offscreen draws are safe.
+			ui::blendish::ContextLock blendishLock(vg, uiFont ? uiFont->handle : -1);
+
 			// Update and render
 			nvgBeginFrame(vg, fbWidth, fbHeight, pixelRatio);
 			nvgScale(vg, pixelRatio, pixelRatio);
@@ -848,17 +876,20 @@ bool Window::capturePNG(std::vector<uint8_t>* out, int* widthOut, int* heightOut
 	}
 
 	nvgluBindFramebuffer(fb);
-	nvgBeginFrame(vg, (float) width, (float) height, pixelRatio);
-	nvgScale(vg, pixelRatio, pixelRatio);
-	widget::Widget::DrawArgs args;
-	args.vg = vg;
-	args.clipBox = APP->scene->box.zeroPos();
-	APP->scene->draw(args);
-	glViewport(0, 0, width, height);
-	glClearColor(0.f, 0.f, 0.f, 1.f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-	nvgEndFrame(vg);
-	nvgReset(vg);
+	{
+		ui::blendish::ContextLock blendishLock(vg, uiFont ? uiFont->handle : -1);
+		nvgBeginFrame(vg, (float) width, (float) height, pixelRatio);
+		nvgScale(vg, pixelRatio, pixelRatio);
+		widget::Widget::DrawArgs args;
+		args.vg = vg;
+		args.clipBox = APP->scene->box.zeroPos();
+		APP->scene->draw(args);
+		glViewport(0, 0, width, height);
+		glClearColor(0.f, 0.f, 0.f, 1.f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+		nvgEndFrame(vg);
+		nvgReset(vg);
+	}
 
 	std::vector<uint8_t> pixels((size_t) width * (size_t) height * 4);
 	while (glGetError() != GL_NO_ERROR) {
@@ -956,8 +987,13 @@ void Window::screenshotModules(const std::string& screenshotsDir, float zoom) {
 			// Step to allow the ModuleWidget state to set its default appearance.
 			fbw->step();
 
-			// Draw to framebuffer
-			fbw->render(math::Vec(zoom, zoom));
+			// Draw to framebuffer (Blendish lock only around the draw, not
+			// around widget creation/step or pixel readback/PNG encoding).
+			{
+				NVGcontext* drawVg = fbVg ? fbVg : vg;
+				ui::blendish::ContextLock blendishLock(drawVg, uiFont ? uiFont->handle : -1);
+				fbw->render(math::Vec(zoom, zoom));
+			}
 
 			// Read pixels
 			nvgluBindFramebuffer(fbw->getFramebuffer());
@@ -1247,6 +1283,7 @@ void init() {
 
 void destroy() {
 	glfwTerminate();
+	clearSvgCache();
 }
 
 

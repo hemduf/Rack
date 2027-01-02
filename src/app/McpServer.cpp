@@ -1,4 +1,5 @@
 #include <app/McpServer.hpp>
+#include "AtomicFile.hpp"
 #include <app/Document.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/ScriptPanel.hpp>
@@ -155,6 +156,26 @@ static std::string mcpTempPath(const std::string& path) {
 	static std::atomic<unsigned> counter{0};
 	unsigned n = counter.fetch_add(1, std::memory_order_relaxed);
 	return path + ".tmp." + std::to_string(mcpGetPid()) + "." + std::to_string(n);
+}
+
+
+static std::string mcpInstanceKeyForDocument(Document* doc) {
+	uintptr_t value = (uintptr_t) doc;
+	char buf[32];
+	std::snprintf(buf, sizeof(buf), "%llx", (unsigned long long) value);
+	return std::string(buf);
+}
+
+
+static std::string mcpWithInstanceSuffix(const std::string& path, int pid, const std::string& instanceKey) {
+	std::string suffix = "-" + std::to_string(pid) + "-" + instanceKey + ".json";
+	const std::string ext = ".json";
+	if (path.size() >= ext.size() &&
+	    path.compare(path.size() - ext.size(), ext.size(), ext) == 0 &&
+	    path.size() > ext.size()) {
+		return path.substr(0, path.size() - ext.size()) + suffix;
+	}
+	return path + suffix;
 }
 
 
@@ -2698,6 +2719,7 @@ struct ConnectionThread {
 
 struct McpServer::Internal {
 	Document* document = NULL;
+	std::string instanceKey;
 
 	// Listener / connection state (network thread side)
 	std::thread listenerThread;
@@ -2727,7 +2749,10 @@ struct McpServer::Internal {
 	bool configInitialized = false;
 	bool desiredEnabled = false;
 	int desiredPort = 0;
-	bool restartRequested = false;
+	std::atomic<bool> restartRequested{false};
+	std::atomic<bool> enabledSetting{true};
+	std::atomic<int> portSetting{37492};
+	std::atomic<bool> uiActive{true};
 
 	~Internal() {
 		stopServer();
@@ -3143,10 +3168,24 @@ struct McpServer::Internal {
 		removeDiscovery();
 	}
 
+	std::string resolveDiscoveryPath() const {
+		const char* env = std::getenv("RACK_MCP_DISCOVERY");
+		bool pluginMode = settings::isPlugin;
+		if (env && *env) {
+			std::string overridePath = env;
+			if (!pluginMode)
+				return overridePath;
+			return mcpWithInstanceSuffix(overridePath, mcpGetPid(), instanceKey);
+		}
+		if (!pluginMode)
+			return asset::user("mcp.json");
+		return asset::user("mcp-" + std::to_string(mcpGetPid()) + "-" + instanceKey + ".json");
+	}
+
 	void writeDiscovery() {
 		if (!port)
 			return;
-		discoveryPath = asset::user("mcp.json");
+		discoveryPath = resolveDiscoveryPath();
 		json_t* root = json_object();
 		json_object_set_new(root, "version", json_integer(1));
 		json_object_set_new(root, "server", json_string(kMcpServerName));
@@ -3155,11 +3194,14 @@ struct McpServer::Internal {
 		json_object_set_new(root, "port", json_integer(port));
 		json_object_set_new(root, "token", json_string(token.c_str()));
 		json_object_set_new(root, "pid", json_integer(mcpGetPid()));
+		json_object_set_new(root, "instanceId", json_string(instanceKey.c_str()));
 		if (APP && APP->patch)
 			json_object_set_new(root, "patchPath", json_string(APP->patch->path.c_str()));
 		json_object_set_new(root, "startedAt", json_string(string::formatTimeISO(system::getUnixTime()).c_str()));
 		std::string text = dumpJson(root);
 		json_decref(root);
+		atomicfile::FileLock lock;
+		lock.lock(discoveryPath, NULL);
 		std::string err;
 		if (!writeDiscoveryFileSecure(discoveryPath, text, &err))
 			setError(err.empty() ? ("Could not write MCP discovery file: " + discoveryPath) : err);
@@ -3168,18 +3210,28 @@ struct McpServer::Internal {
 	void removeDiscovery() {
 		if (discoveryPath.empty())
 			return;
+		atomicfile::FileLock lock;
+		lock.lock(discoveryPath, NULL);
 		bool mine = false;
 		std::string text;
 		if (readSmallFile(discoveryPath, 64u * 1024u, &text)) {
-			json_error_t error;
 			json_t* root = parseJsonText(text.data(), text.size());
-			if (root && json_is_object(root))
-				mine = jsonInt(root, "pid", -1) == mcpGetPid();
+			if (root && json_is_object(root)) {
+				bool pidMatches = jsonInt(root, "pid", -1) == mcpGetPid();
+				bool instanceMatches = jsonStr(root, "instanceId", "") == instanceKey;
+				bool tokenMatches = !token.empty() && jsonStr(root, "token", "") == token;
+				mine = pidMatches && instanceMatches && tokenMatches;
+			}
 			if (root)
 				json_decref(root);
 		}
-		if (mine)
+		if (mine) {
+#if !defined ARCH_WIN
+			::unlink(discoveryPath.c_str());
+#else
 			std::remove(discoveryPath.c_str());
+#endif
+		}
 	}
 
 	bool startServer(int wantedPort) {
@@ -3207,23 +3259,48 @@ struct McpServer::Internal {
 	bool computeDesired(bool* enabledOut, int* portOut) {
 		const char* envEnabled = std::getenv("RACK_MCP");
 		const char* envPort = std::getenv("RACK_MCP_PORT");
-		bool enabled = settings::mcpEnabled;
-		int wantedPort = settings::mcpPort;
+		bool instanceEnabled = enabledSetting.load(std::memory_order_acquire);
+		int instancePort = portSetting.load(std::memory_order_acquire);
+		bool enabled = instanceEnabled;
+		int wantedPort = instancePort;
+		bool envBoolSpecified = false;
+		bool envBool = false;
 		if (envEnabled && *envEnabled) {
 			std::string v = string::lowercase(envEnabled);
-			if (v == "0" || v == "false" || v == "off" || v == "no")
-				enabled = false;
-			else if (v == "1" || v == "true" || v == "on" || v == "yes")
-				enabled = true;
+			if (v == "0" || v == "false" || v == "off" || v == "no") {
+				envBoolSpecified = true;
+				envBool = false;
+			}
+			else if (v == "1" || v == "true" || v == "on" || v == "yes") {
+				envBoolSpecified = true;
+				envBool = true;
+			}
 		}
+		bool envPortSpecified = false;
 		if (envPort && *envPort) {
 			int p = std::atoi(envPort);
 			if (p >= 0 && p <= 65535) {
 				wantedPort = p;
-				enabled = true;
-				if (envEnabled && (std::string(envEnabled) == "0" || string::lowercase(envEnabled) == "false" || string::lowercase(envEnabled) == "off"))
-					enabled = false;
+				envPortSpecified = true;
 			}
+		}
+		if (settings::isPlugin) {
+			// Plugin instances are opt-in so VST3 components do not start a
+			// listener per instance (and port cascade) by default. The adapter
+			// sets settings::mcpEnabled=false at runtime init; an explicit
+			// Settings toggle or RACK_MCP/RACK_MCP_PORT opts in.
+			if (envBoolSpecified)
+				enabled = envBool;
+			else if (envPortSpecified)
+				enabled = true;
+			else
+				enabled = instanceEnabled;
+		}
+		else {
+			if (envBoolSpecified)
+				enabled = envBool;
+			if (envPortSpecified && (!envBoolSpecified || envBool))
+				enabled = true;
 		}
 		if (wantedPort < 0 || wantedPort > 65535)
 			wantedPort = 0;
@@ -3399,7 +3476,8 @@ struct McpServer::Internal {
 				json_object_set_new(st, "port", json_integer(port));
 				json_object_set_new(st, "host", json_string("127.0.0.1"));
 				json_object_set_new(st, "pid", json_integer(mcpGetPid()));
-				json_object_set_new(st, "discoveryPath", json_string(discoveryPath.c_str()));
+				json_object_set_new(st, "instanceId", json_string(instanceKey.c_str()));
+				json_object_set_new(st, "discoveryPath", json_string((discoveryPath.empty() ? resolveDiscoveryPath() : discoveryPath).c_str()));
 				json_object_set_new(st, "patchPath", json_string((APP && APP->patch) ? APP->patch->path.c_str() : ""));
 				json_object_set_new(content, "text", json_string(dumpJson(st).c_str()));
 				json_decref(st);
@@ -3559,6 +3637,9 @@ struct McpServer::Internal {
 McpServer::McpServer(Document* doc) {
 	internal = new Internal();
 	internal->document = doc;
+	internal->instanceKey = mcpInstanceKeyForDocument(doc);
+	internal->enabledSetting.store(settings::mcpEnabled, std::memory_order_release);
+	internal->portSetting.store(settings::mcpPort, std::memory_order_release);
 }
 
 
@@ -3569,7 +3650,35 @@ McpServer::~McpServer() {
 
 void McpServer::requestRestart() {
 	if (internal)
-		internal->restartRequested = true;
+		internal->restartRequested.store(true, std::memory_order_release);
+}
+
+
+bool McpServer::getEnabledSetting() const {
+	return internal ? internal->enabledSetting.load(std::memory_order_acquire) : false;
+}
+
+
+void McpServer::setEnabledSetting(bool enabled) {
+	if (!internal)
+		return;
+	internal->enabledSetting.store(enabled, std::memory_order_release);
+	internal->restartRequested.store(true, std::memory_order_release);
+}
+
+
+int McpServer::getPortSetting() const {
+	return internal ? internal->portSetting.load(std::memory_order_acquire) : 0;
+}
+
+
+void McpServer::setPortSetting(int port) {
+	if (!internal)
+		return;
+	if (port < 0 || port > 65535)
+		port = 0;
+	internal->portSetting.store(port, std::memory_order_release);
+	internal->restartRequested.store(true, std::memory_order_release);
 }
 
 
@@ -3598,10 +3707,11 @@ json_t* McpServer::statusJson() const {
 	json_object_set_new(st, "port", json_integer(internal->port));
 	json_object_set_new(st, "token", json_string(internal->token.c_str()));
 	std::string dp = internal->discoveryPath;
-	if (dp.empty() && APP)
-		dp = asset::user("mcp.json");
+	if (dp.empty())
+		dp = internal->resolveDiscoveryPath();
 	json_object_set_new(st, "discoveryPath", json_string(dp.c_str()));
 	json_object_set_new(st, "pid", json_integer(mcpGetPid()));
+	json_object_set_new(st, "instanceId", json_string(internal->instanceKey.c_str()));
 	json_object_set_new(st, "connections", json_integer(internal->connectionCount.load()));
 	json_object_set_new(st, "requests", json_integer((json_int_t) internal->requestCount.load()));
 	std::string err = internal->getError();
@@ -3630,10 +3740,32 @@ bool McpServer::handleRequestLine(const std::string& line, std::string* response
 }
 
 
+void McpServer::setUiActive(bool active) {
+	if (!internal)
+		return;
+	Internal& in = *internal;
+	bool wasActive = in.uiActive.exchange(active, std::memory_order_acq_rel);
+	if (active) {
+		if (!wasActive)
+			in.restartRequested.store(true, std::memory_order_release);
+		return;
+	}
+	if (wasActive) {
+		in.restartRequested.store(false, std::memory_order_release);
+		in.stopServer();
+	}
+}
+
+
 void McpServer::step() {
 	if (!internal)
 		return;
 	Internal& in = *internal;
+	if (!in.uiActive.load(std::memory_order_acquire)) {
+		if (in.running.load(std::memory_order_acquire) || in.listenerThread.joinable())
+			in.stopServer();
+		return;
+	}
 
 	// Sync desired config (settings + env).
 	bool enabled = false;
@@ -3643,8 +3775,7 @@ void McpServer::step() {
 	in.desiredPort = wantedPort;
 	int wantFixedPort = wantedPort;
 	// Changing settings/env while running restarts only when needed.
-	if (in.restartRequested) {
-		in.restartRequested = false;
+	if (in.restartRequested.exchange(false, std::memory_order_acq_rel)) {
 		in.stopServer();
 		in.lastWantedPort = -1;
 	}

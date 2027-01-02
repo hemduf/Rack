@@ -16,6 +16,7 @@
 #include <app/ToolsUI.hpp>
 #include <app/PresentationView.hpp>
 #include <app/PanelDesigner.hpp>
+#include "SceneUiState.hpp"
 #include <app/Document.hpp>
 #include <app/PanelRuntime.hpp>
 #include <app/Subpatch.hpp>
@@ -183,10 +184,17 @@ Scene::Scene() {
 	internal->designerView = createPanelDesignerView();
 	internal->designerView->hide();
 	addChild(internal->designerView);
+
+	// State is registered with the explicit Scene pointer because APP->scene is
+	// not assigned yet while the Scene is being constructed.
+	bindPresentationScene(this, internal->presentationView);
+	bindDesignerScene(this, internal->designerView);
 }
 
 
 Scene::~Scene() {
+	unbindPresentationScene(this);
+	unbindDesignerScene(this);
 	delete document;
 	document = NULL;
 	delete internal;

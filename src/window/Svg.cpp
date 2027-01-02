@@ -1,5 +1,6 @@
 #include <window/Svg.hpp>
 #include <map>
+#include <mutex>
 #include <math.hpp>
 #include <string.hpp>
 
@@ -94,20 +95,35 @@ void Svg::draw(NVGcontext* vg) {
 }
 
 
-static std::map<std::string, std::shared_ptr<Svg>> svgCache;
+static std::map<std::string, std::shared_ptr<Svg>>& svgCache() {
+	// Intentionally leaked so worker/context teardown cannot race static destruction.
+	static auto* cache = new std::map<std::string, std::shared_ptr<Svg>>();
+	return *cache;
+}
+
+
+static std::mutex& svgCacheMutex() {
+	// Intentionally leaked so worker/context teardown cannot race static destruction.
+	static std::mutex* m = new std::mutex;
+	return *m;
+}
 
 
 void clearSvgCache() {
-	svgCache.clear();
+	std::lock_guard<std::mutex> lock(svgCacheMutex());
+	svgCache().clear();
 }
 
 
 std::shared_ptr<Svg> Svg::load(const std::string& filename) {
-	const auto& pair = svgCache.find(filename);
-	if (pair != svgCache.end())
-		return pair->second;
+	{
+		std::lock_guard<std::mutex> lock(svgCacheMutex());
+		auto it = svgCache().find(filename);
+		if (it != svgCache().end())
+			return it->second;
+	}
 
-	// Load svg
+	// Load svg outside the lock; another thread may win the insert race.
 	std::shared_ptr<Svg> svg;
 	try {
 		svg = std::make_shared<Svg>();
@@ -117,7 +133,13 @@ std::shared_ptr<Svg> Svg::load(const std::string& filename) {
 		WARN("%s", e.what());
 		svg = NULL;
 	}
-	svgCache[filename] = svg;
+	{
+		std::lock_guard<std::mutex> lock(svgCacheMutex());
+		auto it = svgCache().find(filename);
+		if (it != svgCache().end())
+			return it->second;
+		svgCache()[filename] = svg;
+	}
 	return svg;
 }
 

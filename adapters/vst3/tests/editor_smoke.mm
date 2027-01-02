@@ -157,6 +157,47 @@ int main(int argc, char** argv) {
 			component->terminate();
 			return 1;
 		}
+		// Attach both editors concurrently (previously view2 was only created,
+		// never attached) and verify each retains its own view size.
+		NSWindow* window2 = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 80, 1280, 800)
+		                                                styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+		                                                  backing:NSBackingStoreBuffered
+		                                                    defer:NO];
+		NSView* content2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800)];
+		window2.contentView = content2;
+		view2->setFrame(nullptr);
+		if (view2->isPlatformTypeSupported(kPlatformTypeNSView) != kResultOk ||
+		    view2->attached((__bridge void*) content2, kPlatformTypeNSView) != kResultOk) {
+			std::fprintf(stderr, "second editor attach failed\n");
+			view2->release();
+			component2->terminate();
+			view->removed();
+			view->release();
+			component->terminate();
+			return 1;
+		}
+		for (int i = 0; i < 6; i++) {
+			@autoreleasepool {
+				[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+			}
+		}
+		ViewRect size1After{}, size2After{};
+		view->getSize(&size1After);
+		view2->getSize(&size2After);
+		std::printf("both editors attached: view1=%dx%d view2=%dx%d\n",
+		            size1After.getWidth(), size1After.getHeight(),
+		            size2After.getWidth(), size2After.getHeight());
+		if (size2After.getWidth() != 1280 || size2After.getHeight() != 800) {
+			std::fprintf(stderr, "second editor size changed while attached concurrently\n");
+			view2->removed();
+			view2->release();
+			component2->terminate();
+			view->removed();
+			view->release();
+			component->terminate();
+			return 1;
+		}
+		view2->removed();
 		view2->release();
 		component2->terminate();
 

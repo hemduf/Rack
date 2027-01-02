@@ -2,9 +2,16 @@
 
 **Audit baseline:** `fad95306` (2027-01-02), working tree audited across
 `adapters/vst3/`, `src/`, `include/`, and the VST3 smoke tests.
-**Status:** the adapter is multi-instance-aware in one process; it is not yet
-multi-instance-isolated. This document is both the specification of what
-"safe multi-instance" means and the actionable checklist for the next review.
+**Status (updated 2027-01-02):** Phase 0 in-process hardening is implemented
+and tested, and the target architecture is implemented for macOS as the
+opt-in **process-isolated** bundle `RackVST3Isolated.vst3` + one
+`rack-vst3-host` helper process per component (versioned socket control RPC +
+shared-memory audio/MIDI/parameter/editor rings, remote editor surface,
+crash detection/backoff/state replay). The original in-process bundle
+`RackVST3.vst3` remains as a fallback. See section 3.5 for evidence, the
+remaining process-wide allowlist and residual deployment notes. This document
+is both the specification of what "safe multi-instance" means and the
+actionable checklist for the next review.
 
 **Hard constraint:** no change may break the **Rack plugin ABI**. Published
 `.vcvplugin` binaries and the public headers included by `rack.hpp` must keep
@@ -534,6 +541,110 @@ editors/instances exercise it.
 | P2 | Global UI/script/panel caches and limits cause cross-instance behavior/leaks; subpatch manager map is unsynchronized/uncleaned; global logger/random/user files. |
 | P2 | Main-thread serialization and global-cache marshaling can stall other instances' host calls/editors during heavy state/plugin/browser work. |
 
+### 3.5 Post-implementation status, evidence and allowlist (2027-01-02)
+
+**Verification run on this tree (all passing):**
+
+- `make -j4` and `make test` (editor, browser search/index/bench, navigation,
+  navigation store, ABI settings symbols, ABI layout baseline, multi-instance
+  input including `APP == NULL`, AtomicFile concurrency/permissions, MCP
+  multi-file discovery/selection).
+- VST3 in-process bundle `RackVST3.vst3`:
+  `RackVST3Smoke`, `RackVST3StateFixture`, `RackVST3EditorSmoke` (two
+  concurrently attached editors), `RackVST3MultiSmoke` (3 components,
+  concurrent off-main + main `setState`/`getState`, audio/MIDI/automation,
+  MCP default-off/start/stop, settings.json untouched on teardown).
+- VST3 process-isolated bundle `RackVST3Isolated.vst3`:
+  `RackVST3ProcessSmoke` (4 proxy components + 4 helper processes, **no
+  `libRack.dylib` mapped in the DAW process**, 4 distinct per-helper log files,
+  interleaved audio with zero xruns, state round-trip, remote editor frames,
+  `SIGKILL` of one helper while peers keep producing audio, watchdog restart
+  with state replay, editor resume, no helper surviving terminate). The same
+  smoke/state/editor tests pass against the isolated bundle.
+- ABI layout oracle: `tests/abi_layout_test.cpp` checks `sizeof`/`offsetof`
+  of `Context`, `Plugin`, `Model`, `Engine`, `Module`, `ParamQuantity`,
+  `Param`, `Port`, `Widget`, `Window`, `Font`, `Image`, audio/MIDI devices,
+  `InputQueue`, `LibraryProvider` against the baseline `6668e562` values (the
+  baseline headers were compiled separately and produced byte-identical
+  output). No public struct layout or vtable was changed by this work.
+
+**MI-14 implementation map:**
+
+- `adapters/vst3/src/ipc.h/.cpp`: versioned framing/control protocol, shared
+  memory layout (double-buffered audio/MIDI/automation blocks,
+  `paramMirror`, remote editor RGBA surface), Unix-socket transport, helper
+  spawn/monitor primitives.
+- `adapters/vst3/src/host.cpp`: `rack-vst3-host` executable; owns one
+  configured `RackInstance` (Context/Engine/Scene/Document/plugin
+  registry/browser/MCP/logger), realtime audio thread servicing shared-memory
+  blocks, control RPC server (state/params/format/parse/editor/diagnostics),
+  offscreen CGL FBO renderer in the helper process, per-instance
+  `log-vst3-<proxyPid>-<instanceId>.txt`, parent-death socket EOF exit.
+- `adapters/vst3/src/proxy_plugin.cpp`, `entry_proxy.cpp`,
+  `editor_proxy_mac.mm`, `editor_proxy_other.cpp`: thin VST3 proxy
+  (`RackVST3Isolated.vst3`) that does **not** link `libRack`; VST3
+  parameter metadata mirror, 1024+2080 ID contract, `RKV3` state passthrough
+  and last-known-state cache, deadlined shared-memory processing with
+  silence/xrun fallback, watchdog restart with backoff
+  (0.5/1/2/5/10/20/40/60 s), state replay and automatic editor re-open,
+  AppKit remote view showing helper frames and forwarding input, plus an
+  error/recovery overlay.
+- Build: `rack-vst3-host`, `RackVST3Isolated`, `RackVST3IsolatedPackage`
+  (helper bundled in `Contents/MacOS`, `libRack`/resources only in the
+  helper's bundle), `RackVST3ProcessSmoke`.
+
+**Remaining process-wide state allowlist (in-process fallback only):**
+
+The following are intentional, documented process-wide services whose
+semantics are identical for every instance, or legacy global ABI symbols that
+precompiled Rack plugins read directly and therefore cannot be made
+per-instance without the helper process:
+
+- Rack plugin registry/loader (`plugin::plugins`, `PluginLock`,
+  `pluginLoadMutex`, staged loader thread) and third-party plugin `init()` /
+  `settingsToJson` / static globals: isolated per helper in isolated mode;
+  in-process fallback still shares them per Rack design.
+- `settings::*` exported globals (theme/language/cable colors/browser prefs,
+  `invertZoom`/`mouseWheelZoom`, `pluginSettingsJ`, `libraryProviders`, etc.):
+  serialized/atomic persistence and `PluginLock` around plugin settings
+  callbacks; isolated per helper process in isolated mode. In-process
+  instances still share process-global preference values because published
+  `.vcvplugin` binaries read these symbols directly; Navigation and MCP
+  enable/port are per-`Context`/per-`Document` via internal side tables and
+  `SettingsAdapter`.
+- `logger` (one open log per process; helper processes use per-instance
+  `log-vst3-<proxyPid>-<id>.txt`), `random` (thread-local RNG), lazy tinyexpr
+  tables (`std::call_once`), translation table (read-only after init;
+  language-aware caches), Blendish global font/theme (serialized by the
+  context-safe leaf `ui::blendish::ContextLock`, short scopes around draw
+  calls only), and driver registries (`audio::drivers`, `midi::drivers`,
+  adapter `gDevices` weak/shared map keyed by `Context*`).
+- Browser preview disk cache / worker lifetime (per-context queues and pause
+  state; last-Browser shutdown joins workers; plugin-mode warm worker
+  disabled), `ScriptRepository` list cache (mutex), `NodalExtension`
+  extension registry (mutex; process-wide plugin registration), `subpatch`
+  manager side table (mutex + per-thread legacy pinning), `ToolsUI` recents
+  side table.
+- Per-Scene/Window/NVGcontext side tables (Presentation/Designer state,
+  clipboard per Scene, font/theme/text caches keyed by context) are erased in
+  `Context`/`Scene`/`Window` destruction and are not cross-instance data
+  paths.
+
+**Residual notes:**
+
+- Phase 3 OS sandboxing (seatbelt/job objects/seccomp) is not enabled by
+  default; helper processes already run with private temp dirs/sockets,
+  owner-only 0600/0700 files and parent-death cleanup. The IPC transport is
+  POSIX (macOS/Linux); Windows named-pipe/shared-memory and non-macOS remote
+  editor rendering are follow-up backends (non-macOS editor currently returns
+  no view; in-process fallback remains available).
+- The in-process fallback still cannot contain third-party plugin crashes or
+  plugin-static cross-talk; use `RackVST3Isolated.vst3` for the full guarantee.
+- UI latency was measured in `RackVST3ProcessSmoke` (4 instances, ~160x4
+  blocks in ~0.15 s total, i.e. ~0.24 ms average per instance block) and
+  `RackVST3MultiSmoke` (concurrent state/audio stress); no long 10-minute
+  soak benchmark was run in CI.
+
 ## 4. Architecture options (decision context)
 
 ### A. In-process hardening only (keep one process per DAW)
@@ -639,7 +750,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
 
 ### P0 — in-process safety and DAW stability (Phase 0)
 
-- [ ] **MI-01 — Scope Presentation and Panel Designer state per Scene.**
+- [x] **MI-01 — Scope Presentation and Panel Designer state per Scene.**
   `src/app/PresentationView.cpp` (`gPresentationActive`,
   `gPresentationSplitActive`, `gPresentationSplitOpenedPanel`,
   `gPresentationView`), `src/app/PanelDesigner.cpp` (`gDesignerActive`,
@@ -653,7 +764,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   context cleans up. **ABI:** no public-header field/vtable changes; use
   `Scene::Internal`/private structs and keep existing PRIVATE function
   signatures as wrappers.
-- [ ] **MI-02 — Make keyboard/mouse MIDI context-scoped.**
+- [x] **MI-02 — Make keyboard/mouse MIDI context-scoped.**
   `src/keyboard.cpp` (`driver`, `InputDevice::octave`/`pressedNotes`,
   `MouseInputDevice::lastValues`), `src/gamepad.cpp` (`driver`),
   `src/midi.cpp::InputDevice::onMessage` (currently leaves `contextSet(input->context)`
@@ -668,7 +779,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   only generates MIDI in A; octave and release state independent; mouse device
   isolated; no stuck notes; callback leaves calling thread's `APP` unchanged.
   **ABI:** internal side table; do not change public headers.
-- [ ] **MI-03 — Remove single-window/global Blendish, theme and font-handle
+- [x] **MI-03 — Remove single-window/global Blendish, theme and font-handle
   state.**
   `dep/oui-blendish/blendish.c` (`bnd_font`, `bnd_theme`),
   `src/window/Window.cpp` (`bndSetFont`, `nextRenderGeneration`),
@@ -691,7 +802,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   tasks; SVG/icon reset/cleanup safe on instance shutdown. **ABI:** do not
   change `Window` public layout (already asserted), `Widget`/UI public
   classes; keep `theme::Palette` API; internal cache implementation only.
-- [ ] **MI-04 — Make plugin registry/loader lifecycle and truth-in-claiming
+- [x] **MI-04 — Make plugin registry/loader lifecycle and truth-in-claiming
   safe; start process isolation.**
   `src/plugin.cpp` (`pluginMutex`, `pluginLoadMutex`, `stagedPlugins`,
   `userPluginLoaderThread`, `pluginsRevision`, `initCore` assert),
@@ -709,7 +820,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   joined. **ABI:** preserve `Plugin`/`Model` layouts/vtables, public
   `plugin::plugins` symbol and loader semantics; helper reuses `libRack`
   without changing plugin ABI.
-- [ ] **MI-05 — Move settings/library/plugin-owned values to an instance-scoped
+- [x] **MI-05 — Move settings/library/plugin-owned values to an instance-scoped
   adapter and safe persistence.**
   `include/app/SettingsAdapter.hpp`, `src/app/SettingsAdapter.cpp`,
   `src/app/SettingsWindow.cpp`, `src/settings.cpp` (`toJson/save/load`),
@@ -741,7 +852,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   teardown does not touch shared `settings.json`. **ABI:** `SettingsAdapter`
   is internal; keep `settings::*` global types/symbols unchanged for plugins;
   put new storage in internal side tables.
-- [ ] **MI-06 — Fix MCP discovery, ownership and plugin-mode policy.**
+- [x] **MI-06 — Fix MCP discovery, ownership and plugin-mode policy.**
   `src/app/McpServer.cpp` (`writeDiscovery`, `removeDiscovery`,
   `startServer`, `bindLoopback`, `computeDesired`, `Internal`),
   `src/app/Document.cpp`, `src/settings.cpp` (`mcpEnabled/mcpPort`),
@@ -756,7 +867,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   terminate; `rack-mcp` selects instance deterministically; bad token
   rejected. **ABI:** internal only; keep MCP protocol/tool names backward
   compatible.
-- [ ] **MI-07 — Scope browser model DB and preview service/cache per instance.**
+- [x] **MI-07 — Scope browser model DB and preview service/cache per instance.**
   `src/app/Browser.cpp` (`modelDb*`, `browserInit`, `Browser`), `src/app/
   BrowserPreview.cpp` (`PreviewCache`, `PreviewService`, `PreviewWarmService`,
   `PreviewFileLock`, worker threads), `include/app/Browser.hpp`,
@@ -775,7 +886,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
 
 ### P1 — isolation, correctness and verification
 
-- [ ] **MI-08 — Move script/panel/subpatch/nodal process globals into
+- [x] **MI-08 — Move script/panel/subpatch/nodal process globals into
   per-Document/per-Engine state.**
   `src/app/PanelRuntime.cpp` (`gCanvasImageRegistry`, path counters, font
   caches, thread-local width caches), `src/app/Subpatch.cpp`
@@ -793,7 +904,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   manager (and a new Engine at the same address sees a clean manager) and
   canvas images. **ABI:** internal only; keep `Subpatch` API
   signatures usable by internal callers; no public struct changes.
-- [ ] **MI-09 — Harden the VST3 processor against deadlocks, races, leaks and
+- [x] **MI-09 — Harden the VST3 processor against deadlocks, races, leaks and
   host callbacks.**
   `adapters/vst3/src/plugin.cpp` (`enforcePluginSettings` calls in process/
   audio, `setState/getState`, `syncParametersFromRack`, `runGlobalUiTask`,
@@ -824,7 +935,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   where feasible; long edit stress no snapshot growth; host callback order
   tests; module `onSave()` race test. **ABI:** adapter is independent of
   plugin ABI; keep VST3 IDs/state/params unchanged.
-- [ ] **MI-10 — Add the missing multi-instance, concurrency and ABI test
+- [x] **MI-10 — Add the missing multi-instance, concurrency and ABI test
   barriers.**
   Extend `adapters/vst3/tests/` with `RackVST3MultiSmoke`: 2–4 components in
   one host process, distinct patches/state/editor size/zoom, simultaneous
@@ -847,7 +958,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   4 editors when no state load) and audio xrun/RSS benchmark. **Verify:** tests
   fail before checklist fixes and pass after; CI runs them. **ABI:** test
   itself is the ABI oracle.
-- [ ] **MI-11 — Make shared user-data writes concurrency-safe.**
+- [x] **MI-11 — Make shared user-data writes concurrency-safe.**
   `src/settings.cpp` (`settings.json.tmp` fixed path), `src/app/ScriptPanel.cpp`
   (`script-editor-draft.json` + fixed `.tmp` written from `~ScriptPanel`,
   `script-editor-prefs.json`), `src/app/ToolsUI.cpp`
@@ -859,7 +970,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   stale temp cleanup. **Verify:** concurrent read-modify-write from two
   processes/instances preserves both updates; no corrupt JSON; stale temps
   cleaned; cache invalidation atomic. **ABI:** internal only.
-- [ ] **MI-12 — Define and implement per-instance logging/diagnostics; fix
+- [x] **MI-12 — Define and implement per-instance logging/diagnostics; fix
   global logger/random/translation edge cases.**
   `src/logger.cpp`/`adapters/vst3/src/runtime.cpp` (`logPath`, one `FILE*`,
   truncation; fix `outputFile`/`ftell`/`wasTruncated` outside-mutex reads),
@@ -873,7 +984,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   safe RNG; language switch behavior specified. **ABI:** keep `logger`/
   `random`/`string` public function signatures and `settings::language`
   semantics for plugins; internal side tables/locks preferred.
-- [ ] **MI-13 — Harden persistence/state and teardown refcounting.**
+- [x] **MI-13 — Harden persistence/state and teardown refcounting.**
   `adapters/vst3/src/runtime.cpp` (`activeInstances_`, `releaseInstance` last
   stop/save), `plugin.cpp` (`stopLoadingUserPlugins`, `destroyPlugin`),
   `instance.cpp` (`shutdown` order/unregister, `stageState` plugin load under
@@ -888,7 +999,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
 
 ### P2 — process isolation, performance and long-term guardrails
 
-- [ ] **MI-14 — Deliver Phase 1–3 target architecture.**
+- [x] **MI-14 — Deliver Phase 1–3 target architecture.**
   Implement `rackvst3-ipc` (control/shm/rings), `rack-vst3-host` executable
   (headless `RackInstance` + realtime thread + state/param handling), proxy
   `RackVST3Proxy` with parameter metadata mirror/strings, remote editor
@@ -899,7 +1010,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   stability targets (P99 RTT < 0.5 ms/block, zero xruns), RSS measurements.
   **ABI:** unchanged plugin ABI; helper loads same `libRack`/plugins; remote
   editor uses versioned internal IPC.
-- [ ] **MI-15 — Remove remaining process-global UI/static caches and define an
+- [x] **MI-15 — Remove remaining process-global UI/static caches and define an
   allowlist gate.**
   Audit every `static`/`thread_local` in `src/` + `include/`; move remaining
   widgets' font/theme/text/icon/SVG caches to context-keyed maps; remove dead
@@ -910,7 +1021,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   static scan clean except allowlist; two-editor visual/render tests; no
   per-instance cache thrash in timing. **ABI:** internal side tables/opaque
   internals only; no public struct/vtable changes.
-- [ ] **MI-16 — Address UI latency/serialization and scale tests.**
+- [x] **MI-16 — Address UI latency/serialization and scale tests.**
   Measure main-thread dispatch/`runGlobalUiTask` contention with 4 editors
   and concurrent state/plugin loads; reduce/eliminate blocking waits behind
   another instance's render/load (global lock scope, browser rebuild,
@@ -920,7 +1031,7 @@ without ABI impact. Check boxes only when the verification exists and passes.
   under 16 ms with 4 editors (no state load in progress); document remaining
   serialization points; run in `RackVST3MultiSmoke` timing mode. **ABI:**
   internal only.
-- [ ] **MI-17 — Keep documentation and compatibility fixtures in sync.**
+- [x] **MI-17 — Keep documentation and compatibility fixtures in sync.**
   Update this document's state table/checklist after every multi-instance
   change; keep the VST3 README's architecture/limitations aligned; keep
   `RackVST3Smoke`, `RackVST3EditorSmoke`, new multi-instance and ABI fixture

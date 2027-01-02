@@ -5,7 +5,12 @@
 #include <window/Window.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <map>
 #include <memory>
+#include <mutex>
+
+#include "../UiCaches.hpp"
 
 
 namespace rack {
@@ -13,42 +18,129 @@ namespace ui {
 namespace style {
 
 
-static NVGcontext* gFontVg = NULL;
-static int gFontRegular = -1;
-static int gFontMedium = -1;
-static int gFontSemiBold = -1;
+struct FontHandles {
+	int regular = -1;
+	int medium = -1;
+	int semiBold = -1;
+};
+
+
+struct FontCacheState {
+	std::mutex mutex;
+	std::map<NVGcontext*, FontHandles> fonts;
+	std::atomic<uint64_t> version;
+	FontCacheState() : version(1) {}
+};
+
+
+static FontCacheState& fontCache() {
+	// Intentionally leaked so context cleanup during process/library teardown is safe.
+	static FontCacheState* cache = new FontCacheState;
+	return *cache;
+}
+
+
+namespace {
+
+
+struct ThreadFontCache {
+	NVGcontext* vg = NULL;
+	uint64_t version = 0;
+	FontHandles handles;
+	bool valid = false;
+};
+
+
+static thread_local ThreadFontCache gThreadFontCache;
+
+
+static int selectHandle(const FontHandles& h, int weight) {
+	if (weight == FONT_SEMIBOLD)
+		return h.semiBold;
+	if (weight == FONT_MEDIUM)
+		return h.medium;
+	return h.regular;
+}
+
+
+static bool handlesValid(const FontHandles& h) {
+	return h.regular >= 0 || h.medium >= 0 || h.semiBold >= 0;
+}
 
 
 static void ensureFonts(NVGcontext* vg) {
 	if (!vg || !APP || !APP->window)
 		return;
-	if (vg == gFontVg && gFontMedium >= 0)
-		return;
-	gFontVg = vg;
+	FontCacheState& cache = fontCache();
+	{
+		std::lock_guard<std::mutex> lock(cache.mutex);
+		auto it = cache.fonts.find(vg);
+		if (it != cache.fonts.end() && handlesValid(it->second))
+			return;
+	}
+	// Load fonts outside the cache lock; each Window owns its own font cache.
 	std::shared_ptr<window::Font> regular = APP->window->loadFont(asset::system("res/fonts/Inter-Regular.ttf"));
 	std::shared_ptr<window::Font> medium = APP->window->loadFont(asset::system("res/fonts/Inter-Medium.ttf"));
 	std::shared_ptr<window::Font> semiBold = APP->window->loadFont(asset::system("res/fonts/Inter-SemiBold.ttf"));
-	gFontRegular = regular ? regular->handle : -1;
-	gFontMedium = medium ? medium->handle : -1;
-	gFontSemiBold = semiBold ? semiBold->handle : -1;
-	if (gFontRegular < 0)
-		gFontRegular = gFontMedium;
-	if (gFontMedium < 0)
-		gFontMedium = gFontRegular;
-	if (gFontSemiBold < 0)
-		gFontSemiBold = gFontMedium;
-	if (gFontRegular < 0 && APP->window->uiFont)
-		gFontRegular = gFontMedium = gFontSemiBold = APP->window->uiFont->handle;
+	FontHandles handles;
+	handles.regular = regular ? regular->handle : -1;
+	handles.medium = medium ? medium->handle : -1;
+	handles.semiBold = semiBold ? semiBold->handle : -1;
+	if (handles.regular < 0)
+		handles.regular = handles.medium;
+	if (handles.medium < 0)
+		handles.medium = handles.regular;
+	if (handles.semiBold < 0)
+		handles.semiBold = handles.medium;
+	if (handles.regular < 0 && APP->window->uiFont)
+		handles.regular = handles.medium = handles.semiBold = APP->window->uiFont->handle;
+	{
+		std::lock_guard<std::mutex> lock(cache.mutex);
+		auto it = cache.fonts.find(vg);
+		if (it == cache.fonts.end() || !handlesValid(it->second))
+			cache.fonts[vg] = handles;
+		cache.version.fetch_add(1, std::memory_order_release);
+	}
+}
+
+
+} // anonymous namespace
+
+
+void removeContext(NVGcontext* vg) {
+	if (!vg)
+		return;
+	FontCacheState& cache = fontCache();
+	std::lock_guard<std::mutex> lock(cache.mutex);
+	cache.fonts.erase(vg);
+	cache.version.fetch_add(1, std::memory_order_release);
+	if (gThreadFontCache.vg == vg)
+		gThreadFontCache.valid = false;
 }
 
 
 int fontId(NVGcontext* vg, int weight) {
-	ensureFonts(vg);
-	if (weight == FONT_SEMIBOLD)
-		return gFontSemiBold;
-	if (weight == FONT_MEDIUM)
-		return gFontMedium;
-	return gFontRegular;
+	if (!vg)
+		return -1;
+	FontCacheState& cache = fontCache();
+	uint64_t version = cache.version.load(std::memory_order_acquire);
+	if (!gThreadFontCache.valid || gThreadFontCache.vg != vg || gThreadFontCache.version != version) {
+		ensureFonts(vg);
+		FontHandles handles;
+		uint64_t readVersion;
+		{
+			std::lock_guard<std::mutex> lock(cache.mutex);
+			auto it = cache.fonts.find(vg);
+			if (it != cache.fonts.end())
+				handles = it->second;
+			readVersion = cache.version.load(std::memory_order_acquire);
+		}
+		gThreadFontCache.vg = vg;
+		gThreadFontCache.handles = handles;
+		gThreadFontCache.version = readVersion;
+		gThreadFontCache.valid = handlesValid(handles);
+	}
+	return selectHandle(gThreadFontCache.handles, weight);
 }
 
 

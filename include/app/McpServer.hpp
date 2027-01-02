@@ -29,6 +29,13 @@ public:
 
 	/** UI thread: sync enable/port settings, then execute queued MCP jobs. */
 	void step();
+	/** Suspends/resumes the listener when no UI pump is driving Document::step. */
+	void setUiActive(bool active);
+	/** Per-document enable/port settings (overrides process-global defaults). */
+	bool getEnabledSetting() const;
+	void setEnabledSetting(bool enabled);
+	int getPortSetting() const;
+	void setPortSetting(int port);
 
 	/** Requests a restart of the listener on the next step(). */
 	void requestRestart();
