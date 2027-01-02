@@ -453,6 +453,8 @@ static const ToolSpec kTools[] = {
 
 	{"rack_monad_join", "Join monad", "Join a module to an existing same-model monad group id; only parameters in the group's shared mask are snapshotted from the leader.",
 	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"monadId":{"type":"string"}},"required":["moduleId","monadId"],"additionalProperties":false})", false, false},
+	{"rack_monad_rename", "Rename monad", "Rename a module's monad group. Names are persisted on members and exposed in Document/JSON; an empty name resets the generated readable name.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"name":{"type":"string"}},"required":["moduleId","name"],"additionalProperties":false})", false, false},
 
 	{"rack_monad_unlink", "Unlink monad", "Unlink a module from its monad group, leaving parameter values unchanged and removing the group if it becomes empty.",
 	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", false, false},
@@ -1428,6 +1430,15 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
 		copyArg(a, args, "monadId");
 		return simpleDocCallOwned(doc, "monads.join", a);
+	}
+	if (name == "rack_monad_rename") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		json_t* nameJ = args ? json_object_get(args, "name") : NULL;
+		if (!nameJ || !json_is_string(nameJ))
+			return toolError("rack_monad_rename requires string name");
+		json_object_set_new(a, "name", json_incref(nameJ));
+		return simpleDocCallOwned(doc, "monads.rename", a);
 	}
 	if (name == "rack_monad_unlink") {
 		json_t* a = json_object();

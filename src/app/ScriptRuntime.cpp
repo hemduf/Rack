@@ -1355,6 +1355,23 @@ static std::string ScriptModule_monadId(const ScriptModule* self) {
 	if (res) json_decref(res);
 	return v;
 }
+static std::string ScriptModule_monadName(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	std::string v = getString(res, "name", "");
+	if (res) json_decref(res);
+	return v;
+}
+static bool ScriptModule_monadSetName(const ScriptModule* self, const std::string& name) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_t* res = rpcCall("monads.rename", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
 static int ScriptModule_monadMemberCount(const ScriptModule* self) {
 	json_t* res = ScriptModule_monadGetRaw(self);
 	int v = (int) getInt(res, "memberCount", 0);
@@ -2637,6 +2654,16 @@ static bool Rack_joinMonad(const ScriptRack* self, int64_t moduleId, const std::
 	if (res) json_decref(res);
 	return ok;
 }
+static bool Rack_renameMonad(const ScriptRack* self, int64_t moduleId, const std::string& name) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_object_set_new(args, "name", json_stringn(name.data(), name.size()));
+	json_t* res = rpcCall("monads.rename", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
 static bool Rack_unlinkMonad(const ScriptRack* self, int64_t moduleId) {
 	json_t* args = makeArgs();
 	json_object_set_new(args, "moduleId", json_integer(moduleId));
@@ -3842,6 +3869,8 @@ static void registerScriptApi() {
 	REG_METHOD("Module", "void select() const", ScriptModule_select);
 	REG_METHOD("Module", "bool monadIsLinked() const", ScriptModule_monadIsLinked);
 	REG_METHOD("Module", "string monadId() const", ScriptModule_monadId);
+	REG_METHOD("Module", "string monadName() const", ScriptModule_monadName);
+	REG_METHOD("Module", "bool monadSetName(const string &in name) const", ScriptModule_monadSetName);
 	REG_METHOD("Module", "int monadMemberCount() const", ScriptModule_monadMemberCount);
 	REG_METHOD("Module", "bool monadSyncOutputs() const", ScriptModule_monadSyncOutputs);
 	REG_METHOD("Module", "array<int>@ monadSharedParams() const", ScriptModule_monadSharedParams);
@@ -4084,6 +4113,7 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "array<string>@ listMonadGroups(const string &in query = \"\") const", Rack_listMonadGroups);
 	REG_METHOD("Rack", "bool createMonad(int64 moduleId) const", Rack_createMonad);
 	REG_METHOD("Rack", "bool joinMonad(int64 moduleId, const string &in monadId) const", Rack_joinMonad);
+	REG_METHOD("Rack", "bool renameMonad(int64 moduleId, const string &in name) const", Rack_renameMonad);
 	REG_METHOD("Rack", "bool unlinkMonad(int64 moduleId) const", Rack_unlinkMonad);
 	REG_METHOD("Rack", "bool setMonadParamShared(int64 moduleId, int paramId, bool shared) const", Rack_setMonadParamShared);
 	REG_METHOD("Rack", "bool setMonadSyncOutputs(int64 moduleId, bool enabled) const", Rack_setMonadSyncOutputs);
@@ -4286,12 +4316,15 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.listMonadGroups", "List monad group ids; optional query filters plugin/model/slug/name."},
 		{"rack.createMonad", "Create a monad group for a module (empty shared-parameter mask by default)."},
 		{"rack.joinMonad", "Join a module to an existing same-model monad group by id."},
+		{"rack.renameMonad", "Rename a monad group; empty name resets the generated name."},
 		{"rack.unlinkMonad", "Unlink a module from its monad group; the group is removed when empty."},
 		{"rack.setMonadParamShared", "Enable/disable sharing one parameter in a monad group (share auto-creates a group for an unlinked module and snapshots leader value)."},
 		{"rack.setMonadSyncOutputs", "Enable/disable synchronized output mirroring for a module's monad group."},
 		{"rack.monadInfo", "Return a JSON object describing a module's monad link, members, sharedParams and syncOutputs."},
 		{"Module.monadIsLinked", "True when this module belongs to a monad group."},
 		{"Module.monadId", "Monad group id of this module (empty if unlinked)."},
+		{"Module.monadName", "Readable monad group name of this module (empty if unlinked)."},
+		{"Module.monadSetName", "Rename this module's monad group; empty name resets to a generated name."},
 		{"Module.monadMemberCount", "Number of modules in this module's monad group."},
 		{"Module.monadSyncOutputs", "True when output synchronization is enabled for the monad group."},
 		{"Module.monadSharedParams", "Array of parameter indices shared by the monad group."},

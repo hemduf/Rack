@@ -1077,5 +1077,12 @@
 	"Settings.navigation.zoomRange": "Plage de zoom",
 	"Settings.navigation.zoomRange.desc": "Zoom minimum et maximum autorisés dans les vues canvas",
 	"Settings.navigation.zoomRange.standard": "25–400 %",
-	"Settings.navigation.zoomRange.wide": "10–800 %"
+	"Settings.navigation.zoomRange.wide": "10–800 %",
+	"Monad.history.create": "créer la monade « %s »",
+	"Monad.history.rename": "renommer la monade « %s »",
+	"Monad.history.join": "ajouter à la monade « %s »",
+	"Monad.history.unlink": "retirer de la monade « %s »",
+	"Monad.history.dissolve": "dissoudre la monade « %s »",
+	"Monad.history.sync": "synchroniser les sorties de la monade « %s »",
+	"Monad.history.shareParam": "partager un paramètre avec la monade « %s »"
 }

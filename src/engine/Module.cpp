@@ -163,24 +163,29 @@ json_t* Module::toJson() {
 		MonadState* ms = moduleMonadState(this);
 		if (ms) {
 			std::string monadId;
+			std::string monadName;
 			bool syncOutputs = false;
 			std::vector<int> sharedParamIds;
 			bool haveMonad = false;
 			if (ms->group) {
 				haveMonad = true;
 				monadId = ms->group->id;
+				monadName = ms->group->name;
 				syncOutputs = ms->group->syncOutputs;
 				sharedParamIds = ms->group->getSharedParamIds();
 			}
 			else if (ms->pending && ms->linked && !ms->id.empty()) {
 				haveMonad = true;
 				monadId = ms->id;
+				monadName = ms->name;
 				syncOutputs = ms->syncOutputs;
 				sharedParamIds = ms->sharedParamIds;
 			}
 			if (haveMonad) {
 				json_t* monadJ = json_object();
 				json_object_set_new(monadJ, "id", json_string(monadId.c_str()));
+				if (!monadName.empty())
+					json_object_set_new(monadJ, "name", json_string(monadName.c_str()));
 				json_object_set_new(monadJ, "syncOutputs", json_boolean(syncOutputs));
 				json_t* sharedJ = json_array();
 				for (int paramId : sharedParamIds) {
@@ -256,13 +261,16 @@ void Module::fromJson(json_t* rootJ) {
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->sharedParamIds.clear();
 			std::string monadId;
+			std::string monadName;
 			bool syncOutputs = false;
 			std::vector<int> sharedParamIds;
-			if (extractMonadJson(rootJ, &monadId, &syncOutputs, &sharedParamIds)) {
+			if (extractMonadJson(rootJ, &monadId, &syncOutputs, &sharedParamIds, &monadName)) {
 				ms->linked = true;
 				ms->id = monadId;
+				ms->name = monadName;
 				ms->syncOutputs = syncOutputs;
 				for (int paramId : sharedParamIds) {
 					if (paramId >= 0 && (size_t) paramId < params.size())

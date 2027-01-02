@@ -174,6 +174,10 @@ struct Engine {
 	bool monadIsLinked(Module* module);
 	/** Returns monad ID, member count, and sync-outputs flag for a linked module. */
 	bool monadGetInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs);
+	/** Returns the readable group name of a linked module, or empty if unlinked. */
+	std::string monadGetName(Module* module);
+	/** Renames the module's monad group. An empty name resets the generated name. */
+	bool monadSetName(Module* module, const std::string& name);
 	/** Returns existing monad group IDs for the given model (all groups if NULL). */
 	std::vector<std::string> monadGetGroupIds(plugin::Model* model);
 	int monadGetGroupMemberCount(const std::string& id);

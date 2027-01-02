@@ -807,6 +807,20 @@
   {
     "kind": "method",
     "category": "Module",
+    "name": "monadName",
+    "signature": "string Module::monadName() const",
+    "description": "Readable monad group name of this module (empty if unlinked)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadSetName",
+    "signature": "bool Module::monadSetName(const string&in name) const",
+    "description": "Rename this module's monad group; empty name resets to a generated name."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
     "name": "monadMemberCount",
     "signature": "int Module::monadMemberCount() const",
     "description": "Number of modules in this module's monad group."
@@ -2483,6 +2497,13 @@
     "name": "joinMonad",
     "signature": "bool Rack::joinMonad(int64 moduleId, const string&in monadId) const",
     "description": "Join a module to an existing same-model monad group by id."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "renameMonad",
+    "signature": "bool Rack::renameMonad(int64 moduleId, const string&in name) const",
+    "description": "Rename a module's monad group; empty name resets to a generated name."
   },
   {
     "kind": "method",
