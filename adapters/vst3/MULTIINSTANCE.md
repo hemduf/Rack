@@ -676,6 +676,13 @@ per-instance without the helper process:
 
 ### 3.6 Formal residual gaps and scope waivers
 
+**Scope acceptance (2027-01-02):** the maintainer explicitly accepted the two
+documented residual gaps below for this branch — R5 in-process preferences
+(ABI-bound `settings::*` globals; full isolation provided by the helper-process
+bundle) and MI-14 non-macOS transports/remote-editor/sandbox backends (macOS
+reference implementation verified). They are tracked as future work and are
+not claimed as implemented on Windows/Linux.
+
 This section records the remaining gaps explicitly so the checklist above is
 not read as a claim that every platform/edge case is complete in every mode.
 
