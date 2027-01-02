@@ -51,26 +51,31 @@ Duplicating a linked module (Ctrl/Cmd+D, selection duplicate, copy/paste) automa
   ```json
   "monad": {
     "id": "monad-0123456789abcdef",
+    "name": "Branches A",
     "syncOutputs": false,
     "sharedParams": [0, 2]
   }
   ```
   The field is optional. Older Rack versions ignore unknown fields, and patches without it load unchanged. Missing `sharedParams` defaults to `[]` (no shared parameters). The parser also accepts `"params"` as an input alias and ignores non-integer, duplicate, negative, out-of-range, or unknown parameter IDs. Corrupt monad values (non-object, missing/non-string/oversized/illegal ID) are ignored and unlink the module safely; valid but unknown IDs create a new single-member group safely. IDs are limited to 1–64 alphanumeric/`-`/`_`/`.` characters.
+  - `"name"` is an optional readable group label (single line, trimmed, collapsed whitespace, max 64 UTF-8 codepoints). It is written on every member; the lowest-ID leader's saved name wins on load, falling back to the first named member and then to a generated name. Missing/corrupt/non-string names are ignored. Generated names use the model name plus a letter suffix (`Branches A`, `Branches B`, ...) and are assigned deterministically in leader-ID order among same-model groups, skipping names already used in the patch. Renaming to an empty string resets the group to a generated free name. Custom names are never silently renamed; duplicate custom names are allowed.
 - `Module::toJson()` reads active group state (or pending deserialization metadata); `Module::fromJson()` parses the optional object into per-module metadata stored in `Module::Internal` (opaque, so `sizeof(Module)` and its vtable are unchanged). `Engine::addModule_NoLock()` attaches pending metadata (using the mask when creating a group); `Engine::removeModule_NoLock()` cleans up membership; `Engine::moduleFromJson()` detaches/reconciles when preset/undo JSON changes monad metadata. For an already-linked module reloading JSON with the same monad ID, the live group mask/sync settings are authoritative and only shared parameter values propagate. `Engine` gained non-virtual methods only, so its layout and vtable are unchanged.
 - Group IDs are generated from Rack's RNG as `monad-<16 hex digits>`; groups are only looked up in the owning Engine. Patch save/load and VST3 state round-trips therefore preserve groups and their shared masks per instance without cross-instance leakage.
-- Engine-level API added: `monadCreate`, `monadJoin`, `monadUnlink`, `monadSetSyncOutputs`, `monadIsParamShared`, `monadGetSharedParamIds`, `monadSetParamShared`, `monadIsLinked`, `monadGetInfo`, `monadGetGroupIds`, `monadGetGroupMemberCount`, `monadGetGroupMemberIds`. `monadSetParamShared(module, paramId, true)` auto-creates a monad if the module is unlinked.
+- Engine-level API added: `monadCreate`, `monadJoin`, `monadUnlink`, `monadGetName`, `monadSetName`, `monadSetSyncOutputs`, `monadIsParamShared`, `monadGetSharedParamIds`, `monadSetParamShared`, `monadIsLinked`, `monadGetInfo`, `monadGetGroupIds`, `monadGetGroupMemberCount`, `monadGetGroupMemberIds`. `monadSetParamShared(module, paramId, true)` auto-creates a monad if the module is unlinked. `monadSetName` requires a linked module and returns false otherwise; empty names reset to a generated name.
 
 ## Script API / MCP surface
 
 ### Document RPC methods
 
 - `modules.monadGet` (`{id}`): returns `{linked:false}` for an unlinked module,
-  otherwise `{linked:true, id, memberCount, syncOutputs, memberIds, leaderId,
+  otherwise `{linked:true, id, name, memberCount, syncOutputs, memberIds, leaderId,
   sharedParams}`. `leaderId` is the lowest member module ID.
 - `monads.list` (`{model?}` or `{query?}`): returns an array of group objects
-  `{id, plugin, slug, model, fullName, memberCount, leaderId, syncOutputs,
+  `{id, name, plugin, slug, model, fullName, memberCount, leaderId, syncOutputs,
   memberIds, sharedParams}`; the optional query filters case-insensitively on
-  full name/model/slug/plugin.
+  name/full name/model/slug/plugin.
+- `monads.rename` (`{moduleId, name}`): renames the module's monad group;
+  returns monad info. Empty name resets to a generated name. Renaming does not
+  change the monad ID.
 - `monads.create` (`{moduleId, sharedParams?:[int]}`): creates a group (empty
   mask by default); optionally shares the listed parameter indices in order.
   Returns the module's monad info.
@@ -100,6 +105,8 @@ Duplicating a linked module (Ctrl/Cmd+D, selection duplicate, copy/paste) automa
 
 - `bool monadIsLinked() const`
 - `string monadId() const`
+- `string monadName() const`
+- `bool monadSetName(const string &in name) const` (empty resets to generated name)
 - `int monadMemberCount() const`
 - `bool monadSyncOutputs() const`
 - `array<int>@ monadSharedParams() const`
@@ -119,6 +126,7 @@ Duplicating a linked module (Ctrl/Cmd+D, selection duplicate, copy/paste) automa
 - `array<string>@ listMonadGroups(const string &in query = "") const`
 - `bool createMonad(int64 moduleId) const`
 - `bool joinMonad(int64 moduleId, const string &in monadId) const`
+- `bool renameMonad(int64 moduleId, const string &in name) const` (empty resets to generated name)
 - `bool unlinkMonad(int64 moduleId) const`
 - `bool setMonadParamShared(int64 moduleId, int paramId, bool shared) const`
 - `bool setMonadSyncOutputs(int64 moduleId, bool enabled) const`
@@ -141,6 +149,7 @@ arrows restore these actions.
 | `rack_monad_get` | `moduleId:int` | Module monad info (`modules.monadGet`). Read-only. |
 | `rack_monad_create` | `moduleId:int`, `sharedParams?:[int]` | Create a group (empty mask default) and optionally share listed parameters. |
 | `rack_monad_join` | `moduleId:int`, `monadId:string` | Join a same-model group, snapshotting only its shared parameters. |
+| `rack_monad_rename` | `moduleId:int`, `name:string` | Rename the module's monad group; empty name resets to a generated name. |
 | `rack_monad_unlink` | `moduleId:int` | Unlink the module; group removed when empty. |
 | `rack_monad_set_shared_params` | `moduleId:int`, `sharedParams:[int]` | Replace the shared mask atomically via delta. |
 | `rack_monad_set_param_shared` | `moduleId:int`, `param:string|int`, `shared:bool` | Toggle one parameter by name/label/index. |
@@ -157,11 +166,11 @@ also available in `rack_get_patch` (`module.monad`) and `rack_get_param`
 
 - Monad membership, shared-parameter mask, and output-sync toggles push `MonadChange` undo actions from UI/Document/MCP; module add/remove undo/redo also restores links/masks via saved module JSON, and a failed script transaction rolls back mutations. Undo restores module JSON snapshots through `Engine::moduleFromJson()`.
 - Only shared parameters and output ports are synchronized; internal module data/state (e.g. clock phase, quantizer state) is not copied except as reflected in the shared parameters and synchronized outputs.
-- Renaming groups is not implemented; labels show the monad ID and member count.
+- Group names are optional in JSON for backward compatibility; legacy patches generate readable names on load. Choosing a custom leader/reference (instead of the deterministic lowest module ID) is not implemented.
 - Parameter smoothing remains single-slot per Engine; simultaneous smoothing of multiple parameters is not supported (same as unlinked modules).
 - VST3 automation on a shared monad parameter is real-time safe and propagates to peers; VST3 automation on an unshared parameter only updates its own instance. The automation call uses the existing shared engine lock and normalization; changing monad membership/mask from another thread is serialized with stepping by the Engine mutex.
 - A preset saved from a linked module carries `"monad"` metadata including its shared mask; loading it where the group ID does not exist creates a safe singleton group with that mask, and loading it onto an existing group keeps the live group's mask/sync and snaps only shared params.
 
 ## Test
 
-`tests/monad_test.cpp` is a standalone integration test linked against `libRack` (registering a test model under a temporary Core plugin entry). It covers create/duplicate/join/unlink/remove cleanup, shared-parameter bidirectional propagation, unshared independence in both directions and across reset/randomize/paramsFromJson/moduleFromJson, toggling ON leader snapshot and OFF stop-propagation/current-value preservation, auto-create via sharing an unlinked parameter, join/batch-load shared-only snapping, clamping/snap, smoothing of shared params, synchronized output leader/follower behavior and channel counts, JSON/patch round-trip including mask, legacy/no-mask defaults, corrupt metadata, and two independent Engines/Contexts. It is built by the `MONAD_TEST` Makefile target (`build/tests/monad_test`) and run by `make test`.
+`tests/monad_test.cpp` is a standalone integration test linked against `libRack` (registering a test model under a temporary Core plugin entry). It covers readable/default/renamed group names and their JSON round-trip/deterministic load resolution, create/duplicate/join/unlink/remove cleanup, shared-parameter bidirectional propagation, unshared independence in both directions and across reset/randomize/paramsFromJson/moduleFromJson, toggling ON leader snapshot and OFF stop-propagation/current-value preservation, auto-create via sharing an unlinked parameter, join/batch-load shared-only snapping, clamping/snap, smoothing of shared params, synchronized output leader/follower behavior and channel counts, JSON/patch round-trip including mask, legacy/no-mask defaults, corrupt metadata, and two independent Engines/Contexts. It is built by the `MONAD_TEST` Makefile target (`build/tests/monad_test`) and run by `make test`.

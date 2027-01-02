@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **708 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **711 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -142,6 +142,7 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `listMonadGroups` | `string[]@ Rack::listMonadGroups(const string&in query = "") const` | List monad group ids; optional query filters plugin/model/slug/name. |
 | method | `createMonad` | `bool Rack::createMonad(int64 moduleId) const` | Create a monad group for a module (empty shared-parameter mask by default). |
 | method | `joinMonad` | `bool Rack::joinMonad(int64 moduleId, const string&in monadId) const` | Join a module to an existing same-model monad group by id. |
+| method | `renameMonad` | `bool Rack::renameMonad(int64 moduleId, const string&in name) const` | Rename a module's monad group; empty name resets to a generated name. |
 | method | `unlinkMonad` | `bool Rack::unlinkMonad(int64 moduleId) const` | Unlink a module from its monad group; the group is removed when empty. |
 | method | `setMonadParamShared` | `bool Rack::setMonadParamShared(int64 moduleId, int paramId, bool shared) const` | Enable/disable sharing one parameter in a monad group (share auto-creates a group for an unlinked module and snapshots leader value). |
 | method | `setMonadSyncOutputs` | `bool Rack::setMonadSyncOutputs(int64 moduleId, bool enabled) const` | Enable/disable synchronized output mirroring for a module's monad group. |
@@ -246,6 +247,8 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `select` | `void Module::select() const` | Select this module. |
 | method | `monadIsLinked` | `bool Module::monadIsLinked() const` | True when this module belongs to a monad group. |
 | method | `monadId` | `string Module::monadId() const` | Monad group id of this module (empty if unlinked). |
+| method | `monadName` | `string Module::monadName() const` | Readable monad group name of this module (empty if unlinked). |
+| method | `monadSetName` | `bool Module::monadSetName(const string&in name) const` | Rename this module's monad group; empty name resets to a generated name. |
 | method | `monadMemberCount` | `int Module::monadMemberCount() const` | Number of modules in this module's monad group. |
 | method | `monadSyncOutputs` | `bool Module::monadSyncOutputs() const` | True when output synchronization is enabled for the monad group. |
 | method | `monadSharedParams` | `int[]@ Module::monadSharedParams() const` | Array of parameter indices shared by the monad group. |

@@ -132,7 +132,7 @@ def test_direct(discovery, wait):
 
         tools = client.rpc("tools/list")["tools"]
         names = {tool["name"] for tool in tools}
-        check(len(tools) == 128, f"tools/list returns 128 tools (got {len(tools)})")
+        check(len(tools) == 129, f"tools/list returns 129 tools (got {len(tools)})")
         check(all(name.startswith("rack_") for name in names), "all tools are rack_*")
         check({"rack_get_patch", "rack_add_module", "rack_run_script", "rack_set_panel",
                "rack_get_panel_design", "rack_create_panel_design", "rack_design_add_component",
@@ -148,8 +148,8 @@ def test_direct(discovery, wait):
                "rack_import_tool", "rack_use_tool", "rack_sync_attached_script", "rack_save_attached_as_tool",
                "rack_run_tool", "rack_get_patch_thumbnail", "rack_get_selection_thumbnail",
                "rack_monad_list", "rack_monad_get", "rack_monad_create", "rack_monad_join",
-               "rack_monad_unlink", "rack_monad_set_shared_params", "rack_monad_set_param_shared",
-               "rack_monad_set_sync_outputs"} <= names,
+               "rack_monad_rename", "rack_monad_unlink", "rack_monad_set_shared_params",
+               "rack_monad_set_param_shared", "rack_monad_set_sync_outputs"} <= names,
               "expected core, audio, debug, panel designer, tools, thumbnail and monad tools are present")
 
         resources = {r["uri"] for r in client.rpc("resources/list")["resources"]}
@@ -165,7 +165,7 @@ def test_direct(discovery, wait):
         status = json.loads(client.rpc("resources/read", {"uri": "rack://status"})["contents"][0]["text"])
         check(status.get("running") is True and status.get("port") == disc["port"], "rack://status reports running endpoint")
         api = json.loads(client.rpc("resources/read", {"uri": "rack://api"})["contents"][0]["text"])
-        check(len(api) == 708, f"rack://api manifest has 708 entries (got {len(api)})")
+        check(len(api) == 711, f"rack://api manifest has 711 entries (got {len(api)})")
         check(all(e.get("category") and e.get("name") and e.get("signature") for e in api), "manifest entries have category/name/signature")
         api_names = {(e["category"], e["name"]) for e in api}
         check({("Panel", "createImage"), ("CanvasImage", "invalidate"), ("Canvas", "drawImage"),
@@ -189,7 +189,8 @@ def test_direct(discovery, wait):
                ("Rack", "patchThumbnail"), ("Rack", "selectionThumbnail"),
                ("Rack", "listMonadGroups"), ("Rack", "createMonad"), ("Rack", "joinMonad"),
                ("Rack", "unlinkMonad"), ("Rack", "setMonadParamShared"), ("Rack", "setMonadSyncOutputs"),
-               ("Rack", "monadInfo"), ("Module", "monadIsLinked"), ("Module", "monadSharedParams"),
+               ("Rack", "monadInfo"), ("Rack", "renameMonad"), ("Module", "monadIsLinked"),
+               ("Module", "monadName"), ("Module", "monadSetName"), ("Module", "monadSharedParams"),
                ("Module", "monadSetParamShared"), ("Module", "monadCreate"), ("Module", "monadJoin")} <= api_names,
               "manifest exposes views, presentation lifecycle and Tools/Scripts APIs")
 
@@ -414,7 +415,7 @@ def test_bridge(bridge, discovery, wait):
         check(init["serverInfo"]["name"] == "Rack MCP", "bridge initialize succeeds")
         rpc("notifications/initialized", notify=True)
         tools = rpc("tools/list")["tools"]
-        check(len(tools) == 128, "bridge tools/list returns 128 tools")
+        check(len(tools) == 129, "bridge tools/list returns 129 tools")
         result = rpc("tools/call", {"name": "rack_get_patch", "arguments": {}})
         check(not result.get("isError") and json.loads(result["content"][0]["text"])["info"] is not None, "bridge tools/call works")
         guide = rpc("resources/read", {"uri": "rack://guide"})["contents"][0]["text"]

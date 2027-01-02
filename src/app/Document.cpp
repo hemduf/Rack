@@ -1454,6 +1454,8 @@ static json_t* monadInfoJson(engine::Module* module) {
 	if (!linked)
 		return obj;
 	json_object_set_new(obj, "id", json_string(monadId.c_str()));
+	std::string monadName = APP->engine->monadGetName(module);
+	json_object_set_new(obj, "name", json_string(monadName.c_str()));
 	json_object_set_new(obj, "memberCount", json_integer(memberCount));
 	json_object_set_new(obj, "syncOutputs", json_boolean(syncOutputs));
 	std::vector<int64_t> memberIds = APP->engine->monadGetGroupMemberIds(monadId);
@@ -1488,6 +1490,8 @@ static json_t* monadGroupJson(const std::string& monadId) {
 		return NULL;
 	json_t* obj = json_object();
 	json_object_set_new(obj, "id", json_string(monadId.c_str()));
+	std::string monadName = APP->engine->monadGetName(leader);
+	json_object_set_new(obj, "name", json_string(monadName.c_str()));
 	json_object_set_new(obj, "plugin", json_string(leader->model && leader->model->plugin ? leader->model->plugin->slug.c_str() : ""));
 	json_object_set_new(obj, "slug", json_string(leader->model ? leader->model->slug.c_str() : ""));
 	json_object_set_new(obj, "model", json_string(leader->model ? leader->model->name.c_str() : ""));
@@ -2048,7 +2052,8 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			if (!group)
 				continue;
 			if (!q.empty()) {
-				std::string hay = lower(std::string(json_string_value(json_object_get(group, "fullName"))) + " " +
+				std::string hay = lower(std::string(json_string_value(json_object_get(group, "name")) ? json_string_value(json_object_get(group, "name")) : "") + " " +
+				                        (json_string_value(json_object_get(group, "fullName")) ? json_string_value(json_object_get(group, "fullName")) : "") + " " +
 				                        (json_string_value(json_object_get(group, "model")) ? json_string_value(json_object_get(group, "model")) : "") + " " +
 				                        (json_string_value(json_object_get(group, "slug")) ? json_string_value(json_object_get(group, "slug")) : "") + " " +
 				                        (json_string_value(json_object_get(group, "plugin")) ? json_string_value(json_object_get(group, "plugin")) : ""));
@@ -2141,6 +2146,27 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 		}))
 			return fail("Could not update monad output sync");
 		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.rename") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.rename requires integer moduleId");
+		std::string name;
+		if (!argString(args, "name", &name, true))
+			return fail("monads.rename requires string name");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		if (!APP->engine->monadIsLinked(m))
+			return fail("Module is not in a monad");
+		std::string oldName = APP->engine->monadGetName(m);
+		std::string actionName = oldName.empty() ? std::string("rename monad") : string::f(string::translate("Monad.history.rename"), oldName.c_str());
+		if (!history::runMonadMutation(APP->engine, APP->history, m->id, "", actionName, [&]() -> bool {
+			engine::Module* mm = APP->engine->getModule(id);
+			return mm && APP->engine->monadSetName(mm, name);
+		}))
+			return fail("Could not rename monad");
+		return succeed(monadInfoJson(APP->engine->getModule(id)));
 	}
 	if (method == "monads.setParamShared") {
 		int64_t id = 0;

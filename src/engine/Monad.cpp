@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 
 #include "Monad.hpp"
@@ -6,10 +7,59 @@
 #include <math.hpp>
 #include <random.hpp>
 #include <logger.hpp>
+#include <string.hpp>
 
 
 namespace rack {
 namespace engine {
+
+
+static const size_t kMonadNameMaxCodepoints = 64;
+
+
+std::string sanitizeMonadName(const std::string& raw) {
+	std::string cleaned;
+	cleaned.reserve(raw.size());
+	bool pendingSpace = false;
+	for (unsigned char c : raw) {
+		if (c < 0x20 || c == 0x7f) {
+			if (!cleaned.empty())
+				pendingSpace = true;
+			continue;
+		}
+		if (c == ' ') {
+			if (!cleaned.empty())
+				pendingSpace = true;
+			continue;
+		}
+		if (pendingSpace) {
+			cleaned.push_back(' ');
+			pendingSpace = false;
+		}
+		cleaned.push_back((char) c);
+	}
+	cleaned = string::trim(cleaned);
+	if (cleaned.empty())
+		return "";
+	cleaned = string::truncate(cleaned, kMonadNameMaxCodepoints);
+	return string::trim(cleaned);
+}
+
+
+std::string monadNameSuffix(int index) {
+	if (index < 0)
+		index = 0;
+	std::string suffix;
+	int n = index;
+	while (true) {
+		suffix.push_back((char) ('A' + (n % 26)));
+		if (n < 26)
+			break;
+		n = n / 26 - 1;
+	}
+	std::reverse(suffix.begin(), suffix.end());
+	return suffix;
+}
 
 
 MonadManager::MonadManager() {
@@ -30,6 +80,10 @@ void MonadManager::clear() {
 			MonadState* ms = member ? moduleMonadState(member) : NULL;
 			if (ms && ms->group == group) {
 				ms->group = NULL;
+				ms->linked = false;
+				ms->id.clear();
+				ms->name.clear();
+				ms->sharedParamIds.clear();
 			}
 		}
 		delete group;
@@ -112,12 +166,75 @@ static void copySharedParams(Module* source, Module* destination, const MonadGro
 }
 
 
-MonadGroup* MonadManager::createGroup(const std::string& id, Module* module, bool syncOutputs, const std::vector<int>& sharedParamIds) {
+std::string MonadManager::makeDefaultName(plugin::Model* model, const std::string& excludeGroupId) const {
+	std::string base;
+	if (model) {
+		base = sanitizeMonadName(model->name);
+		if (base.empty())
+			base = sanitizeMonadName(model->slug);
+	}
+	if (base.empty())
+		base = "Monad";
+	std::vector<std::string> taken;
+	for (const auto& pair : groups) {
+		const MonadGroup* group = pair.second;
+		if (!group || group->id == excludeGroupId || group->name.empty())
+			continue;
+		taken.push_back(string::lowercase(group->name));
+	}
+	for (int i = 0; i < 100000; i++) {
+		std::string suffix = monadNameSuffix(i);
+		int maxBase = (int) kMonadNameMaxCodepoints - (int) suffix.size() - 1;
+		if (maxBase < 1)
+			maxBase = 1;
+		std::string basePart = string::trim(string::truncate(base, (size_t) maxBase));
+		if (basePart.empty())
+			basePart = "Monad";
+		std::string candidate = sanitizeMonadName(basePart + " " + suffix);
+		std::string lowerCandidate = string::lowercase(candidate);
+		bool used = false;
+		for (const std::string& name : taken) {
+			if (name == lowerCandidate) {
+				used = true;
+				break;
+			}
+		}
+		if (!used)
+			return candidate;
+	}
+	return sanitizeMonadName(base + " " + monadNameSuffix((int) groups.size()));
+}
+
+
+void MonadManager::setGroupName(MonadGroup* group, const std::string& name) {
+	if (!group)
+		return;
+	std::string next = sanitizeMonadName(name);
+	if (next.empty())
+		next = makeDefaultName(group->model, group->id);
+	group->name = next;
+	for (Module* member : group->members) {
+		MonadState* ms = member ? moduleMonadState(member) : NULL;
+		if (ms)
+			ms->name = group->name;
+	}
+}
+
+
+void MonadManager::assignDefaultName(MonadGroup* group) {
+	if (!group || !group->name.empty())
+		return;
+	setGroupName(group, "");
+}
+
+
+MonadGroup* MonadManager::createGroup(const std::string& id, Module* module, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name) {
 	if (!module || !parseMonadId(id)) {
 		return NULL;
 	}
 	MonadGroup* group = new MonadGroup;
 	group->id = id;
+	group->name = sanitizeMonadName(name);
 	group->model = module->model;
 	group->syncOutputs = syncOutputs;
 	group->setSharedParams(sharedParamIds, module->params.size());
@@ -131,6 +248,7 @@ MonadGroup* MonadManager::createGroup(const std::string& id, Module* module, boo
 		ms->linked = true;
 		ms->syncOutputs = syncOutputs;
 		ms->id = id;
+		ms->name = group->name;
 		ms->group = group;
 		ms->sharedParamIds = group->getSharedParamIds();
 	}
@@ -155,11 +273,13 @@ void MonadManager::attachExisting(Module* module, MonadGroup* group) {
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->group = NULL;
 			ms->sharedParamIds.clear();
 		}
 		return;
 	}
+	assignDefaultName(group);
 	MonadState* ms = moduleMonadState(module);
 	if (group->sharedMask.size() < module->params.size()) {
 		group->sharedMask.resize(module->params.size(), 0);
@@ -186,6 +306,7 @@ void MonadManager::attachExisting(Module* module, MonadGroup* group) {
 			ms->sharedParamIds.clear();
 		}
 		ms->id = group->id;
+		ms->name = group->name;
 		ms->group = group;
 	}
 	refreshSyncGroups();
@@ -216,6 +337,7 @@ void MonadManager::finishBatchLoad() {
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->sharedParamIds.clear();
 			continue;
 		}
@@ -243,6 +365,7 @@ void MonadManager::finishBatchLoad() {
 					ms->linked = false;
 					ms->syncOutputs = false;
 					ms->id.clear();
+					ms->name.clear();
 					ms->group = NULL;
 					ms->sharedParamIds.clear();
 				}
@@ -262,7 +385,19 @@ void MonadManager::finishBatchLoad() {
 			continue;
 		bool syncOutputs = leaderState->syncOutputs;
 		std::vector<int> sharedParamIds = leaderState->sharedParamIds;
-		MonadGroup* group = createGroup(id, leader, syncOutputs, sharedParamIds);
+		// Leader's saved name wins; fall back to the first named member in ID order.
+		std::string name = sanitizeMonadName(leaderState->name);
+		if (name.empty()) {
+			for (Module* member : members) {
+				MonadState* memberState = moduleMonadState(member);
+				if (memberState) {
+					name = sanitizeMonadName(memberState->name);
+					if (!name.empty())
+						break;
+				}
+			}
+		}
+		MonadGroup* group = createGroup(id, leader, syncOutputs, sharedParamIds, name);
 		if (!group)
 			continue;
 		for (size_t i = 1; i < members.size(); i++) {
@@ -281,6 +416,34 @@ void MonadManager::finishBatchLoad() {
 		updateLeader(group);
 		for (size_t i = 1; i < members.size(); i++) {
 			copySharedParams(leader, members[i], group);
+		}
+	}
+	// Assign default names to unnamed/legacy groups in deterministic leader-ID order.
+	std::vector<MonadGroup*> unnamed;
+	for (auto& pair : groups) {
+		MonadGroup* group = pair.second;
+		if (group && group->name.empty())
+			unnamed.push_back(group);
+	}
+	std::sort(unnamed.begin(), unnamed.end(), [](MonadGroup* a, MonadGroup* b) {
+		int64_t aid = (a && a->leader) ? a->leader->id : INT64_MAX;
+		int64_t bid = (b && b->leader) ? b->leader->id : INT64_MAX;
+		if (aid != bid)
+			return aid < bid;
+		return a && b && a->id < b->id;
+	});
+	for (MonadGroup* group : unnamed) {
+		assignDefaultName(group);
+	}
+	// Mirror resolved names onto every member's serialized state.
+	for (auto& pair : groups) {
+		MonadGroup* group = pair.second;
+		if (!group)
+			continue;
+		for (Module* member : group->members) {
+			MonadState* ms = member ? moduleMonadState(member) : NULL;
+			if (ms)
+				ms->name = group->name;
 		}
 	}
 	refreshSyncGroups();
@@ -317,6 +480,7 @@ void MonadManager::removeFromGroup(Module* module, bool clearState) {
 		ms->linked = false;
 		ms->syncOutputs = false;
 		ms->id.clear();
+		ms->name.clear();
 		ms->group = NULL;
 		ms->sharedParamIds.clear();
 	}
@@ -324,13 +488,15 @@ void MonadManager::removeFromGroup(Module* module, bool clearState) {
 }
 
 
-void MonadManager::attachOrCreate(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds) {
+void MonadManager::attachOrCreate(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name) {
 	if (!module || !parseMonadId(id)) {
 		return;
 	}
 	MonadGroup* group = findGroup(id);
 	if (!group) {
-		createGroup(id, module, syncOutputs, sharedParamIds);
+		group = createGroup(id, module, syncOutputs, sharedParamIds, name);
+		if (group)
+			assignDefaultName(group);
 		return;
 	}
 	if (group->model != module->model) {
@@ -341,6 +507,7 @@ void MonadManager::attachOrCreate(Module* module, const std::string& id, bool sy
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->group = NULL;
 			ms->sharedParamIds.clear();
 		}
@@ -372,16 +539,18 @@ void MonadManager::addModule(Module* module) {
 	if (ms->pending) {
 		bool wantsLink = ms->linked;
 		std::string id = ms->id;
+		std::string name = ms->name;
 		bool syncOutputs = ms->syncOutputs;
 		std::vector<int> sharedParamIds = ms->sharedParamIds;
 		ms->pending = false;
 		if (wantsLink && parseMonadId(id)) {
-			attachOrCreate(module, id, syncOutputs, sharedParamIds);
+			attachOrCreate(module, id, syncOutputs, sharedParamIds, name);
 		}
 		else {
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->sharedParamIds.clear();
 		}
 	}
@@ -389,6 +558,7 @@ void MonadManager::addModule(Module* module) {
 		ms->linked = false;
 		ms->syncOutputs = false;
 		ms->id.clear();
+		ms->name.clear();
 		ms->sharedParamIds.clear();
 	}
 }
@@ -415,6 +585,7 @@ void MonadManager::detachForReload(Module* module) {
 	ms->linked = false;
 	ms->syncOutputs = false;
 	ms->id.clear();
+	ms->name.clear();
 	ms->sharedParamIds.clear();
 }
 
@@ -435,7 +606,7 @@ MonadGroup* MonadManager::ownedGroup(Module* module) const {
 }
 
 
-void MonadManager::restoreAfterFailedReload(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds) {
+void MonadManager::restoreAfterFailedReload(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name) {
 	if (!module)
 		return;
 	MonadState* ms = moduleMonadState(module);
@@ -446,6 +617,7 @@ void MonadManager::restoreAfterFailedReload(Module* module, const std::string& i
 		ms->linked = false;
 		ms->syncOutputs = false;
 		ms->id.clear();
+		ms->name.clear();
 		ms->group = NULL;
 		ms->sharedParamIds.clear();
 		return;
@@ -460,6 +632,7 @@ void MonadManager::restoreAfterFailedReload(Module* module, const std::string& i
 		ms->linked = true;
 		ms->syncOutputs = group->syncOutputs;
 		ms->id = group->id;
+		ms->name = group->name;
 		ms->group = group;
 		ms->sharedParamIds.clear();
 		refreshSyncGroups();
@@ -469,9 +642,10 @@ void MonadManager::restoreAfterFailedReload(Module* module, const std::string& i
 	ms->linked = false;
 	ms->syncOutputs = false;
 	ms->id.clear();
+	ms->name.clear();
 	ms->group = NULL;
 	ms->sharedParamIds.clear();
-	attachOrCreate(module, id, syncOutputs, sharedParamIds);
+	attachOrCreate(module, id, syncOutputs, sharedParamIds, name);
 }
 
 
@@ -504,13 +678,14 @@ void MonadManager::reconcileModule(Module* module) {
 			ms->linked = true;
 			ms->syncOutputs = group->syncOutputs;
 			ms->id = group->id;
+			ms->name = group->name;
 			ms->group = group;
 			ms->sharedParamIds.clear();
 		}
 		else {
 			ms->pending = false;
 			std::vector<int> sharedParamIds = ms->sharedParamIds;
-			attachOrCreate(module, ms->id, ms->syncOutputs, sharedParamIds);
+			attachOrCreate(module, ms->id, ms->syncOutputs, sharedParamIds, ms->name);
 		}
 	}
 	else {
@@ -522,6 +697,7 @@ void MonadManager::reconcileModule(Module* module) {
 			ms->linked = false;
 			ms->syncOutputs = false;
 			ms->id.clear();
+			ms->name.clear();
 			ms->sharedParamIds.clear();
 		}
 	}
@@ -541,13 +717,11 @@ bool MonadManager::create(Module* module) {
 	while (groups.count(id)) {
 		id = generateMonadId();
 	}
-	ms->pending = false;
-	ms->linked = true;
-	ms->syncOutputs = false;
-	ms->id = id;
-	ms->group = NULL;
-	ms->sharedParamIds.clear();
-	return createGroup(id, module, false, std::vector<int>()) != NULL;
+	MonadGroup* group = createGroup(id, module, false, std::vector<int>());
+	if (!group)
+		return false;
+	assignDefaultName(group);
+	return true;
 }
 
 
@@ -621,6 +795,41 @@ bool MonadManager::setSyncOutputs(Module* module, bool syncOutputs) {
 }
 
 
+bool MonadManager::setName(Module* module, const std::string& name) {
+	MonadGroup* group = ownedGroup(module);
+	if (!group)
+		return false;
+	std::string next = sanitizeMonadName(name);
+	if (next.empty())
+		next = makeDefaultName(group->model, group->id);
+	if (next == group->name) {
+		for (Module* member : group->members) {
+			MonadState* ms = member ? moduleMonadState(member) : NULL;
+			if (ms)
+				ms->name = group->name;
+		}
+		return true;
+	}
+	group->name = next;
+	for (Module* member : group->members) {
+		MonadState* ms = member ? moduleMonadState(member) : NULL;
+		if (ms)
+			ms->name = group->name;
+	}
+	return true;
+}
+
+
+bool MonadManager::getName(Module* module, std::string* name) const {
+	MonadGroup* group = ownedGroup(module);
+	if (!group)
+		return false;
+	if (name)
+		*name = group->name;
+	return true;
+}
+
+
 bool MonadManager::setParamShared(Module* module, int paramId, bool shared) {
 	if (!module || paramId < 0 || (size_t) paramId >= module->params.size()) {
 		return false;
@@ -673,7 +882,7 @@ std::vector<int> MonadManager::getSharedParamIds(Module* module) const {
 }
 
 
-bool MonadManager::getInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs) const {
+bool MonadManager::getInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs, std::string* name) const {
 	MonadGroup* group = ownedGroup(module);
 	if (!group) {
 		return false;
@@ -686,6 +895,9 @@ bool MonadManager::getInfo(Module* module, std::string* id, int* memberCount, bo
 	}
 	if (syncOutputs) {
 		*syncOutputs = group->syncOutputs;
+	}
+	if (name) {
+		*name = group->name;
 	}
 	return true;
 }
@@ -845,7 +1057,7 @@ bool parseMonadId(const std::string& id) {
 }
 
 
-bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::vector<int>* sharedParamIds) {
+bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::vector<int>* sharedParamIds, std::string* name) {
 	if (id) {
 		id->clear();
 	}
@@ -854,6 +1066,9 @@ bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::ve
 	}
 	if (sharedParamIds) {
 		sharedParamIds->clear();
+	}
+	if (name) {
+		name->clear();
 	}
 	if (!rootJ || !json_is_object(rootJ)) {
 		return false;
@@ -876,6 +1091,14 @@ bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::ve
 	}
 	if (id) {
 		*id = parsedId;
+	}
+	if (name) {
+		json_t* nameJ = json_object_get(monadJ, "name");
+		if (nameJ && json_is_string(nameJ)) {
+			const char* nameString = json_string_value(nameJ);
+			if (nameString)
+				*name = sanitizeMonadName(nameString);
+		}
 	}
 	if (syncOutputs) {
 		json_t* syncJ = json_object_get(monadJ, "syncOutputs");

@@ -988,6 +988,7 @@ void Engine::moduleFromJson(Module* module, json_t* rootJ) {
 	// undo/redo and preset changes still propagate to peers.
 	bool detached = false;
 	std::string detachedId;
+	std::string detachedName;
 	bool detachedSync = false;
 	std::vector<int> detachedShared;
 	if (inEngine) {
@@ -998,6 +999,7 @@ void Engine::moduleFromJson(Module* module, json_t* rootJ) {
 			bool hasMonad = extractMonadJson(rootJ, &wantedId, &wantedSync);
 			if (!hasMonad || wantedId != ms->group->id) {
 				detachedId = ms->group->id;
+				detachedName = ms->group->name;
 				detachedSync = ms->group->syncOutputs;
 				detachedShared = ms->group->getSharedParamIds();
 				internal->monads.detachForReload(module);
@@ -1010,7 +1012,7 @@ void Engine::moduleFromJson(Module* module, json_t* rootJ) {
 	}
 	catch (...) {
 		if (detached) {
-			internal->monads.restoreAfterFailedReload(module, detachedId, detachedSync, detachedShared);
+			internal->monads.restoreAfterFailedReload(module, detachedId, detachedSync, detachedShared, detachedName);
 		}
 		throw;
 	}
@@ -1045,6 +1047,22 @@ bool Engine::monadIsLinked(Module* module) {
 bool Engine::monadGetInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs) {
 	SharedLock<SharedMutex> lock(internal->mutex);
 	return internal->monads.getInfo(module, id, memberCount, syncOutputs);
+}
+
+
+std::string Engine::monadGetName(Module* module) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	std::string name;
+	internal->monads.getName(module, &name);
+	return name;
+}
+
+
+bool Engine::monadSetName(Module* module, const std::string& name) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return false;
+	return internal->monads.setName(module, name);
 }
 
 

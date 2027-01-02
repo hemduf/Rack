@@ -30,6 +30,8 @@ struct MonadState {
 	bool syncOutputs = false;
 	/** Monad group ID (serialized), valid when linked. */
 	std::string id;
+	/** Readable monad group name (serialized on every member; live group is authoritative). */
+	std::string name;
 	/** Active MonadGroup owned by the Engine's MonadManager, or NULL. */
 	MonadGroup* group = NULL;
 	/** Serialized/pending shared parameter IDs. */
@@ -44,6 +46,8 @@ MonadState* moduleMonadState(Module* module);
 /** A monad group belongs to exactly one Engine and links instances of one Model. */
 struct MonadGroup {
 	std::string id;
+	/** Readable, user-editable group name. Never empty for a live group. */
+	std::string name;
 	/** Model shared by all members. */
 	plugin::Model* model = NULL;
 	/** Member modules (not owned by the group). */
@@ -99,10 +103,20 @@ struct MonadManager {
 	void updateLeader(MonadGroup* group);
 
 	MonadGroup* findGroup(const std::string& id);
-	MonadGroup* createGroup(const std::string& id, Module* module, bool syncOutputs, const std::vector<int>& sharedParamIds);
+	/** Creates a group with the given (already sanitized or empty/deferred) name.
+	Callers are responsible for assigning a default name when empty unless they
+	are batch-loading and will resolve defaults deterministically afterwards.
+	*/
+	MonadGroup* createGroup(const std::string& id, Module* module, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name = "");
 	void attachExisting(Module* module, MonadGroup* group);
 	void removeFromGroup(Module* module, bool clearState);
-	void attachOrCreate(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds);
+	void attachOrCreate(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name = "");
+	/** Builds the next free human-readable default name for a model, e.g. "Branches B". */
+	std::string makeDefaultName(plugin::Model* model, const std::string& excludeGroupId = "") const;
+	/** Assigns the default name to a group when its name is empty. */
+	void assignDefaultName(MonadGroup* group);
+	/** Sets group and member state names, generating a default when empty. */
+	void setGroupName(MonadGroup* group, const std::string& name);
 
 	/** Called around Engine::fromJson()'s module-add loop. */
 	void beginBatchLoad();
@@ -120,16 +134,18 @@ struct MonadManager {
 	bool join(Module* module, const std::string& id);
 	bool unlink(Module* module);
 	bool setSyncOutputs(Module* module, bool syncOutputs);
+	bool setName(Module* module, const std::string& name);
+	bool getName(Module* module, std::string* name) const;
 	bool setParamShared(Module* module, int paramId, bool shared);
 	bool isParamShared(Module* module, int paramId) const;
 	std::vector<int> getSharedParamIds(Module* module) const;
 
 	/** Returns module's active group only if it is owned by this manager. */
 	MonadGroup* ownedGroup(Module* module) const;
-	/** Restores membership/mask/sync after a failed Engine::moduleFromJson(). */
-	void restoreAfterFailedReload(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds);
+	/** Restores membership/mask/sync/name after a failed Engine::moduleFromJson(). */
+	void restoreAfterFailedReload(Module* module, const std::string& id, bool syncOutputs, const std::vector<int>& sharedParamIds, const std::string& name = "");
 
-	bool getInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs) const;
+	bool getInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs, std::string* name = NULL) const;
 	std::vector<std::string> getGroupIds(plugin::Model* model) const;
 	int getGroupMemberCount(const std::string& id) const;
 	std::vector<int64_t> getGroupMemberIds(const std::string& id) const;
@@ -154,8 +170,14 @@ struct MonadManager {
 std::string generateMonadId();
 /** Checks ID syntax/limits; rejects corrupt IDs from patches. */
 bool parseMonadId(const std::string& id);
+/** Cleans a user-provided monad name (single line, collapsed spaces, trimmed, bounded length).
+Returns an empty string when no usable name remains.
+*/
+std::string sanitizeMonadName(const std::string& name);
+/** Returns the letter suffix used by generated names: A..Z, AA, AB, ... */
+std::string monadNameSuffix(int index);
 /** Reads and validates the optional root["monad"] object. Returns false if absent/corrupt. */
-bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::vector<int>* sharedParamIds = NULL);
+bool extractMonadJson(json_t* rootJ, std::string* id, bool* syncOutputs, std::vector<int>* sharedParamIds = NULL, std::string* name = NULL);
 /** Applies ParamQuantity clamp/snap semantics without consulting APP. */
 float normalizeMonadParamValue(Module* module, int paramId, float value);
 

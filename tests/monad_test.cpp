@@ -1,3 +1,5 @@
+#include "../src/engine/Monad.hpp"
+#include <history.hpp>
 #include <engine/Engine.hpp>
 #include <engine/Module.hpp>
 #include <engine/ParamQuantity.hpp>
@@ -363,6 +365,287 @@ static void testCreateDuplicateAndParams() {
 	check(autoShared.size() == 1 && autoShared[0] == 0, "auto-created monad shares triggering param");
 	env2.engine->monadUnlink(e);
 	check(env2.engine->monadGetGroupIds(testModel).empty(), "unlink cleans auto-created monad");
+}
+
+
+static void testNaming() {
+	TestEnv env;
+	check(engine::monadNameSuffix(0) == "A", "name suffix 0 is A");
+	check(engine::monadNameSuffix(25) == "Z", "name suffix 25 is Z");
+	check(engine::monadNameSuffix(26) == "AA", "name suffix 26 is AA");
+	check(engine::monadNameSuffix(27) == "AB", "name suffix 27 is AB");
+	check(engine::monadNameSuffix(52) == "BA", "name suffix 52 is BA");
+	check(engine::sanitizeMonadName("  Branches\n\t  A  ") == "Branches A", "sanitize trims and collapses whitespace");
+	check(engine::sanitizeMonadName("   \n\t ") == "", "sanitize rejects blank names");
+	check(engine::sanitizeMonadName("Alpha\x01" "Beta") == "Alpha Beta", "sanitize replaces control characters with space");
+	std::string longName(120, 'x');
+	check(engine::sanitizeMonadName(longName).size() == 64, "sanitize bounds name length");
+
+	TestModule* a = addModule(env.engine, testModel, 100);
+	check(env.engine->monadGetName(a).empty(), "unlinked module has empty monad name");
+	check(env.engine->monadCreate(a), "create named group A");
+	check(env.engine->monadGetName(a) == "Monad Test A", "generated default name uses model name and suffix A");
+	TestModule* b = addModule(env.engine, testModel, 200);
+	check(env.engine->monadCreate(b), "create second group of same model");
+	check(env.engine->monadGetName(b) == "Monad Test B", "second generated name uses suffix B");
+	TestModule* other = addModule(env.engine, otherModel, 300);
+	check(env.engine->monadCreate(other), "create group of other model");
+	check(env.engine->monadGetName(other) == "Monad Test Other A", "default names are scoped per model");
+
+	std::string idA;
+	int countA = 0;
+	bool syncA = false;
+	env.engine->monadGetInfo(a, &idA, &countA, &syncA);
+	TestModule* a2 = addModule(env.engine, testModel, 150);
+	check(env.engine->monadJoin(a2, idA), "join second member to group A");
+	check(env.engine->monadGetName(a2) == "Monad Test A", "joined member mirrors group name");
+
+	// Custom rename updates every member and persists in every member JSON.
+	check(env.engine->monadSetName(a, "  Aiguillage\n A  "), "rename group A");
+	check(env.engine->monadGetName(a) == "Aiguillage A", "renamed name is sanitized");
+	check(env.engine->monadGetName(a2) == "Aiguillage A", "renamed name visible from every member");
+	for (TestModule* m : {a, a2}) {
+		json_t* j = env.engine->moduleToJson(m);
+		json_t* monadJ = json_object_get(j, "monad");
+		json_t* nameJ = monadJ ? json_object_get(monadJ, "name") : NULL;
+		check(nameJ && json_is_string(nameJ) && std::string(json_string_value(nameJ)) == "Aiguillage A",
+		      "module JSON persists monad name on every member");
+		json_decref(j);
+	}
+	// Renaming to empty resets to a generated free name; existing names stay unique.
+	check(env.engine->monadSetName(a2, ""), "empty rename resets to default");
+	check(env.engine->monadGetName(a2) == "Monad Test A", "reset name picks first free suffix");
+	check(env.engine->monadGetName(a) == "Monad Test A", "reset name updates every member");
+	check(env.engine->monadSetName(b, "Monad Test A"), "custom name can collide with another group");
+	check(env.engine->monadSetName(a, ""), "reset group A avoids collision with group B");
+	check(env.engine->monadGetName(a) == "Monad Test B", "reset avoids existing generated/custom names");
+
+	// Unlinked / foreign modules reject renames and report empty names.
+	TestModule* unlinked = addModule(env.engine, testModel, 250);
+	check(!env.engine->monadSetName(unlinked, "Nope"), "rename on unlinked module fails");
+	check(env.engine->monadGetName(unlinked).empty(), "unlinked module name remains empty");
+	TestEnv env2;
+	TestModule* foreign = addModule(env2.engine, testModel, 260);
+	env2.engine->monadCreate(foreign);
+	contextSet(env.ctx);
+	check(!env.engine->monadSetName(foreign, "Foreign"), "rename on foreign module fails");
+	check(env2.engine->monadGetName(foreign) == "Monad Test A", "foreign group name unchanged");
+
+	// Reusing a deleted default name works.
+	check(env.engine->monadSetName(b, "Monad Test B"), "rename group B back to default");
+	env.engine->monadUnlink(a2);
+	env.engine->monadUnlink(a);
+	check(env.engine->monadGetName(a).empty(), "unlinked module loses monad name");
+	TestModule* c = addModule(env.engine, testModel, 400);
+	env.engine->monadCreate(c);
+	check(env.engine->monadGetName(c) == "Monad Test A", "deleted default name can be reused");
+
+	// Patch JSON persistence: custom name survives round-trip, including batch load.
+	json_t* patchJ = env.engine->toJson();
+	TestEnv loaded;
+	loaded.engine->fromJson(patchJ);
+	json_decref(patchJ);
+	TestModule* loadedC = dynamic_cast<TestModule*>(loaded.engine->getModule(400));
+	check(loadedC && loaded.engine->monadGetName(loadedC) == "Monad Test A", "patch round-trip preserves monad name");
+
+	// Batch load resolves legacy/default names deterministically by leader ID,
+	// independent of module array order, and leader name wins when members disagree.
+	for (int order = 0; order < 2; order++) {
+		TestEnv tmp;
+		TestModule* low1 = addModule(tmp.engine, testModel, 100);
+		TestModule* low2 = addModule(tmp.engine, testModel, 200);
+		TestModule* high1 = addModule(tmp.engine, testModel, 300);
+		TestModule* high2 = addModule(tmp.engine, testModel, 400);
+		tmp.engine->monadCreate(low1);
+		std::string lowId;
+		int cnt = 0;
+		bool syn = false;
+		tmp.engine->monadGetInfo(low1, &lowId, &cnt, &syn);
+		tmp.engine->monadJoin(low2, lowId);
+		tmp.engine->monadCreate(high1);
+		std::string highId;
+		tmp.engine->monadGetInfo(high1, &highId, &cnt, &syn);
+		tmp.engine->monadJoin(high2, highId);
+		json_t* low1J = tmp.engine->moduleToJson(low1);
+		json_t* low2J = tmp.engine->moduleToJson(low2);
+		json_t* high1J = tmp.engine->moduleToJson(high1);
+		json_t* high2J = tmp.engine->moduleToJson(high2);
+		// Strip names (legacy patch) and set conflicting names on second group:
+		// leader carries "Custom High", follower carries another value.
+		json_object_del(json_object_get(low1J, "monad"), "name");
+		json_object_del(json_object_get(low2J, "monad"), "name");
+		json_object_set_new(json_object_get(high1J, "monad"), "name", json_string("Custom High"));
+		json_object_set_new(json_object_get(high2J, "monad"), "name", json_string("Other Name"));
+		json_t* rootJ = json_object();
+		json_t* modulesJ = json_array();
+		if (order == 0) {
+			json_array_append_new(modulesJ, low1J);
+			json_array_append_new(modulesJ, high2J);
+			json_array_append_new(modulesJ, high1J);
+			json_array_append_new(modulesJ, low2J);
+		}
+		else {
+			json_array_append_new(modulesJ, high2J);
+			json_array_append_new(modulesJ, low2J);
+			json_array_append_new(modulesJ, low1J);
+			json_array_append_new(modulesJ, high1J);
+		}
+		json_object_set_new(rootJ, "modules", modulesJ);
+		json_object_set_new(rootJ, "cables", json_array());
+		TestEnv loaded2;
+		loaded2.engine->fromJson(rootJ);
+		json_decref(rootJ);
+		TestModule* l1 = dynamic_cast<TestModule*>(loaded2.engine->getModule(100));
+		TestModule* l2 = dynamic_cast<TestModule*>(loaded2.engine->getModule(200));
+		TestModule* h1 = dynamic_cast<TestModule*>(loaded2.engine->getModule(300));
+		TestModule* h2 = dynamic_cast<TestModule*>(loaded2.engine->getModule(400));
+		check(l1 && l2 && h1 && h2, "naming batch load loads all modules");
+		check(l1 && loaded2.engine->monadGetName(l1) == "Monad Test A", "legacy unnamed group gets suffix A by leader order");
+		check(l2 && loaded2.engine->monadGetName(l2) == "Monad Test A", "all legacy members share generated name");
+		check(h1 && loaded2.engine->monadGetName(h1) == "Custom High", "leader saved name wins over follower name");
+		check(h2 && loaded2.engine->monadGetName(h2) == "Custom High", "follower mirrors resolved leader name");
+		check(loaded2.engine->monadGetName(l1) != loaded2.engine->monadGetName(h1), "generated name avoids existing custom names");
+	}
+
+	// Multiple unnamed legacy groups of the same model receive A/B in leader-ID
+	// order independent of module array order, skipping existing custom names.
+	for (int order = 0; order < 2; order++) {
+		TestEnv tmp;
+		TestModule* g1a = addModule(tmp.engine, testModel, 100);
+		TestModule* g1b = addModule(tmp.engine, testModel, 200);
+		TestModule* g2a = addModule(tmp.engine, testModel, 300);
+		TestModule* g2b = addModule(tmp.engine, testModel, 400);
+		tmp.engine->monadCreate(g1a);
+		std::string id1;
+		int c1 = 0;
+		bool s1 = false;
+		tmp.engine->monadGetInfo(g1a, &id1, &c1, &s1);
+		tmp.engine->monadJoin(g1b, id1);
+		tmp.engine->monadCreate(g2a);
+		std::string id2;
+		int c2 = 0;
+		bool s2 = false;
+		tmp.engine->monadGetInfo(g2a, &id2, &c2, &s2);
+		tmp.engine->monadJoin(g2b, id2);
+		json_t* j1a = tmp.engine->moduleToJson(g1a);
+		json_t* j1b = tmp.engine->moduleToJson(g1b);
+		json_t* j2a = tmp.engine->moduleToJson(g2a);
+		json_t* j2b = tmp.engine->moduleToJson(g2b);
+		json_t* ms[4] = {j1a, j1b, j2a, j2b};
+		for (json_t* mj : ms)
+			json_object_del(json_object_get(mj, "monad"), "name");
+		json_t* rootJ = json_object();
+		json_t* modulesJ = json_array();
+		if (order == 0) {
+			json_array_append_new(modulesJ, j1a);
+			json_array_append_new(modulesJ, j1b);
+			json_array_append_new(modulesJ, j2a);
+			json_array_append_new(modulesJ, j2b);
+		}
+		else {
+			json_array_append_new(modulesJ, j2b);
+			json_array_append_new(modulesJ, j2a);
+			json_array_append_new(modulesJ, j1b);
+			json_array_append_new(modulesJ, j1a);
+		}
+		json_object_set_new(rootJ, "modules", modulesJ);
+		json_object_set_new(rootJ, "cables", json_array());
+		TestEnv loaded3;
+		loaded3.engine->fromJson(rootJ);
+		json_decref(rootJ);
+		TestModule* l1 = dynamic_cast<TestModule*>(loaded3.engine->getModule(100));
+		TestModule* l2 = dynamic_cast<TestModule*>(loaded3.engine->getModule(300));
+		check(l1 && loaded3.engine->monadGetName(l1) == "Monad Test A", "first unnamed legacy group gets A by leader ID");
+		check(l2 && loaded3.engine->monadGetName(l2) == "Monad Test B", "second unnamed legacy group gets B by leader ID");
+	}
+	// Collision test: an explicit custom name equal to a generated candidate
+	// forces the unnamed group to pick the next suffix.
+	{
+		TestEnv tmp;
+		TestModule* a = addModule(tmp.engine, testModel, 100);
+		TestModule* b = addModule(tmp.engine, testModel, 200);
+		tmp.engine->monadCreate(a);
+		tmp.engine->monadCreate(b);
+		tmp.engine->monadSetName(b, "Monad Test A");
+		json_t* ja = tmp.engine->moduleToJson(a);
+		json_t* jb = tmp.engine->moduleToJson(b);
+		json_object_del(json_object_get(ja, "monad"), "name");
+		json_t* rootJ = json_object();
+		json_t* modulesJ = json_array();
+		json_array_append_new(modulesJ, ja);
+		json_array_append_new(modulesJ, jb);
+		json_object_set_new(rootJ, "modules", modulesJ);
+		json_object_set_new(rootJ, "cables", json_array());
+		TestEnv loaded4;
+		loaded4.engine->fromJson(rootJ);
+		json_decref(rootJ);
+		TestModule* la = dynamic_cast<TestModule*>(loaded4.engine->getModule(100));
+		TestModule* lb = dynamic_cast<TestModule*>(loaded4.engine->getModule(200));
+		check(la && loaded4.engine->monadGetName(la) == "Monad Test B", "unnamed legacy group skips generated name already used by custom group");
+		check(lb && loaded4.engine->monadGetName(lb) == "Monad Test A", "custom name is preserved when generated name would collide");
+	}
+
+	// Rename history undo/redo restores every member's serialized name via MonadChange.
+	{
+		TestEnv histEnv;
+		TestModule* h1 = addModule(histEnv.engine, testModel, 100);
+		TestModule* h2 = addModule(histEnv.engine, testModel, 200);
+		histEnv.engine->monadCreate(h1);
+		std::string gid;
+		int cnt = 0;
+		bool syn = false;
+		histEnv.engine->monadGetInfo(h1, &gid, &cnt, &syn);
+		histEnv.engine->monadJoin(h2, gid);
+		history::State state;
+		bool ok = history::runMonadMutation(histEnv.engine, &state, h1->id, "", "rename monad", [&]() -> bool {
+			return histEnv.engine->monadSetName(h1, "Renamed Group");
+		});
+		check(ok && histEnv.engine->monadGetName(h1) == "Renamed Group", "rename history mutation applies");
+		check(histEnv.engine->monadGetName(h2) == "Renamed Group", "rename history mutation updates peer name");
+		check(state.canUndo() && state.getUndoName() == "rename monad", "rename pushes one history action");
+		state.undo();
+		check(histEnv.engine->monadGetName(h1) == "Monad Test A", "rename undo restores original name on leader");
+		check(histEnv.engine->monadGetName(h2) == "Monad Test A", "rename undo restores original name on peer");
+		state.redo();
+		check(histEnv.engine->monadGetName(h1) == "Renamed Group", "rename redo reapplies name");
+		check(histEnv.engine->monadGetName(h2) == "Renamed Group", "rename redo reapplies peer name");
+		// No-op rename pushes no history action.
+		history::State noopState;
+		bool noopOk = history::runMonadMutation(histEnv.engine, &noopState, h1->id, "", "rename monad", [&]() -> bool {
+			return histEnv.engine->monadSetName(h1, "Renamed Group");
+		});
+		check(noopOk && !noopState.canUndo(), "unchanged rename does not push history");
+	}
+
+	// Joining an existing group ignores the joining module's serialized name (live group authoritative).
+	{
+		TestEnv joinEnv;
+		TestModule* leader = addModule(joinEnv.engine, testModel, 100);
+		joinEnv.engine->monadCreate(leader);
+		std::string id;
+		int cnt = 0;
+		bool syn = false;
+		joinEnv.engine->monadGetInfo(leader, &id, &cnt, &syn);
+		joinEnv.engine->monadSetName(leader, "Live Group");
+		json_t* followerJ = joinEnv.engine->moduleToJson(leader);
+		engine::Module::jsonStripIds(followerJ);
+		json_object_set_new(followerJ, "id", json_integer(200));
+		json_object_set_new(json_object_get(followerJ, "monad"), "name", json_string("Stale Name"));
+		TestModule* follower = cloneFromJson(joinEnv.engine, followerJ);
+		json_decref(followerJ);
+		check(joinEnv.engine->monadGetName(follower) == "Live Group", "joining existing group keeps live group name");
+
+		// Corrupt/non-string name falls back to default.
+		json_t* unnamedJ = joinEnv.engine->moduleToJson(follower);
+		engine::Module::jsonStripIds(unnamedJ);
+		json_object_set_new(unnamedJ, "id", json_integer(300));
+		json_object_set_new(json_object_get(unnamedJ, "monad"), "id", json_string("unnamed-fresh"));
+		json_object_set_new(json_object_get(unnamedJ, "monad"), "name", json_integer(42));
+		TestModule* unnamed = cloneFromJson(joinEnv.engine, unnamedJ);
+		json_decref(unnamedJ);
+		check(joinEnv.engine->monadGetName(unnamed) == "Monad Test A", "invalid name type falls back to generated name");
+		joinEnv.engine->monadUnlink(unnamed);
+	}
 }
 
 
@@ -958,6 +1241,7 @@ int main() {
 	testInitPluginRegistry();
 
 	testCreateDuplicateAndParams();
+	testNaming();
 	testJsonPersistenceAndLegacy();
 	testDeterministicBatchAndFailedReload();
 	testOutputSynchronization();
