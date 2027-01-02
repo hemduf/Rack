@@ -668,6 +668,23 @@ per-instance without the helper process:
   ~74 MB, DAW ~207 MB in the short run, capped at 768 MB). For the full
   10-minute soak:
   `RACK_VST3_SOAK_SECONDS=600 adapters/vst3/build/RackVST3ProcessSmoke <bundle>`.
+  **Recorded 600 s run:** 288,552 blocks (all non-silent), block p50
+  0.268 ms, p99 0.389 ms (target < 0.5 ms), max 10.280 ms, **0 xruns**;
+  UI latency with 4 editors p50 0.033 ms / p99 3.630 ms / max 5.059 ms;
+  RSS DAW 184.4 MB, max helper 50.9 MB (both under 768 MB budget); `SIGKILL`
+  helper recovery, state replay and editor resume passed; exit code 0.
+
+### 3.6 Formal residual gaps and scope waivers
+
+This section records the remaining gaps explicitly so the checklist above is
+not read as a claim that every platform/edge case is complete in every mode.
+
+| Gap | Status / mitigation | Acceptance condition to close |
+| --- | --- | --- |
+| **R5 in-process preferences** (theme, language, library providers/credentials) | The in-process fallback `RackVST3.vst3` intentionally keeps exported `settings::*` globals process-wide because precompiled `.vcvplugin` binaries read these symbols directly (section 2.1 ABI contract). Navigation and MCP enable/port are per-Context/Document in both modes; all persistence writes are atomic/locked and plugin-mode teardown never saves settings. The process-isolated bundle (`RackVST3Isolated.vst3`, MI-14) gives every component its own helper process and therefore its own settings/library/theme/language globals; this is the supported way to get per-instance preference isolation. | Full R5 requires isolated mode; closing it in-process would require an ABI break (forbidden by R13). Waived for the in-process fallback. |
+| **MI-14 non-macOS IPC/editor backends** | Reference implementation and verification are macOS: `RackVST3Isolated.vst3` + `rack-vst3-host`, Unix-socket control + mmap shared memory, CGL offscreen renderer and AppKit remote editor view, default-on seatbelt sandbox, `RackVST3ProcessSmoke`. The POSIX IPC/helper code compiles on Linux for control/audio/state (no remote editor view yet; `editor_proxy_other.cpp` returns no view). Windows named-pipe/WinSock shm transport and helper spawn are explicit stubs returning errors; Windows job objects/Linux seccomp profiles are not implemented. | A Linux X11/EGL or CPU remote editor renderer + Windows named-pipe/shm transport, helper spawn/job-object cleanup, and per-OS sandbox profile; run `RackVST3ProcessSmoke` on those platforms. The in-process bundle remains available as fallback meanwhile. |
+| **MI-14 long soak** | `RackVST3ProcessSmoke` supports `--soak-seconds N` / `RACK_VST3_SOAK_SECONDS=N` with per-block P99/zero-xrun/RSS reporting and asserts P99 < 0.5 ms, zero xruns, UI max < 16 ms with 4 remote editors, helper RSS < 768 MB. Default CI run is a short real-time soak; the 600 s target run completed: 288,552 blocks, P99 0.389 ms, 0 xruns, UI max 5.059 ms, helper RSS max 50.9 MB, exit 0 (numbers recorded in section 3.5). | Closed for the reference macOS target. |
+| **Phase 3 OS sandboxing beyond macOS** | macOS helper seatbelt profile is default-on (`RACK_VST3_SANDBOX=0` opt-out, localhost-only network by default, opt-in full network) and verified via the shm `sandboxed` flag. Linux seccomp/namespaces and Windows job objects/restricted tokens remain future work. | Add platform sandbox profiles and a smoke test asserting confinement on each OS. |
 
 ## 4. Architecture options (decision context)
 

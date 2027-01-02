@@ -783,6 +783,8 @@ int main(int argc, char** argv) {
 		(void) restartedDir;
 		for (NSWindow* window in windows)
 			[window close];
+		std::error_code cleanupEc;
+		std::filesystem::remove_all(tempDir, cleanupEc);
 	}
 	return 0;
 }

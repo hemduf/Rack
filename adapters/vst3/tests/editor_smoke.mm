@@ -31,6 +31,8 @@ int main(int argc, char** argv) {
 		                                                   defer:NO];
 		NSView* content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 720)];
 		window.contentView = content;
+		window.level = NSFloatingWindowLevel;
+		window.hidesOnDeactivate = NO;
 
 		std::string error;
 		auto module = VST3::Hosting::Module::create(argv[1], error);

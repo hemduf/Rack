@@ -378,6 +378,8 @@ int main(int argc, char** argv) {
 			                                                   defer:NO];
 			NSView* content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sizes[i][0], sizes[i][1])];
 			window.contentView = content;
+			window.level = NSFloatingWindowLevel;
+			window.hidesOnDeactivate = NO;
 			[windows addObject:window];
 			comps[i].view = comps[i].controller->createView(ViewType::kEditor);
 			if (!comps[i].view || comps[i].view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultOk) {
