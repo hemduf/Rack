@@ -24,6 +24,7 @@
 #include <app/Theme.hpp>
 #include <ui/common.hpp>
 #include <context.hpp>
+#include "../ui/MenuState.hpp"
 #include <system.hpp>
 #include <network.hpp>
 #include <history.hpp>
@@ -811,7 +812,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	bool menuOverlayOpen = false;
 	for (widget::Widget* child : children) {
 		ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(child);
-		if (overlay && overlay->isModal() && child->isVisible() && !child->requestedDelete) {
+		if (overlay && ui::menuOverlayIsModal(overlay) && child->isVisible() && !child->requestedDelete) {
 			menuOverlayOpen = true;
 			break;
 		}

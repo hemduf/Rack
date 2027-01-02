@@ -68,6 +68,7 @@
 #include <componentlibrary.hpp>
 
 #include "../UiCaches.hpp"
+#include "../ui/MenuState.hpp"
 #include "BrowserInternal.hpp"
 
 
@@ -275,7 +276,12 @@ struct BrowserSidebarResize : widget::OpaqueWidget {
 struct BrowserOverlay : ui::MenuOverlay {
 	BrowserSidebarResize* resizeHandle = NULL;
 
+	BrowserOverlay() {
+		setMenuOverlayModal(this, !settings::browserPinned);
+	}
+
 	void step() override {
+		setMenuOverlayModal(this, !settings::browserPinned);
 		if (!isVisible()) {
 			if (resizeHandle)
 				resizeHandle->hide();
@@ -301,10 +307,6 @@ struct BrowserOverlay : ui::MenuOverlay {
 			return;
 		}
 		MenuOverlay::draw(args);
-	}
-
-	bool isModal() const override {
-		return !settings::browserPinned;
 	}
 
 	void onButton(const ButtonEvent& e) override {

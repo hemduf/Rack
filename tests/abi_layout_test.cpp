@@ -39,6 +39,15 @@ int main() {
 	expectSize("midi::Device", sizeof(midi::Device), 8);
 	expectSize("midi::Input", sizeof(midi::Input), 56);
 	expectSize("settings::LibraryProvider", sizeof(settings::LibraryProvider), 104);
+	// Menu/MenuOverlay are instantiated and subclassed by third-party plugins.
+	expectSize("ui::Menu", sizeof(ui::Menu), 104);
+	expectSize("ui::MenuOverlay", sizeof(ui::MenuOverlay), 88);
+	expectSize("ui::MenuItem", sizeof(ui::MenuItem), 128);
+	expectOffset("Menu::parentMenu", offsetof(ui::Menu, parentMenu), 72);
+	expectOffset("Menu::childMenu", offsetof(ui::Menu, childMenu), 80);
+	expectOffset("Menu::activeEntry", offsetof(ui::Menu, activeEntry), 88);
+	expectOffset("Menu::cornerFlags", offsetof(ui::Menu, cornerFlags), 96);
+	expectOffset("MenuOverlay::bgColor", offsetof(ui::MenuOverlay, bgColor), 68);
 	expectOffset("Context::engine", offsetof(Context, engine), 16);
 	expectOffset("Context::scene", offsetof(Context, scene), 8);
 	expectOffset("Context::event", offsetof(Context, event), 0);

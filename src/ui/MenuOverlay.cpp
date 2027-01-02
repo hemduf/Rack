@@ -2,6 +2,7 @@
 #include <ui/Menu.hpp>
 #include <ui/MenuItem.hpp>
 #include <context.hpp>
+#include "MenuState.hpp"
 
 #include <vector>
 
@@ -48,14 +49,17 @@ static std::vector<MenuItem*> navigableItems(Menu* menu) {
 static void moveKeyboardSelection(Menu* menu, int delta) {
 	if (!menu)
 		return;
+	MenuState* state = menuState(menu);
+	if (!state)
+		return;
 	std::vector<MenuItem*> items = navigableItems(menu);
 	if (items.empty()) {
-		menu->keyboardItem = NULL;
+		state->keyboardItem = NULL;
 		return;
 	}
 	int current = -1;
 	for (size_t i = 0; i < items.size(); i++) {
-		if (items[i] == menu->keyboardItem) {
+		if (items[i] == state->keyboardItem) {
 			current = (int) i;
 			break;
 		}
@@ -65,29 +69,35 @@ static void moveKeyboardSelection(Menu* menu, int delta) {
 		next = delta > 0 ? 0 : (int) items.size() - 1;
 	else
 		next = (current + delta + (int) items.size()) % (int) items.size();
-	menu->keyboardItem = items[next];
+	state->keyboardItem = items[next];
 }
 
 
 static void moveKeyboardToEdge(Menu* menu, bool end) {
 	if (!menu)
 		return;
+	MenuState* state = menuState(menu);
+	if (!state)
+		return;
 	std::vector<MenuItem*> items = navigableItems(menu);
 	if (items.empty()) {
-		menu->keyboardItem = NULL;
+		state->keyboardItem = NULL;
 		return;
 	}
-	menu->keyboardItem = end ? items.back() : items.front();
+	state->keyboardItem = end ? items.back() : items.front();
 }
 
 
 static void activateKeyboardItem(Menu* menu) {
 	if (!menu)
 		return;
-	MenuItem* item = menu->keyboardItem;
+	MenuState* state = menuState(menu);
+	if (!state)
+		return;
+	MenuItem* item = state->keyboardItem;
 	if (!item) {
 		moveKeyboardSelection(menu, 1);
-		item = menu->keyboardItem;
+		item = state->keyboardItem;
 	}
 	if (!item || item->disabled)
 		return;
@@ -103,6 +113,38 @@ static void activateKeyboardItem(Menu* menu) {
 
 MenuOverlay::MenuOverlay() {
 	bgColor = nvgRGBA(0, 0, 0, 0);
+	addChild(new MenuOverlayState);
+}
+
+
+MenuOverlayState* menuOverlayState(MenuOverlay* overlay) {
+	if (!overlay)
+		return NULL;
+	for (widget::Widget* child : overlay->children) {
+		if (MenuOverlayState* state = dynamic_cast<MenuOverlayState*>(child))
+			return state;
+	}
+	return NULL;
+}
+
+
+bool menuOverlayIsModal(MenuOverlay* overlay) {
+	MenuOverlayState* state = menuOverlayState(overlay);
+	return state ? state->modal : true;
+}
+
+
+void setMenuOverlayModal(MenuOverlay* overlay, bool modal) {
+	MenuOverlayState* state = menuOverlayState(overlay);
+	if (state)
+		state->modal = modal;
+}
+
+
+void setMenuOverlayKeySwitch(MenuOverlay* overlay, const std::function<bool(int)>& handler) {
+	MenuOverlayState* state = menuOverlayState(overlay);
+	if (state)
+		state->keySwitch = handler;
 }
 
 
@@ -181,20 +223,24 @@ void MenuOverlay::onHoverKey(const HoverKeyEvent& e) {
 		}
 		else if (e.key == GLFW_KEY_RIGHT) {
 			if (e.action == GLFW_PRESS) {
-				if (!menu->keyboardItem) {
-					if (!menu->parentMenu && onMenuKeySwitch(GLFW_KEY_RIGHT))
+				MenuState* state = menuState(menu);
+				MenuItem* keyboardItem = state ? state->keyboardItem : NULL;
+				MenuOverlayState* overlayState = menuOverlayState(this);
+				if (!keyboardItem) {
+					if (!menu->parentMenu && overlayState && overlayState->keySwitch && overlayState->keySwitch(GLFW_KEY_RIGHT))
 						handled = true;
 					else
 						moveKeyboardSelection(menu, 1);
 				}
-				if (!handled && menu->keyboardItem) {
-					MenuItem* item = menu->keyboardItem;
+				keyboardItem = state ? state->keyboardItem : NULL;
+				if (!handled && keyboardItem) {
+					MenuItem* item = keyboardItem;
 					widget::Widget::EnterEvent enter;
 					item->onEnter(enter);
 					if (menu->childMenu)
 						moveKeyboardSelection(menu->childMenu, 1);
-					else
-						onMenuKeySwitch(GLFW_KEY_RIGHT);
+					else if (overlayState && overlayState->keySwitch)
+						overlayState->keySwitch(GLFW_KEY_RIGHT);
 				}
 				handled = true;
 			}
@@ -207,7 +253,9 @@ void MenuOverlay::onHoverKey(const HoverKeyEvent& e) {
 					parentMenu->activeEntry = NULL;
 				}
 				else {
-					onMenuKeySwitch(GLFW_KEY_LEFT);
+					MenuOverlayState* overlayState = menuOverlayState(this);
+					if (overlayState && overlayState->keySwitch)
+						overlayState->keySwitch(GLFW_KEY_LEFT);
 				}
 				handled = true;
 			}

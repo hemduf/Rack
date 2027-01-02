@@ -3,6 +3,7 @@
 #include <ui/MenuHeader.hpp>
 #include <ui/Style.hpp>
 #include <app/Theme.hpp>
+#include "MenuState.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,20 @@ static const float kMenuVerticalMargin = 16.f;
 
 Menu::Menu() {
 	box.size = math::Vec(0, 0);
+	// Keep extra interaction state in an invisible child so ui::Menu's public
+	// layout remains ABI-compatible with third-party plugins.
+	addChild(new MenuState);
+}
+
+
+MenuState* menuState(Menu* menu) {
+	if (!menu)
+		return NULL;
+	for (widget::Widget* child : menu->children) {
+		if (MenuState* state = dynamic_cast<MenuState*>(child))
+			return state;
+	}
+	return NULL;
 }
 
 Menu::~Menu() {
@@ -62,11 +77,15 @@ void Menu::step() {
 		contentH += child->box.size.y;
 	}
 
+	MenuState* state = menuState(this);
 	float wantedH = contentH + 2.f * kMenuPaddingY;
 	float availableH = parent ? std::max(60.f, parent->box.size.y - kMenuVerticalMargin) : wantedH;
 	float visibleH = std::min(wantedH, availableH);
-	maxScroll = std::max(0.f, wantedH - visibleH);
-	scroll = math::clamp(scroll, 0.f, maxScroll);
+	if (state) {
+		state->maxScroll = std::max(0.f, wantedH - visibleH);
+		state->scroll = math::clamp(state->scroll, 0.f, state->maxScroll);
+	}
+	float scroll = state ? state->scroll : 0.f;
 	box.size = math::Vec(contentW + 2.f * kMenuPaddingX, visibleH);
 
 	auto layoutChildren = [&]() {
@@ -86,9 +105,9 @@ void Menu::step() {
 	layoutChildren();
 
 	// Keep the keyboard-focused entry visible when navigating long menus.
-	if (keyboardItem && keyboardItem->visible) {
-		float itemTop = keyboardItem->box.pos.y;
-		float itemBottom = itemTop + keyboardItem->box.size.y;
+	if (state && state->keyboardItem && state->keyboardItem->visible) {
+		float itemTop = state->keyboardItem->box.pos.y;
+		float itemBottom = itemTop + state->keyboardItem->box.size.y;
 		float viewTop = kMenuPaddingY;
 		float viewBottom = visibleH - kMenuPaddingY;
 		float delta = 0.f;
@@ -97,7 +116,8 @@ void Menu::step() {
 		else if (itemBottom > viewBottom)
 			delta = itemBottom - viewBottom;
 		if (std::fabs(delta) > 0.01f) {
-			scroll = math::clamp(scroll + delta, 0.f, maxScroll);
+			state->scroll = math::clamp(state->scroll + delta, 0.f, state->maxScroll);
+			scroll = state->scroll;
 			layoutChildren();
 		}
 	}
@@ -118,6 +138,9 @@ void Menu::draw(const DrawArgs& args) {
 	Widget::draw(args);
 	nvgRestore(args.vg);
 
+	MenuState* state = menuState(this);
+	float maxScroll = state ? state->maxScroll : 0.f;
+	float scroll = state ? state->scroll : 0.f;
 	if (maxScroll > 0.f) {
 		float trackX = box.size.x - 5.f;
 		float trackY = 8.f;
@@ -137,8 +160,9 @@ void Menu::draw(const DrawArgs& args) {
 }
 
 void Menu::onHoverScroll(const HoverScrollEvent& e) {
-	if (maxScroll > 0.f) {
-		scroll = math::clamp(scroll - e.scrollDelta.y, 0.f, maxScroll);
+	MenuState* state = menuState(this);
+	if (state && state->maxScroll > 0.f) {
+		state->scroll = math::clamp(state->scroll - e.scrollDelta.y, 0.f, state->maxScroll);
 		return;
 	}
 	if (parent && !parent->box.contains(box))

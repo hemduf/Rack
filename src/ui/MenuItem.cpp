@@ -4,6 +4,7 @@
 #include <ui/Style.hpp>
 #include <app/Theme.hpp>
 #include <context.hpp>
+#include "MenuState.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -86,7 +87,8 @@ void MenuItem::drawOffset(NVGcontext* vg, float offset) {
 	bool hovered = APP && APP->event && APP->event->hoveredWidget == this;
 	Menu* parentMenu = dynamic_cast<Menu*>(parent);
 	bool active = parentMenu && parentMenu->activeEntry == this;
-	bool keyboardFocus = parentMenu && parentMenu->keyboardItem == this;
+	MenuState* parentState = parentMenu ? menuState(parentMenu) : NULL;
+	bool keyboardFocus = parentState && parentState->keyboardItem == this;
 	bool highlighted = !disabled && (hovered || active || keyboardFocus);
 
 	if (highlighted) {
@@ -156,10 +158,13 @@ void MenuItem::onEnter(const EnterEvent& e) {
 	if (!parentMenu)
 		return;
 
-	if (!disabled)
-		parentMenu->keyboardItem = this;
-	else
-		parentMenu->keyboardItem = NULL;
+	MenuState* parentState = menuState(parentMenu);
+	if (parentState) {
+		if (!disabled)
+			parentState->keyboardItem = this;
+		else
+			parentState->keyboardItem = NULL;
+	}
 
 	parentMenu->activeEntry = NULL;
 

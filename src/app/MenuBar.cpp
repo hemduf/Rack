@@ -31,6 +31,7 @@
 #include <window/Window.hpp>
 #include <asset.hpp>
 #include <context.hpp>
+#include "../ui/MenuState.hpp"
 #include <settings.hpp>
 #include <helpers.hpp>
 #include <system.hpp>
@@ -99,6 +100,12 @@ While open, hovering another menu-bar button switches to its menu without clicki
 struct MenuBarOverlay : ui::MenuOverlay {
 	MenuButton* owner = NULL;
 
+	MenuBarOverlay() {
+		setMenuOverlayKeySwitch(this, [this](int key) {
+			return switchMenuBarButton(this, key);
+		});
+	}
+
 	~MenuBarOverlay() override {
 		clearActiveMenuButton(owner);
 	}
@@ -117,9 +124,6 @@ struct MenuBarOverlay : ui::MenuOverlay {
 		}
 	}
 
-	bool onMenuKeySwitch(int key) override {
-		return switchMenuBarButton(this, key);
-	}
 };
 
 
@@ -1274,7 +1278,7 @@ bool menuBarHandleKey(widget::Widget* menuBarWidget, int key, int mods) {
 	// Don't steal keys while any modal overlay is open.
 	for (widget::Widget* child : APP->scene->children) {
 		ui::MenuOverlay* overlay = dynamic_cast<ui::MenuOverlay*>(child);
-		if (overlay && overlay->isModal() && child->isVisible() && !child->requestedDelete)
+		if (overlay && ui::menuOverlayIsModal(overlay) && child->isVisible() && !child->requestedDelete)
 			return false;
 	}
 
