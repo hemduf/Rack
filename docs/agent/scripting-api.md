@@ -1,7 +1,7 @@
 # AngelScript API Reference (Rack 2.6.6)
 
 This reference is generated from the live AngelScript manifest (`rack://api` / `Document::apiManifest()`).
-It contains **683 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
+It contains **708 entries** across 23 categories. JSON snapshot: [`scripting-api.json`](scripting-api.json).
 
 ## Runtime model and limits
 
@@ -137,6 +137,15 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `nextInterface` | `bool Rack::nextInterface() const` | Switch to the next available interface in the cycle. |
 | method | `prevInterface` | `bool Rack::prevInterface() const` | Switch to the previous available interface in the cycle. |
 | method | `screenshot` | `string Rack::screenshot(const string&in path = "") const` | Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path. |
+| method | `patchThumbnail` | `string Rack::patchThumbnail(const string&in path = "") const` | Return a base64 PNG thumbnail of the current patch, or of a saved .vcv when path is given (privileged; reads the archive entry without loading the patch). Refused in panel callbacks. |
+| method | `selectionThumbnail` | `string Rack::selectionThumbnail(const string&in source = "current", const string&in path = "") const` | Return a base64 PNG thumbnail of the current selection, a .vcvs file (source "file", privileged), or clipboard selection JSON (source "clipboard", privileged). Refused in panel callbacks. |
+| method | `listMonadGroups` | `string[]@ Rack::listMonadGroups(const string&in query = "") const` | List monad group ids; optional query filters plugin/model/slug/name. |
+| method | `createMonad` | `bool Rack::createMonad(int64 moduleId) const` | Create a monad group for a module (empty shared-parameter mask by default). |
+| method | `joinMonad` | `bool Rack::joinMonad(int64 moduleId, const string&in monadId) const` | Join a module to an existing same-model monad group by id. |
+| method | `unlinkMonad` | `bool Rack::unlinkMonad(int64 moduleId) const` | Unlink a module from its monad group; the group is removed when empty. |
+| method | `setMonadParamShared` | `bool Rack::setMonadParamShared(int64 moduleId, int paramId, bool shared) const` | Enable/disable sharing one parameter in a monad group (share auto-creates a group for an unlinked module and snapshots leader value). |
+| method | `setMonadSyncOutputs` | `bool Rack::setMonadSyncOutputs(int64 moduleId, bool enabled) const` | Enable/disable synchronized output mirroring for a module's monad group. |
+| method | `monadInfo` | `string Rack::monadInfo(int64 moduleId) const` | Return a JSON object describing a module's monad link, members, sharedParams and syncOutputs. |
 | method | `focusSubpatch` | `void Rack::focusSubpatch(int64 id) const` | Navigate into a subpatch (0 = root). |
 | method | `focusRoot` | `void Rack::focusRoot() const` | Return to the root subpatch. |
 | method | `fitView` | `void Rack::fitView() const` | Zoom/fit the current view to the patch. |
@@ -235,6 +244,22 @@ Callback return `true` or setting `e.consumed = true` consumes input. Callback e
 | method | `setNodalPos` | `void Module::setNodalPos(double x, double y) const` | Move the module in the Nodal view (pixels). |
 | method | `remove` | `void Module::remove() const` | Remove this module and its cables. |
 | method | `select` | `void Module::select() const` | Select this module. |
+| method | `monadIsLinked` | `bool Module::monadIsLinked() const` | True when this module belongs to a monad group. |
+| method | `monadId` | `string Module::monadId() const` | Monad group id of this module (empty if unlinked). |
+| method | `monadMemberCount` | `int Module::monadMemberCount() const` | Number of modules in this module's monad group. |
+| method | `monadSyncOutputs` | `bool Module::monadSyncOutputs() const` | True when output synchronization is enabled for the monad group. |
+| method | `monadSharedParams` | `int[]@ Module::monadSharedParams() const` | Array of parameter indices shared by the monad group. |
+| method | `monadIsParamShared` | `bool Module::monadIsParamShared(int paramId) const` | True when parameter paramId is shared by the monad group. |
+| method | `monadSetParamShared` | `bool Module::monadSetParamShared(int paramId, bool shared) const` | Toggle sharing for one parameter (ON snapshots leader value; OFF stops propagation and keeps values). |
+| method | `monadShareParam` | `bool Module::monadShareParam(int paramId) const` | Share parameter paramId with the monad group (creates a monad if unlinked). |
+| method | `monadUnshareParam` | `bool Module::monadUnshareParam(int paramId) const` | Stop sharing parameter paramId with the monad group. |
+| method | `monadSetSyncOutputs` | `bool Module::monadSetSyncOutputs(bool syncOutputs) const` | Enable/disable output synchronization for this module's monad group. |
+| method | `monadCreate` | `bool Module::monadCreate() const` | Create a new monad group containing this module (no shared parameters by default). |
+| method | `monadJoin` | `bool Module::monadJoin(const string&in id) const` | Join this module to an existing same-model monad group id. |
+| method | `monadUnlink` | `void Module::monadUnlink() const` | Unlink this module from its monad group. |
+| method | `monadListGroups` | `string[]@ Module::monadListGroups() const` | List monad group ids for this module's model. |
+| method | `monadGroupMemberCount` | `int Module::monadGroupMemberCount(const string&in id) const` | Member count of a monad group id. |
+| method | `monadGroupMemberIds` | `int64[]@ Module::monadGroupMemberIds(const string&in id) const` | Member module ids of a monad group id. |
 
 ### Param
 

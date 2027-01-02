@@ -1,5 +1,6 @@
 #include <engine/Module.hpp>
 #include <engine/Engine.hpp>
+#include "Monad.hpp"
 #include <plugin.hpp>
 #include <system.hpp>
 #include <settings.hpp>
@@ -21,6 +22,7 @@ static const float METER_TIME = 1.f;
 
 struct Module::Internal {
 	bool bypassed = false;
+	MonadState monad;
 
 	int meterSamples = 0;
 	float meterDurationTotal = 0.f;
@@ -28,6 +30,13 @@ struct Module::Internal {
 	float meterBuffer[METER_BUFFER_LEN] = {};
 	int meterIndex = 0;
 };
+
+
+MonadState* moduleMonadState(Module* module) {
+	if (!module || !module->internal)
+		return NULL;
+	return &module->internal->monad;
+}
 
 
 Module::Module() {
@@ -149,6 +158,41 @@ json_t* Module::toJson() {
 		json_object_set_new(rootJ, "data", dataJ);
 	}
 
+	// monad (optional, ignored by older Rack versions)
+	{
+		MonadState* ms = moduleMonadState(this);
+		if (ms) {
+			std::string monadId;
+			bool syncOutputs = false;
+			std::vector<int> sharedParamIds;
+			bool haveMonad = false;
+			if (ms->group) {
+				haveMonad = true;
+				monadId = ms->group->id;
+				syncOutputs = ms->group->syncOutputs;
+				sharedParamIds = ms->group->getSharedParamIds();
+			}
+			else if (ms->pending && ms->linked && !ms->id.empty()) {
+				haveMonad = true;
+				monadId = ms->id;
+				syncOutputs = ms->syncOutputs;
+				sharedParamIds = ms->sharedParamIds;
+			}
+			if (haveMonad) {
+				json_t* monadJ = json_object();
+				json_object_set_new(monadJ, "id", json_string(monadId.c_str()));
+				json_object_set_new(monadJ, "syncOutputs", json_boolean(syncOutputs));
+				json_t* sharedJ = json_array();
+				for (int paramId : sharedParamIds) {
+					if (paramId >= 0 && (size_t) paramId < params.size())
+						json_array_append_new(sharedJ, json_integer(paramId));
+				}
+				json_object_set_new(monadJ, "sharedParams", sharedJ);
+				json_object_set_new(rootJ, "monad", monadJ);
+			}
+		}
+	}
+
 	return rootJ;
 }
 
@@ -203,6 +247,30 @@ void Module::fromJson(json_t* rootJ) {
 	json_t* dataJ = json_object_get(rootJ, "data");
 	if (dataJ)
 		dataFromJson(dataJ);
+
+	// monad (optional; corrupt or legacy data unlinks the module safely)
+	{
+		MonadState* ms = moduleMonadState(this);
+		if (ms) {
+			ms->pending = true;
+			ms->linked = false;
+			ms->syncOutputs = false;
+			ms->id.clear();
+			ms->sharedParamIds.clear();
+			std::string monadId;
+			bool syncOutputs = false;
+			std::vector<int> sharedParamIds;
+			if (extractMonadJson(rootJ, &monadId, &syncOutputs, &sharedParamIds)) {
+				ms->linked = true;
+				ms->id = monadId;
+				ms->syncOutputs = syncOutputs;
+				for (int paramId : sharedParamIds) {
+					if (paramId >= 0 && (size_t) paramId < params.size())
+						ms->sharedParamIds.push_back(paramId);
+				}
+			}
+		}
+	}
 }
 
 

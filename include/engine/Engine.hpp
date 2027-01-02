@@ -169,6 +169,34 @@ struct Engine {
 	*/
 	void prepareSave();
 
+	// Monadic modules
+	/** Returns whether the module is linked to a monad group in this Engine. */
+	bool monadIsLinked(Module* module);
+	/** Returns monad ID, member count, and sync-outputs flag for a linked module. */
+	bool monadGetInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs);
+	/** Returns existing monad group IDs for the given model (all groups if NULL). */
+	std::vector<std::string> monadGetGroupIds(plugin::Model* model);
+	int monadGetGroupMemberCount(const std::string& id);
+	std::vector<int64_t> monadGetGroupMemberIds(const std::string& id);
+	/** Creates a new monad group containing only the module. Exclusively locks. */
+	bool monadCreate(Module* module);
+	/** Joins a module to an existing same-model monad group. Exclusively locks. */
+	bool monadJoin(Module* module, const std::string& id);
+	/** Unlinks a module; removes the group if it was the last member. Exclusively locks. */
+	void monadUnlink(Module* module);
+	/** Enables/disables output synchronization for the module's group. Exclusively locks. */
+	bool monadSetSyncOutputs(Module* module, bool syncOutputs);
+	/** Returns whether paramId is shared with the module's monad group. */
+	bool monadIsParamShared(Module* module, int paramId);
+	/** Returns shared parameter IDs of the module's monad group. */
+	std::vector<int> monadGetSharedParamIds(Module* module);
+	/** Sets whether a parameter is shared with the module's monad group.
+	If sharing an unlinked module's parameter, creates a monad group for the module
+	with that parameter shared. Toggling ON snapshots the leader value to members;
+	toggling OFF leaves values untouched and stops propagation. Exclusively locks.
+	*/
+	bool monadSetParamShared(Module* module, int paramId, bool shared);
+
 	// Cables
 	size_t getNumCables();
 	/** Fills `cableIds` with up to `len` cable IDs in the rack.

@@ -5,13 +5,14 @@ MCP, the in-process AngelScript API, and custom group panels.
 
 | Document | What it covers |
 | --- | --- |
-| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 118 tools, resources, prompts, security, troubleshooting |
-| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (683 entries, 23 categories), runtime limits, callbacks |
+| [`mcp.md`](mcp.md) | MCP server + `rack-mcp` stdio bridge: setup, client configs, 128 tools, resources, prompts, security, troubleshooting |
+| [`scripting-api.md`](scripting-api.md) | Complete AngelScript API reference (708 entries, 23 categories), runtime limits, callbacks |
 | [`scripting-api.json`](scripting-api.json) | Machine-readable API manifest captured from `rack://api` / `Document::apiManifest()` |
 | [`custom-panels.md`](custom-panels.md) | Custom group panels: `buildPanel`, components, macros/bindings, views, Canvas drawing, offscreen `CanvasImage` render cache, batched `Path` objects, default rendering recipe, events, persistence, debug |
 | [`performance.md`](performance.md) | Panel rendering benchmarks: built-in `Panel.drawMs`/`CanvasImage` metrics, before/after results for the three example patches, Path/text/sprites optimization status and remaining ideas |
 | [`presentation.md`](presentation.md) | Root patch presentation mode: full-surface responsive interface, F5 toggle, `p.width`/`p.height`, views, persistence, AngelScript + MCP APIs |
 | [`audio-analysis.md`](audio-analysis.md) | Real-time audio analysis (`rack.audio`), immutable snapshots (waveform, levels, LUFS including integrated gating, spectrum, spectrogram, stereo), safe SPSC/worker transport and MiniMeters-inspired monitor components |
+| [`thumbnails.md`](thumbnails.md) | Patch (`.vcv`) and selection (`.vcvs`) visual thumbnails: storage formats, bounded offscreen rendering, headless fallbacks, retrieval API and tests |
 | [`panel-designer.md`](panel-designer.md) | Panel Designer / Layout Builder: design JSON v2 model, drag & drop bindings/macros/views, grid/snap, images/filmstrips, layers, live preview, generated AngelScript, persistence, AngelScript + MCP APIs |
 | [`generate_script_api_reference.py`](generate_script_api_reference.py) | Regenerates `scripting-api.md` from `scripting-api.json` and checks every entry has a description |
 

@@ -730,6 +730,120 @@ void unarchiveToDirectory(const std::vector<uint8_t>& archiveData, const std::st
 }
 
 
+static std::string normalizeArchiveEntryName(const std::string& name) {
+	size_t i = 0;
+	while (i + 1 < name.size() && name[i] == '.' && name[i + 1] == '/')
+		i += 2;
+	return name.substr(i);
+}
+
+
+static bool extractArchiveEntry(const std::string& archivePath, const std::vector<uint8_t>* archiveData,
+                                const std::string& entryName, std::vector<uint8_t>* out,
+                                size_t maxBytes, std::string* error) {
+	auto fail = [&](const std::string& msg) -> bool {
+		if (error)
+			*error = msg;
+		return false;
+	};
+	if (!out)
+		return fail("No output buffer for archive entry");
+	out->clear();
+	if (entryName.empty())
+		return fail("No archive entry name requested");
+	const std::string target = normalizeArchiveEntryName(entryName);
+	if (target.empty())
+		return fail("Invalid archive entry name");
+
+	std::lock_guard<std::mutex> archiveLock(archiveMutex());
+#if defined ARCH_MAC
+	locale_t loc = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", NULL);
+	locale_t oldLoc = uselocale(loc);
+	freelocale(loc);
+	DEFER({
+		uselocale(oldLoc);
+	});
+#endif
+
+	struct archive* a = archive_read_new();
+	if (!a)
+		return fail("Unarchiver could not be created");
+	DEFER({archive_read_free(a);});
+	archive_read_support_filter_zstd(a);
+	archive_read_support_format_tar(a);
+
+	int r;
+	ArchiveReadVectorData arvd;
+	if (archiveData) {
+		arvd.data = archiveData;
+		r = archive_read_open(a, &arvd, NULL, archiveReadVectorCallback, NULL);
+		if (r < ARCHIVE_OK)
+			return fail(std::string("Unarchiver could not open archive data: ") + (archive_error_string(a) ? archive_error_string(a) : "unknown error"));
+	}
+	else {
+		const size_t blockSize = 1 << 16;
+#if defined ARCH_WIN
+		r = archive_read_open_filename_w(a, string::UTF8toUTF16(archivePath).c_str(), blockSize);
+#else
+		r = archive_read_open_filename(a, archivePath.c_str(), blockSize);
+#endif
+		if (r < ARCHIVE_OK)
+			return fail(std::string("Unarchiver could not open archive ") + archivePath + ": " + (archive_error_string(a) ? archive_error_string(a) : "unknown error"));
+	}
+	DEFER({archive_read_close(a);});
+
+	const uint64_t kMaxEntries = 65536;
+	uint64_t entryCount = 0;
+	for (;;) {
+		struct archive_entry* entry = NULL;
+		r = archive_read_next_header(a, &entry);
+		if (r == ARCHIVE_EOF)
+			break;
+		if (r < ARCHIVE_OK)
+			return fail(std::string("Unarchiver could not read entry from archive: ") + (archive_error_string(a) ? archive_error_string(a) : "unknown error"));
+		if (++entryCount > kMaxEntries)
+			return fail("Archive has too many entries");
+		const char* rawName = archive_entry_pathname(entry);
+		if (!rawName)
+			continue;
+		if (normalizeArchiveEntryName(rawName) != target)
+			continue;
+		if (archive_entry_filetype(entry) != AE_IFREG)
+			return fail("Archive entry is not a regular file: " + target);
+		int64_t declaredSize = archive_entry_size(entry);
+		if (declaredSize < 0)
+			return fail("Archive entry has an invalid size: " + target);
+		if ((uint64_t) declaredSize > (uint64_t) maxBytes)
+			return fail("Archive entry is too large: " + target);
+		if (declaredSize > 0)
+			out->reserve((size_t) declaredSize);
+		char buf[16384];
+		la_ssize_t n;
+		while ((n = archive_read_data(a, buf, sizeof(buf))) > 0) {
+			if ((size_t) n > maxBytes - out->size())
+				return fail("Archive entry exceeds maximum size: " + target);
+			out->insert(out->end(), (const uint8_t*) buf, (const uint8_t*) buf + n);
+		}
+		if (n < 0)
+			return fail(std::string("Unarchiver could not read entry data: ") + (archive_error_string(a) ? archive_error_string(a) : "unknown error"));
+		return true;
+	}
+	return fail("Archive does not contain entry: " + target);
+}
+
+
+bool extractArchiveEntry(const std::string& archivePath, const std::string& entryName,
+                         std::vector<uint8_t>* out, size_t maxBytes, std::string* error) {
+	return extractArchiveEntry(archivePath, NULL, entryName, out, maxBytes, error);
+}
+
+
+bool extractArchiveEntry(const std::vector<uint8_t>& archiveData, const std::string& entryName,
+                         std::vector<uint8_t>* out, size_t maxBytes, std::string* error) {
+	return extractArchiveEntry("", &archiveData, entryName, out, maxBytes, error);
+}
+
+
 int getLogicalCoreCount() {
 	return std::thread::hardware_concurrency();
 }

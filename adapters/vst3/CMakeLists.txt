@@ -92,6 +92,7 @@ set_target_properties(RackVST3 PROPERTIES
 
 target_include_directories(RackVST3 PRIVATE
 	"${RACK_DIR}/include"
+	"${RACK_DIR}/src"
 	"${RACK_DIR}/dep/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
@@ -218,6 +219,7 @@ set(RACK_VST3_HOST_SOURCES
 add_executable(rack-vst3-host ${RACK_VST3_HOST_SOURCES})
 target_include_directories(rack-vst3-host PRIVATE
 	"${RACK_DIR}/include"
+	"${RACK_DIR}/src"
 	"${RACK_DIR}/dep/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src"
 	"${VST3SDK_DIR}"

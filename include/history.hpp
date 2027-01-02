@@ -1,6 +1,8 @@
 #pragma once
 #include <vector>
 #include <deque>
+#include <functional>
+#include <string>
 
 #include <jansson.h>
 
@@ -17,6 +19,9 @@ namespace app {
 struct ModuleWidget;
 struct CableWidget;
 } // namespace app
+namespace engine {
+struct Engine;
+} // namespace engine
 
 
 /** Action history for UI undo/redo */
@@ -121,6 +126,29 @@ struct ModuleChange : ModuleAction {
 	void redo() override;
 };
 
+/** Undo action for monadic link/mask/output-sync mutations.
+Snapshots the JSON of every affected module before/after the mutation and
+restores membership, shared-parameter mask, sync flag and parameter values by
+unlinking the affected modules and replaying their saved module JSON in
+ascending module-ID order (so the lowest-ID leader deterministically wins).
+*/
+struct MonadChange : Action {
+	struct Entry {
+		int64_t moduleId = -1;
+		json_t* oldModuleJ = NULL;
+		json_t* newModuleJ = NULL;
+	};
+	std::vector<Entry> entries;
+	MonadChange() {
+		name = "change monad";
+	}
+	~MonadChange();
+	void captureOld(engine::Engine* engine, const std::vector<int64_t>& moduleIds);
+	void captureNew(engine::Engine* engine, const std::vector<int64_t>& moduleIds);
+	void undo() override;
+	void redo() override;
+};
+
 
 struct ParamChange : ModuleAction {
 	int paramId = -1;
@@ -213,6 +241,17 @@ struct State {
 	void abortTransaction();
 	bool isTransactionActive();
 };
+
+/** Collects the module id and its current monad group plus an optional extra
+monad group id (e.g. a join target), sorted and unique. */
+std::vector<int64_t> monadScope(engine::Engine* engine, int64_t moduleId, const std::string& extraMonadId = "");
+
+/** Runs a monad mutation while recording a MonadChange history action. On a
+false return (or exception) the captured state is restored and no action is
+pushed; unchanged results are not pushed either. */
+bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
+                      const std::string& extraMonadId, const std::string& name,
+                      const std::function<bool()>& mutate);
 
 
 } // namespace history

@@ -194,7 +194,11 @@ adapters/vst3/build/RackVST3MultiSmoke \
   contains the patch archive (`patch::Manager::saveAutosave()` +
   `system::archiveDirectory`), the automation slot table (module/parameter per
   slot), per-instance view state (editor size, zoom, scroll offset) and an
-  `RKV3` header.
+  `RKV3` header. When a visible editor GL context is active on the capture
+  thread, the archive includes an optional `thumbnail.png` content thumbnail
+  (same format as standalone `.vcv` files; see `docs/agent/thumbnails.md`);
+  headless/off-thread captures preserve any previously loaded thumbnail and
+  never change the `RKV3` layout.
 - `src/audio_driver.cpp`: virtual Rack audio driver (`ID -13`, device `VST3`)
   per `Context`. The device exposes 18 inputs (16 main channels + 2 sidechain
   channels) and 16 outputs. `VCV Audio` modules in the patch are automatically

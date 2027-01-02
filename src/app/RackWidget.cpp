@@ -26,6 +26,8 @@
 #include <patch.hpp>
 #include <helpers.hpp>
 
+#include "../thumbnail_internal.hpp"
+
 
 namespace rack {
 namespace app {
@@ -44,6 +46,8 @@ struct RackWidget::Internal {
 	math::Vec selectionStart;
 	math::Vec selectionEnd;
 	std::set<ModuleWidget*> selectedModules;
+	/** Suppresses the red selection overlay while rendering a thumbnail. */
+	bool suppressSelectionOverlay = false;
 	std::map<widget::Widget*, math::Vec> moduleOldPositions;
 	std::map<int64_t, math::Vec> nodalPositions;
 	/** module id -> ModuleWidget index for O(1) lookups. */
@@ -1315,6 +1319,8 @@ const std::set<ModuleWidget*>& RackWidget::getSelected() {
 }
 
 bool RackWidget::isSelected(ModuleWidget* mw) {
+	if (internal->suppressSelectionOverlay)
+		return false;
 	auto it = internal->selectedModules.find(mw);
 	return (it != internal->selectedModules.end());
 }
@@ -1533,6 +1539,16 @@ void RackWidget::saveSelection(std::string path) {
 
 	engine::Module::jsonStripIds(rootJ);
 
+	// Embed an optional visual thumbnail of the selected modules. Older Rack
+	// versions and paste/load ignore unknown root keys.
+	std::vector<uint8_t> thumbnailPng;
+	int thumbnailWidth = 0, thumbnailHeight = 0;
+	std::string thumbnailError;
+	if (thumbnail::renderSelectionThumbnail(this, &thumbnailPng, &thumbnailWidth, &thumbnailHeight, &thumbnailError) == thumbnail::RenderStatus::Ok) {
+		if (!thumbnail::embedSelectionThumbnail(rootJ, thumbnailPng, &thumbnailError))
+			WARN("Could not embed selection thumbnail: %s", thumbnailError.c_str());
+	}
+
 	FILE* file = std::fopen(path.c_str(), "w");
 	if (!file) {
 		std::string message = string::f(string::translate("RackWidget.saveSelectionFailed"), path);
@@ -1576,6 +1592,15 @@ void RackWidget::saveSelectionDialog() {
 void RackWidget::copyClipboardSelection() {
 	json_t* rootJ = selectionToJson();
 	DEFER({json_decref(rootJ);});
+	// Include the optional selection thumbnail for clipboard JSON retrieval
+	// when a renderer is available; paste/older Rack versions ignore it.
+	std::vector<uint8_t> thumbnailPng;
+	int thumbnailWidth = 0, thumbnailHeight = 0;
+	std::string thumbnailError;
+	if (thumbnail::renderSelectionThumbnail(this, &thumbnailPng, &thumbnailWidth, &thumbnailHeight, &thumbnailError) == thumbnail::RenderStatus::Ok) {
+		if (!thumbnail::embedSelectionThumbnail(rootJ, thumbnailPng, &thumbnailError))
+			WARN("Could not embed clipboard selection thumbnail: %s", thumbnailError.c_str());
+	}
 	char* moduleJson = json_dumps(rootJ, JSON_INDENT(2));
 	DEFER({std::free(moduleJson);});
 	APP->window->setClipboardString(moduleJson);
@@ -2162,4 +2187,18 @@ void RackWidget::updateExpanders() {
 
 
 } // namespace app
+
+
+namespace thumbnail {
+
+
+void setSelectionOverlaySuppressed(app::RackWidget* rack, bool suppressed) {
+	if (rack && rack->internal)
+		rack->internal->suppressSelectionOverlay = suppressed;
+}
+
+
+} // namespace thumbnail
+
+
 } // namespace rack

@@ -8,6 +8,7 @@
 #include <pthread.h>
 
 #include <engine/Engine.hpp>
+#include "Monad.hpp"
 #include <app/Subpatch.hpp>
 #include <settings.hpp>
 #include <system.hpp>
@@ -242,6 +243,9 @@ struct Engine::Internal {
 	int smoothParamId = 0;
 	float smoothValue = 0.f;
 
+	// Monadic module groups (parameter sharing and optional output sync)
+	MonadManager monads;
+
 	/** Mutex that guards the Engine state, such as settings, Modules, and Cables.
 	Writers lock when mutating the engine's state or stepping the block.
 	Readers lock when using the engine's state.
@@ -436,19 +440,27 @@ static void Engine_stepFrame(Engine* that) {
 	if (smoothModule) {
 		int smoothParamId = internal->smoothParamId;
 		float smoothValue = internal->smoothValue;
-		Param* smoothParam = &smoothModule->params[smoothParamId];
-		float value = smoothParam->getValue();
-		// Use decay rate of roughly 1 graphics frame
-		const float smoothLambda = 60.f;
-		float newValue = value + (smoothValue - value) * smoothLambda * internal->sampleTime;
-		if (value == newValue) {
-			// Snap to actual smooth value if the value doesn't change enough (due to the granularity of floats)
-			smoothParam->setValue(smoothValue);
-			internal->smoothModule = NULL;
-			internal->smoothParamId = 0;
+		if (smoothParamId >= 0 && (size_t) smoothParamId < smoothModule->params.size()) {
+			Param* smoothParam = &smoothModule->params[smoothParamId];
+			float value = smoothParam->getValue();
+			// Use decay rate of roughly 1 graphics frame
+			const float smoothLambda = 60.f;
+			float newValue = value + (smoothValue - value) * smoothLambda * internal->sampleTime;
+			if (value == newValue) {
+				// Snap to actual smooth value if the value doesn't change enough (due to the granularity of floats)
+				smoothParam->setValue(smoothValue);
+				internal->monads.writePeerParams(smoothModule, smoothParamId, smoothValue);
+				internal->smoothModule = NULL;
+				internal->smoothParamId = 0;
+			}
+			else {
+				smoothParam->setValue(newValue);
+				internal->monads.writePeerParams(smoothModule, smoothParamId, newValue);
+			}
 		}
 		else {
-			smoothParam->setValue(newValue);
+			internal->smoothModule = NULL;
+			internal->smoothParamId = 0;
 		}
 	}
 
@@ -457,6 +469,9 @@ static void Engine_stepFrame(Engine* that) {
 	internal->engineBarrier.wait();
 	Engine_stepWorker(that, 0);
 	internal->workerBarrier.wait();
+
+	// Monadic output synchronization, after all modules are processed and before cables transfer voltages.
+	internal->monads.syncOutputs();
 
 	Engine_stepFrameCables(that);
 
@@ -529,6 +544,8 @@ Engine::~Engine() {
 	assert(internal->modulesCache.empty());
 	assert(internal->cablesCache.empty());
 	assert(internal->paramHandlesCache.empty());
+
+	internal->monads.clear();
 
 	app::subpatch::release(this);
 
@@ -811,6 +828,8 @@ void Engine::addModule_NoLock(Module* module) {
 	// Add module
 	internal->modules.push_back(module);
 	internal->modulesCache[module->id] = module;
+	// Attach to monad group from deserialized metadata (if any)
+	internal->monads.addModule(module);
 	// Dispatch AddEvent
 	Module::AddEvent eAdd;
 	module->onAdd(eAdd);
@@ -838,6 +857,8 @@ void Engine::removeModule_NoLock(Module* module) {
 	// Check that the module actually exists
 	auto it = std::find(internal->modules.begin(), internal->modules.end(), module);
 	assert(it != internal->modules.end());
+	// Unlink from monad group before removal
+	internal->monads.removeModule(module);
 	// Dispatch RemoveEvent
 	Module::RemoveEvent eRemove;
 	module->onRemove(eRemove);
@@ -960,7 +981,42 @@ json_t* Engine::moduleToJson(Module* module) {
 
 void Engine::moduleFromJson(Module* module, json_t* rootJ) {
 	std::lock_guard<SharedMutex> lock(internal->mutex);
-	module->fromJson(rootJ);
+	bool inEngine = module && std::find(internal->modules.begin(), internal->modules.end(), module) != internal->modules.end();
+	// If the incoming JSON changes/unlinks the monad group, detach before
+	// paramsFromJson() runs so restored parameters are not propagated into the
+	// old group. If the monad ID is unchanged, stay attached so parameter
+	// undo/redo and preset changes still propagate to peers.
+	bool detached = false;
+	std::string detachedId;
+	bool detachedSync = false;
+	std::vector<int> detachedShared;
+	if (inEngine) {
+		MonadState* ms = moduleMonadState(module);
+		if (ms && ms->group) {
+			std::string wantedId;
+			bool wantedSync = false;
+			bool hasMonad = extractMonadJson(rootJ, &wantedId, &wantedSync);
+			if (!hasMonad || wantedId != ms->group->id) {
+				detachedId = ms->group->id;
+				detachedSync = ms->group->syncOutputs;
+				detachedShared = ms->group->getSharedParamIds();
+				internal->monads.detachForReload(module);
+				detached = true;
+			}
+		}
+	}
+	try {
+		module->fromJson(rootJ);
+	}
+	catch (...) {
+		if (detached) {
+			internal->monads.restoreAfterFailedReload(module, detachedId, detachedSync, detachedShared);
+		}
+		throw;
+	}
+	if (inEngine) {
+		internal->monads.reconcileModule(module);
+	}
 }
 
 
@@ -977,6 +1033,97 @@ void Engine::prepareSave() {
 		Module::SaveEvent e;
 		module->onSave(e);
 	}
+}
+
+
+bool Engine::monadIsLinked(Module* module) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.isInGroup(module);
+}
+
+
+bool Engine::monadGetInfo(Module* module, std::string* id, int* memberCount, bool* syncOutputs) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.getInfo(module, id, memberCount, syncOutputs);
+}
+
+
+std::vector<std::string> Engine::monadGetGroupIds(plugin::Model* model) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.getGroupIds(model);
+}
+
+
+int Engine::monadGetGroupMemberCount(const std::string& id) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.getGroupMemberCount(id);
+}
+
+
+std::vector<int64_t> Engine::monadGetGroupMemberIds(const std::string& id) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.getGroupMemberIds(id);
+}
+
+
+bool Engine::monadCreate(Module* module) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return false;
+	return internal->monads.create(module);
+}
+
+
+bool Engine::monadJoin(Module* module, const std::string& id) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return false;
+	return internal->monads.join(module, id);
+}
+
+
+void Engine::monadUnlink(Module* module) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return;
+	internal->monads.unlink(module);
+}
+
+
+bool Engine::monadSetSyncOutputs(Module* module, bool syncOutputs) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return false;
+	return internal->monads.setSyncOutputs(module, syncOutputs);
+}
+
+
+bool Engine::monadIsParamShared(Module* module, int paramId) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.isParamShared(module, paramId);
+}
+
+
+std::vector<int> Engine::monadGetSharedParamIds(Module* module) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.getSharedParamIds(module);
+}
+
+
+bool Engine::monadSetParamShared(Module* module, int paramId, bool shared) {
+	std::lock_guard<SharedMutex> lock(internal->mutex);
+	if (!module || std::find(internal->modules.begin(), internal->modules.end(), module) == internal->modules.end())
+		return false;
+	if (paramId < 0 || (size_t) paramId >= module->params.size())
+		return false;
+	if (shared) {
+		MonadState* ms = moduleMonadState(module);
+		if (ms && !ms->group) {
+			if (!internal->monads.create(module))
+				return false;
+		}
+	}
+	return internal->monads.setParamShared(module, paramId, shared);
 }
 
 
@@ -1154,13 +1301,35 @@ Cable* Engine::getCable(int64_t cableId) {
 }
 
 
-void Engine::setParamValue(Module* module, int paramId, float value) {
-	// If param is being smoothed, cancel smoothing.
-	if (internal->smoothModule == module && internal->smoothParamId == paramId) {
+static void Engine_cancelSmoothForMonadParam(Engine::Internal* internal, Module* module, int paramId) {
+	if (!internal->smoothModule || internal->smoothParamId != paramId)
+		return;
+	if (internal->smoothModule == module ||
+	    (internal->monads.isParamShared(module, paramId) && internal->monads.sameGroup(internal->smoothModule, module))) {
 		internal->smoothModule = NULL;
 		internal->smoothParamId = 0;
 	}
-	module->params[paramId].setValue(value);
+}
+
+
+static void Engine_setParamImmediate(Engine::Internal* internal, Module* module, int paramId, float value) {
+	if (!module || paramId < 0 || (size_t) paramId >= module->params.size())
+		return;
+	if (internal->monads.isParamShared(module, paramId)) {
+		value = normalizeMonadParamValue(module, paramId, value);
+		module->params[paramId].setValue(value);
+		internal->monads.writePeerParams(module, paramId, value);
+	}
+	else {
+		module->params[paramId].setValue(value);
+	}
+}
+
+
+void Engine::setParamValue(Module* module, int paramId, float value) {
+	// If param is being smoothed, cancel smoothing on this module or its monad peers.
+	Engine_cancelSmoothForMonadParam(internal, module, paramId);
+	Engine_setParamImmediate(internal, module, paramId, value);
 }
 
 
@@ -1190,15 +1359,48 @@ bool Engine::setModuleParamValue(int64_t moduleId, int paramId, float value) {
 	Module* module = getModule_NoLock(moduleId);
 	if (!module || paramId < 0 || paramId >= (int) module->params.size())
 		return false;
-	module->params[paramId].setValue(value);
+	// Real-time safe propagation: only prebuilt group pointers/member vectors are
+	// traversed, and Param writes are plain atomic stores. No allocation or lock.
+	Engine_setParamImmediate(internal, module, paramId, value);
 	return true;
 }
 
 
 void Engine::setParamSmoothValue(Module* module, int paramId, float value) {
-	// If another param is being smoothed, jump value
+	if (!module || paramId < 0 || (size_t) paramId >= module->params.size())
+		return;
+	bool shared = internal->monads.isParamShared(module, paramId);
+	if (shared)
+		value = normalizeMonadParamValue(module, paramId, value);
+
+	// Retargeting the same shared parameter on this module or a monad peer continues
+	// the ramp from the current (shared) value instead of jumping to the old target.
+	if (internal->smoothModule && internal->smoothParamId == paramId &&
+	    (internal->smoothModule == module || (shared && internal->monads.sameGroup(internal->smoothModule, module)))) {
+		if (internal->smoothModule != module) {
+			Module* oldModule = internal->smoothModule;
+			if (oldModule && (size_t) paramId < oldModule->params.size()) {
+				float currentValue = oldModule->params[paramId].getValue();
+				oldModule->params[paramId].setValue(currentValue);
+				internal->monads.writePeerParams(oldModule, paramId, currentValue);
+				module->params[paramId].setValue(currentValue);
+			}
+		}
+		internal->smoothModule = module;
+		internal->smoothParamId = paramId;
+		internal->smoothValue = value;
+		return;
+	}
+
+	// If another param is being smoothed, jump its value (and monad peers) to its target.
 	if (internal->smoothModule && !(internal->smoothModule == module && internal->smoothParamId == paramId)) {
-		internal->smoothModule->params[internal->smoothParamId].setValue(internal->smoothValue);
+		Module* oldModule = internal->smoothModule;
+		int oldParamId = internal->smoothParamId;
+		float oldValue = internal->smoothValue;
+		if (oldModule && oldParamId >= 0 && (size_t) oldParamId < oldModule->params.size()) {
+			oldModule->params[oldParamId].setValue(oldValue);
+			internal->monads.writePeerParams(oldModule, oldParamId, oldValue);
+		}
 	}
 	internal->smoothParamId = paramId;
 	internal->smoothValue = value;
@@ -1208,8 +1410,13 @@ void Engine::setParamSmoothValue(Module* module, int paramId, float value) {
 
 
 float Engine::getParamSmoothValue(Module* module, int paramId) {
-	if (internal->smoothModule == module && internal->smoothParamId == paramId)
-		return internal->smoothValue;
+	if (!module || paramId < 0 || (size_t) paramId >= module->params.size())
+		return 0.f;
+	if (internal->smoothModule && internal->smoothParamId == paramId) {
+		if (internal->smoothModule == module ||
+		    (internal->monads.isParamShared(module, paramId) && internal->monads.sameGroup(internal->smoothModule, module)))
+			return internal->smoothValue;
+	}
 	return module->params[paramId].getValue();
 }
 
@@ -1387,9 +1594,11 @@ void Engine::fromJson(json_t* rootJ) {
 	std::lock_guard<SharedMutex> lock(internal->mutex);
 
 	// Add modules
+	internal->monads.beginBatchLoad();
 	for (Module* module : modules) {
 		addModule_NoLock(module);
 	}
+	internal->monads.finishBatchLoad();
 
 	// cables
 	json_t* cablesJ = json_object_get(rootJ, "cables");

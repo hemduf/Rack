@@ -32,6 +32,7 @@
 #include <settings.hpp>
 #include <system.hpp>
 #include <widget/event.hpp>
+#include <thumbnail_internal.hpp>
 
 namespace rackvst3 {
 
@@ -764,6 +765,10 @@ bool RackInstance::captureStateForSave(StateSaveCapture* capture) {
 		context_->engine->prepareSave();
 		context_->patch->saveAutosave();
 		context_->patch->cleanAutosave();
+		// Capture a patch thumbnail when a visible editor GL context is active
+		// on this thread; otherwise preserve any thumbnail loaded from state.
+		rack::thumbnail::savePatchThumbnail(context_->scene ? context_->scene->rack : nullptr,
+		                                    context_->patch->autosavePath);
 		ok = true;
 	}
 	catch (rack::Exception& e) {

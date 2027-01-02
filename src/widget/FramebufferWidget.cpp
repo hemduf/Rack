@@ -2,6 +2,8 @@
 #include <context.hpp>
 #include <random.hpp>
 
+#include "../window_internal.hpp"
+
 
 namespace rack {
 namespace widget {
@@ -103,17 +105,24 @@ void FramebufferWidget::draw(const DrawArgs& args) {
 	math::Vec offsetI = offset.floor();
 	math::Vec offsetF = offset.minus(offsetI);
 
+	// Offscreen patch/selection thumbnails draw existing cached framebuffers
+	// at a reduced scale. Reuse them instead of invalidating every module panel
+	// cache just because the thumbnail zoom differs from the UI zoom.
+	bool thumbnailRender = window::internal::isOffscreenThumbnailRender(APP->window);
+
 	// Re-render if drawing to a new subpixel location.
 	// Anything less than 0.1 pixels isn't noticeable.
 	math::Vec offsetFDelta = offsetF.minus(internal->fbOffsetF);
 	if (dirtyOnSubpixelChange && APP->window->fbDirtyOnSubpixelChange() && offsetFDelta.square() >= std::pow(0.1f, 2)) {
 		// DEBUG("%p dirty subpixel (%f, %f) (%f, %f)", this, VEC_ARGS(offsetF), VEC_ARGS(internal->fbOffsetF));
-		setDirty();
+		if (!thumbnailRender)
+			setDirty();
 	}
 	// Re-render if rescaled.
 	else if (!scale.equals(internal->fbScale)) {
 		// DEBUG("%p dirty scale", this);
-		setDirty();
+		if (!thumbnailRender)
+			setDirty();
 	}
 	// Re-render if viewport is outside framebuffer's clipbox when it was rendered.
 	else if (!internal->fbClipBox.contains(args.clipBox)) {
@@ -126,7 +135,7 @@ void FramebufferWidget::draw(const DrawArgs& args) {
 		const double minRemaining = -1 / 60.0;
 		int count = ++APP->window->fbCount();
 		double remaining = APP->window->getFrameDurationRemaining();
-		if (count <= minCount || remaining > minRemaining) {
+		if (thumbnailRender || count <= minCount || remaining > minRemaining) {
 			render(scale, offsetF, args.clipBox);
 		}
 	}

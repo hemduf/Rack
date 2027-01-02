@@ -1,4 +1,6 @@
 #include <history.hpp>
+#include <algorithm>
+#include <logger.hpp>
 #include <context.hpp>
 #include <app/Scene.hpp>
 #include <app/Subpatch.hpp>
@@ -157,6 +159,197 @@ void ModuleChange::redo() {
 	if (!module)
 		return;
 	APP->engine->moduleFromJson(module, newModuleJ);
+}
+
+
+MonadChange::~MonadChange() {
+	for (Entry& entry : entries) {
+		if (entry.oldModuleJ)
+			json_decref(entry.oldModuleJ);
+		if (entry.newModuleJ)
+			json_decref(entry.newModuleJ);
+	}
+}
+
+void MonadChange::captureOld(engine::Engine* engine, const std::vector<int64_t>& moduleIds) {
+	if (!engine)
+		return;
+	for (int64_t moduleId : moduleIds) {
+		if (moduleId < 0)
+			continue;
+		Entry* entry = NULL;
+		for (Entry& e : entries) {
+			if (e.moduleId == moduleId) {
+				entry = &e;
+				break;
+			}
+		}
+		if (!entry) {
+			Entry e;
+			e.moduleId = moduleId;
+			entries.push_back(e);
+			entry = &entries.back();
+		}
+		if (entry->oldModuleJ)
+			continue;
+		engine::Module* module = engine->getModule(moduleId);
+		if (module)
+			entry->oldModuleJ = engine->moduleToJson(module);
+	}
+}
+
+void MonadChange::captureNew(engine::Engine* engine, const std::vector<int64_t>& moduleIds) {
+	if (!engine)
+		return;
+	for (int64_t moduleId : moduleIds) {
+		if (moduleId < 0)
+			continue;
+		Entry* entry = NULL;
+		for (Entry& e : entries) {
+			if (e.moduleId == moduleId) {
+				entry = &e;
+				break;
+			}
+		}
+		if (!entry) {
+			Entry e;
+			e.moduleId = moduleId;
+			entries.push_back(e);
+			entry = &entries.back();
+		}
+		if (entry->newModuleJ)
+			continue;
+		engine::Module* module = engine->getModule(moduleId);
+		if (module)
+			entry->newModuleJ = engine->moduleToJson(module);
+	}
+}
+
+static void applyMonadChange(MonadChange* change, bool useOld) {
+	if (!change || !APP || !APP->engine)
+		return;
+	engine::Engine* engine = APP->engine;
+	std::vector<MonadChange::Entry*> sorted;
+	for (MonadChange::Entry& entry : change->entries) {
+		if (entry.moduleId >= 0)
+			sorted.push_back(&entry);
+	}
+	std::sort(sorted.begin(), sorted.end(), [](const MonadChange::Entry* a, const MonadChange::Entry* b) {
+		return a->moduleId < b->moduleId;
+	});
+	// Detach all affected modules first so replayed module JSON deterministically
+	// recreates groups, masks and sync flags from the snapshot.
+	for (MonadChange::Entry* entry : sorted) {
+		engine::Module* module = engine->getModule(entry->moduleId);
+		if (module)
+			engine->monadUnlink(module);
+	}
+	for (MonadChange::Entry* entry : sorted) {
+		engine::Module* module = engine->getModule(entry->moduleId);
+		if (!module)
+			continue;
+		json_t* moduleJ = useOld ? entry->oldModuleJ : entry->newModuleJ;
+		if (!moduleJ)
+			continue;
+		try {
+			engine->moduleFromJson(module, moduleJ);
+		}
+		catch (Exception& e) {
+			WARN("Cannot restore monad module %lld: %s", (long long) entry->moduleId, e.what());
+		}
+	}
+}
+
+void MonadChange::undo() {
+	applyMonadChange(this, true);
+}
+
+void MonadChange::redo() {
+	applyMonadChange(this, false);
+}
+
+
+std::vector<int64_t> monadScope(engine::Engine* engine, int64_t moduleId, const std::string& extraMonadId) {
+	std::vector<int64_t> ids;
+	if (!engine || moduleId < 0)
+		return ids;
+	engine::Module* module = engine->getModule(moduleId);
+	if (!module)
+		return ids;
+	ids.push_back(moduleId);
+	auto addGroup = [&](const std::string& groupId) {
+		if (groupId.empty())
+			return;
+		std::vector<int64_t> members = engine->monadGetGroupMemberIds(groupId);
+		ids.insert(ids.end(), members.begin(), members.end());
+	};
+	std::string currentId;
+	int count = 0;
+	bool syncOutputs = false;
+	if (engine->monadGetInfo(module, &currentId, &count, &syncOutputs))
+		addGroup(currentId);
+	addGroup(extraMonadId);
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	return ids;
+}
+
+
+static bool monadChangeChanged(const MonadChange* action) {
+	for (const MonadChange::Entry& entry : action->entries) {
+		if (!entry.oldModuleJ || !entry.newModuleJ)
+			continue;
+		if (!json_equal(entry.oldModuleJ, entry.newModuleJ))
+			return true;
+	}
+	return false;
+}
+
+
+bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
+                      const std::string& extraMonadId, const std::string& name,
+                      const std::function<bool()>& mutate) {
+	if (!engine || !mutate)
+		return false;
+	std::vector<int64_t> scope = monadScope(engine, moduleId, extraMonadId);
+	MonadChange* action = NULL;
+	if (state && !scope.empty()) {
+		action = new MonadChange;
+		action->name = name;
+		action->captureOld(engine, scope);
+	}
+	bool ok = false;
+	try {
+		ok = mutate();
+	}
+	catch (...) {
+		if (action) {
+			action->captureNew(engine, scope);
+			if (monadChangeChanged(action))
+				action->undo();
+			delete action;
+		}
+		throw;
+	}
+	if (!ok) {
+		if (action) {
+			action->captureNew(engine, scope);
+			if (monadChangeChanged(action))
+				action->undo();
+			delete action;
+		}
+		return false;
+	}
+	if (action) {
+		action->captureNew(engine, scope);
+		if (state && monadChangeChanged(action)) {
+			state->push(action);
+		}
+		else {
+			delete action;
+		}
+	}
+	return true;
 }
 
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <thread>
 #include <regex>
 
@@ -965,6 +966,126 @@ void ModuleWidget::removeAction() {
 }
 
 
+static std::string monadShortId(const std::string& id) {
+	if (id.size() <= 16)
+		return id;
+	return id.substr(0, 9) + "..." + id.substr(id.size() - 4);
+}
+
+
+static void appendMonadContextMenu(ui::Menu* menu, WeakPtr<ModuleWidget> weakThis) {
+	if (!weakThis || !weakThis->module)
+		return;
+	engine::Module* module = weakThis->module;
+	std::string monadId;
+	int memberCount = 0;
+	bool syncOutputs = false;
+	bool linked = APP->engine->monadGetInfo(module, &monadId, &memberCount, &syncOutputs);
+
+	if (linked) {
+		std::string label = string::f(string::translate("ModuleWidget.monadLabel"), monadShortId(monadId).c_str(), memberCount);
+		menu->addChild(createMenuLabel(label));
+		std::vector<int> sharedParamIds = APP->engine->monadGetSharedParamIds(module);
+		int totalParams = (int) module->params.size();
+		std::string sharedRight = string::f("%d/%d", (int) sharedParamIds.size(), totalParams);
+		menu->addChild(createSubmenuItem(string::translate("ModuleWidget.monadSharedParams"), sharedRight, [=](ui::Menu* submenu) {
+			if (!weakThis || !weakThis->module)
+				return;
+			engine::Module* m = weakThis->module;
+			std::vector<int> ids = APP->engine->monadGetSharedParamIds(m);
+			if (m->paramQuantities.empty()) {
+				submenu->addChild(createMenuLabel(string::translate("ModuleWidget.monadNoParams")));
+				return;
+			}
+			for (size_t i = 0; i < m->paramQuantities.size() && i < m->params.size(); i++) {
+				engine::ParamQuantity* pq = m->paramQuantities[i];
+				if (!pq)
+					continue;
+				bool isShared = std::find(ids.begin(), ids.end(), (int) i) != ids.end();
+				std::string paramLabel = pq->getLabel();
+				submenu->addChild(createMenuItem(paramLabel, isShared ? CHECKMARK_STRING : "", [=]() {
+					if (!weakThis || !weakThis->module)
+						return;
+					int64_t moduleId = weakThis->module->id;
+					bool nextShared = !isShared;
+					history::runMonadMutation(APP->engine, APP->history, moduleId, "", "share monad parameter", [=]() -> bool {
+						engine::Module* m = APP->engine->getModule(moduleId);
+						return m && APP->engine->monadSetParamShared(m, (int) i, nextShared);
+					});
+				}));
+			}
+		}));
+		menu->addChild(createMenuItem(string::translate("ModuleWidget.monadSyncOutputs"), syncOutputs ? CHECKMARK_STRING : "", [=]() {
+			if (!weakThis || !weakThis->module)
+				return;
+			int64_t moduleId = weakThis->module->id;
+			bool nextSync = !syncOutputs;
+			history::runMonadMutation(APP->engine, APP->history, moduleId, "", "synchronize monad outputs", [=]() -> bool {
+				engine::Module* m = APP->engine->getModule(moduleId);
+				return m && APP->engine->monadSetSyncOutputs(m, nextSync);
+			});
+		}));
+		menu->addChild(createMenuItem(string::translate("ModuleWidget.unlinkMonad"), "", [=]() {
+			if (!weakThis || !weakThis->module)
+				return;
+			int64_t moduleId = weakThis->module->id;
+			history::runMonadMutation(APP->engine, APP->history, moduleId, "", "unlink monad", [=]() -> bool {
+				engine::Module* m = APP->engine->getModule(moduleId);
+				if (!m)
+					return false;
+				APP->engine->monadUnlink(m);
+				return !APP->engine->monadIsLinked(m);
+			});
+		}));
+		return;
+	}
+
+	menu->addChild(createMenuItem(string::translate("ModuleWidget.createMonad"), "", [=]() {
+		if (!weakThis || !weakThis->module)
+			return;
+		int64_t moduleId = weakThis->module->id;
+		history::runMonadMutation(APP->engine, APP->history, moduleId, "", "create monad", [=]() -> bool {
+			engine::Module* m = APP->engine->getModule(moduleId);
+			return m && APP->engine->monadCreate(m);
+		});
+	}));
+
+	if (weakThis->model && !APP->engine->monadGetGroupIds(weakThis->model).empty()) {
+		menu->addChild(createSubmenuItem(string::translate("ModuleWidget.joinMonad"), "", [=](ui::Menu* submenu) {
+			if (!weakThis || !weakThis->module)
+				return;
+			std::vector<std::string> groupIds = APP->engine->monadGetGroupIds(weakThis->model);
+			if (groupIds.empty()) {
+				submenu->addChild(createMenuLabel(string::translate("ModuleWidget.monadNone")));
+				return;
+			}
+			for (const std::string& id : groupIds) {
+				int count = APP->engine->monadGetGroupMemberCount(id);
+				std::vector<int64_t> memberIds = APP->engine->monadGetGroupMemberIds(id);
+				std::string memberText;
+				for (size_t i = 0; i < memberIds.size() && i < 3; i++) {
+					if (i > 0)
+						memberText += ", ";
+					memberText += string::f("%lld", (long long) memberIds[i]);
+				}
+				if (memberIds.size() > 3)
+					memberText += ", ...";
+				std::string itemText = string::f(string::translate("ModuleWidget.monadGroupItem"), monadShortId(id).c_str(), count);
+				submenu->addChild(createMenuItem(itemText, memberText, [=]() {
+					if (!weakThis || !weakThis->module)
+						return;
+					int64_t moduleId = weakThis->module->id;
+					history::runMonadMutation(APP->engine, APP->history, moduleId, id, "join monad", [=]() -> bool {
+						engine::Module* m = APP->engine->getModule(moduleId);
+						return m && APP->engine->monadJoin(m, id);
+					});
+				}));
+			}
+		}));
+	}
+}
+
+
 // Create ModulePresetPathItems for each patch in a directory.
 static void appendPresetItems(ui::Menu* menu, WeakPtr<ModuleWidget> moduleWidget, std::string presetDir) {
 	bool hasPresets = false;
@@ -1130,6 +1251,13 @@ void ModuleWidget::createContextMenu() {
 			return;
 		weakThis->cloneAction(true);
 	}));
+
+	// Monadic modules
+	if (module) {
+		menu->addChild(new ui::MenuSeparator);
+		appendMonadContextMenu(menu, weakThis);
+		menu->addChild(new ui::MenuSeparator);
+	}
 
 	// Delete
 	menu->addChild(createMenuItem(string::translate("ModuleWidget.delete"), widget::getKeyCommandName(GLFW_KEY_BACKSPACE, 0) + "/" + widget::getKeyCommandName(GLFW_KEY_DELETE, 0), [=]() {

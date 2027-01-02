@@ -1335,6 +1335,219 @@ static void ScriptModule_select(const ScriptModule* self) {
 }
 
 
+static json_t* ScriptModule_monadGetRaw(const ScriptModule* self) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return NULL; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(self->id));
+	json_t* res = rpcCall("modules.monadGet", args);
+	json_decref(args);
+	return res;
+}
+static bool ScriptModule_monadIsLinked(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	bool linked = getBool(res, "linked", false);
+	if (res) json_decref(res);
+	return linked;
+}
+static std::string ScriptModule_monadId(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	std::string v = getString(res, "id", "");
+	if (res) json_decref(res);
+	return v;
+}
+static int ScriptModule_monadMemberCount(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	int v = (int) getInt(res, "memberCount", 0);
+	if (res) json_decref(res);
+	return v;
+}
+static bool ScriptModule_monadSyncOutputs(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	bool v = getBool(res, "syncOutputs", false);
+	if (res) json_decref(res);
+	return v;
+}
+static CScriptArray* ScriptModule_monadSharedParams(const ScriptModule* self) {
+	json_t* res = ScriptModule_monadGetRaw(self);
+	json_t* arrJ = (res && json_is_object(res)) ? json_object_get(res, "sharedParams") : NULL;
+	asUINT count = (arrJ && json_is_array(arrJ)) ? (asUINT) json_array_size(arrJ) : 0;
+	CScriptArray* arr = newArrayOfCount("int", count);
+	if (!arr) {
+		if (res) json_decref(res);
+		return NULL;
+	}
+	for (asUINT i = 0; i < count; i++) {
+		json_t* v = json_array_get(arrJ, i);
+		int paramId = (v && json_is_integer(v)) ? (int) json_integer_value(v) : -1;
+		arraySetValue(arr, i, paramId);
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+static bool ScriptModule_monadIsParamShared(const ScriptModule* self, int paramId) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	engine::Module* m = findModuleDirect(self->id);
+	if (!m) { raiseScriptError(string::f("Module %lld not found", (long long) self->id)); return false; }
+	if (paramId < 0 || paramId >= (int) m->paramQuantities.size()) {
+		raiseScriptError("Parameter index " + std::to_string((long long) paramId) + " out of range");
+		return false;
+	}
+	json_t* res = ScriptModule_monadGetRaw(self);
+	json_t* arrJ = (res && json_is_object(res)) ? json_object_get(res, "sharedParams") : NULL;
+	bool shared = false;
+	if (arrJ && json_is_array(arrJ)) {
+		size_t i;
+		json_t* v;
+		json_array_foreach(arrJ, i, v) {
+			if (json_is_integer(v) && (int) json_integer_value(v) == paramId) {
+				shared = true;
+				break;
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return shared;
+}
+static bool ScriptModule_monadSetParamShared(const ScriptModule* self, int paramId, bool shared) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "paramId", json_integer(paramId));
+	json_object_set_new(args, "shared", json_boolean(shared));
+	json_t* res = rpcCall("monads.setParamShared", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool ScriptModule_monadShareParam(const ScriptModule* self, int paramId) {
+	return ScriptModule_monadSetParamShared(self, paramId, true);
+}
+static bool ScriptModule_monadUnshareParam(const ScriptModule* self, int paramId) {
+	return ScriptModule_monadSetParamShared(self, paramId, false);
+}
+static bool ScriptModule_monadSetSyncOutputs(const ScriptModule* self, bool syncOutputs) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "enabled", json_boolean(syncOutputs));
+	json_t* res = rpcCall("monads.setSyncOutputs", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool ScriptModule_monadCreate(const ScriptModule* self) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_t* res = rpcCall("monads.create", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool ScriptModule_monadJoin(const ScriptModule* self, const std::string& monadId) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return false; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_object_set_new(args, "monadId", json_stringn(monadId.data(), monadId.size()));
+	json_t* res = rpcCall("monads.join", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static void ScriptModule_monadUnlink(const ScriptModule* self) {
+	if (!self || self->id < 0) { raiseScriptError("Invalid module handle"); return; }
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(self->id));
+	json_t* res = rpcCall("monads.unlink", args);
+	json_decref(args);
+	if (res) json_decref(res);
+}
+static CScriptArray* monadGroupsArrayFor(const std::string& plugin, const std::string& slug, const std::string& query) {
+	json_t* args = makeArgs();
+	if (!query.empty())
+		json_object_set_new(args, "query", json_stringn(query.data(), query.size()));
+	json_t* res = rpcCall("monads.list", args);
+	json_decref(args);
+	json_t* groups = (res && json_is_array(res)) ? res : NULL;
+	std::vector<std::string> ids;
+	if (groups) {
+		size_t n = json_array_size(groups);
+		for (size_t i = 0; i < n; i++) {
+			json_t* g = json_array_get(groups, i);
+			if (!g || !json_is_object(g))
+				continue;
+			std::string gp = getString(g, "plugin", "");
+			std::string gs = getString(g, "slug", "");
+			if (!plugin.empty() && gp != plugin)
+				continue;
+			if (!slug.empty() && gs != slug)
+				continue;
+			std::string id = getString(g, "id", "");
+			if (!id.empty())
+				ids.push_back(id);
+		}
+	}
+	if (res) json_decref(res);
+	CScriptArray* arr = newArrayOfCount("string", (asUINT) ids.size());
+	if (!arr) return NULL;
+	for (size_t i = 0; i < ids.size(); i++)
+		arraySetString(arr, (asUINT) i, ids[i]);
+	return arr;
+}
+static CScriptArray* ScriptModule_monadListGroups(const ScriptModule* self) {
+	ensureModuleMeta(self);
+	return monadGroupsArrayFor(self ? self->plugin : "", self ? self->slug : "", "");
+}
+static int ScriptModule_monadGroupMemberCount(const ScriptModule* self, const std::string& monadId) {
+	json_t* args = makeArgs();
+	json_t* res = rpcCall("monads.list", args);
+	json_decref(args);
+	int count = 0;
+	if (res && json_is_array(res)) {
+		size_t n = json_array_size(res);
+		for (size_t i = 0; i < n; i++) {
+			json_t* g = json_array_get(res, i);
+			if (g && json_is_object(g) && getString(g, "id", "") == monadId) {
+				count = (int) getInt(g, "memberCount", 0);
+				break;
+			}
+		}
+	}
+	if (res) json_decref(res);
+	return count;
+}
+static CScriptArray* ScriptModule_monadGroupMemberIds(const ScriptModule* self, const std::string& monadId) {
+	json_t* args = makeArgs();
+	json_t* res = rpcCall("monads.list", args);
+	json_decref(args);
+	json_t* memberArr = NULL;
+	if (res && json_is_array(res)) {
+		size_t n = json_array_size(res);
+		for (size_t i = 0; i < n; i++) {
+			json_t* g = json_array_get(res, i);
+			if (g && json_is_object(g) && getString(g, "id", "") == monadId) {
+				memberArr = json_object_get(g, "memberIds");
+				break;
+			}
+		}
+	}
+	asUINT count = (memberArr && json_is_array(memberArr)) ? (asUINT) json_array_size(memberArr) : 0;
+	CScriptArray* arr = newArrayOfCount("int64", count);
+	if (arr && memberArr) {
+		for (asUINT i = 0; i < count; i++) {
+			json_t* v = json_array_get(memberArr, i);
+			arraySetValue(arr, i, (int64_t) (v && json_is_integer(v) ? json_integer_value(v) : -1));
+		}
+	}
+	if (res) json_decref(res);
+	return arr;
+}
+
+
 ////////////////////
 // Param bindings
 ////////////////////
@@ -2368,6 +2581,105 @@ static std::string Rack_screenshot(const ScriptRack* self, const std::string& pa
 		return "";
 	std::string out = hasPath ? getString(res, "path", path.c_str()) : getString(res, "data", "");
 	json_decref(res);
+	return out;
+}
+static std::string Rack_patchThumbnail(const ScriptRack* self, const std::string& path) {
+	if (rejectPanelCallback("Thumbnails are not allowed in panel callbacks"))
+		return "";
+	json_t* args = makeArgs();
+	if (!path.empty())
+		json_object_set_new(args, "path", json_stringn(path.data(), path.size()));
+	json_object_set_new(args, "includeData", json_true());
+	json_t* res = rpcCall("thumbnail.patch", args);
+	json_decref(args);
+	if (!res)
+		return "";
+	std::string out = getString(res, "data", "");
+	json_decref(res);
+	return out;
+}
+static std::string Rack_selectionThumbnail(const ScriptRack* self, const std::string& source, const std::string& path) {
+	if (rejectPanelCallback("Thumbnails are not allowed in panel callbacks"))
+		return "";
+	json_t* args = makeArgs();
+	std::string src = source.empty() ? "current" : source;
+	json_object_set_new(args, "source", json_stringn(src.data(), src.size()));
+	if (!path.empty())
+		json_object_set_new(args, "path", json_stringn(path.data(), path.size()));
+	json_object_set_new(args, "includeData", json_true());
+	json_t* res = rpcCall("thumbnail.selection", args);
+	json_decref(args);
+	if (!res)
+		return "";
+	std::string out = getString(res, "data", "");
+	json_decref(res);
+	return out;
+}
+static CScriptArray* Rack_listMonadGroups(const ScriptRack* self, const std::string& query) {
+	return monadGroupsArrayFor("", "", query);
+}
+static bool Rack_createMonad(const ScriptRack* self, int64_t moduleId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_t* res = rpcCall("monads.create", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_joinMonad(const ScriptRack* self, int64_t moduleId, const std::string& monadId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_object_set_new(args, "monadId", json_stringn(monadId.data(), monadId.size()));
+	json_t* res = rpcCall("monads.join", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_unlinkMonad(const ScriptRack* self, int64_t moduleId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_t* res = rpcCall("monads.unlink", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_setMonadParamShared(const ScriptRack* self, int64_t moduleId, int paramId, bool shared) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_object_set_new(args, "paramId", json_integer(paramId));
+	json_object_set_new(args, "shared", json_boolean(shared));
+	json_t* res = rpcCall("monads.setParamShared", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static bool Rack_setMonadSyncOutputs(const ScriptRack* self, int64_t moduleId, bool enabled) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "moduleId", json_integer(moduleId));
+	json_object_set_new(args, "enabled", json_boolean(enabled));
+	json_t* res = rpcCall("monads.setSyncOutputs", args);
+	json_decref(args);
+	bool ok = res != NULL;
+	if (res) json_decref(res);
+	return ok;
+}
+static std::string Rack_monadInfo(const ScriptRack* self, int64_t moduleId) {
+	json_t* args = makeArgs();
+	json_object_set_new(args, "id", json_integer(moduleId));
+	json_t* res = rpcCall("modules.monadGet", args);
+	json_decref(args);
+	if (!res)
+		return "";
+	char* text = json_dumps(res, JSON_COMPACT);
+	json_decref(res);
+	if (!text)
+		return "";
+	std::string out = text;
+	std::free(text);
 	return out;
 }
 static std::string Rack_patchPath(const ScriptRack* self) {
@@ -3528,6 +3840,22 @@ static void registerScriptApi() {
 	REG_METHOD("Module", "void setNodalPos(double x, double y) const", ScriptModule_setNodalPos);
 	REG_METHOD("Module", "void remove() const", ScriptModule_remove);
 	REG_METHOD("Module", "void select() const", ScriptModule_select);
+	REG_METHOD("Module", "bool monadIsLinked() const", ScriptModule_monadIsLinked);
+	REG_METHOD("Module", "string monadId() const", ScriptModule_monadId);
+	REG_METHOD("Module", "int monadMemberCount() const", ScriptModule_monadMemberCount);
+	REG_METHOD("Module", "bool monadSyncOutputs() const", ScriptModule_monadSyncOutputs);
+	REG_METHOD("Module", "array<int>@ monadSharedParams() const", ScriptModule_monadSharedParams);
+	REG_METHOD("Module", "bool monadIsParamShared(int paramId) const", ScriptModule_monadIsParamShared);
+	REG_METHOD("Module", "bool monadSetParamShared(int paramId, bool shared) const", ScriptModule_monadSetParamShared);
+	REG_METHOD("Module", "bool monadShareParam(int paramId) const", ScriptModule_monadShareParam);
+	REG_METHOD("Module", "bool monadUnshareParam(int paramId) const", ScriptModule_monadUnshareParam);
+	REG_METHOD("Module", "bool monadSetSyncOutputs(bool syncOutputs) const", ScriptModule_monadSetSyncOutputs);
+	REG_METHOD("Module", "bool monadCreate() const", ScriptModule_monadCreate);
+	REG_METHOD("Module", "bool monadJoin(const string &in id) const", ScriptModule_monadJoin);
+	REG_METHOD("Module", "void monadUnlink() const", ScriptModule_monadUnlink);
+	REG_METHOD("Module", "array<string>@ monadListGroups() const", ScriptModule_monadListGroups);
+	REG_METHOD("Module", "int monadGroupMemberCount(const string &in id) const", ScriptModule_monadGroupMemberCount);
+	REG_METHOD("Module", "array<int64>@ monadGroupMemberIds(const string &in id) const", ScriptModule_monadGroupMemberIds);
 
 	// Param
 	REG_METHOD("Param", "int64 get_moduleId() const", ScriptParam_moduleId);
@@ -3751,6 +4079,15 @@ static void registerScriptApi() {
 	REG_METHOD("Rack", "bool nextInterface() const", Rack_nextInterface);
 	REG_METHOD("Rack", "bool prevInterface() const", Rack_prevInterface);
 	REG_METHOD("Rack", "string screenshot(const string &in path = \"\") const", Rack_screenshot);
+	REG_METHOD("Rack", "string patchThumbnail(const string &in path = \"\") const", Rack_patchThumbnail);
+	REG_METHOD("Rack", "string selectionThumbnail(const string &in source = \"current\", const string &in path = \"\") const", Rack_selectionThumbnail);
+	REG_METHOD("Rack", "array<string>@ listMonadGroups(const string &in query = \"\") const", Rack_listMonadGroups);
+	REG_METHOD("Rack", "bool createMonad(int64 moduleId) const", Rack_createMonad);
+	REG_METHOD("Rack", "bool joinMonad(int64 moduleId, const string &in monadId) const", Rack_joinMonad);
+	REG_METHOD("Rack", "bool unlinkMonad(int64 moduleId) const", Rack_unlinkMonad);
+	REG_METHOD("Rack", "bool setMonadParamShared(int64 moduleId, int paramId, bool shared) const", Rack_setMonadParamShared);
+	REG_METHOD("Rack", "bool setMonadSyncOutputs(int64 moduleId, bool enabled) const", Rack_setMonadSyncOutputs);
+	REG_METHOD("Rack", "string monadInfo(int64 moduleId) const", Rack_monadInfo);
 	REG_METHOD("Rack", "void focusSubpatch(int64 id) const", Rack_focusSubpatch);
 	REG_METHOD("Rack", "void focusRoot() const", Rack_focusRoot);
 	REG_METHOD("Rack", "void fitView() const", Rack_fitView);
@@ -3944,6 +4281,31 @@ static std::string lookupDoc(const std::string& category, const std::string& nam
 		{"rack.nextInterface", "Switch to the next available interface in the cycle."},
 		{"rack.prevInterface", "Switch to the previous available interface in the cycle."},
 		{"rack.screenshot", "Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path."},
+		{"rack.patchThumbnail", "Return a base64 PNG thumbnail of the current patch, or of a saved .vcv when path is given (privileged; reads the archive entry without loading the patch). Refused in panel callbacks."},
+		{"rack.selectionThumbnail", "Return a base64 PNG thumbnail of the current selection, a .vcvs file (source \"file\", privileged), or clipboard selection JSON (source \"clipboard\", privileged). Refused in panel callbacks."},
+		{"rack.listMonadGroups", "List monad group ids; optional query filters plugin/model/slug/name."},
+		{"rack.createMonad", "Create a monad group for a module (empty shared-parameter mask by default)."},
+		{"rack.joinMonad", "Join a module to an existing same-model monad group by id."},
+		{"rack.unlinkMonad", "Unlink a module from its monad group; the group is removed when empty."},
+		{"rack.setMonadParamShared", "Enable/disable sharing one parameter in a monad group (share auto-creates a group for an unlinked module and snapshots leader value)."},
+		{"rack.setMonadSyncOutputs", "Enable/disable synchronized output mirroring for a module's monad group."},
+		{"rack.monadInfo", "Return a JSON object describing a module's monad link, members, sharedParams and syncOutputs."},
+		{"Module.monadIsLinked", "True when this module belongs to a monad group."},
+		{"Module.monadId", "Monad group id of this module (empty if unlinked)."},
+		{"Module.monadMemberCount", "Number of modules in this module's monad group."},
+		{"Module.monadSyncOutputs", "True when output synchronization is enabled for the monad group."},
+		{"Module.monadSharedParams", "Array of parameter indices shared by the monad group."},
+		{"Module.monadIsParamShared", "True when parameter paramId is shared by the monad group."},
+		{"Module.monadSetParamShared", "Toggle sharing for one parameter (ON snapshots leader value; OFF stops propagation and keeps values)."},
+		{"Module.monadShareParam", "Share parameter paramId with the monad group (creates a monad if unlinked)."},
+		{"Module.monadUnshareParam", "Stop sharing parameter paramId with the monad group."},
+		{"Module.monadSetSyncOutputs", "Enable/disable output synchronization for this module's monad group."},
+		{"Module.monadCreate", "Create a new monad group containing this module (no shared parameters by default)."},
+		{"Module.monadJoin", "Join this module to an existing same-model monad group id."},
+		{"Module.monadUnlink", "Unlink this module from its monad group."},
+		{"Module.monadListGroups", "List monad group ids for this module's model."},
+		{"Module.monadGroupMemberCount", "Member count of a monad group id."},
+		{"Module.monadGroupMemberIds", "Member module ids of a monad group id."},
 		{"rack.findModels", "Search available module models."},
 		{"Module.param", "Get a parameter by name or index."},
 		{"Module.setParam", "Set a parameter value by name or index."},

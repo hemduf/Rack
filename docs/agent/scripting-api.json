@@ -791,6 +791,118 @@
     "description": ""
   },
   {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadIsLinked",
+    "signature": "bool Module::monadIsLinked() const",
+    "description": "True when this module belongs to a monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadId",
+    "signature": "string Module::monadId() const",
+    "description": "Monad group id of this module (empty if unlinked)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadMemberCount",
+    "signature": "int Module::monadMemberCount() const",
+    "description": "Number of modules in this module's monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadSyncOutputs",
+    "signature": "bool Module::monadSyncOutputs() const",
+    "description": "True when output synchronization is enabled for the monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadSharedParams",
+    "signature": "int[]@ Module::monadSharedParams() const",
+    "description": "Array of parameter indices shared by the monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadIsParamShared",
+    "signature": "bool Module::monadIsParamShared(int paramId) const",
+    "description": "True when parameter paramId is shared by the monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadSetParamShared",
+    "signature": "bool Module::monadSetParamShared(int paramId, bool shared) const",
+    "description": "Toggle sharing for one parameter (ON snapshots leader value; OFF stops propagation and keeps values)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadShareParam",
+    "signature": "bool Module::monadShareParam(int paramId) const",
+    "description": "Share parameter paramId with the monad group (creates a monad if unlinked)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadUnshareParam",
+    "signature": "bool Module::monadUnshareParam(int paramId) const",
+    "description": "Stop sharing parameter paramId with the monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadSetSyncOutputs",
+    "signature": "bool Module::monadSetSyncOutputs(bool syncOutputs) const",
+    "description": "Enable/disable output synchronization for this module's monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadCreate",
+    "signature": "bool Module::monadCreate() const",
+    "description": "Create a new monad group containing this module (no shared parameters by default)."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadJoin",
+    "signature": "bool Module::monadJoin(const string&in id) const",
+    "description": "Join this module to an existing same-model monad group id."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadUnlink",
+    "signature": "void Module::monadUnlink() const",
+    "description": "Unlink this module from its monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadListGroups",
+    "signature": "string[]@ Module::monadListGroups() const",
+    "description": "List monad group ids for this module's model."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadGroupMemberCount",
+    "signature": "int Module::monadGroupMemberCount(const string&in id) const",
+    "description": "Member count of a monad group id."
+  },
+  {
+    "kind": "method",
+    "category": "Module",
+    "name": "monadGroupMemberIds",
+    "signature": "int64[]@ Module::monadGroupMemberIds(const string&in id) const",
+    "description": "Member module ids of a monad group id."
+  },
+  {
     "kind": "type",
     "category": "Param",
     "name": "Param",
@@ -2336,6 +2448,69 @@
     "name": "screenshot",
     "signature": "string Rack::screenshot(const string&in path = \"\") const",
     "description": "Capture only the VCV Rack window as PNG, never the OS desktop. With no path returns base64 PNG data; with a path saves the PNG (privileged runs only) and returns the path."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "patchThumbnail",
+    "signature": "string Rack::patchThumbnail(const string&in path = \"\") const",
+    "description": "Return a base64 PNG thumbnail of the current patch, or of a saved .vcv when path is given (privileged; reads the archive entry without loading the patch). Refused in panel callbacks."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "selectionThumbnail",
+    "signature": "string Rack::selectionThumbnail(const string&in source = \"current\", const string&in path = \"\") const",
+    "description": "Return a base64 PNG thumbnail of the current selection, a .vcvs file (source \"file\", privileged), or clipboard selection JSON (source \"clipboard\", privileged). Refused in panel callbacks."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "listMonadGroups",
+    "signature": "string[]@ Rack::listMonadGroups(const string&in query = \"\") const",
+    "description": "List monad group ids; optional query filters plugin/model/slug/name."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "createMonad",
+    "signature": "bool Rack::createMonad(int64 moduleId) const",
+    "description": "Create a monad group for a module (empty shared-parameter mask by default)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "joinMonad",
+    "signature": "bool Rack::joinMonad(int64 moduleId, const string&in monadId) const",
+    "description": "Join a module to an existing same-model monad group by id."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "unlinkMonad",
+    "signature": "bool Rack::unlinkMonad(int64 moduleId) const",
+    "description": "Unlink a module from its monad group; the group is removed when empty."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setMonadParamShared",
+    "signature": "bool Rack::setMonadParamShared(int64 moduleId, int paramId, bool shared) const",
+    "description": "Enable/disable sharing one parameter in a monad group (share auto-creates a group for an unlinked module and snapshots leader value)."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "setMonadSyncOutputs",
+    "signature": "bool Rack::setMonadSyncOutputs(int64 moduleId, bool enabled) const",
+    "description": "Enable/disable synchronized output mirroring for a module's monad group."
+  },
+  {
+    "kind": "method",
+    "category": "Rack",
+    "name": "monadInfo",
+    "signature": "string Rack::monadInfo(int64 moduleId) const",
+    "description": "Return a JSON object describing a module's monad link, members, sharedParams and syncOutputs."
   },
   {
     "kind": "method",

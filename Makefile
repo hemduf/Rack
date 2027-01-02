@@ -186,7 +186,22 @@ $(ABI_LAYOUT_TEST): tests/abi_layout_test.cpp $(TARGET)
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wno-invalid-offsetof $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/abi_layout_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST) $(ABI_LAYOUT_TEST) $(MULTIINSTANCE_INPUT_TEST) $(ATOMICFILE_TEST) rack-mcp
+THUMBNAIL_TEST := build/tests/thumbnail_test
+$(THUMBNAIL_TEST): tests/thumbnail_test.cpp src/thumbnail_internal.hpp src/system_internal.hpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra $(if $(ARCH_MAC),-stdlib=libc++) -Isrc -Iinclude -Idep/include -o $@ tests/thumbnail_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+THUMBNAIL_RENDER_TEST := build/tests/thumbnail_render_test
+$(THUMBNAIL_RENDER_TEST): tests/thumbnail_render_test.cpp src/thumbnail_internal.hpp src/system_internal.hpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter $(if $(ARCH_MAC),-stdlib=libc++) -Isrc -Iinclude -Idep/include -o $@ tests/thumbnail_render_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+MONAD_TEST := build/tests/monad_test
+$(MONAD_TEST): tests/monad_test.cpp src/engine/Monad.hpp src/engine/Monad.cpp $(TARGET)
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Wno-unused-parameter $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/monad_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST) $(ABI_LAYOUT_TEST) $(MULTIINSTANCE_INPUT_TEST) $(ATOMICFILE_TEST) $(THUMBNAIL_TEST) $(THUMBNAIL_RENDER_TEST) $(MONAD_TEST) rack-mcp
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
@@ -197,8 +212,14 @@ test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEAR
 	./$(ABI_LAYOUT_TEST)
 	./$(MULTIINSTANCE_INPUT_TEST)
 	./$(ATOMICFILE_TEST)
+	./$(THUMBNAIL_TEST)
+	./$(THUMBNAIL_RENDER_TEST)
+	./$(MONAD_TEST)
 	python3 tests/static_global_scan.py
 	./tests/mcp_discovery_test.sh ./rack-mcp
+
+test-thumbnail-render: $(THUMBNAIL_RENDER_TEST)
+	./$(THUMBNAIL_RENDER_TEST)
 
 test-abi: $(ABI_SETTINGS_TEST)
 	./$(ABI_SETTINGS_TEST)

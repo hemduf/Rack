@@ -279,6 +279,25 @@ void ParamWidget::createContextMenu() {
 		}));
 	}
 
+	// Share with monad
+	if (module) {
+		bool linked = APP->engine->monadIsLinked(module);
+		bool shared = linked && APP->engine->monadIsParamShared(module, paramId);
+		menu->addChild(createMenuItem(string::translate("ParamWidget.shareWithMonad"), shared ? CHECKMARK_STRING : "", [=]() {
+			if (!module)
+				return;
+			int64_t moduleId = module->id;
+			int param = paramId;
+			bool nextShared = !shared;
+			// When unlinked, sharing creates a monad containing this module with
+			// this parameter shared; when linked, it toggles the group mask.
+			history::runMonadMutation(APP->engine, APP->history, moduleId, "", "share monad parameter", [=]() -> bool {
+				engine::Module* m = APP->engine->getModule(moduleId);
+				return m && APP->engine->monadSetParamShared(m, param, nextShared);
+			});
+		}));
+	}
+
 	// Fine
 	if (!switchQuantity) {
 		menu->addChild(createMenuItem(string::translate("ParamWidget.fine"), widget::getKeyCommandName(0, RACK_MOD_CTRL) + string::translate("key.drag"), NULL, true));

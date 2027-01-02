@@ -1,4 +1,6 @@
 #include <app/Document.hpp>
+#include <app/PanelAssets.hpp>
+#include "../thumbnail_internal.hpp"
 #include <app/AudioAnalysis.hpp>
 #include <app/ScriptRuntime.hpp>
 #include <app/ScriptRepository.hpp>
@@ -1390,6 +1392,9 @@ static engine::Module* findModule(int64_t id, ModuleWidget** mwOut = NULL) {
 }
 
 
+static json_t* monadInfoJson(engine::Module* module);
+
+
 static json_t* moduleJson(engine::Module* module, ModuleWidget* mw = NULL) {
 	if (!module)
 		return json_null();
@@ -1430,6 +1435,134 @@ static json_t* moduleJson(engine::Module* module, ModuleWidget* mw = NULL) {
 	if (subId != 0 && sm.subpatches.count(subId))
 		subName = sm.subpatches[subId].name;
 	json_object_set_new(obj, "subpatchName", json_string(subName.c_str()));
+	json_object_set_new(obj, "monad", monadInfoJson(module));
+	return obj;
+}
+
+
+static json_t* monadInfoJson(engine::Module* module) {
+	json_t* obj = json_object();
+	if (!module || !APP || !APP->engine) {
+		json_object_set_new(obj, "linked", json_false());
+		return obj;
+	}
+	std::string monadId;
+	int memberCount = 0;
+	bool syncOutputs = false;
+	bool linked = APP->engine->monadGetInfo(module, &monadId, &memberCount, &syncOutputs);
+	json_object_set_new(obj, "linked", json_boolean(linked));
+	if (!linked)
+		return obj;
+	json_object_set_new(obj, "id", json_string(monadId.c_str()));
+	json_object_set_new(obj, "memberCount", json_integer(memberCount));
+	json_object_set_new(obj, "syncOutputs", json_boolean(syncOutputs));
+	std::vector<int64_t> memberIds = APP->engine->monadGetGroupMemberIds(monadId);
+	json_t* membersJ = json_array();
+	for (int64_t memberId : memberIds)
+		json_array_append_new(membersJ, json_integer(memberId));
+	json_object_set_new(obj, "memberIds", membersJ);
+	if (!memberIds.empty())
+		json_object_set_new(obj, "leaderId", json_integer(memberIds.front()));
+	std::vector<int> shared = APP->engine->monadGetSharedParamIds(module);
+	json_t* sharedJ = json_array();
+	for (int p : shared)
+		json_array_append_new(sharedJ, json_integer(p));
+	json_object_set_new(obj, "sharedParams", sharedJ);
+	return obj;
+}
+
+
+static json_t* monadGroupJson(const std::string& monadId) {
+	if (!APP || !APP->engine || monadId.empty())
+		return NULL;
+	std::vector<int64_t> memberIds = APP->engine->monadGetGroupMemberIds(monadId);
+	if (memberIds.empty())
+		return NULL;
+	engine::Module* leader = APP->engine->getModule(memberIds.front());
+	if (!leader)
+		return NULL;
+	std::string infoId;
+	int memberCount = 0;
+	bool syncOutputs = false;
+	if (!APP->engine->monadGetInfo(leader, &infoId, &memberCount, &syncOutputs))
+		return NULL;
+	json_t* obj = json_object();
+	json_object_set_new(obj, "id", json_string(monadId.c_str()));
+	json_object_set_new(obj, "plugin", json_string(leader->model && leader->model->plugin ? leader->model->plugin->slug.c_str() : ""));
+	json_object_set_new(obj, "slug", json_string(leader->model ? leader->model->slug.c_str() : ""));
+	json_object_set_new(obj, "model", json_string(leader->model ? leader->model->name.c_str() : ""));
+	json_object_set_new(obj, "fullName", json_string(leader->model ? leader->model->getFullName().c_str() : ""));
+	json_object_set_new(obj, "memberCount", json_integer(memberCount));
+	json_object_set_new(obj, "leaderId", json_integer(memberIds.front()));
+	json_object_set_new(obj, "syncOutputs", json_boolean(syncOutputs));
+	json_t* membersJ = json_array();
+	for (int64_t memberId : memberIds)
+		json_array_append_new(membersJ, json_integer(memberId));
+	json_object_set_new(obj, "memberIds", membersJ);
+	json_t* sharedJ = json_array();
+	std::vector<int> shared = APP->engine->monadGetSharedParamIds(leader);
+	for (int p : shared)
+		json_array_append_new(sharedJ, json_integer(p));
+	json_object_set_new(obj, "sharedParams", sharedJ);
+	return obj;
+}
+
+
+static bool parseSharedParamsArg(engine::Module* module, json_t* args, std::vector<int>* out, std::string* error) {
+	out->clear();
+	json_t* arr = args ? json_object_get(args, "sharedParams") : NULL;
+	if (!arr || !json_is_array(arr)) {
+		if (error)
+			*error = "sharedParams must be an array of parameter indices";
+		return false;
+	}
+	size_t n = json_array_size(arr);
+	if (n > (size_t) module->paramQuantities.size()) {
+		if (error)
+			*error = "sharedParams contains too many entries";
+		return false;
+	}
+	for (size_t i = 0; i < n; i++) {
+		json_t* v = json_array_get(arr, i);
+		if (!json_is_integer(v)) {
+			if (error)
+				*error = "sharedParams entries must be integer parameter indices";
+			return false;
+		}
+		int64_t id = json_integer_value(v);
+		if (id < 0 || id >= (int64_t) module->paramQuantities.size()) {
+			if (error)
+				*error = string::f("sharedParams parameter index %lld out of range", (long long) id);
+			return false;
+		}
+		out->push_back((int) id);
+	}
+	std::sort(out->begin(), out->end());
+	out->erase(std::unique(out->begin(), out->end()), out->end());
+	return true;
+}
+
+
+static json_t* thumbnailResponseJson(const std::vector<uint8_t>& png, const char* source, bool includeData,
+                                     const std::string& path = "") {
+	int width = 0, height = 0;
+	std::string err;
+	if (!thumbnail::validatePng(png, &width, &height, &err))
+		return NULL;
+	json_t* obj = json_object();
+	json_object_set_new(obj, "ok", json_true());
+	json_object_set_new(obj, "source", json_string(source ? source : ""));
+	json_object_set_new(obj, "format", json_string("png"));
+	json_object_set_new(obj, "mimeType", json_string("image/png"));
+	json_object_set_new(obj, "width", json_integer(width));
+	json_object_set_new(obj, "height", json_integer(height));
+	json_object_set_new(obj, "bytes", json_integer((json_int_t) png.size()));
+	if (!path.empty())
+		json_object_set_new(obj, "path", json_stringn(path.data(), path.size()));
+	if (includeData) {
+		std::string b64 = panelassets::base64Encode(png.data(), png.size());
+		json_object_set_new(obj, "data", json_stringn(b64.data(), b64.size()));
+	}
 	return obj;
 }
 
@@ -1455,6 +1588,8 @@ static json_t* paramJson(engine::Module* module, int paramId) {
 	json_object_set_new(obj, "default", json_real(pq->getDefaultValue()));
 	json_object_set_new(obj, "description", json_string(pq->getDescription().c_str()));
 	json_object_set_new(obj, "bounded", json_boolean(pq->isBounded()));
+	bool monadShared = APP && APP->engine && APP->engine->monadIsParamShared(module, paramId);
+	json_object_set_new(obj, "monadShared", json_boolean(monadShared));
 	return obj;
 }
 
@@ -1892,6 +2027,263 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 			return fail(string::f("Module %lld not found", (long long) id));
 		return succeed(moduleJson(m, mw));
 	}
+	if (method == "modules.monadGet") {
+		int64_t id = 0;
+		if (!argInt(args, "id", &id))
+			return fail("modules.monadGet requires integer id");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.list") {
+		std::string query;
+		argString(args, "model", &query, false);
+		if (query.empty())
+			argString(args, "query", &query, false);
+		std::string q = lower(query);
+		json_t* arr = json_array();
+		for (const std::string& id : APP->engine->monadGetGroupIds(NULL)) {
+			json_t* group = monadGroupJson(id);
+			if (!group)
+				continue;
+			if (!q.empty()) {
+				std::string hay = lower(std::string(json_string_value(json_object_get(group, "fullName"))) + " " +
+				                        (json_string_value(json_object_get(group, "model")) ? json_string_value(json_object_get(group, "model")) : "") + " " +
+				                        (json_string_value(json_object_get(group, "slug")) ? json_string_value(json_object_get(group, "slug")) : "") + " " +
+				                        (json_string_value(json_object_get(group, "plugin")) ? json_string_value(json_object_get(group, "plugin")) : ""));
+				if (hay.find(q) == std::string::npos) {
+					json_decref(group);
+					continue;
+				}
+			}
+			json_array_append_new(arr, group);
+		}
+		return succeed(arr);
+	}
+	if (method == "monads.create") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.create requires integer moduleId");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		if (APP->engine->monadIsLinked(m))
+			return fail("Module is already in a monad");
+		std::vector<int> sharedParams;
+		if (args && json_object_get(args, "sharedParams")) {
+			std::string parseErr;
+			if (!parseSharedParamsArg(m, args, &sharedParams, &parseErr))
+				return fail(parseErr);
+		}
+		bool ok = history::runMonadMutation(APP->engine, APP->history, m->id, "", "create monad", [&]() -> bool {
+			if (!APP->engine->monadCreate(m))
+				return false;
+			for (int paramId : sharedParams) {
+				if (!APP->engine->monadSetParamShared(m, paramId, true))
+					return false;
+			}
+			return true;
+		});
+		if (!ok)
+			return fail("Could not create monad");
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.join") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.join requires integer moduleId");
+		std::string monadId;
+		if (!argString(args, "monadId", &monadId, true) || monadId.empty())
+			return fail("monads.join requires string monadId");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		if (APP->engine->monadGetGroupMemberCount(monadId) <= 0)
+			return fail("Monad group not found: " + monadId);
+		if (!history::runMonadMutation(APP->engine, APP->history, m->id, monadId, "join monad", [&]() -> bool {
+			return APP->engine->monadJoin(m, monadId);
+		}))
+			return fail("Could not join monad (model mismatch or invalid group)");
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.unlink") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.unlink requires integer moduleId");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		if (!APP->engine->monadIsLinked(m))
+			return fail("Module is not in a monad");
+		bool ok = history::runMonadMutation(APP->engine, APP->history, m->id, "", "unlink monad", [&]() -> bool {
+			APP->engine->monadUnlink(m);
+			return !APP->engine->monadIsLinked(m);
+		});
+		if (!ok)
+			return fail("Could not unlink module from monad");
+		return succeed(moduleJson(m));
+	}
+	if (method == "monads.setSyncOutputs") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.setSyncOutputs requires integer moduleId");
+		bool enabled = false;
+		if (!argBool(args, "enabled", &enabled, true))
+			return fail("monads.setSyncOutputs requires boolean enabled");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		if (!APP->engine->monadIsLinked(m))
+			return fail("Module is not in a monad");
+		if (!history::runMonadMutation(APP->engine, APP->history, m->id, "", "synchronize monad outputs", [&]() -> bool {
+			return APP->engine->monadSetSyncOutputs(m, enabled);
+		}))
+			return fail("Could not update monad output sync");
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.setParamShared") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.setParamShared requires integer moduleId");
+		bool shared = false;
+		if (!argBool(args, "shared", &shared, true))
+			return fail("monads.setParamShared requires boolean shared");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		int paramId = -1;
+		if (!resolveParamId(m, args, &paramId, error))
+			return false;
+		if (!shared && !APP->engine->monadIsLinked(m)) {
+			return fail("Module is not in a monad");
+		}
+		bool ok = history::runMonadMutation(APP->engine, APP->history, m->id, "", "share monad parameter", [&]() -> bool {
+			if (shared && !APP->engine->monadIsLinked(m)) {
+				if (!APP->engine->monadCreate(m))
+					return false;
+			}
+			return APP->engine->monadSetParamShared(m, paramId, shared);
+		});
+		if (!ok)
+			return fail("Could not update shared parameter");
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "monads.setSharedParams") {
+		int64_t id = 0;
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
+			return fail("monads.setSharedParams requires integer moduleId");
+		engine::Module* m = findModule(id);
+		if (!m)
+			return fail(string::f("Module %lld not found", (long long) id));
+		std::vector<int> target;
+		std::string parseErr;
+		if (!parseSharedParamsArg(m, args, &target, &parseErr))
+			return fail(parseErr);
+		if (!APP->engine->monadIsLinked(m) && target.empty())
+			return succeed(monadInfoJson(m));
+		bool ok = history::runMonadMutation(APP->engine, APP->history, m->id, "", "share monad parameters", [&]() -> bool {
+			if (!APP->engine->monadIsLinked(m)) {
+				if (!APP->engine->monadCreate(m))
+					return false;
+			}
+			std::vector<int> current = APP->engine->monadGetSharedParamIds(m);
+			for (int p : current) {
+				if (std::find(target.begin(), target.end(), p) == target.end()) {
+					if (!APP->engine->monadSetParamShared(m, p, false))
+						return false;
+				}
+			}
+			for (int p : target) {
+				if (std::find(current.begin(), current.end(), p) == current.end()) {
+					if (!APP->engine->monadSetParamShared(m, p, true))
+						return false;
+				}
+			}
+			return true;
+		});
+		if (!ok)
+			return fail("Could not update shared parameters");
+		return succeed(monadInfoJson(m));
+	}
+	if (method == "thumbnail.patch") {
+		std::string path;
+		if (!argString(args, "path", &path, false))
+			return fail("thumbnail.patch path must be a string");
+		bool includeData = getBool(args, "includeData", true);
+		std::vector<uint8_t> png;
+		std::string err;
+		std::string source = "rendered";
+		if (!path.empty()) {
+			if (!privileged)
+				return fail("This script is not allowed to read thumbnail files");
+			if (path.size() > 4096 || path.find('\0') != std::string::npos)
+				return fail("Invalid patch path");
+			if (!thumbnail::readPatchThumbnail(path, &png, &err))
+				return fail(err.empty() ? ("Could not read patch thumbnail: " + path) : err);
+			source = "file";
+		}
+		else {
+			if (!APP->window || !APP->scene || !APP->scene->rack)
+				return fail("Rack window is unavailable");
+			int width = 0, height = 0;
+			thumbnail::RenderStatus status = thumbnail::renderPatchThumbnail(APP->scene->rack, &png, &width, &height, &err);
+			if (status != thumbnail::RenderStatus::Ok)
+				return fail(err.empty() ? "Could not render patch thumbnail" : err);
+		}
+		json_t* out = thumbnailResponseJson(png, source.c_str(), includeData, source == "file" ? path : "");
+		if (!out)
+			return fail("Could not encode patch thumbnail response");
+		return succeed(out);
+	}
+	if (method == "thumbnail.selection") {
+		std::string source;
+		argString(args, "source", &source, false);
+		if (source.empty())
+			source = "current";
+		std::string path;
+		argString(args, "path", &path, false);
+		bool includeData = getBool(args, "includeData", true);
+		std::vector<uint8_t> png;
+		std::string err;
+		std::string resultSource = "rendered";
+		if (source == "current") {
+			if (!APP->window || !APP->scene || !APP->scene->rack)
+				return fail("Rack window is unavailable");
+			int width = 0, height = 0;
+			thumbnail::RenderStatus status = thumbnail::renderSelectionThumbnail(APP->scene->rack, &png, &width, &height, &err);
+			if (status != thumbnail::RenderStatus::Ok)
+				return fail(err.empty() ? "Could not render selection thumbnail" : err);
+		}
+		else if (source == "file") {
+			if (!privileged)
+				return fail("This script is not allowed to read thumbnail files");
+			if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos)
+				return fail("Invalid selection path");
+			if (!thumbnail::readSelectionThumbnail(path, &png, &err))
+				return fail(err.empty() ? ("Could not read selection thumbnail: " + path) : err);
+			resultSource = "file";
+		}
+		else if (source == "clipboard") {
+			if (!privileged)
+				return fail("This script is not allowed to read clipboard thumbnails");
+			if (!APP->window)
+				return fail("Rack window is unavailable");
+			std::string text = APP->window->getClipboardString();
+			if (text.size() > thumbnail::SELECTION_FILE_MAX_BYTES)
+				return fail("Clipboard selection JSON is too large");
+			if (!thumbnail::readSelectionThumbnailFromJsonString(text, &png, &err))
+				return fail(err.empty() ? "Clipboard does not contain a selection thumbnail" : err);
+			resultSource = "clipboard";
+		}
+		else {
+			return fail("thumbnail.selection source must be current, file or clipboard");
+		}
+		json_t* out = thumbnailResponseJson(png, resultSource.c_str(), includeData, resultSource == "file" ? path : "");
+		if (!out)
+			return fail("Could not encode selection thumbnail response");
+		return succeed(out);
+	}
 	if (method == "modules.add") {
 		if (!APP->window)
 			return fail("Scripting requires an open UI window");
@@ -2153,7 +2545,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 	}
 	if (method == "ports.list") {
 		int64_t id = 0;
-		if (!argInt(args, "moduleId", &id) && !argInt(args, "id", &id))
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
 			return fail("ports.list requires moduleId");
 		engine::Module* m = findModule(id);
 		if (!m)
@@ -2173,7 +2565,7 @@ bool Document::dispatchCall(const std::string& method, json_t* args, bool privil
 	}
 	if (method == "ports.get") {
 		int64_t id = 0;
-		if (!argInt(args, "moduleId", &id) && !argInt(args, "id", &id))
+		if (!(argInt(args, "moduleId", &id) || argInt(args, "id", &id)))
 			return fail("ports.get requires moduleId");
 		engine::Module* m = findModule(id);
 		if (!m)

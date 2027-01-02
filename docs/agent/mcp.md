@@ -10,8 +10,9 @@ panels, run AngelScript, and undo/redo through Rack history.
 - Bridge: `rack-mcp` is a small stdio MCP server that discovers the running
   Rack process, authenticates, and relays stdin/stdout to the TCP endpoint.
 - Everything executes on Rack's UI thread inside the `Document` transaction
-  model: mutations are validated and undoable, and script runs roll back on
-  error or timeout.
+  model: mutations are validated and undoable (including monadic
+  link/mask/sync changes via `MonadChange` snapshots), and script runs roll
+  back on error or timeout.
 
 ## Quick start
 
@@ -138,7 +139,7 @@ Most tools return a JSON text payload (parse it). Tool execution errors are
 returned as `isError: true` with a message; unknown tools/invalid JSON-RPC
 params return a JSON-RPC `error` object.
 
-## Tools (118)
+## Tools (128)
 
 Arguments marked `?` are optional. `moduleId`, `subpatchId`, `cableId`,
 `virtualPortId` are numeric ids from `rack_get_patch` / `rack_get_module` /
@@ -174,6 +175,8 @@ it stays visible alongside the workspace and the active interface remains
 | `rack_list_interfaces` | *(none)* | List all top-level interfaces with id, label, description, availability, aliases and active state. |
 | `rack_navigate` | `interface\|name\|target` (id, alias, `next`/`prev`) `tab? view? page? subpatchId? designerTarget?` | Switch the live UI; `interface`, `name` and `target` are accepted interface keys, `tab` selects Scripting tabs (`console`/`editor`); `tools`/`patch`/`this-patch` (legacy `library`) open the Tools manager, `view` a presentation page, `page` Settings pages (`appearance`/`interface`/`navigation`/`engine`/`modules`/`library`; aliases `nav`, `camera`, `audio`, `audio-engine`, `libraries`, `providers`, `provider`, `plugins`, `updates`), `subpatchId`/`designerTarget` the Panel Designer target. Returns the updated interface state (`target`, `fallback`). Navigating to `designer` on a script-authored panel falls back to the Script editor with `fallback:true` and `interface:"script"`. |
 | `rack_screenshot` | `path? includeData:bool?` | Capture only the VCV Rack window framebuffer as PNG (never the OS desktop), up to 24 megapixels. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`; `path` saves the PNG. |
+| `rack_get_patch_thumbnail` | `path? includeData:bool?` | Return the visual thumbnail of the current patch (modules and cables, no UI chrome) as a bounded PNG, or read the archived `thumbnail.png`/legacy `screenshot.png` from a `.vcv` `path` without loading the patch. Returns metadata text plus MCP `image` content when `includeData` (default true) and `structuredContent`. Read-only. |
+| `rack_get_selection_thumbnail` | `source?:current|file|clipboard` (`current` default) `path? includeData:bool?` | Return a bounded PNG thumbnail of the current module selection (`current`), a `.vcvs` file (`file`, `path` required), or selection JSON on the clipboard (`clipboard`). Same result format as `rack_screenshot`. Read-only. |
 
 ### Models and modules
 
@@ -190,6 +193,27 @@ it stays visible alongside the workspace and the active interface remains
 | `rack_list_params` | `moduleId:num` | List all parameters of a module. |
 | `rack_set_module_bypass` | `moduleId:num bypassed:bool` | Bypass or unbypass a module. |
 | `rack_move_module` | `moduleId:num x:num? y:num? nodalX:num? nodalY:num?` | Move a module in the Eurorack view (x,y) and/or Nodal view (nodalX,nodalY). |
+
+### Monadic modules
+
+Monadic groups link same-model instances in the patch with an explicit shared
+parameter mask and optional synchronized outputs; see
+[`../monadic_modules.md`](../monadic_modules.md). Module JSON returned by
+`rack_get_module`/`rack_get_patch` includes `monad`; parameter JSON includes
+`monadShared`. Successful monad link/mask/sync mutations push an undoable
+`MonadChange` history action (restores membership, mask, sync flag and shared
+parameter values).
+
+| Tool | Arguments | Description |
+| --- | --- | --- |
+| `rack_monad_list` | `model?:string` | List monad groups (`id`, `plugin`, `slug`, `model`, `fullName`, `memberCount`, `leaderId`, `memberIds`, `sharedParams`, `syncOutputs`), optionally filtered by model/plugin/slug/name. Read-only. |
+| `rack_monad_get` | `moduleId:num` | Return a module's monad link info (`linked`, and when linked `id`, `memberCount`, `leaderId`, `memberIds`, `sharedParams`, `syncOutputs`). Read-only. |
+| `rack_monad_create` | `moduleId:num sharedParams?:int[]` | Create a monad group for a module (empty shared mask by default; optional list of parameter indices to share). |
+| `rack_monad_join` | `moduleId:num monadId:string` | Join a same-model existing group; only the group's shared parameters are snapshotted from the leader. |
+| `rack_monad_unlink` | `moduleId:num` | Unlink a module from its group (values kept; group removed when empty). |
+| `rack_monad_set_shared_params` | `moduleId:num sharedParams:int[]` | Replace the group's shared-parameter mask atomically (newly shared parameters snapshot the leader value; removed ones keep values and stop propagating). An unlinked module is auto-created unless the list is empty. |
+| `rack_monad_set_param_shared` | `moduleId:num param:string|int shared:bool` | Enable/disable sharing one parameter by name, label or index. `shared:true` on an unlinked module creates a monad; `shared:false` on an unlinked module errors. |
+| `rack_monad_set_sync_outputs` | `moduleId:num enabled:bool` | Enable/disable synchronized output mirroring (leader output voltages copied to followers before cable transfer). |
 
 ### Cables and ports
 
@@ -426,9 +450,30 @@ same named sources.
   `rack.setInterface(target)`, `rack.nextInterface()`/`rack.prevInterface()`,
   `rack.screenshot([path])`. Navigation and screenshots are refused inside
   panel callbacks; `rack.screenshot(path)` requires a privileged script run.
+- Thumbnails: `rack_get_patch_thumbnail` returns the current patch render
+  (`source:"rendered"`) or reads a `.vcv` archive entry (`source:"file"`)
+  without loading the patch; `rack_get_selection_thumbnail` renders the
+  current selection (`source:"rendered"`), reads a `.vcvs` file
+  (`source:"file"`), or reads clipboard selection JSON
+  (`source:"clipboard"`). PNG bounds are `512×384` max and `512 KiB`; legacy
+  `.vcv` root `screenshot.png` is accepted with relaxed bounded limits
+  (`2 MiB`, `2048×2048`, `4 MiPx`). Errors are clear when no GL window is
+  available, the selection/patch is empty or the archive entry is
+  missing/invalid. Thumbnails can also be captured in AngelScript with
+  `rack.patchThumbnail([path])` and
+  `rack.selectionThumbnail([source[, path]])` (refused inside panel
+  callbacks; path/file/clipboard modes require a privileged run).
+- Monadic modules: `rack_monad_set_param_shared` and `rack_monad_create` with
+  `sharedParams` snapshot the leader value for newly shared parameters;
+  unsharing leaves values untouched and stops propagation. Invalid modules,
+  parameter indices, stale group ids or model mismatches return errors without
+  mutating state. Module removal undo/redo and monad link/mask/sync tool calls
+  are recorded as undo history actions (`MonadChange` snapshots affected module
+  JSON).
 - `rack_load_patch` and `rack_clear_panel`/`rack_remove_module`/script
-  deletes are destructive; mutation tools are undoable with `rack_undo`
-  except loading a different patch (which resets history).
+  deletes are destructive; mutation tools (including monad operations) are
+  undoable with `rack_undo` except loading a different patch (which resets
+  history).
 - `rack_attach_script` attaches a tool or example disabled until enabled;
   `rack_run_script` and `rack_run_tool` do not need attachment.
 - Views: `rack_get_panel`, `rack_get_presentation` and `rack_get_subpatch`
@@ -442,7 +487,7 @@ same named sources.
 | URI | MIME | Content |
 | --- | --- | --- |
 | `rack://patch` | `application/json` | Complete current document snapshot (same as `rack_get_patch`) |
-| `rack://api` | `application/json` | Full AngelScript API manifest (683 entries) |
+| `rack://api` | `application/json` | Full AngelScript API manifest (708 entries) |
 | `rack://scripts` | `application/json` | User tools, examples and patch-attached scripts |
 | `rack://tools` | `application/json` | Tool catalog with metadata, recent usage and attached state |
 | `rack://guide` | `text/markdown` | Workflow and safety guide for agents |
@@ -518,6 +563,12 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 9. Tools: `rack_list_tools` → `rack_write_new_tool` / `rack_read_script` /
    `rack_set_tool_metadata` → `rack_run_tool` or `rack_use_tool`; see the
    `rack-tools` skill and resource `rack://tools`.
+10. Monadic groups and thumbnails: inspect `rack_monad_list`/`rack_monad_get`,
+    create/join/unlink or toggle the shared mask with `rack_monad_*`, and
+    retrieve visual previews with `rack_get_patch_thumbnail` /
+    `rack_get_selection_thumbnail`; see
+    [`../monadic_modules.md`](../monadic_modules.md) and
+    [`thumbnails.md`](thumbnails.md).
 
 ## Security model
 
@@ -539,6 +590,12 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
   other windows), caps output at 24 megapixels, and writes a PNG only to the
   explicitly requested `path`. Script-side path saving is restricted to
   privileged runs; unprivileged runs receive base64 data only.
+- Thumbnail tools never capture the OS desktop and never expose arbitrary
+  files: patch/selection archive reads are bounded (`512 KiB` PNG; `16 MiB`
+  selection JSON) and require explicit `path` or `clipboard` calls; current
+  content rendering is refused inside panel callbacks. Script-equivalent
+  `Rack.patchThumbnail`/`Rack.selectionThumbnail` require a privileged run for
+  `path`, `file` and `clipboard` modes.
 
 ## Troubleshooting
 
@@ -558,8 +615,8 @@ test covers direct TCP and bridge flows: `python3 adapters/mcp/smoke_test.py`
 - `rack-mcp --help` / `--version`.
 - Start Rack with `RACK_USER_DIR=<tmp>` and verify `mcp.json` permissions
   `-rw-------`.
-- Direct TCP: auth, `initialize`, `tools/list` (118), `resources/read`
-  `rack://api` (683), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
+- Direct TCP: auth, `initialize`, `tools/list` (128), `resources/read`
+  `rack://api` (708), `rack_run_script`, panel build, `rack_undo`/`rack_redo`,
   presentation get/set/value/active, panel/group views and Tools metadata/run/attach helpers, panel designer get/create/component/
   macro/binding/view/switch/open/close, interface get/list/navigate and
   screenshot (PNG image content, Rack window only).

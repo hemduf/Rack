@@ -17,6 +17,11 @@
 #include <osdialog.h>
 
 #include <window/Window.hpp>
+#if defined ARCH_MAC
+	// For CGLGetCurrentContext() when validating embedded editor GL contexts.
+	// Must be included after GLEW (window/Window.hpp).
+	#include <OpenGL/OpenGL.h>
+#endif
 #include <window/Svg.hpp>
 #include <asset.hpp>
 #include <widget/Widget.hpp>
@@ -193,6 +198,16 @@ struct Window::Internal {
 
 	bool fbDirtyOnSubpixelChange = true;
 	int fbCount = 0;
+
+	/** Thread that last stepped this window. Embedded/plugin editors can only
+	perform offscreen GL renders on this thread while their context is current.
+	*/
+	std::thread::id renderThreadId;
+	/** OpenGL context current on renderThreadId during the last step (embedded
+	windows only; used to avoid rendering on a host's unrelated context). */
+	void* renderContextHandle = NULL;
+	/** Set while rendering a patch/selection content thumbnail. */
+	bool offscreenThumbnailRender = false;
 };
 
 
@@ -605,6 +620,72 @@ uint64_t getRenderContextGeneration() {
 }
 
 
+namespace internal {
+
+
+bool isOffscreenThumbnailRender(Window* window) {
+	return window && window->internal && window->internal->offscreenThumbnailRender;
+}
+
+
+void setOffscreenThumbnailRender(Window* window, bool active) {
+	if (window && window->internal)
+		window->internal->offscreenThumbnailRender = active;
+}
+
+
+bool enterOffscreenCapture(Window* window, GLFWwindow** prevContext, std::string* error) {
+	auto fail = [&](const std::string& msg) -> bool {
+		if (error)
+			*error = msg;
+		return false;
+	};
+	if (prevContext)
+		*prevContext = NULL;
+	if (!window || !window->internal)
+		return fail("Rack window is unavailable");
+	if (!window->vg || !window->fbVg)
+		return fail("Rack OpenGL context is unavailable");
+
+	if (window->internal->backend) {
+		// Embedded/plugin editor contexts are owned and made current by the
+		// editor render thread (validated via Window::step()).
+		if (!window->internal->backend->isVisible())
+			return fail("Rack editor window is not visible");
+		if (window->internal->renderThreadId != std::this_thread::get_id())
+			return fail("Rack editor window is not active on this thread");
+#if defined ARCH_MAC
+		if (!window->internal->renderContextHandle ||
+		    (void*) CGLGetCurrentContext() != window->internal->renderContextHandle)
+			return fail("Rack editor OpenGL context is not current");
+#endif
+		return true;
+	}
+
+	if (!window->win)
+		return fail("Rack window is unavailable");
+	GLFWwindow* prev = glfwGetCurrentContext();
+	if (prevContext)
+		*prevContext = prev;
+	if (prev != window->win)
+		glfwMakeContextCurrent(window->win);
+	return true;
+}
+
+
+void leaveOffscreenCapture(Window* window, GLFWwindow* prevContext) {
+	if (!window || !window->internal || window->internal->backend)
+		return;
+	if (!window->win)
+		return;
+	if (prevContext != window->win)
+		glfwMakeContextCurrent(prevContext);
+}
+
+
+} // namespace internal
+
+
 math::Vec Window::getSize() {
 	if (internal->backend)
 		return internal->backend->getSize();
@@ -635,6 +716,12 @@ void Window::run() {
 
 
 void Window::step() {
+	internal->renderThreadId = std::this_thread::get_id();
+#if defined ARCH_MAC
+	internal->renderContextHandle = (void*) CGLGetCurrentContext();
+#else
+	internal->renderContextHandle = NULL;
+#endif
 	double frameTime = system::getTime();
 	if (std::isfinite(internal->frameTime)) {
 		internal->lastFrameDuration = frameTime - internal->frameTime;

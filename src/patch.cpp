@@ -16,6 +16,8 @@
 #include <settings.hpp>
 #include <plugin.hpp>
 
+#include "thumbnail_internal.hpp"
+
 
 namespace rack {
 namespace patch {
@@ -129,8 +131,10 @@ void Manager::save(std::string path) {
 	// Clean up autosave directory (e.g. removed modules)
 	cleanAutosave();
 
-	// Take screenshot (disabled because there is currently no way to quickly view them on any OS or website.)
-	// APP->window->screenshot(system::join(autosavePath, "screenshot.png"));
+	// Capture a compact content thumbnail into autosavePath/thumbnail.png so it
+	// is embedded in the .vcv archive. If rendering is unavailable (headless,
+	// no window, editor off-thread), preserve any existing loaded thumbnail.
+	thumbnail::savePatchThumbnail(APP && APP->scene ? APP->scene->rack : NULL, autosavePath);
 
 	double startTime = system::getTime();
 	// Set compression level to 1 so that a 500MB/s SSD is almost bottlenecked

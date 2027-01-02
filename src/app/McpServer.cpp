@@ -385,6 +385,7 @@ static const char* kGuideText =
 	"   interfaces; `rack_navigate` switches between them (rack, nodal, split, presentation,\n"
 	"   presentation-split, designer, browser, script, settings, tips; script tabs via tab);\n"
 	"   `rack_screenshot` captures the VCV Rack window only (never the OS desktop).\n"
+	"   `rack_get_patch_thumbnail` / `rack_get_selection_thumbnail` return bounded visual PNG thumbnails.\n"
 	"\n"
 	"## Safety\n"
 	"- Prefer small, verifiable steps and inspect results with `rack_get_patch`/`rack_get_module`.\n"
@@ -434,6 +435,36 @@ static const ToolSpec kTools[] = {
 
 	{"rack_screenshot", "Capture Rack screenshot", "Capture only the VCV Rack application window framebuffer as PNG (never the OS desktop). Returns MCP image content plus structured metadata/base64; optional path saves the PNG.",
 	 R"({"type":"object","properties":{"path":{"type":"string","description":"Optional PNG file path to save the Rack window screenshot."},"includeData":{"type":"boolean","default":true,"description":"Include base64 PNG data in the result."}},"additionalProperties":false})", false, false},
+
+	{"rack_get_patch_thumbnail", "Get patch thumbnail", "Return the saved or newly rendered visual thumbnail of the current patch (modules + cables, no UI chrome) as PNG. With path, read the thumbnail from a .vcv archive without loading the patch. Returns MCP image content plus metadata/base64 (no image when includeData:false).",
+	 R"({"type":"object","properties":{"path":{"type":"string","description":"Optional .vcv patch path to read the archived thumbnail from."},"includeData":{"type":"boolean","default":true,"description":"Include base64 PNG data in the result."}},"additionalProperties":false})", true, false},
+
+	{"rack_get_selection_thumbnail", "Get selection thumbnail", "Return a visual PNG thumbnail of the current module selection, a .vcvs selection file (source file), or selection JSON on the clipboard (source clipboard). Returns MCP image content plus metadata/base64.",
+	 R"({"type":"object","properties":{"source":{"type":"string","enum":["current","file","clipboard"],"default":"current"},"path":{"type":"string","description":"Selection .vcvs path when source is file."},"includeData":{"type":"boolean","default":true,"description":"Include base64 PNG data in the result."}},"additionalProperties":false})", true, false},
+
+	{"rack_monad_list", "List monad groups", "List monadic module groups in the current patch: id, model, member/leader ids, sharedParams mask and syncOutputs. Optional model query filters plugin/model/slug/name.",
+	 R"({"type":"object","properties":{"model":{"type":"string","description":"Optional model/plugin/slug/name filter."}},"additionalProperties":false})", true, false},
+
+	{"rack_monad_get", "Get module monad info", "Return a module's monad link status, group id, member ids/count, sharedParams and syncOutputs.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", true, false},
+
+	{"rack_monad_create", "Create monad", "Create a monad group for a module. The shared parameter mask is empty by default; pass sharedParams to share specific parameter indices.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"sharedParams":{"type":"array","items":{"type":"integer"},"description":"Optional parameter indices to share."}},"required":["moduleId"],"additionalProperties":false})", false, false},
+
+	{"rack_monad_join", "Join monad", "Join a module to an existing same-model monad group id; only parameters in the group's shared mask are snapshotted from the leader.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"monadId":{"type":"string"}},"required":["moduleId","monadId"],"additionalProperties":false})", false, false},
+
+	{"rack_monad_unlink", "Unlink monad", "Unlink a module from its monad group, leaving parameter values unchanged and removing the group if it becomes empty.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"}},"required":["moduleId"],"additionalProperties":false})", false, false},
+
+	{"rack_monad_set_shared_params", "Set shared monad parameters", "Replace the monad group's shared-parameter mask with the given parameter indices. Newly shared parameters snapshot the leader value to all members; removed ones keep their values and become independent.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"sharedParams":{"type":"array","items":{"type":"integer"}}},"required":["moduleId","sharedParams"],"additionalProperties":false})", false, false},
+
+	{"rack_monad_set_param_shared", "Share monad parameter", "Enable/disable sharing a single parameter. Sharing an unlinked module's parameter creates a monad; enabling snapshots the leader value, disabling stops propagation and keeps values.",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"param":{"oneOf":[{"type":"string"},{"type":"integer"}],"description":"Parameter name, label or index."},"shared":{"type":"boolean"}},"required":["moduleId","param","shared"],"additionalProperties":false})", false, false},
+
+	{"rack_monad_set_sync_outputs", "Sync monad outputs", "Enable/disable synchronized output mirroring for a module's monad group (leader output voltages copied to followers before cables transfer).",
+	 R"({"type":"object","properties":{"moduleId":{"type":"integer"},"enabled":{"type":"boolean"}},"required":["moduleId","enabled"],"additionalProperties":false})", false, false},
 
 	{"rack_set_view_mode", "Set view mode", "Switch between Eurorack (0), Nodal (1) and Split (2).",
 	 R"({"type":"object","properties":{"mode":{"type":"integer","enum":[0,1,2],"description":"0 Eurorack, 1 Nodal, 2 Split"}},"required":["mode"],"additionalProperties":false})", false, false},
@@ -1339,6 +1370,89 @@ static json_t* callTool(Document* doc, const std::string& name, json_t* args) {
 		if (!payload)
 			return toolError(err);
 		return screenshotToolResult(payload);
+	}
+	if (name == "rack_get_patch_thumbnail") {
+		if (!doc)
+			return toolError("No active document");
+		json_t* a = json_object();
+		copyArg(a, args, "path");
+		json_t* incJ = args ? json_object_get(args, "includeData") : NULL;
+		if (incJ && json_is_boolean(incJ))
+			json_object_set_new(a, "includeData", json_incref(incJ));
+		else
+			json_object_set_new(a, "includeData", json_true());
+		std::string err;
+		json_t* payload = callDocument(doc, "thumbnail.patch", a, &err);
+		json_decref(a);
+		if (!payload)
+			return toolError(err);
+		return screenshotToolResult(payload);
+	}
+	if (name == "rack_get_selection_thumbnail") {
+		if (!doc)
+			return toolError("No active document");
+		json_t* a = json_object();
+		copyArg(a, args, "source");
+		copyArg(a, args, "path");
+		json_t* incJ = args ? json_object_get(args, "includeData") : NULL;
+		if (incJ && json_is_boolean(incJ))
+			json_object_set_new(a, "includeData", json_incref(incJ));
+		else
+			json_object_set_new(a, "includeData", json_true());
+		std::string err;
+		json_t* payload = callDocument(doc, "thumbnail.selection", a, &err);
+		json_decref(a);
+		if (!payload)
+			return toolError(err);
+		return screenshotToolResult(payload);
+	}
+	if (name == "rack_monad_list") {
+		json_t* a = json_object();
+		copyArg(a, args, "model");
+		copyArg(a, args, "query");
+		return simpleDocCallOwned(doc, "monads.list", a);
+	}
+	if (name == "rack_monad_get") {
+		json_t* a = json_object();
+		json_object_set_new(a, "id", json_integer(jsonInt(args, "moduleId", -1)));
+		return simpleDocCallOwned(doc, "modules.monadGet", a);
+	}
+	if (name == "rack_monad_create") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "sharedParams");
+		return simpleDocCallOwned(doc, "monads.create", a);
+	}
+	if (name == "rack_monad_join") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "monadId");
+		return simpleDocCallOwned(doc, "monads.join", a);
+	}
+	if (name == "rack_monad_unlink") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		return simpleDocCallOwned(doc, "monads.unlink", a);
+	}
+	if (name == "rack_monad_set_shared_params") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "sharedParams");
+		return simpleDocCallOwned(doc, "monads.setSharedParams", a);
+	}
+	if (name == "rack_monad_set_param_shared") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "param");
+		copyArg(a, args, "paramId");
+		copyArg(a, args, "shared");
+		return simpleDocCallOwned(doc, "monads.setParamShared", a);
+	}
+	if (name == "rack_monad_set_sync_outputs") {
+		json_t* a = json_object();
+		json_object_set_new(a, "moduleId", json_integer(jsonInt(args, "moduleId", -1)));
+		copyArg(a, args, "enabled");
+		return simpleDocCallOwned(doc, "monads.setSyncOutputs", a);
 	}
 	if (name == "rack_set_view_mode") {
 		json_t* a = json_object();
