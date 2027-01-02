@@ -24,6 +24,7 @@
 #include <widget/event.hpp>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#include <sandbox.h>
 #else
 #include <window/Window.hpp>
 #endif
@@ -36,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1116,6 +1118,7 @@ void handleControlRequest(HostContext& host, int client, const ipc::Frame& frame
 				wire.protocolError = h->protocolError.load(std::memory_order_acquire);
 				wire.editorFrameCount = h->editorFrameCount.load(std::memory_order_acquire);
 				wire.paramChangeCount = h->paramChangeCount.load(std::memory_order_acquire);
+				wire.sandboxed = h->sandboxed.load(std::memory_order_acquire);
 			}
 			std::vector<uint8_t> data(sizeof(wire));
 			std::memcpy(data.data(), &wire, sizeof(wire));
@@ -1174,6 +1177,91 @@ void controlThreadMain(HostContext& host, int listenFd) {
 	host.running.store(false, std::memory_order_release);
 }
 
+std::string sbplEscape(const std::string& value) {
+	std::string out;
+	for (char c : value) {
+		if (c == '\\' || c == '"')
+			out += '\\';
+		out += c;
+	}
+	return out;
+}
+
+/** Optional macOS seatbelt confinement (Phase 3 / MI-14). Enabled by default
+ * in the isolated helper; set RACK_VST3_SANDBOX=0 to disable. The profile
+ * allows read access for dyld/resources/plugins, writes only to the helper
+ * temp/user directories, and localhost networking (MCP); arbitrary outbound
+ * network requires RACK_VST3_SANDBOX_ALLOW_NETWORK=1. */
+bool applyOptionalSandbox(const std::string& instanceDir, const std::string& resourcesDir) {
+#if defined(__APPLE__)
+	const char* env = std::getenv("RACK_VST3_SANDBOX");
+	if (env && *env && std::strcmp(env, "0") == 0)
+		return true;
+	std::string userDir;
+	if (const char* ud = std::getenv("RACK_USER_DIR"); ud && *ud)
+		userDir = ud;
+	else if (const char* home = std::getenv("HOME"); home && *home)
+		userDir = std::string(home) + "/Library/Application Support/Rack2";
+	auto canonicalPath = [](const std::string& path) -> std::string {
+		if (path.empty())
+			return "";
+#if defined(__APPLE__)
+		char resolved[PATH_MAX];
+		if (::realpath(path.c_str(), resolved))
+			return resolved;
+#endif
+		return path;
+	};
+	std::string userDirReal = canonicalPath(userDir);
+	std::string resourceReal = canonicalPath(resourcesDir);
+	std::string instanceReal = canonicalPath(instanceDir);
+	std::string tempDir;
+	if (const char* td = std::getenv("TMPDIR"); td && *td)
+		tempDir = canonicalPath(td);
+	const bool allowAllNetwork = []() {
+		const char* n = std::getenv("RACK_VST3_SANDBOX_ALLOW_NETWORK");
+		return n && *n && std::strcmp(n, "0") != 0;
+	}();
+	std::string profile;
+	profile += "(version 1)\n(deny default)\n";
+	profile += "(allow process*)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup)\n(allow iokit-open)\n(allow file-read*)\n";
+	profile += "(allow file-write* (subpath \"/tmp\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\")";
+	if (!userDir.empty())
+		profile += " (subpath \"" + sbplEscape(userDir) + "\")";
+	if (!userDirReal.empty() && userDirReal != userDir)
+		profile += " (subpath \"" + sbplEscape(userDirReal) + "\")";
+	if (!resourceReal.empty())
+		profile += " (subpath \"" + sbplEscape(resourceReal) + "\")";
+	if (!instanceReal.empty())
+		profile += " (subpath \"" + sbplEscape(instanceReal) + "\")";
+	if (!tempDir.empty())
+		profile += " (subpath \"" + sbplEscape(tempDir) + "\")";
+	profile += ")\n";
+	if (allowAllNetwork) {
+		profile += "(allow network*)\n";
+	}
+	else {
+		profile += "(allow network-bind (local ip \"localhost:*\"))\n";
+		profile += "(allow network-outbound (remote ip \"localhost:*\"))\n";
+	}
+	char* err = nullptr;
+	int rc = sandbox_init(profile.c_str(), 0, &err);
+	if (rc != 0) {
+		std::fprintf(stderr, "rack-vst3-host: sandbox_init failed: %s\n", err ? err : "unknown");
+		if (err)
+			sandbox_free_error(err);
+		return false;
+	}
+	if (err)
+		sandbox_free_error(err);
+	return true;
+#else
+	(void) instanceDir;
+	(void) resourcesDir;
+	return true;
+#endif
+}
+
 std::string argValue(const std::vector<std::string>& args, const std::string& name, const std::string& fallback = "") {
 	for (size_t i = 0; i + 1 < args.size(); i++) {
 		if (args[i] == name)
@@ -1212,6 +1300,17 @@ int hostMain(int argc, char** argv) {
 		std::fprintf(stderr, "rack-vst3-host: could not listen on %s\n", host.socketPath.c_str());
 		return 1;
 	}
+	if (!applyOptionalSandbox(host.instanceDir, resources)) {
+		::close(listenFd);
+		return 1;
+	}
+#if defined(__APPLE__)
+	{
+		const char* sbEnv = std::getenv("RACK_VST3_SANDBOX");
+		bool enabled = !(sbEnv && *sbEnv && std::strcmp(sbEnv, "0") == 0);
+		host.shm.header()->sandboxed.store(enabled ? 1u : 0u, std::memory_order_release);
+	}
+#endif
 
 	if (!Runtime::get().init()) {
 		std::fprintf(stderr, "rack-vst3-host: Runtime::init failed\n");

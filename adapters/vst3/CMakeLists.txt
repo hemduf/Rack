@@ -241,6 +241,7 @@ if(APPLE)
 		"-framework AVFoundation"
 	)
 	target_link_options(rack-vst3-host PRIVATE "-Wl,-rpath,@executable_path/../Resources")
+	target_link_libraries(rack-vst3-host PRIVATE sandbox)
 	add_custom_command(TARGET rack-vst3-host POST_BUILD
 		COMMAND install_name_tool -change libRack.dylib "@executable_path/../Resources/libRack.dylib" "$<TARGET_FILE:rack-vst3-host>"
 		COMMENT "Fixing libRack dependency path in rack-vst3-host"

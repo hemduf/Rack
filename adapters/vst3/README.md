@@ -126,12 +126,18 @@ RACK_USER_DIR=$(mktemp -d) adapters/vst3/build/RackVST3ProcessSmoke \
 The helper receives audio/MIDI/automation blocks through double-buffered
 shared memory with a bounded per-block deadline (silence + xrun counter on
 timeout), while state/parameter/editor operations use a versioned local
-socket RPC. A watchdog detects helper death or a stale heartbeat, backs off
-and restarts it, replays the cached last-known `RKV3` state and parameter
-mirror, and reopens the remote editor; the proxy editor shows an error/recovery
-overlay while a helper is unavailable. See
-[`MULTIINSTANCE.md`](MULTIINSTANCE.md) section 3.5 for the allowlist and
-residual platform/sandboxing notes.
+socket RPC. On macOS the helper applies a default-on seatbelt sandbox profile
+(`RACK_VST3_SANDBOX=0` disables it; localhost MCP networking allowed,
+arbitrary outbound networking requires `RACK_VST3_SANDBOX_ALLOW_NETWORK=1`).
+A watchdog detects helper death or a stale heartbeat, backs off and restarts
+it, replays the cached last-known `RKV3` state and parameter mirror, and
+reopens the remote editor; the proxy editor shows an error/recovery overlay
+while a helper is unavailable. `RackVST3ProcessSmoke` also opens 4 remote
+editors and measures UI latency (<16 ms budget), runs a real-time soak with
+`--soak-seconds N` / `RACK_VST3_SOAK_SECONDS=N` (600 = 10-minute target) and
+reports block latency percentiles, zero-xrun status and DAW/helper RSS. See
+[`MULTIINSTANCE.md`](MULTIINSTANCE.md) section 3.5 for the allowlist, static
+global scan gate (`tests/static_global_scan.py`) and residual platform notes.
 
 ## Tests
 

@@ -24,6 +24,7 @@
 
 #include "../src/ipc.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -237,11 +238,45 @@ bool libRackMapped() {
 	return false;
 }
 
+int instanceIdFromDir(const std::string& dir) {
+	std::string base = std::filesystem::path(dir).filename().string();
+	size_t last = base.find_last_of('-');
+	size_t prev = last == std::string::npos ? std::string::npos : base.find_last_of('-', last - 1);
+	if (prev == std::string::npos || last == std::string::npos)
+		return -1;
+	return std::atoi(base.substr(prev + 1, last - prev - 1).c_str());
+}
+
+double percentile90(std::vector<double> values, double pct) {
+	if (values.empty())
+		return 0.0;
+	std::sort(values.begin(), values.end());
+	double rank = (pct / 100.0) * (values.size() - 1);
+	size_t idx = static_cast<size_t>(std::llround(rank));
+	if (idx >= values.size())
+		idx = values.size() - 1;
+	return values[idx];
+}
+
+long processRssKb(pid_t pid) {
+	char cmd[160];
+	std::snprintf(cmd, sizeof(cmd), "/bin/ps -o rss= -p %d 2>/dev/null", static_cast<int>(pid));
+	FILE* pipe = ::popen(cmd, "r");
+	if (!pipe)
+		return -1;
+	long kb = -1;
+	if (std::fscanf(pipe, "%ld", &kb) != 1)
+		kb = -1;
+	::pclose(pipe);
+	return kb;
+}
+
 struct HelperInfo {
 	pid_t pid = -1;
 	std::string dir;
 	uint32_t editorFrames = 0;
 	uint32_t xruns = 0;
+	uint32_t sandboxed = 0;
 };
 
 std::vector<HelperInfo> listHelpers(const std::string& baseDir) {
@@ -264,6 +299,7 @@ std::vector<HelperInfo> listHelpers(const std::string& baseDir) {
 		if (shm.open(dir + "/shm")) {
 			info.editorFrames = shm.header()->editorFrameCount.load(std::memory_order_acquire);
 			info.xruns = shm.header()->xrunCount.load(std::memory_order_acquire);
+			info.sandboxed = shm.header()->sandboxed.load(std::memory_order_acquire);
 		}
 		out.push_back(info);
 	}
@@ -282,6 +318,18 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 	@autoreleasepool {
+		double soakSeconds = 2.0;
+		for (int i = 2; i < argc; i++) {
+			if (std::strcmp(argv[i], "--soak-seconds") == 0 && i + 1 < argc)
+				soakSeconds = std::atof(argv[++i]);
+		}
+		if (const char* envSoak = std::getenv("RACK_VST3_SOAK_SECONDS")) {
+			if (*envSoak)
+				soakSeconds = std::atof(envSoak);
+		}
+		if (soakSeconds < 0.0)
+			soakSeconds = 0.0;
+
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 		[NSApp finishLaunching];
@@ -376,7 +424,22 @@ int main(int argc, char** argv) {
 				std::fprintf(stderr, "expected %d distinct per-helper log files, found %d\n", kInstances, logFiles);
 				return 1;
 			}
-			std::printf("per-helper logs OK (%d distinct log files)\n", logFiles);
+				std::printf("per-helper logs OK (%d distinct log files)\n", logFiles);
+		}
+		{
+			bool sandboxExpected = true;
+			if (const char* sbEnv = std::getenv("RACK_VST3_SANDBOX")) {
+				if (*sbEnv && std::strcmp(sbEnv, "0") == 0)
+					sandboxExpected = false;
+			}
+			for (const HelperInfo& info : listHelpers(ipcDir)) {
+				if (sandboxExpected && info.sandboxed != 1u) {
+					std::fprintf(stderr, "helper %d is not seatbelt-sandboxed\n", info.pid);
+					return 1;
+				}
+			}
+			if (sandboxExpected)
+				std::printf("helper seatbelt sandbox active on all helpers\n");
 		}
 
 		// Distinct parameter values + interleaved audio processing.
@@ -443,54 +506,166 @@ int main(int argc, char** argv) {
 		            restored.controller->getParamNormalized(restored.slot));
 		restored.component->terminate();
 
-		// Remote editor: attach view on component 0 and wait for published frames.
-		NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 40, 1024, 720)
-		                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
-		                                                 backing:NSBackingStoreBuffered
-		                                                   defer:NO];
-		NSView* content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 720)];
-		window.contentView = content;
-		comps[0].view = comps[0].controller->createView(ViewType::kEditor);
-		if (!comps[0].view || comps[0].view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultOk) {
-			std::fprintf(stderr, "remote createView failed\n");
-			return 1;
-		}
-		ViewRect rect(0, 0, 1024, 720);
-		comps[0].view->setFrame(nullptr);
-		comps[0].view->onSize(&rect);
-		if (comps[0].view->attached((__bridge void*) content, kPlatformTypeNSView) != kResultOk) {
-			std::fprintf(stderr, "remote editor attach failed\n");
-			return 1;
-		}
-		[window makeKeyAndOrderFront:nil];
-		[window orderFrontRegardless];
-		bool framesPublished = pumpUntil([&]() {
-			for (const HelperInfo& info : listHelpers(ipcDir)) {
-				if (info.editorFrames > 0)
-					return true;
+		// Remote editors: attach one view per component (4 editors) and wait
+		// for each helper to publish frames.
+		NSMutableArray* windows = [NSMutableArray array];
+		const int editorSizes[kInstances][2] = {{1024, 720}, {960, 640}, {800, 600}, {1280, 800}};
+		for (int i = 0; i < kInstances; i++) {
+			int w = editorSizes[i][0], h = editorSizes[i][1];
+			NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(30 + i * 50, 30 + i * 40, w, h)
+			                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+			                                                 backing:NSBackingStoreBuffered
+			                                                   defer:NO];
+			NSView* content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+			window.contentView = content;
+			[windows addObject:window];
+			comps[i].view = comps[i].controller->createView(ViewType::kEditor);
+			if (!comps[i].view || comps[i].view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultOk) {
+				std::fprintf(stderr, "remote createView failed on instance %d\n", i);
+				return 1;
 			}
-			return false;
-		}, 5.0);
+			ViewRect rect(0, 0, w, h);
+			comps[i].view->setFrame(nullptr);
+			comps[i].view->onSize(&rect);
+			if (comps[i].view->attached((__bridge void*) content, kPlatformTypeNSView) != kResultOk) {
+				std::fprintf(stderr, "remote editor attach failed on instance %d\n", i);
+				return 1;
+			}
+			[window makeKeyAndOrderFront:nil];
+			[window orderFrontRegardless];
+		}
+		bool framesPublished = pumpUntil([&]() {
+			auto current = listHelpers(ipcDir);
+			if (static_cast<int>(current.size()) != kInstances)
+				return false;
+			for (const HelperInfo& info : current) {
+				if (info.editorFrames == 0)
+					return false;
+			}
+			return true;
+		}, 8.0);
 		if (!framesPublished) {
-			std::fprintf(stderr, "remote editor did not publish any frames\n");
+			std::fprintf(stderr, "remote editors did not publish frames on all 4 helpers\n");
 			return 1;
 		}
-		std::printf("remote editor published frames\n");
+		std::printf("4 remote editors published frames\n");
 
-		// Kill one helper during processing: the DAW and other instances must
-		// stay alive; the watchdog must restart the helper and replay state.
+		// Host UI latency with 4 editors open and polling parameter metadata/
+		// formatting (no state load in progress): p99 must stay under 16 ms.
+		{
+			// Warm up first frames/font caches before timing steady-state UI calls.
+			for (int iter = 0; iter < 20; iter++) {
+				for (int i = 0; i < kInstances; i++) {
+					ParameterInfo warmInfo{};
+					comps[i].controller->getParameterInfo(comps[i].slot, warmInfo);
+					String128 warmText;
+					comps[i].controller->getParamStringByValue(comps[i].slot, 0.5, warmText);
+				}
+				pumpOnce(0.002);
+			}
+			std::vector<double> uiLatencies;
+			uiLatencies.reserve(4 * 150);
+			for (int iter = 0; iter < 150; iter++) {
+				for (int i = 0; i < kInstances; i++) {
+					auto start = std::chrono::steady_clock::now();
+					ParameterInfo info{};
+					comps[i].controller->getParameterInfo(comps[i].slot, info);
+					comps[i].controller->getParamNormalized(comps[i].slot);
+					String128 text;
+					comps[i].controller->getParamStringByValue(comps[i].slot, 0.5, text);
+					ViewRect vr{};
+					comps[i].view->getSize(&vr);
+					auto end = std::chrono::steady_clock::now();
+					uiLatencies.push_back(std::chrono::duration<double, std::milli>(end - start).count());
+				}
+				pumpOnce(0.001);
+			}
+			double p50 = percentile90(uiLatencies, 50.0);
+			double p99 = percentile90(uiLatencies, 99.0);
+			double maxMs = *std::max_element(uiLatencies.begin(), uiLatencies.end());
+			std::printf("UI latency with 4 editors: p50=%.3f ms p99=%.3f ms max=%.3f ms\n", p50, p99, maxMs);
+			if (p99 >= 16.0 || maxMs >= 16.0) {
+				std::fprintf(stderr, "UI latency p99 %.3f ms / max %.3f ms exceeds 16 ms budget\n", p99, maxMs);
+				return 1;
+			}
+		}
+
+		// UI/audio soak with 4 editors + 4 instances processing concurrently.
+		// RACK_VST3_SOAK_SECONDS=600 runs the 10-minute target soak; the default
+		// is a short real-time soak for normal CI runs.
+		{
+			double dawRssStart = processRssKb(getpid());
+			std::vector<std::pair<pid_t, long>> helperRssStart;
+			for (const HelperInfo& info : listHelpers(ipcDir))
+				helperRssStart.emplace_back(info.pid, processRssKb(info.pid));
+			std::vector<double> blockLatencies;
+			if (soakSeconds > 0.0)
+				blockLatencies.reserve(static_cast<size_t>(soakSeconds * 190.0 * kInstances));
+			auto soakStart = std::chrono::steady_clock::now();
+			auto soakEnd = soakStart + std::chrono::duration<double>(soakSeconds);
+			int blockIndex = 0;
+			long long blocksProcessed = 0;
+			long long nonSilentBlocks = 0;
+			while (std::chrono::steady_clock::now() < soakEnd) {
+				for (int i = 0; i < kInstances; i++) {
+					double rms = 0.0;
+					auto t0 = std::chrono::steady_clock::now();
+					bool ok = processBlock(comps[i], blockIndex, comps[i].slot, values[i], notes[i], &rms);
+					auto t1 = std::chrono::steady_clock::now();
+					if (!ok) {
+						std::fprintf(stderr, "soak process failed on instance %d block %d\n", i, blockIndex);
+						return 1;
+					}
+					blockLatencies.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+					if (rms > 1e-4)
+						nonSilentBlocks++;
+				}
+				blockIndex++;
+				blocksProcessed += kInstances;
+				auto now = std::chrono::steady_clock::now();
+				double remaining = std::chrono::duration<double>(soakEnd - now).count();
+				if (remaining > 0.0)
+					pumpOnce(std::min(0.005, remaining));
+			}
+			if (blocksProcessed > 0 && nonSilentBlocks == 0) {
+				std::fprintf(stderr, "soak produced only silence\n");
+				return 1;
+			}
+			for (const HelperInfo& info : listHelpers(ipcDir)) {
+				if (info.xruns != 0) {
+					std::fprintf(stderr, "helper %d reported %u xruns during soak\n", info.pid, info.xruns);
+					return 1;
+				}
+			}
+			double p50 = percentile90(blockLatencies, 50.0);
+			double p99 = percentile90(blockLatencies, 99.0);
+			double maxMs = blockLatencies.empty() ? 0.0 : *std::max_element(blockLatencies.begin(), blockLatencies.end());
+			double dawRssEnd = processRssKb(getpid());
+			long maxHelperRssKb = 0;
+			for (const HelperInfo& info : listHelpers(ipcDir))
+				maxHelperRssKb = std::max(maxHelperRssKb, processRssKb(info.pid));
+			std::printf("soak %.1fs: %lld blocks (%lld non-silent), block p50=%.3f ms p99=%.3f ms max=%.3f ms, xruns=0\n",
+			            soakSeconds, blocksProcessed, nonSilentBlocks, p50, p99, maxMs);
+			std::printf("RSS: DAW %.1f MB (start %.1f MB), max helper %.1f MB\n",
+			            dawRssEnd / 1024.0, dawRssStart / 1024.0, maxHelperRssKb / 1024.0);
+			if (p99 >= 0.5) {
+				std::fprintf(stderr, "audio block p99 %.3f ms exceeds 0.5 ms target\n", p99);
+				return 1;
+			}
+			if (maxHelperRssKb > 768 * 1024) {
+				std::fprintf(stderr, "helper RSS %.1f MB exceeds 768 MB budget\n", maxHelperRssKb / 1024.0);
+				return 1;
+			}
+			(void) helperRssStart;
+		}
+
+		// Kill one helper during processing: the DAW, all other instances and
+		// their editors must stay alive; the watchdog must restart the helper
+		// and replay state while the remote editor resumes frames.
 		pid_t victimPid = -1;
 		std::string victimDir;
 		for (const HelperInfo& info : listHelpers(ipcDir)) {
-			// Instance directories are named inst-<proxyPid>-<instanceId>-<restart>;
-			// component 0 is instanceId 1.
-			std::string base = std::filesystem::path(info.dir).filename().string();
-			size_t last = base.find_last_of('-');
-			size_t prev = last == std::string::npos ? std::string::npos : base.find_last_of('-', last - 1);
-			if (prev == std::string::npos || last == std::string::npos)
-				continue;
-			int instanceId = std::atoi(base.substr(prev + 1, last - prev - 1).c_str());
-			if (instanceId == 1) {
+			if (instanceIdFromDir(info.dir) == 1) {
 				victimPid = info.pid;
 				victimDir = info.dir;
 				break;
@@ -506,7 +681,7 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "killed helper still alive\n");
 			return 1;
 		}
-		// Other instances keep processing during the crash.
+		// Other instances and their remote editors keep working during the crash.
 		for (int block = 0; block < 40; block++) {
 			for (int i = 1; i < kInstances; i++) {
 				double rms = 0.0;
@@ -516,40 +691,53 @@ int main(int argc, char** argv) {
 					return 1;
 				}
 			}
+			pumpOnce(0.002);
 		}
 		// Wait for watchdog restart (backoff 0.5s + spawn/init time).
+		pid_t restartedPid = -1;
+		std::string restartedDir;
 		bool restarted = pumpUntil([&]() {
 			auto current = listHelpers(ipcDir);
-			return static_cast<int>(current.size()) == kInstances &&
-			       std::none_of(current.begin(), current.end(), [&](const HelperInfo& info) {
-				       return info.pid == victimPid;
-			       });
+			if (static_cast<int>(current.size()) != kInstances)
+				return false;
+			for (const HelperInfo& info : current) {
+				if (instanceIdFromDir(info.dir) == 1 && info.pid != victimPid) {
+					restartedPid = info.pid;
+					restartedDir = info.dir;
+					return true;
+				}
+			}
+			return false;
 		}, 10.0);
-		if (!restarted) {
+		if (!restarted || restartedPid <= 0) {
 			std::fprintf(stderr, "watchdog did not restart killed helper\n");
 			return 1;
 		}
-		// Allow state replay + metadata sync, then verify state and audio.
+		// Allow state replay + metadata sync, then verify state, audio and editor.
 		pumpOnce(0.3);
 		std::vector<uint8_t> stateAfter;
 		bool recovered = false;
-		for (int attempt = 0; attempt < 40; attempt++) {
+		bool recoveredAudio = false;
+		for (int attempt = 0; attempt < 80; attempt++) {
 			double rms = 0.0;
 			processBlock(comps[0], attempt, comps[0].slot, 0.75, notes[0], &rms);
+			if (rms > 1e-4)
+				recoveredAudio = true;
 			getComponentState(comps[0], &stateAfter);
-			if (stateAfter.size() >= 32 && std::fabs(comps[0].controller->getParamNormalized(comps[0].slot) - 0.75) < 0.03) {
+			if (stateAfter.size() >= 32 &&
+			    std::fabs(comps[0].controller->getParamNormalized(comps[0].slot) - 0.75) < 0.03 && recoveredAudio) {
 				recovered = true;
 				break;
 			}
-			pumpOnce(0.05);
+			pumpOnce(0.04);
 		}
 		if (!recovered) {
-			std::fprintf(stderr, "helper recovery did not replay state/parameter values\n");
+			std::fprintf(stderr, "helper recovery did not replay state/parameter values/audio\n");
 			return 1;
 		}
 		bool editorAfter = pumpUntil([&]() {
 			for (const HelperInfo& info : listHelpers(ipcDir)) {
-				if (info.editorFrames > 10)
+				if (instanceIdFromDir(info.dir) == 1 && info.pid == restartedPid && info.editorFrames > 10)
 					return true;
 			}
 			return false;
@@ -558,7 +746,8 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "remote editor did not resume after helper restart\n");
 			return 1;
 		}
-		std::printf("helper crash/recovery OK (killed %d, editor resumed, state replayed)\n", victimPid);
+		std::printf("helper crash/recovery OK (killed %d, replaced by %d, editor resumed, state/audio replayed)\n",
+		            victimPid, restartedPid);
 
 		// Verify no xruns/dropped events after recovery, then terminate all.
 		auto finalHelpers = listHelpers(ipcDir);
@@ -591,7 +780,9 @@ int main(int argc, char** argv) {
 		}
 		std::printf("RackVST3ProcessSmoke OK\n");
 		(void) victimDir;
-		[window close];
+		(void) restartedDir;
+		for (NSWindow* window in windows)
+			[window close];
 	}
 	return 0;
 }

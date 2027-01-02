@@ -197,6 +197,7 @@ test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEAR
 	./$(ABI_LAYOUT_TEST)
 	./$(MULTIINSTANCE_INPUT_TEST)
 	./$(ATOMICFILE_TEST)
+	python3 tests/static_global_scan.py
 	./tests/mcp_discovery_test.sh ./rack-mcp
 
 test-abi: $(ABI_SETTINGS_TEST)

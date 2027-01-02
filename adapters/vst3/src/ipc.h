@@ -14,7 +14,7 @@ namespace ipc {
 // Versioned IPC used between the VST3 proxy in the DAW process and one
 // rack-vst3-host helper process per component instance (MI-14).
 constexpr uint32_t kShmMagic = 0x52564950; // "RVIP"
-constexpr uint32_t kShmVersion = 1;
+constexpr uint32_t kShmVersion = 2;
 constexpr uint32_t kFrameMagic = 0x52435633; // "RCV3"
 constexpr uint16_t kProtocolVersion = 1;
 
@@ -100,6 +100,7 @@ struct ShmHeader {
 	std::atomic<uint32_t> maxBlockSize{0};
 	std::atomic<uint32_t> restartCount{0};
 	std::atomic<uint32_t> protocolError{0};
+	std::atomic<uint32_t> sandboxed{0};
 
 	// Host -> proxy normalized automation value mirror. Proxy also updates its
 	// own mirror optimistically for getParamNormalized().
@@ -257,6 +258,7 @@ struct DiagnosticsWire {
 	uint32_t protocolError = 0;
 	uint32_t editorFrameCount = 0;
 	uint32_t paramChangeCount = 0;
+	uint32_t sandboxed = 0;
 };
 
 constexpr int kMaxTitleLength = 160;

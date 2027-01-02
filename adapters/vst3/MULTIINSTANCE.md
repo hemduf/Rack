@@ -561,6 +561,12 @@ editors/instances exercise it.
   `SIGKILL` of one helper while peers keep producing audio, watchdog restart
   with state replay, editor resume, no helper surviving terminate). The same
   smoke/state/editor tests pass against the isolated bundle.
+- Static global gate (MI-15): `python3 tests/static_global_scan.py` scans
+  `src/` and `include/` for mutable `static`/`thread_local` declarations and
+  compares them with `tests/static_globals_allowlist.tsv` (152 audited entries,
+  each with an isolation note); new or stale entries fail `make test`.
+  This automated gate is part of `make test`; new mutable globals require an
+  allowlist entry with an isolation note and a matching row in section 3.2.
 - ABI layout oracle: `tests/abi_layout_test.cpp` checks `sizeof`/`offsetof`
   of `Context`, `Plugin`, `Model`, `Engine`, `Module`, `ParamQuantity`,
   `Param`, `Port`, `Widget`, `Window`, `Font`, `Image`, audio/MIDI devices,
@@ -632,18 +638,36 @@ per-instance without the helper process:
 
 **Residual notes:**
 
-- Phase 3 OS sandboxing (seatbelt/job objects/seccomp) is not enabled by
-  default; helper processes already run with private temp dirs/sockets,
-  owner-only 0600/0700 files and parent-death cleanup. The IPC transport is
+- **Phase 3 sandboxing (macOS):** helper processes apply a seatbelt profile by
+  default (`RACK_VST3_SANDBOX=0` disables it). The profile denies by default,
+  allows read access for dyld/resources/plugins, writes only to the helper
+  instance/user/temp directories, and only localhost networking (MCP) unless
+  `RACK_VST3_SANDBOX_ALLOW_NETWORK=1`; `RackVST3ProcessSmoke` verifies the
+  `sandboxed` shared-memory flag on all helpers. Job objects/seccomp and
+  non-macOS sandbox profiles remain follow-up backends. The IPC transport is
   POSIX (macOS/Linux); Windows named-pipe/shared-memory and non-macOS remote
   editor rendering are follow-up backends (non-macOS editor currently returns
   no view; in-process fallback remains available).
+- **R5 in-process fallback:** theme/language/providers still live in exported
+  `settings::*` globals in the in-process bundle because precompiled Rack
+  plugins read them directly (ABI constraint, see section 2.1); the isolated
+  bundle runs each instance in its own helper process with its own settings
+  globals, so per-instance preference isolation is provided there. Navigation
+  and MCP settings are per-Context/Document in both modes, and plugin-mode
+  settings writes use atomic persistence/no-op teardown rules.
 - The in-process fallback still cannot contain third-party plugin crashes or
   plugin-static cross-talk; use `RackVST3Isolated.vst3` for the full guarantee.
-- UI latency was measured in `RackVST3ProcessSmoke` (4 instances, ~160x4
-  blocks in ~0.15 s total, i.e. ~0.24 ms average per instance block) and
-  `RackVST3MultiSmoke` (concurrent state/audio stress); no long 10-minute
-  soak benchmark was run in CI.
+- `RackVST3ProcessSmoke` now attaches **4 remote editors** concurrently and
+  measures steady-state UI calls (`getParameterInfo`, `getParamNormalized`,
+  `getParamStringByValue` RPC, `IPlugView::getSize`): measured p50 0.03 ms,
+  p99 3.6 ms, max 4.2 ms (budget <16 ms), and asserts max <16 ms. It also runs
+  a real-time 4-instance soak (`--soak-seconds N` /
+  `RACK_VST3_SOAK_SECONDS=N`; default 2 s for CI, `600` for the 10-minute
+  target) with per-block latency percentiles, zero-xrun assertion (`p99 <
+  0.5 ms` measured 0.427 ms) and per-helper/DAW RSS reporting (helper
+  ~74 MB, DAW ~207 MB in the short run, capped at 768 MB). For the full
+  10-minute soak:
+  `RACK_VST3_SOAK_SECONDS=600 adapters/vst3/build/RackVST3ProcessSmoke <bundle>`.
 
 ## 4. Architecture options (decision context)
 
