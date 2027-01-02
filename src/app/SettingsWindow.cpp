@@ -2050,7 +2050,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 
 	// Current snapshots refreshed in step().
 	std::vector<settings::LibraryProvider> providers;
-	std::vector<library::UpdateInfo> updates;
+	std::vector<library::UpdateRecord> updates;
 	std::map<std::string, library::ProviderStatus> statuses;
 
 	// Layout results cached for drawing and hit-testing.
@@ -2401,7 +2401,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 
 	int updateCountForProvider(const std::string& providerId) const {
 		int count = 0;
-		for (const library::UpdateInfo& update : updates) {
+		for (const library::UpdateRecord& update : updates) {
 			if (update.providerId == providerId && !update.downloaded)
 				count++;
 		}
@@ -2805,7 +2805,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 		}
 		bool syncing = adapter->isSyncing();
 		bool hasPendingUpdates = false;
-		for (const library::UpdateInfo& update : updates) {
+		for (const library::UpdateRecord& update : updates) {
 			if (!update.downloaded && update.minRackVersion.empty())
 				hasPendingUpdates = true;
 		}
@@ -2885,7 +2885,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 			updateW = std::min(updateW, maxControlsW);
 			bool showChangelog = (updateW + 8.f + changelogW) <= maxControlsW;
 			for (size_t i = 0; i < updates.size(); i++) {
-				const library::UpdateInfo& update = updates[i];
+				const library::UpdateRecord& update = updates[i];
 				float rowY = updatesListRect.pos.y + rowH * i;
 				LibraryUpdateLayout ul;
 				ul.providerId = update.providerId;
@@ -2942,7 +2942,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 		NVGcontext* vg = (APP && APP->window) ? APP->window->vg : NULL;
 		providers = adapter->getProviders();
 		updates = adapter->getUpdates();
-		std::sort(updates.begin(), updates.end(), [](const library::UpdateInfo& a, const library::UpdateInfo& b) {
+		std::sort(updates.begin(), updates.end(), [](const library::UpdateRecord& a, const library::UpdateRecord& b) {
 			if (a.name != b.name)
 				return a.name < b.name;
 			return a.slug < b.slug;
@@ -3176,7 +3176,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 			std::string slug = adapter->getUpdateSlug();
 			std::string providerId = adapter->getUpdateProviderId();
 			std::string pluginName = slug;
-			for (const library::UpdateInfo& update : updates) {
+			for (const library::UpdateRecord& update : updates) {
 				if (update.providerId == providerId && update.slug == slug) {
 					pluginName = update.name;
 					break;
@@ -3217,7 +3217,7 @@ struct LibraryContentView : widget::OpaqueWidget {
 			drawSettingsCard(vg, updatesListRect, p.card, p.separator);
 			const float rowH = 54.f;
 			for (size_t i = 0; i < updates.size(); i++) {
-				const library::UpdateInfo& update = updates[i];
+				const library::UpdateRecord& update = updates[i];
 				auto ulIt = updateLayouts.find(library::updateKey(update.providerId, update.slug));
 				if (ulIt == updateLayouts.end())
 					continue;

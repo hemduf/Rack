@@ -248,7 +248,7 @@ Document::~Document() {
 Document* get() {
 	if (!APP || !APP->scene)
 		return NULL;
-	return APP->scene->document;
+	return APP->scene->getDocument();
 }
 
 

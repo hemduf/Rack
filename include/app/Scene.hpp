@@ -22,8 +22,6 @@ struct Scene : widget::OpaqueWidget {
 	RackWidget* rack;
 	widget::Widget* menuBar;
 	widget::Widget* browser;
-	widget::Widget* scriptPanel = NULL;
-	doc::Document* document = NULL;
 
 	/** The last mouse position in the Scene.
 	DEPRECATED. Use getMousePos() instead.
@@ -32,6 +30,10 @@ struct Scene : widget::OpaqueWidget {
 
 	PRIVATE Scene();
 	PRIVATE ~Scene();
+	/** Script console panel owned by the scene (stored internally to keep Scene layout stable). */
+	widget::Widget* getScriptPanel();
+	/** Document owned by the scene (stored internally to keep Scene layout stable). */
+	doc::Document* getDocument();
 	/** Recomputes workspace/overlay layout and visibility from current interface state. */
 	void updateLayout();
 	/** Visible workspace rectangle (excludes menu/toolbar, footer, script console and pinned sidebar). */

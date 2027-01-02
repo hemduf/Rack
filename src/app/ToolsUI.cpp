@@ -373,7 +373,7 @@ struct Snapshot {
 
 static Snapshot loadSnapshot() {
 	Snapshot snap;
-	Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 	json_t* metaJ = scriptrepo::metadata();
 	auto metaFor = [&](const std::string& name) -> json_t* {
 		json_t* obj = json_object_get(metaJ, name.c_str());
@@ -489,7 +489,7 @@ struct RunResult {
 
 static RunResult runToolItem(const ToolItem& t, bool builtin) {
 	RunResult r;
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc) {
 		r.error = string::translate("Tools.error.noDocument");
 		return r;
@@ -511,7 +511,7 @@ static RunResult runToolItem(const ToolItem& t, bool builtin) {
 
 
 static bool enablePatchAttachment(int index, std::string* out, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size()) {
 		if (err)
 			*err = string::translate("Tools.error.scriptNotAttached");
@@ -553,7 +553,7 @@ static int attachmentIndex(Document* doc, const std::string& name) {
 
 
 static bool ensureToolActive(const std::string& rawName, bool builtin, std::string* createdOut, std::string* out, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc) {
 		if (err)
 			*err = string::translate("Tools.error.noDocument");
@@ -599,7 +599,7 @@ static bool ensureToolActive(const std::string& rawName, bool builtin, std::stri
 
 
 static bool togglePatchAttachment(const std::string& name, std::string* out, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	int idx = attachmentIndex(doc, name);
 	if (idx < 0)
 		return ensureToolActive(name, false, NULL, out, err);
@@ -617,7 +617,7 @@ static bool togglePatchAttachment(const std::string& name, std::string* out, std
 
 
 static bool togglePatchTick(const std::string& name, std::string* out, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	int idx = attachmentIndex(doc, name);
 	if (idx < 0) {
 		if (err)
@@ -647,7 +647,7 @@ static bool togglePatchTick(const std::string& name, std::string* out, std::stri
 
 
 static bool syncPatchAttachment(const std::string& name, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	int idx = attachmentIndex(doc, name);
 	if (idx < 0) {
 		if (err)
@@ -671,7 +671,7 @@ static bool syncPatchAttachment(const std::string& name, std::string* err) {
 
 
 static bool savePatchCopyAsTool(const std::string& name, std::string* createdOut, std::string* err) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	int idx = attachmentIndex(doc, name);
 	if (idx < 0) {
 		if (err)
@@ -692,7 +692,7 @@ static bool savePatchCopyAsTool(const std::string& name, std::string* createdOut
 
 
 static bool removePatchScript(const std::string& name) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	return doc && doc->detachScript(name);
 }
 
@@ -1741,7 +1741,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 				std::string detail;
 				if (ok) {
 					bool enabledNow = false;
-					if (Document* doc = APP->scene ? APP->scene->document : NULL) {
+					if (Document* doc = APP->scene ? APP->scene->getDocument() : NULL) {
 						int idx = attachmentIndex(doc, name);
 						enabledNow = idx >= 0 && doc->attachedScripts()[idx].enabled;
 					}
@@ -1766,7 +1766,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 				bool ok = togglePatchTick(name, &out, &err);
 				if (ok) {
 					bool on = false;
-					if (Document* doc = APP->scene ? APP->scene->document : NULL) {
+					if (Document* doc = APP->scene ? APP->scene->getDocument() : NULL) {
 						int idx = attachmentIndex(doc, name);
 						on = idx >= 0 && doc->attachedScripts()[idx].autorun;
 					}
@@ -1887,7 +1887,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 					setFeedback(string::translate("Script.renamePrompt"), summarizeErr(err), true);
 					break;
 				}
-				Document* doc = APP->scene ? APP->scene->document : NULL;
+				Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 				if (doc) {
 					if (ScriptAttachment* s = doc->findAttachedScript(oldName))
 						s->name = newName;
@@ -1964,7 +1964,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 			}
 			case UiAct::UsePresentation: {
 				const ToolItem* t = selectedTool();
-				Document* doc = APP->scene ? APP->scene->document : NULL;
+				Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 				if (!t || !doc)
 					break;
 				std::string toolName = t->name;
@@ -2036,7 +2036,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 					std::string msg = string::f(string::translate("Script.toolsConfirmRemovePatch"), label.c_str());
 					if (!osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK_CANCEL, msg.c_str()))
 						break;
-					Document* doc = APP->scene ? APP->scene->document : NULL;
+					Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 					if (!doc)
 						break;
 					bool ok = true;
@@ -2096,7 +2096,7 @@ struct ToolsPanel : widget::OpaqueWidget {
 				break;
 			}
 			case UiAct::TogglePresentation: {
-				Document* doc = APP->scene ? APP->scene->document : NULL;
+				Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 				if (!doc)
 					break;
 				bool active = !presentationIsActive();

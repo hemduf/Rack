@@ -1892,7 +1892,7 @@ static std::string ScriptSubpatch_panelError(const ScriptSubpatch* self) {
 	if (!getSubpatchDirect(self))
 		return "";
 	Context* ctx = currentContext();
-	Document* currentDoc = (ctx && ctx->scene) ? ctx->scene->document : NULL;
+	Document* currentDoc = (ctx && ctx->scene) ? ctx->scene->getDocument() : NULL;
 	panel::Manager* pm = currentDoc ? currentDoc->panels() : NULL;
 	return pm ? pm->panelError(self->id) : "";
 }

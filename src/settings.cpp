@@ -97,6 +97,7 @@ bool browserPinned = false;
 float browserSidebarWidth = 380.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
+std::map<std::string, std::map<std::string, std::string>> moduleKeywords;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
 int moduleRevision = 0;
 std::vector<LibraryProvider> libraryProviders;
@@ -213,6 +214,33 @@ ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& modu
 	if (moduleIt == pluginIt->second.end())
 		return NULL;
 	return &moduleIt->second;
+}
+
+
+std::string getModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug) {
+	auto pluginIt = moduleKeywords.find(pluginSlug);
+	if (pluginIt == moduleKeywords.end())
+		return "";
+	auto moduleIt = pluginIt->second.find(moduleSlug);
+	if (moduleIt == pluginIt->second.end())
+		return "";
+	return moduleIt->second;
+}
+
+
+void setModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug, const std::string& keywords) {
+	// Keep the moduleInfos entry so keyword-only edits are persisted.
+	moduleInfos[pluginSlug][moduleSlug];
+	if (keywords.empty()) {
+		auto pluginIt = moduleKeywords.find(pluginSlug);
+		if (pluginIt == moduleKeywords.end())
+			return;
+		pluginIt->second.erase(moduleSlug);
+		if (pluginIt->second.empty())
+			moduleKeywords.erase(pluginIt);
+		return;
+	}
+	moduleKeywords[pluginSlug][moduleSlug] = keywords;
 }
 
 
@@ -488,8 +516,9 @@ static json_t* toJsonWithPluginSettings(json_t* pluginSettings) {
 					json_object_set_new(moduleJ, "added", json_integer(m.added));
 				if (std::isfinite(m.lastAdded))
 					json_object_set_new(moduleJ, "lastAdded", json_real(m.lastAdded));
-				if (!m.keywords.empty())
-					json_object_set_new(moduleJ, "keywords", json_string(m.keywords.c_str()));
+				std::string keywords = getModuleKeywords(pluginPair.first, modulePair.first);
+				if (!keywords.empty())
+					json_object_set_new(moduleJ, "keywords", json_string(keywords.c_str()));
 			}
 			if (json_object_size(moduleJ))
 				json_object_set_new(pluginJ, modulePair.first.c_str(), moduleJ);
@@ -911,6 +940,7 @@ void fromJson(json_t* rootJ) {
 	}
 
 	moduleInfos.clear();
+	moduleKeywords.clear();
 	json_t* moduleInfosJ = json_object_get(rootJ, "moduleInfos");
 	if (moduleInfosJ) {
 		const char* pluginSlug;
@@ -937,11 +967,11 @@ void fromJson(json_t* rootJ) {
 				if (lastAddedJ)
 					m.lastAdded = json_number_value(lastAddedJ);
 
+				moduleInfos[pluginSlug][moduleSlug] = m;
+
 				json_t* keywordsJ = json_object_get(moduleJ, "keywords");
 				if (keywordsJ && json_is_string(keywordsJ))
-					m.keywords = json_string_value(keywordsJ);
-
-				moduleInfos[pluginSlug][moduleSlug] = m;
+					setModuleKeywords(pluginSlug, moduleSlug, json_string_value(keywordsJ));
 			}
 		}
 	}

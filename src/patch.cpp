@@ -508,8 +508,8 @@ json_t* Manager::toJson() {
 	// Merge with RackWidget JSON
 	if (APP->scene) {
 		APP->scene->rack->mergeJson(rootJ);
-		if (APP->scene->document)
-			APP->scene->document->patchToJson(rootJ);
+		if (APP->scene->getDocument())
+			APP->scene->getDocument()->patchToJson(rootJ);
 	}
 
 	return rootJ;
@@ -565,8 +565,8 @@ void Manager::fromJson(json_t* rootJ) {
 	}
 	// At this point, ModuleWidgets and CableWidgets should own all Modules and Cables.
 	// TODO Assert this
-	if (APP->scene && APP->scene->document)
-		APP->scene->document->patchFromJson(rootJ);
+	if (APP->scene && APP->scene->getDocument())
+		APP->scene->getDocument()->patchFromJson(rootJ);
 }
 
 

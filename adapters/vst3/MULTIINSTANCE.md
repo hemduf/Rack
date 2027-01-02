@@ -481,7 +481,7 @@ editors/instances exercise it.
 | Runtime services | `Runtime::get()` (`adapters/vst3/src/runtime.cpp`): paths, settings, logger, translations, driver registries, theme, instance counter, last-instance `settings::save()` and `stopLoadingUserPlugins()` | One process runtime for all instances; settings/theme/language/plugin lifecycle shared; last instance mutates shared state | P1/P2 |
 | Settings globals | `settings::*` (`src/settings.cpp`, `include/settings.hpp`): theme, language, cable colors, browser prefs, `moduleInfos`, `libraryProviders`, `pluginSettingsJ`; `settings::save()` fixed `settings.json.tmp`; `settings::toJson()` calls `plugin::settingsMergeJson()` while iterating `plugin::plugins` without `PluginLock`. **Navigation prefs** are isolated per context via `src/app/NavigationStore.cpp` (side table keyed `Context*`, released last in `Context::~Context`; process defaults loaded once from `settings.json`; released context settings promoted to context-less-save fallback). `settings::invertZoom` / `mouseWheelZoom` remain exported process-global ABI mirrors (last-writer-wins; synced on load and UI changes, not on save). | Remaining settings still process-shared: any instance or UI action can change all instances; concurrent processes can overwrite the same tmp file; audio thread may race writes (`Runtime::enforcePluginSettings` called from `process()`/`runAudioRange()` and editor tick); settings save can race plugin commits/plugin `settingsToJson()` callbacks. Navigation view behavior no longer cross-talks in-process, but navigation persistence and the legacy ABI mirrors are still process-shared/last-writer-wins. | P1 |
 | Settings writes from UI | `settings::save()` in `Browser.cpp` (resize/pin), `Scene.cpp` (autosave), `PanelDesigner.cpp` (grid/snap), `Toolbar.cpp`, `ScriptPanel.cpp` (`:mcp`), `plugin/Model.cpp` (keywords), `SettingsAdapter.cpp` | Plugin instances write shared user settings automatically; concurrent instances lose updates; helper teardown may overwrite settings | P1 |
-| Library/network | `src/library.cpp`: mutexes, `updateInfos`, `providerStatuses`, `loginStatus`, `loggingIn`, `syncing`, `updating*`, `restartRequested`, `destroying`, `loginGeneration`, update progress; `settings::libraryProviders` | Shared credentials/providers/update state; VST3 never calls `library::init()`/`destroy()`, but `GlobalSettingsAdapter` can spawn detached `logIn`/`checkUpdates`/`syncUpdate` threads from Settings UI (no ownership/stop) | P1/P2 |
+| Library/network | `src/library.cpp`: mutexes, `updateRecords` (provider-aware) and legacy ABI mirror `updateInfos`, `providerStatuses`, `loginStatus`, `loggingIn`, `isSyncing`, `updateSlug`/`updatingProviderId`, `restartRequested`, `destroying`, `loginGeneration`, update progress; `settings::libraryProviders` | Shared credentials/providers/update state; VST3 never calls `library::init()`/`destroy()`, but `GlobalSettingsAdapter` can spawn detached `logIn`/`checkUpdates`/`syncUpdate` threads from Settings UI (no ownership/stop) | P1/P2 |
 | Plugin registry/loader | `src/plugin.cpp`: `pluginMutex`, `pluginLoadMutex`, `stagedPlugins`, `pluginsBySlug`, `plugins` (public), `userPluginLoaderThread`, `stagedPlugins`, `pluginsRevision`, plugin `init`/`settingsFromJson`/`settingsToJson` | All instances share the registry and third-party plugin static globals; a plugin loader thread is process-wide; a crash in any plugin kills the DAW; `initCore()` asserts `plugins.empty()`; plugin settings JSON shared | P0 (crash/third-party) / P1 (loader) |
 | Browser model DB | `src/app/Browser.cpp`: `modelIndex`, `modelById`, `modelIdByPtr`, `modelDbGeneration`, `modelDbRevision`; `browserInit()` rebuilds global index | One instance's refresh/keywords/favorites changes generation/revision for every open browser; index rebuilt globally under `globalUiMutex`; `Model*` raw pointers cross instances | P1/P2 |
 | Preview cache/service | `src/app/BrowserPreview.cpp`: `PreviewCache::get()` static pool of worker threads and disk cache; `PreviewService::get()` shared `pendingByPath_`, `renderQueue_`, `readyLru_`, request IDs, `renderPaused_`, `lastRenderFrameTime_`; `PreviewWarmService` static (disabled in plugin mode) | Shared worker pool/threads start even in plugin mode; one instance's typing/scroll pauses preview rendering for all; shared request IDs/pending entries/cache results; raw `plugin::Model*` pointers in async maps; no teardown hook called by VST3 | P1/P2 |
@@ -566,16 +566,18 @@ editors/instances exercise it.
   against the isolated bundle.
 - Static global gate (MI-15): `python3 tests/static_global_scan.py` scans
   `src/` and `include/` for mutable `static`/`thread_local` declarations and
-  compares them with `tests/static_globals_allowlist.tsv` (152 audited entries,
+  compares them with `tests/static_globals_allowlist.tsv` (150 audited entries,
   each with an isolation note); new or stale entries fail `make test`.
   This automated gate is part of `make test`; new mutable globals require an
   allowlist entry with an isolation note and a matching row in section 3.2.
 - ABI layout oracle: `tests/abi_layout_test.cpp` checks `sizeof`/`offsetof`
   of `Context`, `Plugin`, `Model`, `Engine`, `Module`, `ParamQuantity`,
   `Param`, `Port`, `Widget`, `Window`, `Font`, `Image`, audio/MIDI devices,
-  `InputQueue`, `LibraryProvider` against the baseline `6668e562` values (the
-  baseline headers were compiled separately and produced byte-identical
-  output). No public struct layout or vtable was changed by this work.
+  `InputQueue`, `LibraryProvider`, `Menu`/`MenuOverlay`, `Scene`,
+  `CableWidget`, `TextField`, `ModuleInfo`, `UpdateInfo`, `CableAdd` and
+  `State` against the baseline `6668e562` values (the baseline headers were
+  compiled separately and produced byte-identical output). No public struct
+  layout or vtable was changed by this work.
 
 **MI-14 implementation map:**
 

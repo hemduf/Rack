@@ -531,7 +531,7 @@ void GlobalSettingsAdapter::checkUpdatesAsync(const std::string& providerId) {
 }
 
 
-std::vector<library::UpdateInfo> GlobalSettingsAdapter::getUpdates() const {
+std::vector<library::UpdateRecord> GlobalSettingsAdapter::getUpdates() const {
 	return library::getUpdates();
 }
 
@@ -553,7 +553,7 @@ void GlobalSettingsAdapter::syncUpdateAsync(const std::string& providerId, const
 
 
 bool GlobalSettingsAdapter::isSyncing() const {
-	return library::isSyncing();
+	return library::isUpdateSyncing();
 }
 
 

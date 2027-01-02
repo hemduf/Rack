@@ -590,13 +590,13 @@ static void buildEngineMenu(MenuSink& menu) {
 static void libraryUpdatesPresentation(std::string* titleOut, std::string* rightOut) {
 	int pendingCount = 0;
 	int downloadedCount = 0;
-	for (const library::UpdateInfo& update : library::getUpdates()) {
+	for (const library::UpdateRecord& update : library::getUpdates()) {
 		if (update.downloaded)
 			downloadedCount++;
 		else if (update.minRackVersion.empty())
 			pendingCount++;
 	}
-	bool syncing = library::isSyncing();
+	bool syncing = library::isUpdateSyncing();
 	bool hasState = pendingCount > 0 || downloadedCount > 0 || syncing;
 	std::string title;
 	std::string right;
@@ -1064,7 +1064,7 @@ struct HelpButton : MenuButton {
 
 	void step() override {
 		int attention = 0;
-		for (const library::UpdateInfo& update : library::getUpdates()) {
+		for (const library::UpdateRecord& update : library::getUpdates()) {
 			if (update.downloaded || update.minRackVersion.empty())
 				attention++;
 		}

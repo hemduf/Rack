@@ -123,6 +123,9 @@ struct Scene::Internal {
 	float splitRatio = 0.5f;
 	math::Rect contentBox;
 
+	widget::Widget* scriptPanel = NULL;
+	doc::Document* document = NULL;
+
 	double lastAutosaveTime = 0.0;
 
 	bool heldArrowKeys[4] = {};
@@ -150,7 +153,7 @@ Scene::Scene() {
 
 	rack = rackScroll->rackWidget;
 
-	document = new doc::Document;
+	internal->document = new doc::Document;
 
 	menuBar = createMenuBar();
 	addChild(menuBar);
@@ -165,9 +168,9 @@ Scene::Scene() {
 	browser->hide();
 	addChild(browser);
 
-	scriptPanel = createScriptPanel();
-	scriptPanel->hide();
-	addChild(scriptPanel);
+	internal->scriptPanel = createScriptPanel();
+	internal->scriptPanel->hide();
+	addChild(internal->scriptPanel);
 
 	if (settings::showTipsOnLaunch) {
 		addChild(tipWindowCreate());
@@ -196,9 +199,21 @@ Scene::Scene() {
 Scene::~Scene() {
 	unbindPresentationScene(this);
 	unbindDesignerScene(this);
-	delete document;
-	document = NULL;
+	if (internal) {
+		delete internal->document;
+		internal->document = NULL;
+	}
 	delete internal;
+}
+
+
+widget::Widget* Scene::getScriptPanel() {
+	return internal ? internal->scriptPanel : NULL;
+}
+
+
+doc::Document* Scene::getDocument() {
+	return internal ? internal->document : NULL;
 }
 
 
@@ -347,11 +362,11 @@ void Scene::updateLayout() {
 	float contentTop = fullscreen ? 0.f : (menuBar->box.size.y + internal->toolbar->box.size.y);
 	float footerTop = box.size.y - internal->footer->box.size.y;
 	float panelH = 0.f;
-	if (scriptPanel && scriptPanel->isVisible()) {
+	if (internal->scriptPanel && internal->scriptPanel->isVisible()) {
 		float maxH = std::max(170.f, (footerTop - contentTop) * 0.72f);
 		panelH = math::clamp(scriptPanelHeight(), 170.f, maxH);
 		scriptPanelSetHeight(panelH);
-		scriptPanel->box = math::Rect(0.f, footerTop - panelH, box.size.x, panelH);
+		internal->scriptPanel->box = math::Rect(0.f, footerTop - panelH, box.size.x, panelH);
 	}
 	float contentBottom = footerTop - panelH;
 	float contentHeight = std::max(0.f, contentBottom - contentTop);
@@ -412,12 +427,12 @@ void Scene::updateLayout() {
 	// panel is active, in which case the presentation occupies the top area.
 	if (internal->presentationView) {
 		float presH = box.size.y;
-		if (presentationSplitActive() && scriptPanel && scriptPanel->isVisible())
+		if (presentationSplitActive() && internal->scriptPanel && internal->scriptPanel->isVisible())
 			presH = std::max(48.f, contentBottom);
 		internal->presentationView->box = math::Rect(0.f, 0.f, box.size.x, presH);
 		if (presentationIsActive() && APP && APP->event) {
 			widget::Widget* sel = APP->event->selectedWidget;
-			if (!sel || (scriptPanel && !scriptPanel->isVisible() && sel == scriptPanel))
+			if (!sel || (internal->scriptPanel && !internal->scriptPanel->isVisible() && sel == internal->scriptPanel))
 				APP->event->setSelectedWidget(internal->presentationView);
 		}
 	}
@@ -470,8 +485,8 @@ void Scene::step() {
 		panActiveView(arrowDelta * arrowSpeed);
 	}
 
-	if (document)
-		document->step();
+	if (internal->document)
+		internal->document->step();
 
 	browserPreviewWarmTick();
 
@@ -800,7 +815,7 @@ void Scene::onHoverKey(const HoverKeyEvent& e) {
 	// Give a focused custom panel the first chance to consume arrow keys.
 	if ((e.action == GLFW_PRESS || e.action == GLFW_RELEASE) &&
 	    (e.key == GLFW_KEY_LEFT || e.key == GLFW_KEY_RIGHT || e.key == GLFW_KEY_UP || e.key == GLFW_KEY_DOWN)) {
-		panel::Manager* pm = (document) ? document->panels() : NULL;
+		panel::Manager* pm = (internal->document) ? internal->document->panels() : NULL;
 		if (pm && pm->focusedPanel() != 0) {
 			OpaqueWidget::onHoverKey(e);
 			if (e.isConsumed())

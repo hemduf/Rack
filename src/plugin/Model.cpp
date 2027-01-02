@@ -244,8 +244,7 @@ void Model::setFavorite(bool favorite) {
 
 
 std::string Model::getKeywords() {
-	const settings::ModuleInfo* mi = settings::getModuleInfo(plugin->slug, slug);
-	return mi ? mi->keywords : "";
+	return settings::getModuleKeywords(plugin->slug, slug);
 }
 
 
@@ -273,8 +272,7 @@ static std::string normalizeKeywords(const std::string& input) {
 
 
 void Model::setKeywords(const std::string& keywords) {
-	settings::ModuleInfo& mi = settings::moduleInfos[plugin->slug][slug];
-	mi.keywords = normalizeKeywords(keywords);
+	settings::setModuleKeywords(plugin->slug, slug, normalizeKeywords(keywords));
 	app::browserKeywordsChanged(this);
 }
 

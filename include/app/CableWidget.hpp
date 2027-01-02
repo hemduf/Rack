@@ -1,6 +1,5 @@
 #pragma once
 #include <map>
-#include <vector>
 #include <app/common.hpp>
 #include <widget/Widget.hpp>
 #include <app/PortWidget.hpp>
@@ -43,8 +42,6 @@ struct CableWidget : widget::Widget {
 	PortWidget* outputPort = NULL;
 	PortWidget* hoveredInputPort = NULL;
 	PortWidget* hoveredOutputPort = NULL;
-	/** Virtual ports auto-created at subpatch boundaries for this cable (undone with it). */
-	std::vector<int64_t> autoVirtualPortIds;
 
 	CableWidget();
 	~CableWidget();

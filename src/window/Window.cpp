@@ -820,8 +820,8 @@ void Window::step() {
 		if (visible) {
 			APP->scene->step();
 		}
-		else if (APP->scene->document) {
-			APP->scene->document->step();
+		else if (APP->scene->getDocument()) {
+			APP->scene->getDocument()->step();
 		}
 		// t2 = system::getTime();
 

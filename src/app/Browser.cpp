@@ -135,13 +135,12 @@ static void buildModelSearchFields(plugin::Model* model, std::string fields[SEAR
 			tagStr += " ";
 		}
 	}
-	const settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
 	fields[SEARCH_FIELD_BRAND] = model->plugin->brand;
 	fields[SEARCH_FIELD_PLUGIN] = model->plugin->name;
 	fields[SEARCH_FIELD_NAME] = model->name;
 	fields[SEARCH_FIELD_DESCRIPTION] = model->description;
 	fields[SEARCH_FIELD_TAGS] = tagStr;
-	fields[SEARCH_FIELD_KEYWORDS] = mi ? mi->keywords : "";
+	fields[SEARCH_FIELD_KEYWORDS] = settings::getModuleKeywords(model->plugin->slug, model->slug);
 }
 
 

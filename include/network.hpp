@@ -33,6 +33,8 @@ If `progress` is non-NULL, the value is updated from 0 to 1 while downloading.
 bool requestDownload(const std::string& url, const std::string& filename, float* progress = NULL, const CookieMap& cookies = {});
 /** Thread-safe variant used by the library updater. */
 bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress = NULL, const CookieMap& cookies = {});
+/** Thread-safe variant that also mirrors progress to a legacy float for ABI-compatible globals. */
+bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, float* progressLegacy, const CookieMap& cookies = {});
 /** URL-encodes a string. */
 std::string encodeUrl(const std::string& s);
 /** Returns the path portion of the URL.

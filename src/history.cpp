@@ -1,9 +1,13 @@
 #include <history.hpp>
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <logger.hpp>
 #include <context.hpp>
 #include <app/Scene.hpp>
 #include <app/Subpatch.hpp>
+#include <app/CableWidget.hpp>
+#include "app/CableWidgetState.hpp"
 #include <engine/Cable.hpp>
 #include <engine/Engine.hpp>
 
@@ -17,6 +21,43 @@ struct State::Internal {
 	std::string transactionName;
 	std::vector<Action*> transactionActions;
 };
+
+
+namespace {
+
+
+/** Subpatch boundary virtual ports auto-created for each cable action.
+Kept outside history::CableAdd to preserve the public action layout for plugins.
+*/
+static std::map<const CableAdd*, std::vector<CableAutoPort>> cableAddAutoPorts;
+static std::mutex cableAddAutoPortsMutex;
+
+
+static std::vector<CableAutoPort> cableAddAutoPortsFor(const CableAdd* action) {
+	std::lock_guard<std::mutex> lock(cableAddAutoPortsMutex);
+	auto it = cableAddAutoPorts.find(action);
+	if (it == cableAddAutoPorts.end())
+		return std::vector<CableAutoPort>();
+	return it->second;
+}
+
+
+static void setCableAddAutoPorts(const CableAdd* action, const std::vector<CableAutoPort>& autoPorts) {
+	std::lock_guard<std::mutex> lock(cableAddAutoPortsMutex);
+	if (autoPorts.empty())
+		cableAddAutoPorts.erase(action);
+	else
+		cableAddAutoPorts[action] = autoPorts;
+}
+
+
+static void eraseCableAddAutoPorts(const CableAdd* action) {
+	std::lock_guard<std::mutex> lock(cableAddAutoPortsMutex);
+	cableAddAutoPorts.erase(action);
+}
+
+
+} // namespace
 
 
 ComplexAction::~ComplexAction() {
@@ -380,23 +421,32 @@ void CableAdd::setCable(app::CableWidget* cw) {
 	inputModuleId = cw->cable->inputModule->id;
 	inputId = cw->cable->inputId;
 	color = cw->color;
-	autoPorts.clear();
+	std::vector<CableAutoPort> autoPorts;
 	if (APP && APP->engine) {
 		app::subpatch::Manager& sm = app::subpatch::get();
-		for (int64_t vpId : cw->autoVirtualPortIds) {
-			app::subpatch::VirtualPort* vp = app::subpatch::findVirtualPortById(sm, vpId);
-			if (!vp || vp->targets.empty())
-				continue;
-			CableAutoPort ap;
-			ap.id = vp->id;
-			ap.subpatchId = vp->subpatchId;
-			ap.moduleId = vp->targets.front().moduleId;
-			ap.portId = vp->targets.front().portId;
-			ap.isInput = vp->isInput;
-			ap.name = vp->name;
-			autoPorts.push_back(ap);
+		const std::vector<int64_t>* autoVirtualPortIds = app::getCableAutoVirtualPortIds(cw);
+		if (autoVirtualPortIds) {
+			for (int64_t vpId : *autoVirtualPortIds) {
+				app::subpatch::VirtualPort* vp = app::subpatch::findVirtualPortById(sm, vpId);
+				if (!vp || vp->targets.empty())
+					continue;
+				CableAutoPort ap;
+				ap.id = vp->id;
+				ap.subpatchId = vp->subpatchId;
+				ap.moduleId = vp->targets.front().moduleId;
+				ap.portId = vp->targets.front().portId;
+				ap.isInput = vp->isInput;
+				ap.name = vp->name;
+				autoPorts.push_back(ap);
+			}
 		}
 	}
+	setCableAddAutoPorts(this, autoPorts);
+}
+
+
+CableAdd::~CableAdd() {
+	eraseCableAddAutoPorts(this);
 }
 
 bool CableAdd::isCable(app::CableWidget* cw) const {
@@ -414,6 +464,7 @@ void CableAdd::undo() {
 	}
 	// Remove the boundary virtual ports that were auto-created for this cable,
 	// so undo returns the subpatch model to its pre-cable state.
+	std::vector<CableAutoPort> autoPorts = cableAddAutoPortsFor(this);
 	if (!autoPorts.empty() && APP && APP->engine) {
 		app::subpatch::Manager& sm = app::subpatch::get();
 		for (const CableAutoPort& ap : autoPorts) {
@@ -442,6 +493,7 @@ void CableAdd::redo() {
 
 	// Restore the auto-created boundary ports with their original ids before
 	// re-attaching the cable (setCable() then reuses them).
+	std::vector<CableAutoPort> autoPorts = cableAddAutoPortsFor(this);
 	if (!autoPorts.empty() && APP && APP->engine) {
 		app::subpatch::Manager& sm = app::subpatch::get();
 		for (const CableAutoPort& ap : autoPorts)

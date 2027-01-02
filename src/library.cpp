@@ -32,20 +32,45 @@ static std::mutex timeoutMutex;
 static std::condition_variable updateCv;
 
 // Guarded by dataMutex.
-static std::map<std::string, UpdateInfo> updateInfos;
+static std::map<std::string, UpdateRecord> updateRecords;
 static std::map<std::string, ProviderStatus> providerStatuses;
-static std::string loginStatus;
 static bool loggingIn = false;
-static bool syncing = false;
-static std::string updatingSlug;
 static std::string updatingProviderId;
-static bool restartRequested = false;
 static bool destroying = false;
 /** Incremented on logout so an in-flight login cannot restore a stale token. */
 static unsigned long loginGeneration = 0;
 
 /** Written by the download thread and read by the UI. */
-static std::atomic<float> updateProgress(0.f);
+static std::atomic<float> updateProgressAtomic(0.f);
+
+// Public ABI globals (guard writes with dataMutex; legacy readers are unsynchronized like Rack 2.6.6).
+std::string loginStatus;
+std::map<std::string, UpdateInfo> updateInfos;
+std::string updateStatus;
+std::string updateSlug;
+float updateProgress = 0.f;
+bool isSyncing = false;
+bool restartRequested = false;
+bool refreshRequested = false;
+
+
+/** Refreshes the legacy public updateInfos map from the provider-aware records. Must be called with dataMutex held. */
+static void rebuildLegacyUpdateInfosLocked() {
+	updateInfos.clear();
+	for (const auto& pair : updateRecords) {
+		const UpdateRecord& record = pair.second;
+		UpdateInfo legacy;
+		legacy.name = record.name;
+		legacy.version = record.version;
+		legacy.changelogUrl = record.changelogUrl;
+		legacy.minRackVersion = record.minRackVersion;
+		legacy.downloaded = record.downloaded;
+		if (record.providerId == "vcv")
+			updateInfos[record.slug] = legacy;
+		else
+			updateInfos[pair.first] = legacy;
+	}
+}
 
 
 static bool libraryIsDestroying() {
@@ -115,6 +140,8 @@ static bool setProviderChecking(const settings::LibraryProvider& provider) {
 	ProviderStatus status;
 	status.checking = true;
 	providerStatuses[provider.id] = status;
+	if (provider.id == legacyProviderId())
+		updateStatus = string::translate("library.queryingUpdates");
 	return true;
 }
 
@@ -129,26 +156,32 @@ static void setProviderFinished(const settings::LibraryProvider& provider, bool 
 	status.success = success;
 	status.error = error;
 	providerStatuses[provider.id] = status;
+	if (provider.id == legacyProviderId()) {
+		updateStatus = success ? "" : error;
+		refreshRequested = true;
+	}
 }
 
 
 static void eraseNonDownloadedUpdatesLocked(const std::string& providerId) {
-	for (auto it = updateInfos.begin(); it != updateInfos.end();) {
+	for (auto it = updateRecords.begin(); it != updateRecords.end();) {
 		if (it->second.providerId == providerId && !it->second.downloaded)
-			it = updateInfos.erase(it);
+			it = updateRecords.erase(it);
 		else
 			++it;
 	}
+	rebuildLegacyUpdateInfosLocked();
 }
 
 
 static void eraseAllUpdatesLocked(const std::string& providerId) {
-	for (auto it = updateInfos.begin(); it != updateInfos.end();) {
+	for (auto it = updateRecords.begin(); it != updateRecords.end();) {
 		if (it->second.providerId == providerId)
-			it = updateInfos.erase(it);
+			it = updateRecords.erase(it);
 		else
 			++it;
 	}
+	rebuildLegacyUpdateInfosLocked();
 }
 
 
@@ -200,12 +233,16 @@ void destroy() {
 	loggingIn = false;
 	loginGeneration++;
 	providerStatuses.clear();
-	updateInfos.clear();
-	syncing = false;
-	updatingSlug = "";
+	updateRecords.clear();
+	rebuildLegacyUpdateInfosLocked();
+	updateStatus = "";
+	refreshRequested = false;
+	isSyncing = false;
+	updateSlug = "";
 	updatingProviderId = "";
 	restartRequested = false;
-	updateProgress.store(0.f, std::memory_order_relaxed);
+	updateProgressAtomic.store(0.f, std::memory_order_relaxed);
+	updateProgress = 0.f;
 }
 
 
@@ -514,6 +551,7 @@ void logIn(std::string email, std::string password) {
 		}
 	}
 	loginStatus = "";
+	refreshRequested = true;
 	providerStatuses.erase(legacyProviderId());
 }
 
@@ -528,6 +566,7 @@ void logOutProvider(const std::string& providerId) {
 		loginStatus = "";
 		loggingIn = false;
 		loginGeneration++;
+		refreshRequested = true;
 	}
 	providerStatuses.erase(providerId);
 	eraseAllUpdatesLocked(providerId);
@@ -614,7 +653,7 @@ static bool checkProviderLocked(const settings::LibraryProvider& provider) {
 	if (!pluginsJ || !json_is_object(pluginsJ))
 		return fail(string::translate("library.invalidResponse"));
 
-	std::map<std::string, UpdateInfo> newUpdates;
+	std::map<std::string, UpdateRecord> newUpdates;
 	const char* modulesKey;
 	json_t* modulesJ;
 	json_object_foreach(pluginsJ, modulesKey, modulesJ) {
@@ -626,7 +665,7 @@ static bool checkProviderLocked(const settings::LibraryProvider& provider) {
 			continue;
 		}
 
-		UpdateInfo update;
+		UpdateRecord update;
 		update.providerId = provider.id;
 		update.slug = pluginSlug;
 
@@ -730,11 +769,15 @@ static bool checkProviderLocked(const settings::LibraryProvider& provider) {
 			valid = true;
 			eraseNonDownloadedUpdatesLocked(provider.id);
 			for (const auto& pair : newUpdates) {
-				auto existing = updateInfos.find(pair.first);
-				if (existing != updateInfos.end() && existing->second.downloaded)
+				auto existing = updateRecords.find(pair.first);
+				if (existing != updateRecords.end() && existing->second.downloaded)
 					continue;
-				updateInfos[pair.first] = pair.second;
+				updateRecords[pair.first] = pair.second;
 			}
+			rebuildLegacyUpdateInfosLocked();
+			refreshRequested = true;
+			if (provider.id == legacyProviderId())
+				updateStatus = "";
 			ProviderStatus status;
 			status.checking = false;
 			status.checked = true;
@@ -743,6 +786,11 @@ static bool checkProviderLocked(const settings::LibraryProvider& provider) {
 		}
 	}
 	return valid;
+}
+
+
+void checkUpdates() {
+	checkUpdates("");
 }
 
 
@@ -757,6 +805,8 @@ void checkUpdates(const std::string& providerId) {
 	{
 		std::lock_guard<std::mutex> lock(dataMutex);
 		providers = settings::libraryProviders;
+		if (providerId.empty() || providerId == legacyProviderId())
+			updateStatus = string::translate("library.queryingUpdates");
 	}
 	for (const settings::LibraryProvider& provider : providers) {
 		if (!providerId.empty() && provider.id != providerId)
@@ -772,7 +822,7 @@ void checkUpdates(const std::string& providerId) {
 
 bool hasUpdates() {
 	std::lock_guard<std::mutex> lock(dataMutex);
-	for (const auto& pair : updateInfos) {
+	for (const auto& pair : updateRecords) {
 		if (!pair.second.downloaded && pair.second.minRackVersion.empty())
 			return true;
 	}
@@ -782,7 +832,7 @@ bool hasUpdates() {
 
 bool hasDownloadedUpdates() {
 	std::lock_guard<std::mutex> lock(dataMutex);
-	for (const auto& pair : updateInfos) {
+	for (const auto& pair : updateRecords) {
 		if (pair.second.downloaded)
 			return true;
 	}
@@ -795,18 +845,18 @@ std::string updateKey(const std::string& providerId, const std::string& slug) {
 }
 
 
-std::vector<UpdateInfo> getUpdates() {
+std::vector<UpdateRecord> getUpdates() {
 	std::lock_guard<std::mutex> lock(dataMutex);
-	std::vector<UpdateInfo> updates;
-	updates.reserve(updateInfos.size());
-	for (const auto& pair : updateInfos)
+	std::vector<UpdateRecord> updates;
+	updates.reserve(updateRecords.size());
+	for (const auto& pair : updateRecords)
 		updates.push_back(pair.second);
 	return updates;
 }
 
 
 /** Must be called with opMutex held. */
-static bool downloadUpdateLocked(const settings::LibraryProvider& provider, const UpdateInfo& update) {
+static bool downloadUpdateLocked(const settings::LibraryProvider& provider, const UpdateRecord& update) {
 	if (!provider.enabled)
 		return false;
 	if (provider.builtin && provider.token.empty())
@@ -821,23 +871,27 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 		std::lock_guard<std::mutex> lock(dataMutex);
 		if (!providerStillMatchesLocked(provider))
 			return false;
-		auto it = updateInfos.find(key);
-		if (it == updateInfos.end() || it->second.downloaded || it->second.minRackVersion != "")
+		auto it = updateRecords.find(key);
+		if (it == updateRecords.end() || it->second.downloaded || it->second.minRackVersion != "")
 			return false;
-		if (syncing)
+		if (isSyncing)
 			return false;
-		syncing = true;
-		updatingSlug = update.slug;
+		isSyncing = true;
+		updateSlug = update.slug;
 		updatingProviderId = provider.id;
 	}
-	updateProgress.store(0.f, std::memory_order_relaxed);
+	updateProgressAtomic.store(0.f, std::memory_order_relaxed);
+	updateProgress = 0.f;
 	DEFER({
 		std::lock_guard<std::mutex> lock(dataMutex);
-		syncing = false;
-		updatingSlug = "";
+		isSyncing = false;
+		updateSlug = "";
 		updatingProviderId = "";
 	});
-	DEFER({updateProgress.store(0.f, std::memory_order_relaxed);});
+	DEFER({
+		updateProgressAtomic.store(0.f, std::memory_order_relaxed);
+		updateProgress = 0.f;
+	});
 
 	INFO("Downloading plugin %s v%s from %s for %s-%s", update.slug.c_str(), update.version.c_str(), provider.name.c_str(), APP_OS.c_str(), APP_CPU.c_str());
 
@@ -853,7 +907,7 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 
 	// Download plugin package
 	network::CookieMap cookies = providerCookies(provider);
-	if (!network::requestDownloadAtomic(downloadUrl, packagePath, &updateProgress, cookies)) {
+	if (!network::requestDownloadAtomic(downloadUrl, packagePath, &updateProgressAtomic, &updateProgress, cookies)) {
 		WARN("Plugin %s download was unsuccessful", update.slug.c_str());
 		setProviderFinished(provider, false, string::translate("library.downloadFailed"));
 		return false;
@@ -863,9 +917,10 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 	{
 		std::lock_guard<std::mutex> lock(dataMutex);
 		if (providerStillMatchesLocked(provider)) {
-			auto it = updateInfos.find(key);
-			if (it != updateInfos.end() && !it->second.downloaded) {
+			auto it = updateRecords.find(key);
+			if (it != updateRecords.end() && !it->second.downloaded) {
 				it->second.downloaded = true;
+				rebuildLegacyUpdateInfosLocked();
 				committed = true;
 			}
 		}
@@ -878,6 +933,11 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 	return true;
 }
 
+void syncUpdate(std::string slug) {
+	syncUpdate(legacyProviderId(), slug);
+}
+
+
 void syncUpdate(const std::string& providerId, const std::string& slug) {
 	if (settings::devMode)
 		return;
@@ -888,12 +948,12 @@ void syncUpdate(const std::string& providerId, const std::string& slug) {
 	settings::LibraryProvider provider;
 	if (!getProvider(providerId, &provider))
 		return;
-	UpdateInfo update;
+	UpdateRecord update;
 	bool found = false;
 	{
 		std::lock_guard<std::mutex> lock(dataMutex);
-		auto it = updateInfos.find(updateKey(providerId, slug));
-		if (it != updateInfos.end()) {
+		auto it = updateRecords.find(updateKey(providerId, slug));
+		if (it != updateRecords.end()) {
 			update = it->second;
 			found = true;
 		}
@@ -907,6 +967,11 @@ void syncUpdate(const std::string& providerId, const std::string& slug) {
 }
 
 
+void syncUpdates() {
+	syncUpdates("");
+}
+
+
 void syncUpdates(const std::string& providerId) {
 	if (settings::devMode)
 		return;
@@ -914,9 +979,9 @@ void syncUpdates(const std::string& providerId) {
 	if (libraryIsDestroying())
 		return;
 
-	std::vector<UpdateInfo> updates = getUpdates();
+	std::vector<UpdateRecord> updates = getUpdates();
 	bool downloadedAny = false;
-	for (const UpdateInfo& update : updates) {
+	for (const UpdateRecord& update : updates) {
 		if (!providerId.empty() && update.providerId != providerId)
 			continue;
 		if (update.downloaded || !update.minRackVersion.empty())
@@ -935,15 +1000,15 @@ void syncUpdates(const std::string& providerId) {
 	}
 }
 
-bool isSyncing() {
+bool isUpdateSyncing() {
 	std::lock_guard<std::mutex> lock(dataMutex);
-	return syncing;
+	return isSyncing;
 }
 
 
 std::string getUpdateSlug() {
 	std::lock_guard<std::mutex> lock(dataMutex);
-	return updatingSlug;
+	return updateSlug;
 }
 
 
@@ -954,7 +1019,7 @@ std::string getUpdateProviderId() {
 
 
 float getUpdateProgress() {
-	return updateProgress.load(std::memory_order_relaxed);
+	return updateProgressAtomic.load(std::memory_order_relaxed);
 }
 
 

@@ -197,6 +197,27 @@ static int xferInfoCallbackAtomic(void* clientp, curl_off_t dltotal, curl_off_t 
 }
 
 
+struct AtomicLegacyProgress {
+	std::atomic<float>* atomic = NULL;
+	float* legacy = NULL;
+};
+
+
+static int xferInfoCallbackAtomicLegacy(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+	AtomicLegacyProgress* data = (AtomicLegacyProgress*) clientp;
+	if (!data)
+		return 0;
+	float value = 0.f;
+	if (dltotal > 0)
+		value = (float)dlnow / dltotal;
+	if (data->atomic)
+		data->atomic->store(value, std::memory_order_relaxed);
+	if (data->legacy)
+		*data->legacy = value;
+	return 0;
+}
+
+
 typedef int (*XferInfoCallback)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
 
 static bool requestDownloadInternal(const std::string& url, const std::string& filename, XferInfoCallback callback, void* progressData, const CookieMap& cookies) {
@@ -243,6 +264,14 @@ bool requestDownload(const std::string& url, const std::string& filename, float*
 
 bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, const CookieMap& cookies) {
 	return requestDownloadInternal(url, filename, xferInfoCallbackAtomic, progress, cookies);
+}
+
+
+bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, float* progressLegacy, const CookieMap& cookies) {
+	AtomicLegacyProgress data;
+	data.atomic = progress;
+	data.legacy = progressLegacy;
+	return requestDownloadInternal(url, filename, xferInfoCallbackAtomicLegacy, &data, cookies);
 }
 
 

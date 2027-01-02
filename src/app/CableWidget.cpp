@@ -1,4 +1,5 @@
 #include <app/CableWidget.hpp>
+#include "CableWidgetState.hpp"
 #include <app/Subpatch.hpp>
 #include <widget/SvgWidget.hpp>
 #include <widget/TransformWidget.hpp>
@@ -155,7 +156,14 @@ engine::Port::Type PlugWidget::getType() {
 struct CableWidget::Internal {
 	/** For making history consistent when disconnecting and reconnecting cable. */
 	int64_t cableId = -1;
+	/** Virtual ports auto-created at subpatch boundaries for this cable (undone with it). */
+	std::vector<int64_t> autoVirtualPortIds;
 };
+
+
+const std::vector<int64_t>* getCableAutoVirtualPortIds(const CableWidget* cw) {
+	return cw ? &cw->internal->autoVirtualPortIds : NULL;
+}
 
 
 CableWidget::CableWidget() {
@@ -201,8 +209,8 @@ void CableWidget::updateCable() {
 		cable->outputId = outputPort->portId;
 		APP->engine->addCable(cable);
 		internal->cableId = cable->id;
-		autoVirtualPortIds.clear();
-		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &autoVirtualPortIds);
+		internal->autoVirtualPortIds.clear();
+		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &internal->autoVirtualPortIds);
 	}
 }
 
@@ -231,13 +239,13 @@ void CableWidget::setCable(engine::Cable* cable) {
 
 		this->cable = cable;
 		internal->cableId = cable->id;
-		autoVirtualPortIds.clear();
-		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &autoVirtualPortIds);
+		internal->autoVirtualPortIds.clear();
+		subpatch::ensureBoundaryPortsForCable(subpatch::get(), cable, &internal->autoVirtualPortIds);
 	}
 	else {
 		outputPort = NULL;
 		inputPort = NULL;
-		autoVirtualPortIds.clear();
+		internal->autoVirtualPortIds.clear();
 	}
 }
 

@@ -391,7 +391,7 @@ struct SubpatchOverlay : widget::Widget {
 	}
 
 	panel::Manager* panelManager() {
-		doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+		doc::Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 		return doc ? doc->panels() : NULL;
 	}
 
@@ -1450,7 +1450,7 @@ struct SubpatchOverlay : widget::Widget {
 						continue;
 					std::string name = json_string_value(nameJ);
 					submenu->addChild(createMenuItem(name, "", [id, name]() {
-						doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+						doc::Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 						if (!doc)
 							return;
 						json_t* args = json_object();
@@ -1475,7 +1475,7 @@ struct SubpatchOverlay : widget::Widget {
 		}));
 		if (hasPanel) {
 			menu->addChild(createMenuItem(string::translate("Subpatch.removeCustomPanel"), "", [id]() {
-				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+				doc::Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 				if (!doc)
 					return;
 				json_t* args = json_object();
@@ -1488,7 +1488,7 @@ struct SubpatchOverlay : widget::Widget {
 					json_decref(res);
 			}));
 			menu->addChild(createMenuItem(string::translate("Subpatch.reloadPanels"), "", []() {
-				doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+				doc::Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 				if (!doc)
 					return;
 				json_t* args = json_object();

@@ -239,9 +239,9 @@ struct PresentationWidget : widget::OpaqueWidget {
 	}
 
 	static panel::Manager* panelManager() {
-		if (!APP || !APP->scene || !APP->scene->document)
+		if (!APP || !APP->scene || !APP->scene->getDocument())
 			return NULL;
-		return APP->scene->document->panels();
+		return APP->scene->getDocument()->panels();
 	}
 
 	static int currentMods() {
@@ -337,8 +337,8 @@ struct PresentationWidget : widget::OpaqueWidget {
 		splitHovered = splitRect.contains(mouse);
 		openHovered = openRect.contains(mouse);
 		bool openOnLoad = false;
-		if (APP && APP->scene && APP->scene->document)
-			openOnLoad = APP->scene->document->presentationOpenOnLoad();
+		if (APP && APP->scene && APP->scene->getDocument())
+			openOnLoad = APP->scene->getDocument()->presentationOpenOnLoad();
 		drawOpenToggle(argsVg, openRect, openLabel, openOnLoad, openHovered);
 		drawPill(argsVg, splitRect, "terminal", consoleLabel, splitHovered, presentationSplitActive());
 		drawPill(argsVg, editRect, "pencil", editLabel, editHovered);
@@ -411,8 +411,8 @@ struct PresentationWidget : widget::OpaqueWidget {
 					presentationSplitSetActive(!presentationSplitActive());
 				}
 				else if (pill == 4) {
-					if (APP && APP->scene && APP->scene->document)
-						APP->scene->document->setPresentationOpenOnLoad(!APP->scene->document->presentationOpenOnLoad());
+					if (APP && APP->scene && APP->scene->getDocument())
+						APP->scene->getDocument()->setPresentationOpenOnLoad(!APP->scene->getDocument()->presentationOpenOnLoad());
 				}
 				e.consume(this);
 				return;
@@ -590,8 +590,8 @@ void presentationSetActive(bool active) {
 	else {
 		if (openedPanel && scriptPanelIsVisible())
 			scriptPanelToggle();
-		if (scene->document) {
-			if (panel::Manager* pm = scene->document->panels()) {
+		if (scene->getDocument()) {
+			if (panel::Manager* pm = scene->getDocument()->panels()) {
 				pm->clearFocus();
 				pm->leavePanel(0);
 			}

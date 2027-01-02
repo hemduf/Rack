@@ -115,7 +115,7 @@ public:
 
 	// Library updates
 	virtual void checkUpdatesAsync(const std::string& providerId) = 0;
-	virtual std::vector<library::UpdateInfo> getUpdates() const = 0;
+	virtual std::vector<library::UpdateRecord> getUpdates() const = 0;
 	virtual void syncUpdatesAsync() = 0;
 	virtual void syncUpdateAsync(const std::string& providerId, const std::string& slug) = 0;
 	virtual bool isSyncing() const = 0;
@@ -212,7 +212,7 @@ public:
 	void logOut() override;
 
 	void checkUpdatesAsync(const std::string& providerId) override;
-	std::vector<library::UpdateInfo> getUpdates() const override;
+	std::vector<library::UpdateRecord> getUpdates() const override;
 	void syncUpdatesAsync() override;
 	void syncUpdateAsync(const std::string& providerId, const std::string& slug) override;
 	bool isSyncing() const override;

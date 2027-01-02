@@ -1293,13 +1293,13 @@ struct DesignerWidget : widget::OpaqueWidget {
 	std::map<std::string, int> pasteNameCounters;
 
 	static panel::Manager* panelManager() {
-		if (!APP || !APP->scene || !APP->scene->document)
+		if (!APP || !APP->scene || !APP->scene->getDocument())
 			return NULL;
-		return APP->scene->document->panels();
+		return APP->scene->getDocument()->panels();
 	}
 
 	static doc::Document* currentDoc() {
-		return (APP && APP->scene) ? APP->scene->document : NULL;
+		return (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 	}
 
 	subpatch::Info* targetInfo() {
@@ -8037,7 +8037,7 @@ bool panelDesignerGetTarget(bool* presentationOut, int64_t* subpatchIdOut) {
 
 
 static bool panelTargetIsScriptAuthored(bool presentation, int64_t subpatchId) {
-	doc::Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	doc::Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return false;
 	std::string source, design;

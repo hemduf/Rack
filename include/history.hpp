@@ -179,8 +179,6 @@ struct CableAdd : Action {
 	int64_t outputModuleId = -1;
 	int outputId = -1;
 	NVGcolor color = color::BLACK_TRANSPARENT;
-	/** Subpatch boundary virtual ports auto-created with this cable. */
-	std::vector<CableAutoPort> autoPorts;
 	void setCable(app::CableWidget* cw);
 	bool isCable(app::CableWidget* cw) const;
 	void undo() override;
@@ -188,6 +186,7 @@ struct CableAdd : Action {
 	CableAdd() {
 		name = "add cable";
 	}
+	~CableAdd();
 };
 
 

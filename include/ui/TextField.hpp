@@ -40,7 +40,7 @@ struct TextField : widget::OpaqueWidget {
 	void selectAll();
 	std::string getSelectedText();
 	/** Inserts text at the cursor, replacing the selection if necessary */
-	virtual void insertText(std::string text);
+	void insertText(std::string text);
 	void copyClipboard();
 	void cutClipboard();
 	void pasteClipboard();

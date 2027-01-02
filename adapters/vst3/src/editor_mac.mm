@@ -305,9 +305,9 @@ public:
 		// The editor drives Scene/Document/MCP UI stepping; resume MCP only
 		// while a UI pump is attached.
 		if (RackInstance* instance = owner_) {
-			if (instance->context() && instance->context()->scene && instance->context()->scene->document) {
+			if (instance->context() && instance->context()->scene && instance->context()->scene->getDocument()) {
 				ContextGuard mcpGuard(instance->context());
-				if (rack::app::doc::McpServer* mcp = instance->context()->scene->document->mcpServer())
+				if (rack::app::doc::McpServer* mcp = instance->context()->scene->getDocument()->mcpServer())
 					mcp->setUiActive(true);
 			}
 		}
@@ -343,9 +343,9 @@ public:
 		attached_ = false;
 		if (wasAttached) {
 			if (RackInstance* instance = owner_) {
-				if (instance->context() && instance->context()->scene && instance->context()->scene->document) {
+				if (instance->context() && instance->context()->scene && instance->context()->scene->getDocument()) {
 					ContextGuard mcpGuard(instance->context());
-					if (rack::app::doc::McpServer* mcp = instance->context()->scene->document->mcpServer())
+					if (rack::app::doc::McpServer* mcp = instance->context()->scene->getDocument()->mcpServer())
 						mcp->setUiActive(false);
 				}
 			}

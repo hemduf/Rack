@@ -931,6 +931,13 @@ struct CodeEditor : MonoTextField {
 	bool keyEditContext = false;
 	int keyCursorBefore = 0;
 	int keySelectionBefore = 0;
+	/** State observed before the current TextField mutation, used to record undo
+	entries for edits performed by the base ui::TextField methods. */
+	std::string observedText;
+	int observedCursor = 0;
+	int observedSelection = 0;
+	/** Set while CodeEditor edits text itself so onChange does not record them twice. */
+	bool suppressAutoHistory = false;
 
 	// Search / replace
 	std::string searchQuery;
@@ -1117,7 +1124,45 @@ struct CodeEditor : MonoTextField {
 		return count;
 	}
 
+	void syncObservedState() {
+		observedText = text;
+		observedCursor = cursor;
+		observedSelection = selection;
+	}
+
+	/** Records an edit applied through a base ui::TextField method (key handling,
+	context-menu cut/paste, etc.) by diffing against the last observed text. */
+	void recordBaseTextChange() {
+		if (observedText == text)
+			return;
+		int oldLen = (int) observedText.size();
+		int newLen = (int) text.size();
+		int prefix = 0;
+		int maxPrefix = std::min(oldLen, newLen);
+		while (prefix < maxPrefix && observedText[prefix] == text[prefix])
+			prefix++;
+		int suffix = 0;
+		int maxSuffix = maxPrefix - prefix;
+		while (suffix < maxSuffix && observedText[oldLen - 1 - suffix] == text[newLen - 1 - suffix])
+			suffix++;
+		editor::TextChange change;
+		change.start = prefix;
+		change.erased = observedText.substr(prefix, oldLen - prefix - suffix);
+		change.inserted = text.substr(prefix, newLen - prefix - suffix);
+		change.cursorBefore = keyEditContext ? keyCursorBefore : observedCursor;
+		change.selectionBefore = keyEditContext ? keySelectionBefore : observedSelection;
+		change.cursorAfter = cursor;
+		change.selectionAfter = selection;
+		change.timestamp = nowSeconds();
+		history.record(change);
+	}
+
 	void onChange(const ChangeEvent& e) override {
+		// ui::TextField::insertText is non-virtual to preserve the plugin ABI, so
+		// edits it performs reach us through onChange rather than an override.
+		if (!suppressAutoHistory)
+			recordBaseTextChange();
+		syncObservedState();
 		lineCache.update(text);
 		lineCacheDirty = false;
 		if (!searchQuery.empty())
@@ -1128,6 +1173,7 @@ struct CodeEditor : MonoTextField {
 
 	void resetHistory() {
 		history.clear();
+		syncObservedState();
 	}
 
 	void resetView() {
@@ -1136,6 +1182,7 @@ struct CodeEditor : MonoTextField {
 		scrollCol = 0;
 		scrollAccum = 0.f;
 		cursorVisiblePending = true;
+		syncObservedState();
 		bracketCacheDirty = true;
 		bracketCacheCursor = -1;
 		bracketMatchA = -1;
@@ -1200,27 +1247,31 @@ struct CodeEditor : MonoTextField {
 			activeSearchIndex = searchMatches.empty() ? -1 : (int) searchMatches.size() - 1;
 	}
 
-	void markChanged() {
+	void markChangedNoHistory() {
+		bool prevSuppress = suppressAutoHistory;
+		suppressAutoHistory = true;
 		cursorVisiblePending = true;
 		bracketCacheDirty = true;
 		signatureDirty = true;
 		ChangeEvent eChange;
 		onChange(eChange);
+		suppressAutoHistory = prevSuppress;
 		refreshSearch();
+		syncObservedState();
 	}
 
 	void undo() {
 		if (!history.applyUndo(text, cursor, selection))
 			return;
 		hideCompletion();
-		markChanged();
+		markChangedNoHistory();
 	}
 
 	void redo() {
 		if (!history.applyRedo(text, cursor, selection))
 			return;
 		hideCompletion();
-		markChanged();
+		markChangedNoHistory();
 	}
 
 	/** Replaces text as one undoable change, recording only the differing middle. */
@@ -1257,10 +1308,12 @@ struct CodeEditor : MonoTextField {
 		change.timestamp = nowSeconds();
 		history.record(change, false);
 		hideCompletion();
-		markChanged();
+		markChangedNoHistory();
 	}
 
-	void insertText(std::string newText) override {
+	/** Programmatic insertion used by CodeEditor itself (snippets, completion,
+	auto-indent, replace). Base TextField::insertText remains non-virtual for ABI compatibility. */
+	void insertCodeText(std::string newText) {
 		// Rack uses UNIX newlines. Match ui::TextField::insertText.
 		newText.erase(std::remove(newText.begin(), newText.end(), '\r'), newText.end());
 
@@ -1274,7 +1327,11 @@ struct CodeEditor : MonoTextField {
 		if (!hadSelection && newText.empty())
 			return;
 
+		bool prevSuppress = suppressAutoHistory;
+		suppressAutoHistory = true;
 		MonoTextField::insertText(newText);
+		suppressAutoHistory = prevSuppress;
+		syncObservedState();
 
 		// If the insertion was a no-op, don't pollute the undo stack.
 		if (hadSelection || erased != newText) {
@@ -1391,7 +1448,7 @@ struct CodeEditor : MonoTextField {
 
 	void autoIndentOnEnter() {
 		std::string insertion = editor::autoIndentInsertion(text, cursor, 2);
-		insertText(insertion);
+		insertCodeText(insertion);
 	}
 
 	////////////////////////////////
@@ -1449,7 +1506,7 @@ struct CodeEditor : MonoTextField {
 		}
 		cursor = start;
 		selection = end;
-		insertText(plainInsert);
+		insertCodeText(plainInsert);
 		if (marker >= 0) {
 			cursor = selection = std::min((int) text.size(), start + marker);
 		}
@@ -1464,7 +1521,7 @@ struct CodeEditor : MonoTextField {
 		if (marker >= 0)
 			insert.erase(marker, 2);
 		int start = std::min(cursor, selection);
-		insertText(insert);
+		insertCodeText(insert);
 		if (marker >= 0)
 			cursor = selection = std::min((int) text.size(), start + marker);
 		cursorVisiblePending = true;
@@ -1532,7 +1589,7 @@ struct CodeEditor : MonoTextField {
 		const editor::TextMatch& m = searchMatches[activeSearchIndex];
 		cursor = m.start + m.length;
 		selection = m.start;
-		insertText(replacement);
+		insertCodeText(replacement);
 		findNext(true);
 		return true;
 	}
@@ -1555,6 +1612,7 @@ struct CodeEditor : MonoTextField {
 	////////////////////////////////
 
 	void onButton(const ButtonEvent& e) override {
+		syncObservedState();
 		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			hideCompletion();
 			const float gutterW = 42.f;
@@ -1627,6 +1685,7 @@ struct CodeEditor : MonoTextField {
 	}
 
 	void onSelectText(const SelectTextEvent& e) override {
+		syncObservedState();
 		std::u32string s32(1, char32_t(e.codepoint));
 		std::string s = string::UTF32toUTF8(s32);
 		bool handled = false;
@@ -1659,7 +1718,7 @@ struct CodeEditor : MonoTextField {
 					selection = cursor;
 				}
 				else {
-					insertText(std::string(1, c) + std::string(1, expected));
+					insertCodeText(std::string(1, c) + std::string(1, expected));
 					cursor--;
 					selection = cursor;
 				}
@@ -1674,7 +1733,7 @@ struct CodeEditor : MonoTextField {
 			}
 		}
 		if (!handled)
-			insertText(s);
+			insertCodeText(s);
 		e.consume(this);
 		if (s == "." || (s.size() == 1 && (std::isalnum((unsigned char) s[0]) || s[0] == '_'))) {
 			requestCompletion(false);
@@ -1685,6 +1744,7 @@ struct CodeEditor : MonoTextField {
 	}
 
 	void onSelectKey(const SelectKeyEvent& e) override {
+		syncObservedState();
 		bool pressed = (e.action == GLFW_PRESS || e.action == GLFW_REPEAT);
 		if (pressed && completionVisible) {
 			if (e.isKeyCommand(GLFW_KEY_UP)) {
@@ -1869,7 +1929,7 @@ struct CodeEditor : MonoTextField {
 				if (selection != cursor)
 					indentSelection();
 				else
-					insertText("  ");
+					insertCodeText("  ");
 				e.consume(this);
 				return;
 			}
@@ -3170,7 +3230,7 @@ static void clearApiIndex(ScriptPanel::Internal* internal) {
 
 
 static void ensureApiIndex(ScriptPanel::Internal* internal, bool force) {
-	Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 	if (!force && internal->apiIndexLoaded && internal->apiIndexDoc == doc)
 		return;
 	clearApiIndex(internal);
@@ -3414,7 +3474,7 @@ ScriptPanel::ScriptPanel() {
 		echo.text = "> " + code;
 		echo.color = theme::palette().muted;
 		internal->log.push_back(echo);
-		Document* doc = APP->scene ? APP->scene->document : NULL;
+		Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 		if (!code.empty() && code[0] == ':') {
 			// Meta command
 			std::string cmdLine = code.substr(1);
@@ -4040,7 +4100,7 @@ ScriptPanel::ScriptPanel() {
 				if (std::strncmp(token.c_str(), kw, token.size()) == 0)
 					candidates.push_back(kw);
 			}
-			if (Document* doc = APP->scene ? APP->scene->document : NULL) {
+			if (Document* doc = APP->scene ? APP->scene->getDocument() : NULL) {
 				json_t* api = doc->apiManifest();
 				if (api && json_is_array(api)) {
 					size_t n = json_array_size(api);
@@ -4347,7 +4407,7 @@ void ScriptPanel::switchBuffer(int index) {
 		return;
 	if (index == internal->activeBuffer)
 		return;
-	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
+	if (APP && APP->scene && APP->scene->getDocument() && APP->scene->getDocument()->debugActive())
 		debugStop();
 	snapshotActiveBuffer();
 	internal->activeBuffer = index;
@@ -4381,7 +4441,7 @@ bool ScriptPanel::confirmDiscardBuffer(int index) {
 void ScriptPanel::closeBuffer(int index) {
 	if (index < 0 || index >= (int) internal->buffers.size())
 		return;
-	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
+	if (APP && APP->scene && APP->scene->getDocument() && APP->scene->getDocument()->debugActive())
 		debugStop();
 	snapshotActiveBuffer();
 	if (!confirmDiscardBuffer(index))
@@ -4696,7 +4756,7 @@ void ScriptPanel::refreshLibrary() {
 	if (internal->libSel >= 0 && internal->libSel < (int) internal->lib.size())
 		selectedName = internal->lib[internal->libSel].name;
 	internal->lib.clear();
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	json_t* metaJ = scriptrepo::metadata();
 	auto metaFor = [&](const std::string& name) -> json_t* {
 		json_t* obj = json_object_get(metaJ, name.c_str());
@@ -4810,7 +4870,7 @@ void ScriptPanel::pushLog(const std::string& text, bool error, bool success) {
 
 
 bool ScriptPanel::runToolByName(const std::string& name, bool builtin, bool revealConsole) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	std::string normalized = scriptrepo::normalizeName(name);
 	if (!doc || normalized.empty())
 		return false;
@@ -4853,7 +4913,7 @@ bool ScriptPanel::duplicateTool(const std::string& name, bool builtin, std::stri
 
 
 bool ScriptPanel::useToolInPatch(const std::string& name, bool builtin) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return false;
 	std::string toolName = scriptrepo::normalizeName(name);
@@ -4910,7 +4970,7 @@ bool ScriptPanel::useToolInPatch(const std::string& name, bool builtin) {
 
 
 void ScriptPanel::toggleAttachmentEnabled(int index) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
 		return;
 	ScriptAttachment& s = doc->attachedScripts()[index];
@@ -4941,7 +5001,7 @@ void ScriptPanel::toggleAttachmentEnabled(int index) {
 
 
 void ScriptPanel::toggleAttachmentAutorun(int index) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
 		return;
 	ScriptAttachment& s = doc->attachedScripts()[index];
@@ -4969,7 +5029,7 @@ void ScriptPanel::toggleAttachmentAutorun(int index) {
 
 
 bool ScriptPanel::saveAttachedAsToolByName(const std::string& name, std::string* outName) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return false;
 	ScriptAttachment* s = doc->findAttachedScript(name);
@@ -4997,7 +5057,7 @@ bool ScriptPanel::saveAttachedAsToolByName(const std::string& name, std::string*
 
 
 void ScriptPanel::saveAttachedAsTool(int index) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || index < 0 || index >= (int) doc->attachedScripts().size())
 		return;
 	std::string sourceName = doc->attachedScripts()[index].name;
@@ -5009,7 +5069,7 @@ void ScriptPanel::saveAttachedAsTool(int index) {
 
 
 void ScriptPanel::syncAttachmentFromTool(const std::string& name) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return;
 	ScriptAttachment* s = doc->findAttachedScript(name);
@@ -5058,10 +5118,10 @@ void ScriptPanel::selectLibraryItemByName(const std::string& name) {
 
 
 void ScriptPanel::openScript(const std::string& name, bool builtin) {
-	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
+	if (APP && APP->scene && APP->scene->getDocument() && APP->scene->getDocument()->debugActive())
 		debugStop();
 	std::string source, err;
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	bool ok = false;
 	std::string normalized = scriptrepo::normalizeName(name);
 	if (doc) {
@@ -5128,7 +5188,7 @@ void ScriptPanel::openScript(const std::string& name, bool builtin) {
 
 
 void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (doc && doc->debugActive())
 		debugStop();
 	if (!doc)
@@ -5193,9 +5253,9 @@ void ScriptPanel::openPanelSource(bool presentation, int64_t subpatchId) {
 
 
 void ScriptPanel::reloadActiveEditor() {
-	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
+	if (APP && APP->scene && APP->scene->getDocument() && APP->scene->getDocument()->debugActive())
 		debugStop();
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return;
 	if (internal->panelEditKind != 0) {
@@ -5284,7 +5344,7 @@ void ScriptPanel::reloadActiveEditor() {
 
 
 bool ScriptPanel::applyPanelScript() {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || internal->panelEditKind == 0)
 		return false;
 	std::string source = internal->editor->getText();
@@ -5341,7 +5401,7 @@ bool ScriptPanel::applyPanelScript() {
 
 
 void ScriptPanel::syncEditorFromDocument(bool allowBind) {
-	Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+	Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 	if (!doc || !internal || !internal->editor)
 		return;
 	auto applySource = [&](const std::string& source) {
@@ -5477,7 +5537,7 @@ void ScriptPanel::syncEditorFromDocument(bool allowBind) {
 
 
 void ScriptPanel::runEditor() {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return;
 	std::string name = internal->nameField ? trim(internal->nameField->getText()) : "";
@@ -5534,7 +5594,7 @@ void ScriptPanel::saveEditor(const std::string& name) {
 		return;
 	}
 	// Keep a patch-attached copy in sync with the saved user script.
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (doc) {
 		if (ScriptAttachment* attachment = doc->findAttachedScript(normalized)) {
 			attachment->source = source;
@@ -5617,7 +5677,7 @@ static std::string buildDebugInfo(Document* doc, int* linesOut) {
 
 
 void ScriptPanel::debugStartOrContinue() {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || !internal->editor)
 		return;
 	if (doc->debugActive()) {
@@ -5689,7 +5749,7 @@ void ScriptPanel::debugStartOrContinue() {
 
 
 void ScriptPanel::debugResume(doc::DebugResumeMode mode) {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || !doc->debugActive())
 		return;
 	std::string out, err;
@@ -5749,7 +5809,7 @@ void ScriptPanel::debugResume(doc::DebugResumeMode mode) {
 
 
 void ScriptPanel::debugStop() {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (doc && doc->debugActive())
 		doc->debugStop();
 	internal->debugActive = false;
@@ -5764,7 +5824,7 @@ void ScriptPanel::debugStop() {
 
 
 void ScriptPanel::checkEditor() {
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc || !internal->editor)
 		return;
 	std::string name = internal->nameField ? trim(internal->nameField->getText()) : "";
@@ -5849,7 +5909,7 @@ void ScriptPanel::updateFindSearch() {
 
 
 void ScriptPanel::createNewEditor() {
-	if (APP && APP->scene && APP->scene->document && APP->scene->document->debugActive())
+	if (APP && APP->scene && APP->scene->getDocument() && APP->scene->getDocument()->debugActive())
 		debugStop();
 	snapshotActiveBuffer();
 	internal->autoBindSuppressed = true;
@@ -6093,7 +6153,7 @@ std::string ScriptPanel::hoverDocFor(const std::string& word) {
 		return tr("Script.keyword") + ": " + word;
 	if (editor::LineCache::types().count(word))
 		return tr("Script.type") + ": " + word;
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return "";
 	ensureApiIndex(internal, false);
@@ -6128,7 +6188,7 @@ std::string ScriptPanel::hoverDocFor(const std::string& word) {
 std::string ScriptPanel::signatureHelpFor(const std::string& name, int argIndex) {
 	if (name.empty())
 		return "";
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return "";
 	ensureApiIndex(internal, false);
@@ -6204,7 +6264,7 @@ std::vector<editor::CompletionItem> ScriptPanel::completionItemsFor(const editor
 		items.push_back(editor::makeCompletionItem(sym.name, sym.kind, "", kind));
 	}
 
-	Document* doc = APP->scene ? APP->scene->document : NULL;
+	Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 	if (!doc)
 		return items;
 	ensureApiIndex(internal, false);
@@ -6541,7 +6601,7 @@ void ScriptPanel::step() {
 		internal->wasVisible = false;
 	}
 	if (visible) {
-		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+		Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 		if (doc) {
 			std::string msgs;
 			if (doc->consumeEventMessages(&msgs) && !msgs.empty()) {
@@ -6570,7 +6630,7 @@ void ScriptPanel::step() {
 		}
 	}
 	{
-		Document* doc = (APP && APP->scene) ? APP->scene->document : NULL;
+		Document* doc = (APP && APP->scene) ? APP->scene->getDocument() : NULL;
 		if (internal->debugActive && (!doc || !doc->debugActive())) {
 			internal->debugActive = false;
 			internal->debugInfo.clear();
@@ -7004,7 +7064,7 @@ void ScriptPanel::draw(const DrawArgs& args) {
 	}
 
 	if (internal->tab == 1) {
-		Document* doc = APP->scene ? APP->scene->document : NULL;
+		Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 		bool interfaceCtx = internal->panelEditKind != 0;
 		bool patchCopyCtx = false;
 		if (!interfaceCtx && doc && internal->editorName != "untitled.as" &&
@@ -7412,7 +7472,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			break;
 		case HitAction::EditorContextBack: {
 			bool patchContext = internal->panelEditKind != 0;
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!patchContext && doc && internal->editorName != "untitled.as" &&
 			    !scriptrepo::exists(internal->editorName, false) && doc->findAttachedScript(internal->editorName))
 				patchContext = true;
@@ -7535,7 +7595,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 				panel->useToolInPatch(created, false);
 			}
 			else if (it->inPatch) {
-				Document* doc = APP->scene ? APP->scene->document : NULL;
+				Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 				if (doc) {
 					for (int i = 0; i < (int) doc->attachedScripts().size(); i++) {
 						if (doc->attachedScripts()[i].name == it->name) {
@@ -7651,7 +7711,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 				panel->pushLog(err.empty() ? tr("Script.error.renameFailed") : err, true);
 				break;
 			}
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (doc) {
 				if (ScriptAttachment* s = doc->findAttachedScript(oldName))
 					s->name = newName;
@@ -7743,7 +7803,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 		case HitAction::ToolsUsePresentation: {
 			internal->toolsMenuOpen = false;
 			LibItem* it = selectedLib();
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!it || !doc)
 				break;
 			std::string toolName = it->name;
@@ -7800,13 +7860,13 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			panel->toggleAttachmentAutorun(arg);
 			break;
 		case HitAction::PatchSync: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (doc && arg >= 0 && arg < (int) doc->attachedScripts().size())
 				panel->syncAttachmentFromTool(doc->attachedScripts()[arg].name);
 			break;
 		}
 		case HitAction::PatchOpenAttached: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (doc && arg >= 0 && arg < (int) doc->attachedScripts().size())
 				panel->openScript(doc->attachedScripts()[arg].name, false);
 			break;
@@ -7815,7 +7875,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			panel->saveAttachedAsTool(arg);
 			break;
 		case HitAction::PatchDetach: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!doc || arg < 0 || arg >= (int) doc->attachedScripts().size())
 				break;
 			std::string name = doc->attachedScripts()[arg].name;
@@ -7834,7 +7894,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			panel->openPanelSource(true, 0);
 			break;
 		case HitAction::PatchPresentationToggle: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!doc)
 				break;
 			bool active = !presentationIsActive();
@@ -7852,7 +7912,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			break;
 		}
 		case HitAction::PatchPresentationClear: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!doc)
 				break;
 			std::string msg = string::f(tr("Script.toolsConfirmRemovePatch").c_str(), tr("Script.contextPresentation").c_str());
@@ -7877,7 +7937,7 @@ static void performScriptHit(ScriptPanel* panel, HitAction action, int arg, int6
 			panel->openPanelSource(false, data);
 			break;
 		case HitAction::PatchGroupClear: {
-			Document* doc = APP->scene ? APP->scene->document : NULL;
+			Document* doc = APP->scene ? APP->scene->getDocument() : NULL;
 			if (!doc)
 				break;
 			subpatch::Manager& sm = subpatch::get();
@@ -8075,7 +8135,7 @@ widget::Widget* createScriptPanel() {
 bool scriptPanelIsVisible() {
 	if (!APP || !APP->scene)
 		return false;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	return panel && panel->isVisible();
 }
 
@@ -8083,7 +8143,7 @@ bool scriptPanelIsVisible() {
 void scriptPanelToggle() {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel)
 		panel->toggle();
 }
@@ -8092,7 +8152,7 @@ void scriptPanelToggle() {
 void scriptPanelShow() {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel) {
 		panel->show();
 		panel->syncEditorFromDocument(true);
@@ -8104,7 +8164,7 @@ void scriptPanelShow() {
 void scriptPanelHide() {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel && panel->isVisible())
 		panel->toggle();
 }
@@ -8113,7 +8173,7 @@ void scriptPanelHide() {
 int scriptPanelTab() {
 	if (!APP || !APP->scene)
 		return 0;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	return panel ? panel->internal->tab : 0;
 }
 
@@ -8136,7 +8196,7 @@ void scriptPanelShowTab(int tab) {
 		toolsManagerOpen(tab == 3 ? 2 : 0);
 		return;
 	}
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel) {
 		panel->show();
 		panel->showTab(tab);
@@ -8147,7 +8207,7 @@ void scriptPanelShowTab(int tab) {
 float scriptPanelHeight() {
 	if (!APP || !APP->scene)
 		return 0.f;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel && panel->isVisible())
 		return panel->panelHeight;
 	return 0.f;
@@ -8157,7 +8217,7 @@ float scriptPanelHeight() {
 void scriptPanelSetHeight(float height) {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel)
 		panel->panelHeight = math::clamp(height, 160.f, 800.f);
 }
@@ -8166,7 +8226,7 @@ void scriptPanelSetHeight(float height) {
 void scriptPanelToggleSplitConsole() {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal)
 		return;
 	panel->showTab(1);
@@ -8182,7 +8242,7 @@ void scriptPanelToggleSplitConsole() {
 void scriptPanelOpenScript(const std::string& name) {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel) {
 		panel->show();
 		panel->openScript(name, !scriptrepo::exists(name, false) && scriptrepo::exists(name, true));
@@ -8193,7 +8253,7 @@ void scriptPanelOpenScript(const std::string& name) {
 bool scriptPanelRunFavorite(int index) {
 	if (!APP || !APP->scene)
 		return false;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal)
 		return false;
 	panel->refreshLibrary();
@@ -8204,7 +8264,7 @@ bool scriptPanelRunFavorite(int index) {
 void scriptPanelNewTool() {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel)
 		return;
 	panel->show();
@@ -8215,7 +8275,7 @@ void scriptPanelNewTool() {
 void scriptPanelLogMessage(const std::string& text, bool error) {
 	if (!APP || !APP->scene || text.empty())
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal)
 		return;
 	LogLine l;
@@ -8229,7 +8289,7 @@ void scriptPanelLogMessage(const std::string& text, bool error) {
 void scriptPanelToolRenamed(const std::string& oldName, const std::string& newName) {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal)
 		return;
 	ScriptPanel::Internal* in = panel->internal;
@@ -8253,7 +8313,7 @@ void scriptPanelToolRenamed(const std::string& oldName, const std::string& newNa
 void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId) {
 	if (!APP || !APP->scene)
 		return;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (panel)
 		panel->openPanelSource(presentation, subpatchId);
 }
@@ -8262,7 +8322,7 @@ void scriptPanelOpenPanelSource(bool presentation, int64_t subpatchId) {
 bool scriptPanelConfirmQuit() {
 	if (!APP || !APP->scene)
 		return true;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel)
 		return true;
 	return panel->confirmQuit();
@@ -8272,7 +8332,7 @@ bool scriptPanelConfirmQuit() {
 json_t* scriptPanelEditorStateJson() {
 	if (!APP || !APP->scene)
 		return NULL;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return NULL;
 	ScriptPanel::Internal* in = panel->internal;
@@ -8286,8 +8346,8 @@ json_t* scriptPanelEditorStateJson() {
 	json_object_set_new(out, "context", json_string(context));
 	bool attached = false, attachedEnabled = false, attachedAutorun = false, outOfSync = false;
 	bool fileExists = false;
-	if (APP && APP->scene && APP->scene->document && in->panelEditKind == 0 && in->editorName != "untitled.as") {
-		Document* doc = APP->scene->document;
+	if (APP && APP->scene && APP->scene->getDocument() && in->panelEditKind == 0 && in->editorName != "untitled.as") {
+		Document* doc = APP->scene->getDocument();
 		fileExists = scriptrepo::exists(in->editorName, false);
 		for (ScriptAttachment& s : doc->attachedScripts()) {
 			if (s.name == in->editorName) {
@@ -8316,9 +8376,9 @@ json_t* scriptPanelEditorStateJson() {
 	json_object_set_new(out, "statusError", json_boolean(in->statusError));
 	bool dbgActive = in->debugActive;
 	int dbgLine = in->debugLine;
-	if (APP && APP->scene && APP->scene->document) {
-		dbgActive = APP->scene->document->debugActive();
-		dbgLine = dbgActive ? APP->scene->document->debugLine() : 0;
+	if (APP && APP->scene && APP->scene->getDocument()) {
+		dbgActive = APP->scene->getDocument()->debugActive();
+		dbgLine = dbgActive ? APP->scene->getDocument()->debugLine() : 0;
 	}
 	json_object_set_new(out, "debugActive", json_boolean(dbgActive));
 	json_object_set_new(out, "debugLine", json_integer(dbgLine));
@@ -8364,7 +8424,7 @@ json_t* scriptPanelEditorStateJson() {
 json_t* scriptPanelEditorDiagnosticsJson() {
 	if (!APP || !APP->scene)
 		return NULL;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return NULL;
 	ScriptPanel::Internal* in = panel->internal;
@@ -8385,9 +8445,9 @@ json_t* scriptPanelEditorDiagnosticsJson() {
 	json_object_set_new(out, "statusError", json_boolean(in->statusError));
 	bool dbgActive = in->debugActive;
 	int dbgLine = in->debugLine;
-	if (APP && APP->scene && APP->scene->document) {
-		dbgActive = APP->scene->document->debugActive();
-		dbgLine = dbgActive ? APP->scene->document->debugLine() : 0;
+	if (APP && APP->scene && APP->scene->getDocument()) {
+		dbgActive = APP->scene->getDocument()->debugActive();
+		dbgLine = dbgActive ? APP->scene->getDocument()->debugLine() : 0;
 	}
 	json_object_set_new(out, "debugActive", json_boolean(dbgActive));
 	json_object_set_new(out, "debugLine", json_integer(dbgLine));
@@ -8409,7 +8469,7 @@ json_t* scriptPanelEditorDiagnosticsJson() {
 bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* panelOut) {
 	if (!APP || !APP->scene)
 		return false;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return false;
 	ScriptPanel::Internal* in = panel->internal;
@@ -8426,7 +8486,7 @@ bool scriptPanelEditorSource(std::string* source, std::string* filename, bool* p
 bool scriptPanelEditorApplyText(const std::string& source) {
 	if (!APP || !APP->scene)
 		return false;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return false;
 	ScriptPanel::Internal* in = panel->internal;
@@ -8441,7 +8501,7 @@ bool scriptPanelEditorApplyText(const std::string& source) {
 bool scriptPanelEditorSave(const std::string& name, std::string* statusOut, bool* errorOut) {
 	if (!APP || !APP->scene)
 		return false;
-	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->scriptPanel);
+	ScriptPanel* panel = dynamic_cast<ScriptPanel*>(APP->scene->getScriptPanel());
 	if (!panel || !panel->internal || !panel->internal->editor)
 		return false;
 	ScriptPanel::Internal* in = panel->internal;
