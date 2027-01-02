@@ -178,6 +178,8 @@ struct Engine {
 	std::string monadGetName(Module* module);
 	/** Renames the module's monad group. An empty name resets the generated name. */
 	bool monadSetName(Module* module, const std::string& name);
+	/** Returns the next free readable default name for a model without creating a group. */
+	std::string monadDefaultName(plugin::Model* model);
 	/** Returns existing monad group IDs for the given model (all groups if NULL). */
 	std::vector<std::string> monadGetGroupIds(plugin::Model* model);
 	int monadGetGroupMemberCount(const std::string& id);

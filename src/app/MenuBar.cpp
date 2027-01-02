@@ -12,6 +12,7 @@
 #include <app/SettingsWindow.hpp>
 #include <app/NodalView.hpp>
 #include <app/ScriptPanel.hpp>
+#include <app/MonadPanel.hpp>
 #include <app/ToolsUI.hpp>
 #include <app/ScriptRepository.hpp>
 #include <app/PresentationView.hpp>
@@ -360,6 +361,25 @@ static void buildViewMenu(MenuSink& menu) {
 		cmd.checkable = true;
 		cmd.checked = []() { return scriptPanelIsVisible(); };
 		cmd.detail = string::translate("Tools.cmd.consoleDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.monads", "MenuBar.view.monads", "sliders-horizontal", shortcutText(GLFW_KEY_M, RACK_MOD_CTRL | GLFW_MOD_SHIFT), []() {
+			monadPanelToggle();
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return monadPanelIsVisible(); };
+		cmd.detail = string::translate("MenuBar.view.monadsDetail");
+		menu.addCommand(cmd);
+	}
+	{
+		Command cmd = makeMenuItem("view.monadBadges", "MenuBar.view.monadBadges", "tags", "", []() {
+			settings::monadBadgesAlways = !settings::monadBadgesAlways;
+			settings::save();
+		});
+		cmd.checkable = true;
+		cmd.checked = []() { return settings::monadBadgesAlways; };
+		cmd.detail = string::translate("MenuBar.view.monadBadgesDetail");
 		menu.addCommand(cmd);
 	}
 	{

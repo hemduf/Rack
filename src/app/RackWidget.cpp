@@ -11,6 +11,8 @@
 #include <app/RackWidget.hpp>
 #include <app/Subpatch.hpp>
 #include <app/SubpatchUI.hpp>
+#include <app/MonadActions.hpp>
+#include <app/MonadPanel.hpp>
 #include <ui/MenuSeparator.hpp>
 #include <ui/Menu.hpp>
 #include <ui/MenuItem.hpp>
@@ -202,6 +204,9 @@ void RackWidget::draw(const DrawArgs& args) {
 
 	// Draw cables
 	Widget::drawLayer(args, 3);
+
+	// Draw monad group outlines and badges.
+	monadPanelDrawRackOverlay(args.vg);
 
 	// Draw selection rectangle
 	if (internal->selecting) {
@@ -1817,6 +1822,29 @@ void RackWidget::appendSelectionMenu(commands::MenuSink& menu) {
 		cmd.shortcut = widget::getKeyCommandName(GLFW_KEY_G, RACK_MOD_CTRL | GLFW_MOD_SHIFT);
 		cmd.icon = "ungroup";
 		cmd.enabled = [=]() { return hasSubSelection; };
+		menu.addCommand(cmd);
+	}
+	// Monad from selection
+	{
+		commands::Command cmd = commands::makeCommand("selection.monad",
+			string::translate("RackWidget.createMonadSelection"),
+			[]() { monadCreateFromSelection(); });
+		cmd.dynamicTitle = []() {
+			MonadSelectionSummary s = monadSelectionSummary();
+			if (s.count > 0)
+				return string::f(string::translate("RackWidget.createMonadSelectionCount"), s.count);
+			return string::translate("RackWidget.createMonadSelection");
+		};
+		cmd.dynamicPaletteTitle = []() { return string::translate("RackWidget.createMonadSelection"); };
+		cmd.icon = "sliders-horizontal";
+		cmd.enabled = []() { return monadSelectionSummary().canCreate; };
+		cmd.dynamicRightText = []() {
+			MonadSelectionSummary s = monadSelectionSummary();
+			if (s.canCreate)
+				return std::string();
+			return s.empty ? string::translate("Monad.selection.shortEmpty") : string::translate("Monad.selection.shortMixed");
+		};
+		cmd.detail = string::translate("RackWidget.createMonadSelection");
 		menu.addCommand(cmd);
 	}
 	menu.addSeparator();

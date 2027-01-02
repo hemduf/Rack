@@ -95,6 +95,9 @@ BrowserSort browserSort = BROWSER_SORT_UPDATED;
 float browserZoom = -1.f;
 bool browserPinned = false;
 float browserSidebarWidth = 380.f;
+bool monadPanelOpen = false;
+float monadPanelWidth = 500.f;
+bool monadBadgesAlways = false;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
@@ -467,6 +470,12 @@ static json_t* toJsonWithPluginSettings(json_t* pluginSettings) {
 	json_object_set_new(rootJ, "browserPinned", json_boolean(browserPinned));
 
 	json_object_set_new(rootJ, "browserSidebarWidth", json_real(browserSidebarWidth));
+
+	json_object_set_new(rootJ, "monadPanelOpen", json_boolean(monadPanelOpen));
+
+	json_object_set_new(rootJ, "monadPanelWidth", json_real(monadPanelWidth));
+
+	json_object_set_new(rootJ, "monadBadgesAlways", json_boolean(monadBadgesAlways));
 
 	// Attach the pre-collected plugin settings snapshot.
 	json_object_set_new(rootJ, "pluginSettings", pluginSettings ? pluginSettings : json_object());
@@ -897,6 +906,18 @@ void fromJson(json_t* rootJ) {
 	json_t* browserSidebarWidthJ = json_object_get(rootJ, "browserSidebarWidth");
 	if (browserSidebarWidthJ)
 		browserSidebarWidth = math::clamp((float) json_number_value(browserSidebarWidthJ), 280.f, 720.f);
+
+	json_t* monadPanelOpenJ = json_object_get(rootJ, "monadPanelOpen");
+	if (monadPanelOpenJ)
+		monadPanelOpen = json_boolean_value(monadPanelOpenJ);
+
+	json_t* monadPanelWidthJ = json_object_get(rootJ, "monadPanelWidth");
+	if (monadPanelWidthJ)
+		monadPanelWidth = math::clamp((float) json_number_value(monadPanelWidthJ), 380.f, 680.f);
+
+	json_t* monadBadgesAlwaysJ = json_object_get(rootJ, "monadBadgesAlways");
+	if (monadBadgesAlwaysJ)
+		monadBadgesAlways = json_boolean_value(monadBadgesAlwaysJ);
 
 	// Delete previous pluginSettings object
 	{

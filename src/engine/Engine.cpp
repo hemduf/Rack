@@ -1066,6 +1066,12 @@ bool Engine::monadSetName(Module* module, const std::string& name) {
 }
 
 
+std::string Engine::monadDefaultName(plugin::Model* model) {
+	SharedLock<SharedMutex> lock(internal->mutex);
+	return internal->monads.makeDefaultName(model);
+}
+
+
 std::vector<std::string> Engine::monadGetGroupIds(plugin::Model* model) {
 	SharedLock<SharedMutex> lock(internal->mutex);
 	return internal->monads.getGroupIds(model);

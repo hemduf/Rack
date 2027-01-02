@@ -201,7 +201,12 @@ $(MONAD_TEST): tests/monad_test.cpp src/engine/Monad.hpp src/engine/Monad.cpp $(
 	@mkdir -p $(@D)
 	$(CXX) -std=c++11 -O2 -Wall -Wextra -Wno-unused-parameter $(if $(ARCH_MAC),-stdlib=libc++) -Iinclude -Idep/include -o $@ tests/monad_test.cpp $(TARGET) -Wl,-rpath,$(abspath .)
 
-test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST) $(ABI_LAYOUT_TEST) $(MULTIINSTANCE_INPUT_TEST) $(ATOMICFILE_TEST) $(THUMBNAIL_TEST) $(THUMBNAIL_RENDER_TEST) $(MONAD_TEST) rack-mcp
+MONAD_PANEL_MODEL_TEST := build/tests/monad_panel_model_test
+$(MONAD_PANEL_MODEL_TEST): tests/monad_panel_model_test.cpp src/app/MonadPanelModel.cpp src/app/MonadPanelModel.hpp
+	@mkdir -p $(@D)
+	$(CXX) -std=c++11 -O2 -Wall -Wextra -Isrc/app -Iinclude -o $@ tests/monad_panel_model_test.cpp src/app/MonadPanelModel.cpp
+
+test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEARCH_BENCH) $(NAV_TEST) $(NAV_STORE_TEST) $(ABI_SETTINGS_TEST) $(ABI_LAYOUT_TEST) $(MULTIINSTANCE_INPUT_TEST) $(ATOMICFILE_TEST) $(THUMBNAIL_TEST) $(THUMBNAIL_RENDER_TEST) $(MONAD_TEST) $(MONAD_PANEL_MODEL_TEST) rack-mcp
 	./$(EDITOR_TEST)
 	./$(BROWSER_SEARCH_TEST)
 	./$(BROWSER_INDEX_TEST)
@@ -215,6 +220,7 @@ test: $(EDITOR_TEST) $(BROWSER_SEARCH_TEST) $(BROWSER_INDEX_TEST) $(BROWSER_SEAR
 	./$(THUMBNAIL_TEST)
 	./$(THUMBNAIL_RENDER_TEST)
 	./$(MONAD_TEST)
+	./$(MONAD_PANEL_MODEL_TEST)
 	python3 tests/static_global_scan.py
 	./tests/mcp_discovery_test.sh ./rack-mcp
 

@@ -27,23 +27,85 @@ Monadic modules let multiple instances of the same module model in one Rack patc
 
 ## UI
 
-Right-click a module and use the **Monadic** section in its context menu:
+### Monades side panel
 
-- Unlinked module:
-  - **Create monad** creates a new group with this module and no shared parameters.
-  - **Join monad** appears when same-model groups exist and lists existing groups by short ID, member count, and member module IDs. Choosing one links this module and snapshots only the group's shared parameters.
-- Linked module:
-  - A label shows the monad's short ID and member count.
-  - **Shared parameters** submenu shows `shared/total` in its right text and checkable entries for each module parameter. Clicking toggles that parameter's sharing (ON snapshots leader value; OFF leaves values and stops propagation).
-  - **Synchronize outputs** is checkable and toggles group output mirroring.
-  - **Unlink from monad** detaches this module; the group is deleted if this was the last member.
+Open the modeless, right-docked **Monades** panel with **View → Monads…**
+(`Ctrl/Cmd+Shift+M`) or the toolbar button (`Monads (N)`). The rack stays visible
+and clickable on the left; the panel is resizable and its open state/width are
+persisted in settings.
 
-Right-click any parameter widget (`ParamWidget`) and choose **Share with monad**:
+- **Header / toolbar**: group count, **+ Nouvelle depuis la sélection** (creates
+  a monad from the current rack selection when all selected modules share the
+  same model; otherwise disabled with an explicit reason), and a group search
+  field.
+- **Groups list**: one row per monad with a deterministic color dot, readable
+  name (never the raw technical ID), member count, model, and shared/total
+  parameter counts. Clicking selects the group and selects/zooms its modules in
+  the rack; hovering outlines them. Clicking the edit button or double-clicking
+  the detail title renames the group inline (empty resets to a generated name).
+- **Members**: readable chips (`Branches #1`, `Branches #2`, ...), a ★ on the
+  current leader, per-chip remove (unlink) and an **Add a module…** chooser
+  listing other same-model modules in the patch sorted left to right. The
+  chooser previews current values; modules already linked to another monad are
+  labelled `already in <name>` and require an inline move confirmation.
+- **Group actions**: **Synchronize outputs** with its explanation (the leader
+  sends its outputs to the other members), **Dissolve** (unlinks all members,
+  undoable) and the leader reference note (`Reference: Branches #1 ★`). A
+  one-member group shows a hint to add another same-model module.
+- **Parameters table**: columns for shared checkbox, readable parameter label
+  (from `ParamQuantity::getLabel()`), leader value and comparison summary
+  (`= value`, or `≠ value (2 values)` / `≠ N values` clickable to expand each
+  member's value). Filters: All / Shared / Unshared / Different + parameter text
+  search. Checking a parameter applies the leader value immediately and shows a
+  toast describing exactly what was applied where (e.g. `« Probability 2 »:
+  0.50 (Branches #1) applied to Branches #2, #3`) with **Undo**; unchecking keeps
+  all current values and says so. The current leader is always the lowest module
+  ID; choosing a different reference is phase 2.
+- **Feedback**: all panel and menu mutations go through `MonadChange` history
+  and show a toast with an Undo button when changed. Group/member/module actions
+  use history names containing the group name.
+- **Rack overlay**: while the panel is open, the active group's modules get a
+  colored outline and a short name badge (`★` for the leader); hovering a member
+  or another group highlights the corresponding modules. **View → Always show
+  monad badges on rack** keeps badges visible when the panel is closed.
+- **Keyboard**: Tab/Shift+Tab cycles focusable controls, arrows move focus,
+  Space/Enter activates (toggle a parameter, sync, dissolve, locate, choose…),
+  Escape cancels rename/chooser or closes the panel, and Ctrl/Cmd+Z still
+  undoes without leaving the panel. Focus rings and non-color cues (checkbox
+  check, ★, `= / ≠`) are provided.
+- **Empty state**: explains the three steps (create / add same-model modules /
+  check parameters to share) and keeps the create-from-selection button with
+  its disabled reason.
 
-- When the module is linked, the item is checkable and toggles that parameter in the group's shared mask.
-- When the module is unlinked, clicking creates a monad containing that module with this parameter shared (same as Create monad + Share this parameter).
+### Context menus
 
-Duplicating a linked module (Ctrl/Cmd+D, selection duplicate, copy/paste) automatically carries the monad metadata including the `sharedParams` mask in the copied module JSON, so the duplicate joins the same group, snapshots only shared parameters, and remains in sync with no extra action.
+Right-click a module:
+
+- Unlinked: **Create monad « Branches A »** (uses the next free generated name),
+  **Join a monad…** (readable group names + member counts; shows an explicit
+  “no monad of this model in the patch” message instead of disappearing) and
+  **Edit monads…**.
+- Linked: **Edit monad « name »…** (opens the panel on that group), checkable
+  **Synchronize outputs** and **Remove from monad « name »**. Raw IDs are only
+  available under **Info → Copy module ID** for diagnostics; the long shared
+  parameter submenu was replaced by the panel table.
+
+Right-click a parameter (`ParamWidget`):
+
+- Linked: **Share with monad « name »** (checkable) and **Edit monad « name »…**.
+- Unlinked: **Create a monad with this parameter** (creates a monad containing
+  this module with the parameter shared, with toast + Undo).
+
+### Selection and duplication
+
+- **Edit / selection context menu → Create monad from selection (N)** is enabled
+  only when the selection contains only modules of the same model (one or more);
+  disabled entries show why. Linked selected modules are moved to the new monad;
+  the whole operation is a single `MonadChange` undo step.
+- Duplicating a linked module (Ctrl/Cmd+D, selection duplicate, copy/paste)
+  automatically carries the monad metadata including the `sharedParams` mask in
+  the copied module JSON, so the duplicate joins the same group, snapshots only
+  shared parameters, and remains in sync with no extra action.
 
 ## Persistence format and ABI
 
@@ -166,7 +228,8 @@ also available in `rack_get_patch` (`module.monad`) and `rack_get_param`
 
 - Monad membership, shared-parameter mask, and output-sync toggles push `MonadChange` undo actions from UI/Document/MCP; module add/remove undo/redo also restores links/masks via saved module JSON, and a failed script transaction rolls back mutations. Undo restores module JSON snapshots through `Engine::moduleFromJson()`.
 - Only shared parameters and output ports are synchronized; internal module data/state (e.g. clock phase, quantizer state) is not copied except as reflected in the shared parameters and synchronized outputs.
-- Group names are optional in JSON for backward compatibility; legacy patches generate readable names on load. Choosing a custom leader/reference (instead of the deterministic lowest module ID) is not implemented.
+- Group names are optional in JSON for backward compatibility; legacy patches generate readable names on load. Choosing a custom leader/reference (instead of the deterministic lowest module ID), merging/splitting groups, drag-and-drop members and direct value editing from the table are phase 2.
+- The panel refreshes its cached snapshot about 8 times per second for external API/undo changes; panel-driven mutations mark it dirty and refresh immediately on the next frame.
 - Parameter smoothing remains single-slot per Engine; simultaneous smoothing of multiple parameters is not supported (same as unlinked modules).
 - VST3 automation on a shared monad parameter is real-time safe and propagates to peers; VST3 automation on an unshared parameter only updates its own instance. The automation call uses the existing shared engine lock and normalization; changing monad membership/mask from another thread is serialized with stepping by the Engine mutex.
 - A preset saved from a linked module carries `"monad"` metadata including its shared mask; loading it where the group ID does not exist creates a safe singleton group with that mask, and loading it onto an existing group keeps the live group's mask/sync and snaps only shared params.

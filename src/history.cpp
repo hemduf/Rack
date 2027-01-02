@@ -269,29 +269,41 @@ void MonadChange::redo() {
 }
 
 
-std::vector<int64_t> monadScope(engine::Engine* engine, int64_t moduleId, const std::string& extraMonadId) {
+std::vector<int64_t> monadScope(engine::Engine* engine, const std::vector<int64_t>& moduleIds, const std::string& extraMonadId) {
 	std::vector<int64_t> ids;
-	if (!engine || moduleId < 0)
+	if (!engine)
 		return ids;
-	engine::Module* module = engine->getModule(moduleId);
-	if (!module)
-		return ids;
-	ids.push_back(moduleId);
 	auto addGroup = [&](const std::string& groupId) {
 		if (groupId.empty())
 			return;
 		std::vector<int64_t> members = engine->monadGetGroupMemberIds(groupId);
 		ids.insert(ids.end(), members.begin(), members.end());
 	};
-	std::string currentId;
-	int count = 0;
-	bool syncOutputs = false;
-	if (engine->monadGetInfo(module, &currentId, &count, &syncOutputs))
-		addGroup(currentId);
+	for (int64_t moduleId : moduleIds) {
+		if (moduleId < 0)
+			continue;
+		engine::Module* module = engine->getModule(moduleId);
+		if (!module)
+			continue;
+		ids.push_back(moduleId);
+		std::string currentId;
+		int count = 0;
+		bool syncOutputs = false;
+		if (engine->monadGetInfo(module, &currentId, &count, &syncOutputs))
+			addGroup(currentId);
+	}
 	addGroup(extraMonadId);
 	std::sort(ids.begin(), ids.end());
 	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 	return ids;
+}
+
+
+std::vector<int64_t> monadScope(engine::Engine* engine, int64_t moduleId, const std::string& extraMonadId) {
+	std::vector<int64_t> moduleIds;
+	if (moduleId >= 0)
+		moduleIds.push_back(moduleId);
+	return monadScope(engine, moduleIds, extraMonadId);
 }
 
 
@@ -306,16 +318,17 @@ static bool monadChangeChanged(const MonadChange* action) {
 }
 
 
-bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
-                      const std::string& extraMonadId, const std::string& name,
+bool runMonadMutation(engine::Engine* engine, State* state,
+                      const std::vector<int64_t>& moduleIds, const std::string& extraMonadId,
+                      const std::function<std::string()>& makeName,
                       const std::function<bool()>& mutate) {
 	if (!engine || !mutate)
 		return false;
-	std::vector<int64_t> scope = monadScope(engine, moduleId, extraMonadId);
+	std::vector<int64_t> scope = monadScope(engine, moduleIds, extraMonadId);
 	MonadChange* action = NULL;
 	if (state && !scope.empty()) {
 		action = new MonadChange;
-		action->name = name;
+		action->name = "change monad";
 		action->captureOld(engine, scope);
 	}
 	bool ok = false;
@@ -343,6 +356,8 @@ bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
 	if (action) {
 		action->captureNew(engine, scope);
 		if (state && monadChangeChanged(action)) {
+			if (makeName)
+				action->name = makeName();
 			state->push(action);
 		}
 		else {
@@ -350,6 +365,24 @@ bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
 		}
 	}
 	return true;
+}
+
+
+bool runMonadMutation(engine::Engine* engine, State* state,
+                      const std::vector<int64_t>& moduleIds, const std::string& extraMonadId,
+                      const std::string& name, const std::function<bool()>& mutate) {
+	return runMonadMutation(engine, state, moduleIds, extraMonadId,
+		std::function<std::string()>([name]() { return name; }), mutate);
+}
+
+
+bool runMonadMutation(engine::Engine* engine, State* state, int64_t moduleId,
+                      const std::string& extraMonadId, const std::string& name,
+                      const std::function<bool()>& mutate) {
+	std::vector<int64_t> moduleIds;
+	if (moduleId >= 0)
+		moduleIds.push_back(moduleId);
+	return runMonadMutation(engine, state, moduleIds, extraMonadId, name, mutate);
 }
 
 

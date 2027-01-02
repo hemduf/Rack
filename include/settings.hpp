@@ -115,6 +115,12 @@ extern float browserZoom;
 extern bool browserPinned;
 /** Width of the pinned browser sidebar in pixels. */
 extern float browserSidebarWidth;
+/** Whether the Monades side panel is open (modeless, docked right). */
+extern bool monadPanelOpen;
+/** Width of the Monades side panel in pixels. */
+extern float monadPanelWidth;
+/** Draw monad badges/outlines on the rack even when the Monades panel is closed. */
+extern bool monadBadgesAlways;
 extern json_t* pluginSettingsJ;
 
 struct ModuleInfo {

@@ -179,6 +179,9 @@ void RackScrollWidget::step() {
 	bool overPinnedSidebar = false;
 	if (settings::browserPinned && APP->scene && APP->scene->browser && APP->scene->browser->isVisible())
 		overPinnedSidebar = APP->scene->browser->box.contains(APP->scene->mousePos);
+	if (APP->scene && APP->scene->monadPanel && APP->scene->monadPanel->isVisible() &&
+	    APP->scene->monadPanel->box.contains(APP->scene->mousePos))
+		overPinnedSidebar = true;
 	if (!overPinnedSidebar && dw && APP->event->dragButton == GLFW_MOUSE_BUTTON_LEFT &&
 		(dynamic_cast<RackWidget*>(dw) || dynamic_cast<ModuleWidget*>(dw) || dynamic_cast<PortWidget*>(dw))) {
 		float margin = 1.0;
