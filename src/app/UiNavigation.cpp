@@ -471,7 +471,8 @@ bool navigate(doc::Document* document, json_t* args, json_t** resultJ, std::stri
 			*error = msg;
 		return false;
 	};
-	if (!APP || !APP->scene || !APP->scene->getDocument() || APP->scene->getDocument() != document)
+	doc::Document* currentDocument = doc::get();
+	if (!currentDocument || currentDocument != document)
 		return fail("No Rack scene available");
 
 	// `interface`, `name` and `target` are accepted interface keys (in that

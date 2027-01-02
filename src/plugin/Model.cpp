@@ -9,6 +9,7 @@
 #include <asset.hpp>
 #include <system.hpp>
 #include <settings.hpp>
+#include "../settings_internal.hpp"
 #include <string.hpp>
 #include <tag.hpp>
 #include <ui/Menu.hpp>
@@ -244,7 +245,7 @@ void Model::setFavorite(bool favorite) {
 
 
 std::string Model::getKeywords() {
-	return settings::getModuleKeywords(plugin->slug, slug);
+	return settings::internal::getModuleKeywords(plugin->slug, slug);
 }
 
 
@@ -272,7 +273,7 @@ static std::string normalizeKeywords(const std::string& input) {
 
 
 void Model::setKeywords(const std::string& keywords) {
-	settings::setModuleKeywords(plugin->slug, slug, normalizeKeywords(keywords));
+	settings::internal::setModuleKeywords(plugin->slug, slug, normalizeKeywords(keywords));
 	app::browserKeywordsChanged(this);
 }
 

@@ -7,6 +7,7 @@
 #include "app/NavigationStore.hpp"
 #include "app/AtomicFile.hpp"
 #include "plugin_settings_internal.hpp"
+#include "settings_internal.hpp"
 #include <library.hpp>
 #include <window/Window.hpp>
 #include <plugin.hpp>
@@ -97,7 +98,9 @@ bool browserPinned = false;
 float browserSidebarWidth = 380.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
-std::map<std::string, std::map<std::string, std::string>> moduleKeywords;
+/** Custom module keywords, stored outside ModuleInfo to keep the public ABI layout stable. */
+static std::map<std::string, std::map<std::string, std::string>> moduleKeywords;
+static std::mutex moduleKeywordsMutex;
 std::map<std::string, PluginWhitelist> moduleWhitelist;
 int moduleRevision = 0;
 std::vector<LibraryProvider> libraryProviders;
@@ -203,6 +206,12 @@ json_t* pluginSettingsSnapshot() {
 }
 
 
+std::map<std::string, std::map<std::string, std::string>> moduleKeywordsSnapshot() {
+	std::lock_guard<std::mutex> lock(moduleKeywordsMutex);
+	return moduleKeywords;
+}
+
+
 } // namespace internal
 
 
@@ -217,7 +226,8 @@ ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& modu
 }
 
 
-std::string getModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug) {
+std::string internal::getModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug) {
+	std::lock_guard<std::mutex> lock(moduleKeywordsMutex);
 	auto pluginIt = moduleKeywords.find(pluginSlug);
 	if (pluginIt == moduleKeywords.end())
 		return "";
@@ -228,9 +238,8 @@ std::string getModuleKeywords(const std::string& pluginSlug, const std::string& 
 }
 
 
-void setModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug, const std::string& keywords) {
-	// Keep the moduleInfos entry so keyword-only edits are persisted.
-	moduleInfos[pluginSlug][moduleSlug];
+void internal::setModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug, const std::string& keywords) {
+	std::lock_guard<std::mutex> lock(moduleKeywordsMutex);
 	if (keywords.empty()) {
 		auto pluginIt = moduleKeywords.find(pluginSlug);
 		if (pluginIt == moduleKeywords.end())
@@ -499,34 +508,64 @@ static json_t* toJsonWithPluginSettings(json_t* pluginSettings) {
 	// Attach the pre-collected plugin settings snapshot.
 	json_object_set_new(rootJ, "pluginSettings", pluginSettings ? pluginSettings : json_object());
 
-	// moduleInfos
+	// moduleInfos (including keyword-only entries stored outside ModuleInfo)
+	std::map<std::string, std::map<std::string, std::string>> keywordSnapshot = internal::moduleKeywordsSnapshot();
 	json_t* moduleInfosJ = json_object();
-	for (const auto& pluginPair : moduleInfos) {
+	std::vector<std::string> moduleInfoPluginSlugs;
+	moduleInfoPluginSlugs.reserve(moduleInfos.size() + keywordSnapshot.size());
+	for (const auto& pluginPair : moduleInfos)
+		moduleInfoPluginSlugs.push_back(pluginPair.first);
+	for (const auto& keywordPair : keywordSnapshot) {
+		if (!moduleInfos.count(keywordPair.first))
+			moduleInfoPluginSlugs.push_back(keywordPair.first);
+	}
+	for (const std::string& pluginSlug : moduleInfoPluginSlugs) {
 		json_t* pluginJ = json_object();
-		for (const auto& modulePair : pluginPair.second) {
-			const ModuleInfo& m = modulePair.second;
+		auto moduleInfosIt = moduleInfos.find(pluginSlug);
+		auto keywordsIt = keywordSnapshot.find(pluginSlug);
+		auto addModule = [&](const std::string& moduleSlug, const ModuleInfo* m, const std::string& keywords) {
 			json_t* moduleJ = json_object();
-			{
-				// To make setting.json smaller, only set properties if not default values.
-				if (!m.enabled)
-					json_object_set_new(moduleJ, "enabled", json_boolean(m.enabled));
-				if (m.favorite)
-					json_object_set_new(moduleJ, "favorite", json_boolean(m.favorite));
-				if (m.added > 0)
-					json_object_set_new(moduleJ, "added", json_integer(m.added));
-				if (std::isfinite(m.lastAdded))
-					json_object_set_new(moduleJ, "lastAdded", json_real(m.lastAdded));
-				std::string keywords = getModuleKeywords(pluginPair.first, modulePair.first);
-				if (!keywords.empty())
-					json_object_set_new(moduleJ, "keywords", json_string(keywords.c_str()));
+			// To make settings.json smaller, only set properties if not default values.
+			if (m) {
+				if (!m->enabled)
+					json_object_set_new(moduleJ, "enabled", json_boolean(m->enabled));
+				if (m->favorite)
+					json_object_set_new(moduleJ, "favorite", json_boolean(m->favorite));
+				if (m->added > 0)
+					json_object_set_new(moduleJ, "added", json_integer(m->added));
+				if (std::isfinite(m->lastAdded))
+					json_object_set_new(moduleJ, "lastAdded", json_real(m->lastAdded));
 			}
+			if (!keywords.empty())
+				json_object_set_new(moduleJ, "keywords", json_string(keywords.c_str()));
 			if (json_object_size(moduleJ))
-				json_object_set_new(pluginJ, modulePair.first.c_str(), moduleJ);
+				json_object_set_new(pluginJ, moduleSlug.c_str(), moduleJ);
 			else
 				json_decref(moduleJ);
+		};
+		if (moduleInfosIt != moduleInfos.end()) {
+			for (const auto& modulePair : moduleInfosIt->second) {
+				std::string keywords;
+				if (keywordsIt != keywordSnapshot.end()) {
+					auto keywordIt = keywordsIt->second.find(modulePair.first);
+					if (keywordIt != keywordsIt->second.end())
+						keywords = keywordIt->second;
+				}
+				addModule(modulePair.first, &modulePair.second, keywords);
+			}
+			if (keywordsIt != keywordSnapshot.end()) {
+				for (const auto& keywordPair : keywordsIt->second) {
+					if (!moduleInfosIt->second.count(keywordPair.first))
+						addModule(keywordPair.first, NULL, keywordPair.second);
+				}
+			}
+		}
+		else if (keywordsIt != keywordSnapshot.end()) {
+			for (const auto& keywordPair : keywordsIt->second)
+				addModule(keywordPair.first, NULL, keywordPair.second);
 		}
 		if (json_object_size(pluginJ))
-			json_object_set_new(moduleInfosJ, pluginPair.first.c_str(), pluginJ);
+			json_object_set_new(moduleInfosJ, pluginSlug.c_str(), pluginJ);
 		else
 			json_decref(pluginJ);
 	}
@@ -940,7 +979,10 @@ void fromJson(json_t* rootJ) {
 	}
 
 	moduleInfos.clear();
-	moduleKeywords.clear();
+	{
+		std::lock_guard<std::mutex> lock(moduleKeywordsMutex);
+		moduleKeywords.clear();
+	}
 	json_t* moduleInfosJ = json_object_get(rootJ, "moduleInfos");
 	if (moduleInfosJ) {
 		const char* pluginSlug;
@@ -971,7 +1013,7 @@ void fromJson(json_t* rootJ) {
 
 				json_t* keywordsJ = json_object_get(moduleJ, "keywords");
 				if (keywordsJ && json_is_string(keywordsJ))
-					setModuleKeywords(pluginSlug, moduleSlug, json_string_value(keywordsJ));
+					internal::setModuleKeywords(pluginSlug, moduleSlug, json_string_value(keywordsJ));
 			}
 		}
 	}

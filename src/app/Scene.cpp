@@ -207,12 +207,12 @@ Scene::~Scene() {
 }
 
 
-widget::Widget* Scene::getScriptPanel() {
+widget::Widget* Scene::getScriptPanel() const {
 	return internal ? internal->scriptPanel : NULL;
 }
 
 
-doc::Document* Scene::getDocument() {
+doc::Document* Scene::getDocument() const {
 	return internal ? internal->document : NULL;
 }
 

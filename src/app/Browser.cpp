@@ -61,6 +61,7 @@
 #include <string.hpp>
 #include <history.hpp>
 #include <settings.hpp>
+#include "../settings_internal.hpp"
 #include <system.hpp>
 #include <tag.hpp>
 #include <helpers.hpp>
@@ -140,7 +141,7 @@ static void buildModelSearchFields(plugin::Model* model, std::string fields[SEAR
 	fields[SEARCH_FIELD_NAME] = model->name;
 	fields[SEARCH_FIELD_DESCRIPTION] = model->description;
 	fields[SEARCH_FIELD_TAGS] = tagStr;
-	fields[SEARCH_FIELD_KEYWORDS] = settings::getModuleKeywords(model->plugin->slug, model->slug);
+	fields[SEARCH_FIELD_KEYWORDS] = settings::internal::getModuleKeywords(model->plugin->slug, model->slug);
 }
 
 

@@ -9,6 +9,7 @@
 #include <settings.hpp>
 #include <app/common.hpp>
 #include <network.hpp>
+#include "network_internal.hpp"
 #include <system.hpp>
 #include <context.hpp>
 #include <window/Window.hpp>
@@ -54,22 +55,41 @@ bool restartRequested = false;
 bool refreshRequested = false;
 
 
+static UpdateInfo toLegacyUpdateInfo(const UpdateRecord& record) {
+	UpdateInfo legacy;
+	legacy.name = record.name;
+	legacy.version = record.version;
+	legacy.changelogUrl = record.changelogUrl;
+	legacy.minRackVersion = record.minRackVersion;
+	legacy.downloaded = record.downloaded;
+	return legacy;
+}
+
+
 /** Refreshes the legacy public updateInfos map from the provider-aware records. Must be called with dataMutex held. */
 static void rebuildLegacyUpdateInfosLocked() {
 	updateInfos.clear();
 	for (const auto& pair : updateRecords) {
 		const UpdateRecord& record = pair.second;
-		UpdateInfo legacy;
-		legacy.name = record.name;
-		legacy.version = record.version;
-		legacy.changelogUrl = record.changelogUrl;
-		legacy.minRackVersion = record.minRackVersion;
-		legacy.downloaded = record.downloaded;
-		if (record.providerId == "vcv")
+		UpdateInfo legacy = toLegacyUpdateInfo(record);
+		if (isLegacyProvider(record.providerId))
 			updateInfos[record.slug] = legacy;
 		else
 			updateInfos[pair.first] = legacy;
 	}
+}
+
+
+/** Synchronizes the legacy plain-float ABI mirror under dataMutex. */
+static void setLegacyUpdateProgress(float value) {
+	std::lock_guard<std::mutex> lock(dataMutex);
+	updateProgress = value;
+}
+
+
+static void mirrorLegacyUpdateProgress(float progress, void* userData) {
+	(void) userData;
+	setLegacyUpdateProgress(progress);
 }
 
 
@@ -156,10 +176,8 @@ static void setProviderFinished(const settings::LibraryProvider& provider, bool 
 	status.success = success;
 	status.error = error;
 	providerStatuses[provider.id] = status;
-	if (provider.id == legacyProviderId()) {
+	if (provider.id == legacyProviderId())
 		updateStatus = success ? "" : error;
-		refreshRequested = true;
-	}
 }
 
 
@@ -881,7 +899,7 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 		updatingProviderId = provider.id;
 	}
 	updateProgressAtomic.store(0.f, std::memory_order_relaxed);
-	updateProgress = 0.f;
+	setLegacyUpdateProgress(0.f);
 	DEFER({
 		std::lock_guard<std::mutex> lock(dataMutex);
 		isSyncing = false;
@@ -890,7 +908,7 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 	});
 	DEFER({
 		updateProgressAtomic.store(0.f, std::memory_order_relaxed);
-		updateProgress = 0.f;
+		setLegacyUpdateProgress(0.f);
 	});
 
 	INFO("Downloading plugin %s v%s from %s for %s-%s", update.slug.c_str(), update.version.c_str(), provider.name.c_str(), APP_OS.c_str(), APP_CPU.c_str());
@@ -907,7 +925,7 @@ static bool downloadUpdateLocked(const settings::LibraryProvider& provider, cons
 
 	// Download plugin package
 	network::CookieMap cookies = providerCookies(provider);
-	if (!network::requestDownloadAtomic(downloadUrl, packagePath, &updateProgressAtomic, &updateProgress, cookies)) {
+	if (!network::requestDownloadAtomicWithProgressCallback(downloadUrl, packagePath, &updateProgressAtomic, mirrorLegacyUpdateProgress, NULL, cookies)) {
 		WARN("Plugin %s download was unsuccessful", update.slug.c_str());
 		setProviderFinished(provider, false, string::translate("library.downloadFailed"));
 		return false;
@@ -1003,6 +1021,18 @@ void syncUpdates(const std::string& providerId) {
 bool isUpdateSyncing() {
 	std::lock_guard<std::mutex> lock(dataMutex);
 	return isSyncing;
+}
+
+
+// Binary compatibility for code built against the pre-ABI-restore v2.1 header,
+// where isSyncing() was an exported function rather than the 2.6.6 global.
+#if defined ARCH_MAC
+bool isSyncingFunctionCompat() asm("__ZN4rack7library9isSyncingEv");
+#else
+bool isSyncingFunctionCompat() asm("_ZN4rack7library9isSyncingEv");
+#endif
+bool isSyncingFunctionCompat() {
+	return isUpdateSyncing();
 }
 
 

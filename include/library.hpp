@@ -22,7 +22,10 @@ struct UpdateInfo {
 };
 
 
-/** Update entry returned by getUpdates(), including its provider and plugin slug. */
+/** Update entry returned by getUpdates(), including its provider and plugin slug.
+Its layout matches the pre-ABI-restore v2.1 UpdateInfo so getUpdates() keeps its
+mangled symbol and binary return-value layout.
+*/
 struct UpdateRecord {
 	std::string providerId;
 	std::string slug;

@@ -1,5 +1,5 @@
-// Public plugin ABI layout oracle. Values were captured from the baseline
-// commit 6668e562 (and verified byte-identical with the current headers).
+// Public plugin ABI layout oracle. Baseline values were captured from Rack
+// 2.6.6 (061ccf63) and verified byte-identical with the current headers.
 #include <rack.hpp>
 #include <app/Scene.hpp>
 #include <app/CableWidget.hpp>
@@ -13,6 +13,14 @@
 #include <cstdio>
 
 using namespace rack;
+
+struct VtableTextField : ui::TextField {
+	int derivedInsertCalls = 0;
+	void insertText(std::string text) {
+		derivedInsertCalls++;
+		ui::TextField::insertText(text);
+	}
+};
 
 static int failures = 0;
 
@@ -49,6 +57,7 @@ int main() {
 	expectSize("settings::LibraryProvider", sizeof(settings::LibraryProvider), 104);
 	expectSize("settings::ModuleInfo", sizeof(settings::ModuleInfo), 16);
 	expectSize("library::UpdateInfo", sizeof(library::UpdateInfo), 104);
+	expectSize("library::UpdateRecord", sizeof(library::UpdateRecord), 152);
 	expectSize("app::Scene", sizeof(app::Scene), 120);
 	expectSize("app::CableWidget", sizeof(app::CableWidget), 152);
 	expectSize("app::RackWidget", sizeof(app::RackWidget), 88);
@@ -105,12 +114,27 @@ int main() {
 	expectOffset("UpdateInfo::changelogUrl", offsetof(library::UpdateInfo, changelogUrl), 48);
 	expectOffset("UpdateInfo::minRackVersion", offsetof(library::UpdateInfo, minRackVersion), 72);
 	expectOffset("UpdateInfo::downloaded", offsetof(library::UpdateInfo, downloaded), 96);
+	expectOffset("UpdateRecord::providerId", offsetof(library::UpdateRecord, providerId), 0);
+	expectOffset("UpdateRecord::slug", offsetof(library::UpdateRecord, slug), 24);
+	expectOffset("UpdateRecord::name", offsetof(library::UpdateRecord, name), 48);
+	expectOffset("UpdateRecord::downloaded", offsetof(library::UpdateRecord, downloaded), 144);
 	expectOffset("CableAdd::cableId", offsetof(history::CableAdd, cableId), 32);
 	expectOffset("CableAdd::inputModuleId", offsetof(history::CableAdd, inputModuleId), 40);
 	expectOffset("CableAdd::inputId", offsetof(history::CableAdd, inputId), 48);
 	expectOffset("CableAdd::outputModuleId", offsetof(history::CableAdd, outputModuleId), 56);
 	expectOffset("CableAdd::outputId", offsetof(history::CableAdd, outputId), 64);
 	expectOffset("CableAdd::color", offsetof(history::CableAdd, color), 68);
+	// ui::TextField::insertText must stay non-virtual: calling it through the
+	// base type must not dispatch to a same-named derived method.
+	{
+		VtableTextField field;
+		ui::TextField* base = &field;
+		base->insertText("ab");
+		if (field.derivedInsertCalls != 0 || field.text != "ab") {
+			std::fprintf(stderr, "FAIL: ui::TextField::insertText is virtual or did not insert text\n");
+			failures++;
+		}
+	}
 	if (failures) {
 		std::fprintf(stderr, "%d ABI layout check(s) failed\n", failures);
 		return 1;

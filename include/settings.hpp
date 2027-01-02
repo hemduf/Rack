@@ -130,9 +130,6 @@ extern int moduleRevision;
 /** Returns a ModuleInfo if exists for the given slugs.
 */
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug);
-/** User-defined search keywords/aliases for a module. Stored outside ModuleInfo to keep its ABI layout stable. */
-std::string getModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug);
-void setModuleKeywords(const std::string& pluginSlug, const std::string& moduleSlug, const std::string& keywords);
 
 /** The VCV JSON API returns the data structure
 {pluginSlug: [moduleSlugs] or true}

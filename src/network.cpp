@@ -5,6 +5,7 @@
 #include <curl/curl.h>
 
 #include <network.hpp>
+#include "network_internal.hpp"
 #include <system.hpp>
 #include <asset.hpp>
 #include <settings.hpp>
@@ -185,26 +186,15 @@ static int xferInfoCallback(void* clientp, curl_off_t dltotal, curl_off_t dlnow,
 }
 
 
-static int xferInfoCallbackAtomic(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
-	std::atomic<float>* progress = (std::atomic<float>*) clientp;
-	if (progress) {
-		if (dltotal <= 0)
-			progress->store(0.f, std::memory_order_relaxed);
-		else
-			progress->store((float)dlnow / dltotal, std::memory_order_relaxed);
-	}
-	return 0;
-}
-
-
-struct AtomicLegacyProgress {
+struct AtomicProgressState {
 	std::atomic<float>* atomic = NULL;
-	float* legacy = NULL;
+	DownloadProgressCallback callback = NULL;
+	void* callbackData = NULL;
 };
 
 
-static int xferInfoCallbackAtomicLegacy(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
-	AtomicLegacyProgress* data = (AtomicLegacyProgress*) clientp;
+static int xferInfoCallbackAtomic(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+	AtomicProgressState* data = (AtomicProgressState*) clientp;
 	if (!data)
 		return 0;
 	float value = 0.f;
@@ -212,8 +202,8 @@ static int xferInfoCallbackAtomicLegacy(void* clientp, curl_off_t dltotal, curl_
 		value = (float)dlnow / dltotal;
 	if (data->atomic)
 		data->atomic->store(value, std::memory_order_relaxed);
-	if (data->legacy)
-		*data->legacy = value;
+	if (data->callback)
+		data->callback(value, data->callbackData);
 	return 0;
 }
 
@@ -263,15 +253,21 @@ bool requestDownload(const std::string& url, const std::string& filename, float*
 
 
 bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, const CookieMap& cookies) {
-	return requestDownloadInternal(url, filename, xferInfoCallbackAtomic, progress, cookies);
+	AtomicProgressState data;
+	data.atomic = progress;
+	return requestDownloadInternal(url, filename, xferInfoCallbackAtomic, &data, cookies);
 }
 
 
-bool requestDownloadAtomic(const std::string& url, const std::string& filename, std::atomic<float>* progress, float* progressLegacy, const CookieMap& cookies) {
-	AtomicLegacyProgress data;
+bool requestDownloadAtomicWithProgressCallback(const std::string& url, const std::string& filename,
+                                               std::atomic<float>* progress,
+                                               DownloadProgressCallback callback, void* callbackData,
+                                               const CookieMap& cookies) {
+	AtomicProgressState data;
 	data.atomic = progress;
-	data.legacy = progressLegacy;
-	return requestDownloadInternal(url, filename, xferInfoCallbackAtomicLegacy, &data, cookies);
+	data.callback = callback;
+	data.callbackData = callbackData;
+	return requestDownloadInternal(url, filename, xferInfoCallbackAtomic, &data, cookies);
 }
 
 

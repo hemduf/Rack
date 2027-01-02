@@ -31,9 +31,9 @@ struct Scene : widget::OpaqueWidget {
 	PRIVATE Scene();
 	PRIVATE ~Scene();
 	/** Script console panel owned by the scene (stored internally to keep Scene layout stable). */
-	widget::Widget* getScriptPanel();
+	widget::Widget* getScriptPanel() const;
 	/** Document owned by the scene (stored internally to keep Scene layout stable). */
-	doc::Document* getDocument();
+	doc::Document* getDocument() const;
 	/** Recomputes workspace/overlay layout and visibility from current interface state. */
 	void updateLayout();
 	/** Visible workspace rectangle (excludes menu/toolbar, footer, script console and pinned sidebar). */
